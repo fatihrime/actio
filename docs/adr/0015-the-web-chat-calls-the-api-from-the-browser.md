@@ -1097,3 +1097,35 @@ The performance run after the model picker ([ADR 0032](0032-the-reader-chooses-t
 - **Nobody measured Safari itself.** Playwright's WebKit is its engine, built for a test driver, as in every measurement of this record.
 
 **Why now, and not at the start:** the two classes came with the list's buttons, when the longest conversation anyone opened had a few messages, and no measurement of Phase 1 moved the keyboard between two controls under a long one: its runs typed, scrolled, opened, stopped. The menu of models is the first control whose every key moves the keyboard, so the run after it measured it key by key in the engine where such faults had shown before, and a probe that takes rules out of the stylesheet named the two in its first run.
+
+### 2026-11-28: a conversation gets its address in the commit that shows it
+
+**What was seen.** CI's end-to-end job failed on a commit that changed nothing of the page (`526488a`): in `apps/web/e2e/account.spec.ts`, "logging out leaves nothing of the account on the page, and logging in brings it back" waited 30 s for the account's "Log out". By its trace, the test signed up, the page asked for the conversation it had been in once more, and the test pressed the account's link: the press began 31 ms after that read was sent, and was over 47 ms after it was answered. At the end the page showed the conversation, at the conversation's address, with the keyboard on the link that had been pressed.
+
+**Why.** `Chat` gave a conversation its address, once the server has it, from an effect that runs after the paint (`onExists`, which puts the conversation's address in the place of the one that is there). Between the commit that draws the conversation and that effect, the page hears what its reader does. The link's press changed the address to `/account`, and React, before it drew the page for that address, ran the effect it still owed: the address was the conversation's again, and the page stayed where it was. The test was right, and a person who pressed at that moment would have been too.
+
+**Options considered:**
+
+1. **A guard where the address is set,** by what the address says at that moment: never over a form's address.
+    - Con: it tells `/account` from a conversation's address, and can't tell a reader's "New chat", which leads to `/`, from a new conversation's own start at `/`. The same fault from that side, measured below, would stay.
+2. **The address set in the commit itself,** from a layout effect. Chosen.
+    - Pro: no moment is left between what the page shows and what its address says, so nothing a reader does can fall into one.
+    - Con: the app is drawn for the new address before the paint of a new conversation's first answer, where it was drawn right after it.
+
+**Decision: `Chat` calls `onExists` from a layout effect** (`useLayoutEffect`), under the condition it had. Nothing else changed: not `ChatApp`'s `onExists`, not `go`, and none of the other places that change the address, each of which is in what a press does or in what follows the answer to the request it sent (a link of the app's, "New chat", a conversation deleted, a form sent, a session that ended).
+
+**Tests:** `apps/web/e2e/leaving.spec.ts`, in a real browser. The account's link, pressed as the conversation is put back on the page after signing up, leads to the account, with its "Log out"; and "New chat", pressed as the first answer of a conversation begins, starts a new one. Each press is made by the page itself, in the microtask after the change that put the conversation, or the answer, on the page (a `MutationObserver`), by the element's own `click()`: inside the moment, every time.
+
+**Measured** on 2026-11-28, on the development machine, in Chromium, against the end-to-end stack:
+
+- **The page as it was committed** (a stack built from `526488a`): pressed in that microtask, the address was `/account` right after the press and the conversation's 700 ms later, with no "Log out" on the page, 3 times of 3; and after "New chat" it was `/`, and then the conversation's, with its answer on the page, 3 of 3. Pressed 300 ms after the change instead, each stayed where it went, 3 of 3. Both new tests failed there, at the address they expect.
+- **With the change:** the same twelve presses each stayed where they went, and both tests pass. In Firefox and in WebKit, on the changed page alone, eight presses each, four in the microtask and four 300 ms later: all stayed where they went.
+
+**What it leaves:**
+
+- **The frame that shows a new conversation's first answer draws the app once more,** for the address: the render that came right after that frame before. What it adds to the frame was not measured apart.
+- **The tests press by the page's own script,** not by the driver's mouse: the driver can't be told to press between a change of the page and the effect after it.
+- **No component test holds it.** Whether the simulated page has such a moment at all was not tried.
+- **The other effects that run after the paint were read for the same fault,** and none changes the address.
+
+**Why now, and not at the start:** the effect came with the chat page, on 2026-11-14, and the test that met it on the same day, with accounts. The moment is the time from a commit to the effect after it, a frame or less on a quiet machine, and a test that goes as fast as it can lands in it only when the machine is slow at that very instant. The trace of the run that failed had the times that name the cause.

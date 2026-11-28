@@ -6,6 +6,7 @@ import {
   useCallback,
   useEffect,
   useEffectEvent,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -662,9 +663,15 @@ export function Chat({
       : { thinking: reasoning, model: named };
   }
 
-  // Once the server has the conversation, it gets its address.
+  // Once the server has the conversation, it gets its address: in the very commit that
+  // shows so, before anything the reader does can be heard. From an effect that runs
+  // after the paint, the address was set a moment late, and React runs such an effect
+  // ahead of the next thing it draws: a reader who went elsewhere in that moment, by a
+  // link of the app's or by "New chat", had the address changed back under them, and
+  // was shown this conversation again (ADR 0015, revision "a conversation gets its
+  // address in the commit that shows it").
   const answered = messages.some((message) => message.role === "assistant");
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (exists || answered) {
       onExists();
     }
