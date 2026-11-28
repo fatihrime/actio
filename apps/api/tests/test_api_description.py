@@ -119,7 +119,8 @@ def test_every_model_of_the_api_is_a_described_one() -> None:
 async def test_every_error_is_described_as_a_problem_document_or_on_the_gateway_as_openais(
     description: dict[str, Any],
 ) -> None:
-    """Under `/v1/` every error is OpenAI's, as the gateway answers it (ADR 0034)."""
+    """Under `/v1/` every error is OpenAI's, as the gateway answers it (ADR 0034), a
+    body's refusal among them, which is a 400 there (ADR 0035)."""
     # /api/readyz answers 503 with its own report of what is missing.
     own_body = {("GET /api/readyz", "503")}
     errors = {
@@ -137,6 +138,10 @@ async def test_every_error_is_described_as_a_problem_document_or_on_the_gateway_
         ("GET /v1/models/{model}", "401"),
         ("GET /v1/models/{model}", "403"),
         ("GET /v1/models/{model}", "404"),
+        *(
+            ("POST /v1/chat/completions", status)
+            for status in ("400", "401", "403", "404", "429", "502", "503", "504")
+        ),
     }
     for where, response in errors.items():
         if where in on_the_gateway:
@@ -147,8 +152,9 @@ async def test_every_error_is_described_as_a_problem_document_or_on_the_gateway_
 
 
 async def test_no_operation_of_the_gateway_claims_a_422(description: dict[str, Any]) -> None:
-    """The framework describes one for a route with a path parameter. No route under
-    `/v1/` answers one: none takes a body or a query, and a path's text is never
+    """The framework describes one for a route with a path parameter, or a body. No
+    route under `/v1/` answers one: a body that isn't of the expected form is a 400
+    there, which the route that takes one lists itself, and a path's text is never
     refused."""
     on_the_gateway = {
         name: operation
@@ -156,8 +162,13 @@ async def test_no_operation_of_the_gateway_claims_a_422(description: dict[str, A
         if name.split(" ")[1].startswith("/v1/")
     }
 
-    assert set(on_the_gateway) == {"GET /v1/models", "GET /v1/models/{model}"}
+    assert set(on_the_gateway) == {
+        "GET /v1/models",
+        "GET /v1/models/{model}",
+        "POST /v1/chat/completions",
+    }
     assert on_the_gateway["GET /v1/models/{model}"]["parameters"][0]["in"] == "path"
+    assert "requestBody" in on_the_gateway["POST /v1/chat/completions"]
     for name, operation in on_the_gateway.items():
         assert "422" not in operation["responses"], name
 

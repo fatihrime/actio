@@ -12,11 +12,13 @@ Every error of the API's own routes has the same shape, whoever raised it:
 
 But under `/v1/`, the developer gateway, where programs that speak OpenAI's API ask:
 there the same error is OpenAI's, with the same status and headers, its `detail` as its
-`message`, and the `code` its raiser gave (`Problem`). Its extra members have no place
-there, and are left out. The form is chosen here, where the response is made, from the
-request's path (`on_the_gateway`), never where the error is raised: so code raises a
-`Problem` whatever the route, and a route nobody thought of can't answer a program in
-the wrong form (ADR 0034).
+`message`, and the `code` and the `param` its raiser gave (`Problem`). Its extra members
+have no place there, and are left out. A body that isn't of the expected form is a 400
+there, as OpenAI's API answers one, with the place of the first thing wrong as `param`,
+where it is a 422 problem document everywhere else (ADR 0035). The form is chosen here,
+where the response is made, from the request's path (`on_the_gateway`), never where the
+error is raised: so code raises a `Problem` whatever the route, and a route nobody
+thought of can't answer a program in the wrong form (ADR 0034).
 
 The API's description of itself (OpenAPI) says the same: :func:`install` gives every
 error response the `Problem` schema, or under `/v1/` OpenAI's error, where the framework
@@ -75,9 +77,10 @@ class Problem(Exception):  # noqa: N818 - "problem" is RFC 9457's own word for i
     """An error to send to the client as it is, in the form of the request's surface.
 
     `headers` go out with it on either surface. `code` is a word a program can tell the
-    error by, such as `model_not_found`, which only OpenAI's error says: a problem
-    document never shows it. `extra` members are a problem document's alone: OpenAI's
-    error has no place for them, and under `/v1/` they are left out."""
+    error by, such as `model_not_found`, and `param` the member of the request the error
+    is about, as the request wrote it, such as `stream`: only OpenAI's error says them,
+    and a problem document never shows either. `extra` members are a problem document's
+    alone: OpenAI's error has no place for them, and under `/v1/` they are left out."""
 
     def __init__(
         self,
@@ -86,6 +89,7 @@ class Problem(Exception):  # noqa: N818 - "problem" is RFC 9457's own word for i
         *,
         headers: dict[str, str] | None = None,
         code: str | None = None,
+        param: str | None = None,
         **extra: Any,
     ) -> None:
         super().__init__(detail)
@@ -93,6 +97,7 @@ class Problem(Exception):  # noqa: N818 - "problem" is RFC 9457's own word for i
         self.detail = detail
         self.headers = headers
         self.code = code
+        self.param = param
         self.extra = extra
 
 
@@ -116,12 +121,14 @@ def error_response(
     *,
     headers: dict[str, str] | None = None,
     code: str | None = None,
+    param: str | None = None,
     **extra: Any,
 ) -> JSONResponse:
     """The error, in the form of the request's surface: OpenAI's under `/v1/`, without
-    the extra members, and a problem document, without the code, everywhere else."""
+    the extra members, and a problem document, without the code and the param,
+    everywhere else."""
     if on_the_gateway(request.url.path):
-        return openai_format.error_response(status, detail, code=code, headers=headers)
+        return openai_format.error_response(status, detail, code=code, param=param, headers=headers)
     return problem_response(status, detail, headers=headers, **extra)
 
 
@@ -134,8 +141,9 @@ def describe(document: dict[str, Any]) -> None:
     - Every 4xx and 5xx response that names no body of its own gets the `Problem` schema,
       or on the gateway's paths OpenAI's error.
     - The framework's description of a 422, a body this API never sends, is replaced. On
-      the gateway's paths it is taken out: no route there takes a body or a query, and a
-      path's text is never refused, so none answers 422.
+      the gateway's paths it is taken out: there a body that isn't of the expected form
+      is answered 400, which a route that takes one lists itself, and a path's text is
+      never refused, so none answers 422.
     """
     schemas = document.setdefault("components", {}).setdefault("schemas", {})
     schemas["Problem"] = ProblemDocument.model_json_schema()
@@ -187,6 +195,7 @@ def install(app: FastAPI) -> None:
             problem.detail,
             headers=problem.headers,
             code=problem.code,
+            param=problem.param,
             **problem.extra,
         )
 
@@ -198,11 +207,14 @@ def install(app: FastAPI) -> None:
         )
 
     @app.exception_handler(RequestValidationError)
-    async def invalid_request(_request: Request, error: RequestValidationError) -> JSONResponse:
+    async def invalid_request(request: Request, error: RequestValidationError) -> JSONResponse:
         # Where it is wrong and how, never what was sent: deep inside a body that can
-        # still hold a character no response can carry (`actio.api.body`). A problem
-        # document on every path: no route of the gateway's can be refused so, since
-        # none takes a body or a query, and a path's text is never refused (ADR 0034).
+        # still hold a character no response can carry (`actio.api.body`). Under `/v1/`
+        # OpenAI's own status for it, 400, with the place of the first thing wrong as
+        # `param`, which its SDKs read (ADR 0035); a problem document everywhere else.
+        if on_the_gateway(request.url.path):
+            said, param = openai_format.what_is_wrong(error.errors(), error.body)
+            return openai_format.error_response(400, said, param=param)
         errors = [
             {"where": ".".join(str(part) for part in issue["loc"]), "problem": issue["msg"]}
             for issue in error.errors()

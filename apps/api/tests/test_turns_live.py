@@ -1,5 +1,6 @@
 """Turns over a real connection: answers that arrive piece by piece, and readers who
-leave before the end, or come back.
+leave before the end, or come back. And a chat completion of the developer gateway's
+whose program hangs up before its answer is whole, which stops its model.
 
 The app runs under uvicorn on a port of this machine, and the test reads the response
 as it comes. The model is a `ScriptedModel`, which a test can hold half-way through
@@ -11,6 +12,7 @@ a server. Here is what only a connection that closes can show.
 """
 
 import asyncio
+import json
 import os
 import signal
 import uuid
@@ -26,10 +28,22 @@ import pytest
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from actio.catalog import Gate
 from actio.chat import readers, running
 from actio.chat.models import Conversation, Message, Turn
 from actio.core.ids import new_id
-from actio_llm import Finish, FinishReason, ReasoningDelta, TextDelta, Usage
+from actio.identity import accounts
+from actio.usage.models import UsageEntry
+from actio_llm import (
+    Finish,
+    FinishReason,
+    ReasoningDelta,
+    TextDelta,
+    Usage,
+    User,
+    prompt_tokens,
+    tokens_in,
+)
 
 pytestmark = pytest.mark.anyio
 
@@ -421,3 +435,107 @@ async def test_deleting_a_conversation_while_it_is_being_answered_is_not_an_erro
         0,
         0,
     )
+
+
+# --- A program that hangs up on the developer gateway ---------------------------------
+#
+# A chat completion is answered whole, and nobody but its program can read it (ADR 0035):
+# a program that closes its connection before then stops its model.
+
+DEV = {
+    "dev": {"title": "Developer", "api_keys": 2, "session_credits": 100_000, "week_credits": 10**6}
+}
+"""A plan that allows API keys, with limits `GET /api/usage` says."""
+QUESTION = "Tell me something long."
+
+
+async def a_key_at(browser: httpx2.AsyncClient, address: str, db: AsyncSession) -> str:
+    """Sign up in `browser` at the served app, put the account on `dev`, and make a key
+    there: the key."""
+    account = {"email": "deniz@example.com", "password": "a long password"}
+    assert (await browser.post(f"{address}/api/account", json=account)).status_code == 201
+    await accounts.put_on_plan(db, email=account["email"], plan="dev")
+    await db.commit()
+    made = await browser.post(f"{address}/api/keys", json={"name": "Script"})
+    assert made.status_code == 201, made.text
+    key: str = made.json()["key"]
+    return key
+
+
+async def hung_up_on(address: str, key: str, model: Any) -> None:
+    """Ask for a chat completion over a connection of its own, as a program does, and
+    close it once the model waits at its hold, before the answer is whole."""
+    body = json.dumps(
+        {"model": "standard", "messages": [{"role": "user", "content": QUESTION}]}
+    ).encode()
+    url = urlsplit(address)
+    _, writer = await asyncio.open_connection(url.hostname, url.port)
+    writer.write(
+        f"POST /v1/chat/completions HTTP/1.1\r\nHost: {url.netloc}\r\n"
+        f"Authorization: Bearer {key}\r\nContent-Type: application/json\r\n"
+        f"Content-Length: {len(body)}\r\n\r\n".encode()
+        + body
+    )
+    await writer.drain()
+    await asyncio.wait_for(model.waiting.wait(), PATIENCE_S)
+    writer.close()  # the program hangs up
+    await writer.wait_closed()
+
+
+async def held_now(browser: httpx2.AsyncClient, address: str) -> int:
+    """What the account holds of its session, as `GET /api/usage` says it."""
+    windows = (await browser.get(f"{address}/api/usage")).json()["windows"]
+    [held] = [window["reserved"] for window in windows if window["name"] == "session"]
+    return held  # type: ignore[no-any-return]
+
+
+@pytest.mark.parametrize(
+    ("script", "written"), [(("Half an ", "answer"), "Half an answer"), ((), "")]
+)
+async def test_a_program_that_hangs_up_stops_its_model_which_gives_its_place_back(
+    serve: Any,
+    browser: httpx2.AsyncClient,
+    db: AsyncSession,
+    lineup: Any,
+    plans_with: Any,
+    caplog: pytest.LogCaptureFixture,
+    script: tuple[str, ...],
+    written: str,
+) -> None:
+    """After some words, what had been written is counted by guess; before any, nothing
+    is counted, and the hold is given back."""
+    gate, never = Gate(1), asyncio.Event()
+    model = lineup.add(
+        "standard", *(TextDelta(text) for text in script), never, TextDelta("."), DONE, gate=gate
+    )
+    address = await serve(lineup.catalog(), plans=plans_with(plans=DEV, models=lineup.names))
+    key = await a_key_at(browser, address, db)
+
+    await hung_up_on(address, key, model)
+    await asyncio.wait_for(model.closed.wait(), PATIENCE_S)
+
+    async with asyncio.timeout(PATIENCE_S):
+        while True:
+            rows = (await db.scalars(select(UsageEntry))).all()
+            await db.commit()
+            if (rows or not written) and not gate.full and await held_now(browser, address) == 0:
+                break
+            await asyncio.sleep(0.01)
+    assert (gate.full, gate.waiting, gate.accounts) == (False, 0, 0)
+    stopped = [
+        m for m in caplog.messages if m.endswith(": its program hung up, and its model was stopped")
+    ]
+    assert len(stopped) == 1
+    if written:
+        [entry] = rows
+        assert (entry.estimated, entry.input_tokens, entry.output_tokens) == (
+            True,
+            prompt_tokens([User(QUESTION)]),
+            tokens_in(written),
+        )
+        assert (
+            stopped[0]
+            == f"request {entry.reservation_id}: its program hung up, and its model was stopped"
+        )
+    else:
+        assert rows == []

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Actio",
-    "description": "Actio's HTTP API, which its web app is built on.\n\n- **Sessions.** A route needs a session, a guest's included: all but the health checks,\n  the routes that start a session, `DELETE /api/session`, and those that take an API\n  key. A session lives in a cookie: start one with `POST /api/session/guest`. Without\n  one the answer is 401.\n- **API keys.** An account makes them in its session, with `POST /api/keys`, as many as\n  its plan allows, and that answer is the only one that holds a key whole. A request\n  sends a key as `Authorization: Bearer act_…` or in `x-api-key`. `GET /api/key`, which\n  says what the key is, and the routes under `/v1`, which list the models on offer in\n  the form OpenAI's API has, take a key and no session: without a key that is known\n  the answer is 401, and 403 when the plan of the key's account allows none.\n- **Errors.** Every error is an RFC 9457 problem document (`application/problem+json`):\n  see the `Problem` schema. Under `/v1/` it is OpenAI's error instead, which OpenAI's\n  SDKs read: see `OpenAIErrorResponse`. A request that changes something, sent by a\n  page on another site, is answered 403.\n- **Answers from a model** are streamed: see `POST /api/conversations/{id}/turns`. An\n  answer is written whether or not anyone reads along. It can be joined again, and\n  stopped, by the turn's id.\n- **Usage is limited** per session and per week. `GET /api/usage` says how much is\n  left, and a question that no longer fits is answered 429, with when it will. A plan\n  may also limit how many answers are written for one account at once, and an account\n  reads along with only so many at once: past either, the answer is 429 too.\n",
+    "description": "Actio's HTTP API, which its web app is built on.\n\n- **Sessions.** A route needs a session, a guest's included: all but the health checks,\n  the routes that start a session, `DELETE /api/session`, and those that take an API\n  key. A session lives in a cookie: start one with `POST /api/session/guest`. Without\n  one the answer is 401.\n- **API keys.** An account makes them in its session, with `POST /api/keys`, as many as\n  its plan allows, and that answer is the only one that holds a key whole. A request\n  sends a key as `Authorization: Bearer act_…` or in `x-api-key`. `GET /api/key`, which\n  says what the key is, and the routes under `/v1`, which list the models on offer and\n  answer a chat completion in the form OpenAI's API has, take a key and no session:\n  without a key that is known the answer is 401, and 403 when the plan of the key's\n  account allows none.\n- **Errors.** Every error is an RFC 9457 problem document (`application/problem+json`):\n  see the `Problem` schema. Under `/v1/` it is OpenAI's error instead, which OpenAI's\n  SDKs read: see `OpenAIErrorResponse`. A request that changes something, sent by a\n  page on another site, is answered 403.\n- **Answers from a model** are streamed: see `POST /api/conversations/{id}/turns`. An\n  answer is written whether or not anyone reads along. It can be joined again, and\n  stopped, by the turn's id. A program with an API key is given a whole answer at\n  `POST /v1/chat/completions`, counted against the usage limits of the key's account\n  as a turn is.\n- **Usage is limited** per session and per week. `GET /api/usage` says how much is\n  left, and a question that no longer fits is answered 429, with when it will. A plan\n  may also limit how many answers are written for one account at once, and an account\n  reads along with only so many at once: past either, the answer is 429 too.\n",
     "version": "0.2.0"
   },
   "paths": {
@@ -1488,10 +1488,606 @@
           }
         }
       }
+    },
+    "/v1/chat/completions": {
+      "post": {
+        "tags": [
+          "gateway"
+        ],
+        "summary": "Create Chat Completion",
+        "description": "A whole answer to the request's messages, in the form OpenAI's API gives a chat\ncompletion. Not streamed, and with no tools.\n\nWhen the model can't answer before its first word, a model asked in its place does,\nas `GET /api/models` lists them (`then`): the answer's `model` names the model that\nwrote it. The request costs what a request to the model named costs, whoever\nanswers, and its credits are counted for the key's account, as the usage limits of\nits plan allow: `GET /api/usage` says how much is left. Its messages and its answer\nare kept nowhere.\n\nA program that closes the connection before the answer is whole stops the model:\nwhat it had written is counted all the same.",
+        "operationId": "create_chat_completion",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatCompletionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatCompletion"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body isn't of the expected form, or holds a member that isn't taken here, such as `stream: true`: `param` names where, as the request wrote it. Or reasoning is asked of a model that can't reason, or the model's server refused the request, or the messages are too long for the model, which `code` says as `context_length_exceeded`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAIErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No API key, one that isn't known, mistyped or revoked, or two different keys in `Authorization` and `x-api-key`. `WWW-Authenticate` says `Bearer`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAIErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The plan of the key's account allows no API keys.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAIErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No model is called that. `code` says `model_not_found`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAIErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "The usage limit of the key's account is reached: `code` says `insufficient_quota`, `x-should-retry` says `false`, and `Retry-After` how long until it starts over, unless the request alone needs more than the plan allows. Or no model that could answer can take the request right now, the installation having reached the limits of its models' providers: `code` says `rate_limit_exceeded`, and `Retry-After` how long to wait.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAIErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The model's answer broke off, or its server failed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAIErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The model can't answer right now, nor can any model asked in its place. Or usage can't be counted right now, or this server is stopping, and the answer wasn't finished.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAIErrorResponse"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The model took too long, and wrote no answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAIErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "x-api-key": []
+          }
+        ]
+      }
     }
   },
   "components": {
     "schemas": {
+      "ChatCompletion": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id",
+            "description": "The request's own id, after `chatcmpl-`. Its row of the usage ledger is kept\nunder it."
+          },
+          "object": {
+            "type": "string",
+            "const": "chat.completion",
+            "title": "Object",
+            "description": "Always `chat.completion`."
+          },
+          "created": {
+            "type": "integer",
+            "title": "Created",
+            "description": "When the request came, as a Unix time, in seconds."
+          },
+          "model": {
+            "type": "string",
+            "title": "Model",
+            "description": "The name of the model that wrote the answer, as `GET /v1/models` lists it: the\none asked, or one asked in its place."
+          },
+          "choices": {
+            "items": {
+              "$ref": "#/components/schemas/ChatCompletionChoice"
+            },
+            "type": "array",
+            "title": "Choices",
+            "description": "The one answer."
+          },
+          "usage": {
+            "$ref": "#/components/schemas/CompletionUsage"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "object",
+          "created",
+          "model",
+          "choices",
+          "usage"
+        ],
+        "title": "ChatCompletion",
+        "description": "A whole answer, as OpenAI's API gives a chat completion."
+      },
+      "ChatCompletionChoice": {
+        "properties": {
+          "index": {
+            "type": "integer",
+            "title": "Index",
+            "description": "Always 0."
+          },
+          "message": {
+            "$ref": "#/components/schemas/ChatCompletionMessage"
+          },
+          "logprobs": {
+            "type": "null",
+            "title": "Logprobs",
+            "description": "Always `null`: the chance of each token isn't given here."
+          },
+          "finish_reason": {
+            "$ref": "#/components/schemas/CompletionFinishReason",
+            "description": "Why the model stopped: `stop` when it finished, `length` when the answer was cut,\nat its longest, at the end of the model's window or at its server's time for a\nwhole answer, and `content_filter` when its provider's filter cut it."
+          }
+        },
+        "type": "object",
+        "required": [
+          "index",
+          "message",
+          "logprobs",
+          "finish_reason"
+        ],
+        "title": "ChatCompletionChoice",
+        "description": "The one answer."
+      },
+      "ChatCompletionContentPart": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "title": "Type",
+            "description": "`text`. Any other part, such as an image, audio, a file or a refusal, is refused:\nonly text is taken here."
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Text",
+            "description": "What a part of type `text` says."
+          }
+        },
+        "type": "object",
+        "required": [
+          "type"
+        ],
+        "title": "ChatCompletionContentPart",
+        "description": "A part of a message's content. Any member beside these is passed over."
+      },
+      "ChatCompletionMessage": {
+        "properties": {
+          "role": {
+            "type": "string",
+            "const": "assistant",
+            "title": "Role",
+            "description": "Always `assistant`."
+          },
+          "content": {
+            "type": "string",
+            "title": "Content",
+            "description": "The model's words: an empty string when it wrote none."
+          },
+          "reasoning": {
+            "type": "string",
+            "title": "Reasoning",
+            "description": "What the model thought before it answered, when it did: left out when it thought\nnothing.",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "role",
+          "content"
+        ],
+        "title": "ChatCompletionMessage",
+        "description": "The answer, as OpenAI's API gives one."
+      },
+      "ChatCompletionRequest": {
+        "properties": {
+          "model": {
+            "type": "string",
+            "title": "Model",
+            "description": "The name of the model to ask, as `GET /v1/models` lists it, such as `standard`.\nWhen it can't answer before its first word, a model asked in its place does, and the\nanswer's `model` names that one. The request costs what a request to the model\nnamed costs, whoever answers."
+          },
+          "messages": {
+            "items": {
+              "$ref": "#/components/schemas/ChatCompletionRequestMessage"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Messages",
+            "description": "The conversation so far, oldest first, at least one message. The model is shown\nthem as they are, in this order, and nothing else: no instructions are added."
+          },
+          "max_completion_tokens": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Completion Tokens",
+            "description": "The most tokens the answer may have, its reasoning included: never more than the\nmodel's own longest answer, nor than the usage limits of the key's account leave\nroom for. Left out: as many as those allow."
+          },
+          "max_tokens": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Tokens",
+            "description": "The older name of `max_completion_tokens`, which counts when both are sent."
+          },
+          "temperature": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 2.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Temperature",
+            "description": "How freely the model chooses its words, from 0 to 2. Left out: the model's own\ndefault."
+          },
+          "top_p": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Top P",
+            "description": "Of the words the model may choose next, the most likely that together have this\nshare of the chance, from 0 to 1. Left out: the model's own default."
+          },
+          "seed": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seed",
+            "description": "For a model that can, the same answer to the same request each time."
+          },
+          "stop": {
+            "anyOf": [
+              {
+                "oneOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array",
+                    "maxItems": 4,
+                    "minItems": 1
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stop",
+            "description": "A string, or 1 to 4 strings, at which the answer ends: none of them is in it."
+          },
+          "reasoning_effort": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReasoningEffort"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether the model reasons before it answers: `none`, or left out, for not at all,\nand any other level for as the model reasons. The level itself isn't passed on: a\nmodel that can reason is told only whether to. Refused for a model that can't."
+          },
+          "stream": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stream",
+            "description": "`false`, or left out: the answer comes whole. Refused when `true`: answers aren't\nstreamed here yet."
+          },
+          "n": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "N",
+            "description": "1, or left out: one answer. Any other number is refused."
+          },
+          "tools": {
+            "anyOf": [
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tools",
+            "description": "Refused unless it is empty: no tools are offered to a model here yet."
+          },
+          "functions": {
+            "anyOf": [
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Functions",
+            "description": "Refused unless it is empty: no tools are offered to a model here yet."
+          },
+          "response_format": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChatCompletionResponseFormat"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Of type `text`, or left out. Any other type is refused."
+          },
+          "logprobs": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Logprobs",
+            "description": "`false`, or left out. Refused when `true`: the chance of each token isn't given\nhere."
+          },
+          "modalities": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Modalities",
+            "description": "`[\"text\"]`, or left out. Anything else is refused: answers here are text alone."
+          },
+          "audio": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Audio",
+            "description": "Refused, but for `null`: answers here are text alone."
+          }
+        },
+        "type": "object",
+        "required": [
+          "model",
+          "messages"
+        ],
+        "title": "ChatCompletionRequest",
+        "description": "A request for a whole answer to some messages, in the form OpenAI's API takes\none. Any member beside these, known to OpenAI's API or not, such as `user`,\n`metadata`, `store`, `service_tier`, the penalties or `logit_bias`, is passed over,\nwhatever it says."
+      },
+      "ChatCompletionRequestMessage": {
+        "properties": {
+          "role": {
+            "type": "string",
+            "title": "Role",
+            "description": "`system` or `developer`, the instructions, which are one and the same here; `user`,\nwhat the person asks; or `assistant`, an earlier answer. Any other role is refused,\n`tool` and `function` among them: no tools are offered to a model here yet."
+          },
+          "content": {
+            "anyOf": [
+              {
+                "oneOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "items": {
+                      "$ref": "#/components/schemas/ChatCompletionContentPart"
+                    },
+                    "type": "array"
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Content",
+            "description": "What the message says: a string, or a list of parts of type `text`, whose texts\nare joined by a line break. Every message here needs it, an earlier answer too."
+          },
+          "tool_calls": {
+            "anyOf": [
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tool Calls",
+            "description": "Of an earlier answer: refused unless it is empty, since no tools are offered to a\nmodel here yet."
+          },
+          "function_call": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Function Call",
+            "description": "Of an earlier answer: refused, since no tools are offered to a model here yet."
+          }
+        },
+        "type": "object",
+        "required": [
+          "role"
+        ],
+        "title": "ChatCompletionRequestMessage",
+        "description": "A message of the conversation, in the form OpenAI's API takes one. Any member\nbeside these, such as `name`, is passed over."
+      },
+      "ChatCompletionResponseFormat": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "title": "Type",
+            "description": "`text`. Any other, such as `json_object` or `json_schema`, is refused: an answer is\nwritten as text here, in whatever form the model gives it."
+          }
+        },
+        "type": "object",
+        "required": [
+          "type"
+        ],
+        "title": "ChatCompletionResponseFormat",
+        "description": "The form an answer is to have. Any member beside `type`, such as a schema, is\npassed over."
+      },
+      "CompletionFinishReason": {
+        "type": "string",
+        "enum": [
+          "stop",
+          "length",
+          "content_filter"
+        ]
+      },
+      "CompletionUsage": {
+        "properties": {
+          "prompt_tokens": {
+            "type": "integer",
+            "title": "Prompt Tokens",
+            "description": "The tokens read: the messages, and what the model's template adds to them."
+          },
+          "completion_tokens": {
+            "type": "integer",
+            "title": "Completion Tokens",
+            "description": "The tokens written: the answer, and the reasoning before it."
+          },
+          "total_tokens": {
+            "type": "integer",
+            "title": "Total Tokens",
+            "description": "The two together."
+          },
+          "prompt_tokens_details": {
+            "$ref": "#/components/schemas/PromptTokensDetails"
+          }
+        },
+        "type": "object",
+        "required": [
+          "prompt_tokens",
+          "completion_tokens",
+          "total_tokens",
+          "prompt_tokens_details"
+        ],
+        "title": "CompletionUsage",
+        "description": "The tokens counted for the request, which its account's usage was counted by: the\nmodel's server's own count where it gave one that can be right, otherwise Actio's\nguess, and zeros when nothing was counted."
+      },
       "ConversationList": {
         "properties": {
           "items": {
@@ -2360,6 +2956,20 @@
         "title": "PriceOut",
         "description": "What a model costs, in credits per million tokens."
       },
+      "PromptTokensDetails": {
+        "properties": {
+          "cached_tokens": {
+            "type": "integer",
+            "title": "Cached Tokens",
+            "description": "How many of the tokens read its server read again from its cache."
+          }
+        },
+        "type": "object",
+        "required": [
+          "cached_tokens"
+        ],
+        "title": "PromptTokensDetails"
+      },
       "Readiness": {
         "properties": {
           "status": {
@@ -2404,6 +3014,18 @@
         ],
         "title": "Readiness",
         "description": "What is missing, by name. Never why: a failure's details go to the log, because\nthey can name hosts and users.\n\n`worker` is there only in a process that runs the worker inside it, as\n`actio --role all` does. It is `not working` before the worker has said that it\nworks, from the moment the worker ends with an error or can't work until it says so\nagain, and once it hasn't said so for 20 seconds, whatever it is doing."
+      },
+      "ReasoningEffort": {
+        "type": "string",
+        "enum": [
+          "none",
+          "minimal",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ]
       },
       "ReasoningPart": {
         "properties": {
@@ -2904,7 +3526,7 @@
                 "type": "null"
               }
             ],
-            "description": "The member of the request that is wrong: always `null`, since no route here takes\na body.",
+            "description": "The member of the request that is wrong, as the request wrote it, such as\n`messages[0].content`: for a body that isn't of the expected form, the place of the\nfirst thing wrong in it, and for a member that is refused, that member. `null` when\nno member is to blame, or the body as a whole is: none at all, no JSON, or no\nobject.",
             "title": "Param"
           },
           "code": {
@@ -2916,7 +3538,7 @@
                 "type": "null"
               }
             ],
-            "description": "A word a program can tell the error by, where there is one: `invalid_api_key` for\nany 401, a key missing, not known, or one of two different keys, and\n`model_not_found` for a model nobody offers. Otherwise `null`.",
+            "description": "A word a program can tell the error by, where there is one: `invalid_api_key` for\nany 401, a key missing, not known, or one of two different keys; `model_not_found`\nfor a model nobody offers; `insufficient_quota` for a usage limit of the key's\naccount that is reached; `rate_limit_exceeded` for any other 429; and\n`context_length_exceeded` for messages too long for the model. Otherwise `null`.",
             "title": "Code"
           }
         },

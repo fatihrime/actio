@@ -35,16 +35,19 @@ Actio's HTTP API, which its web app is built on.
 - **API keys.** An account makes them in its session, with `POST /api/keys`, as many as
   its plan allows, and that answer is the only one that holds a key whole. A request
   sends a key as `Authorization: Bearer act_…` or in `x-api-key`. `GET /api/key`, which
-  says what the key is, and the routes under `/v1`, which list the models on offer in
-  the form OpenAI's API has, take a key and no session: without a key that is known
-  the answer is 401, and 403 when the plan of the key's account allows none.
+  says what the key is, and the routes under `/v1`, which list the models on offer and
+  answer a chat completion in the form OpenAI's API has, take a key and no session:
+  without a key that is known the answer is 401, and 403 when the plan of the key's
+  account allows none.
 - **Errors.** Every error is an RFC 9457 problem document (`application/problem+json`):
   see the `Problem` schema. Under `/v1/` it is OpenAI's error instead, which OpenAI's
   SDKs read: see `OpenAIErrorResponse`. A request that changes something, sent by a
   page on another site, is answered 403.
 - **Answers from a model** are streamed: see `POST /api/conversations/{id}/turns`. An
   answer is written whether or not anyone reads along. It can be joined again, and
-  stopped, by the turn's id.
+  stopped, by the turn's id. A program with an API key is given a whole answer at
+  `POST /v1/chat/completions`, counted against the usage limits of the key's account
+  as a turn is.
 - **Usage is limited** per session and per week. `GET /api/usage` says how much is
   left, and a question that no longer fits is answered 429, with when it will. A plan
   may also limit how many answers are written for one account at once, and an account

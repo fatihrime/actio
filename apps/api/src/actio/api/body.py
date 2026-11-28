@@ -19,7 +19,9 @@ from actio.core.text import storable
 
 LOOKED_THROUGH = 16
 """How deep a body is looked through, in objects and lists inside each other. No request
-of this API goes deeper than four. Below this nothing is looked at, and no route reads
+of this API goes deeper than five in what a route reads: a chat completion of the
+gateway's, its messages, one of them, its content, and a part of that
+(`actio.api.openai_format`). Below this nothing is looked at, and no route reads
 anything there: a body nested a thousand deep isn't walked to its bottom. What is down
 there is refused for its form, or passed over where a body may hold more than it needs.
 The refusal of a body says where it is wrong and never repeats what was sent

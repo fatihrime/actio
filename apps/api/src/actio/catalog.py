@@ -1207,10 +1207,11 @@ class Catalog:
 
     async def chain_as_known(self, name: str | None = None, *, now: datetime) -> Chain:
         """The model's chain, each with its status, by what is known of it where that
-        will do: only for a request that a person waits for, whose models are then asked
-        through the walk, which moves on to the next model when an old `ready` was
-        wrong. Today a turn's start, its one caller. The name says what sets it apart
-        from `chain_status`, which asks.
+        will do: only for a request that a person, or a program, waits for, whose models
+        are then asked through the walk, which moves on to the next model when an old
+        `ready` was wrong. Today a turn's start and a chat completion of the developer
+        gateway's, its two callers. The name says what sets it apart from
+        `chain_status`, which asks.
 
         By the age of what each model's provider said at `now`, by the `now` of the
         request that had it asked:
@@ -1540,11 +1541,11 @@ class _Counted:
 def asked_through(
     offered: OfferedModel, budgets: Budgets, tokens: int, clock: Callable[[], datetime]
 ) -> ChatProvider:
-    """The client a turn or a title asks `offered` through, in a link of its walk: one
-    that records each try of it in its breaker (ADR 0031), around the one `counted`
-    gives, which counts what each request takes of its budget, from `tokens`, the guess
-    its caller made once (ADR 0030). One call gives both, so that no caller has one
-    without the other.
+    """The client a turn, a title or a gateway's request asks `offered` through, in a
+    link of its walk: one that records each try of it in its breaker (ADR 0031), around
+    the one `counted` gives, which counts what each request takes of its budget, from
+    `tokens`, the guess its caller made once (ADR 0030). One call gives both, so that no
+    caller has one without the other.
 
     A try begins when its `stream` is called, which the walk does once the model's gate
     is passed, and once for each try; and it ends when that stream is over, however it

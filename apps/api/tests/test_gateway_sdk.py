@@ -1,6 +1,6 @@
 """OpenAI's official Python SDK reads the gateway's answers: proof that their form is
-OpenAI's (ADR 0034). The SDK sends its requests straight to the app, in this process,
-and tries nothing twice.
+OpenAI's (ADR 0034, ADR 0035). The SDK sends its requests straight to the app, in this
+process, and tries nothing twice, but where a test says otherwise.
 
 The SDK chooses its exception's class by the status alone, and reads `message`, `type`,
 `param` and `code` from the body's `error` member: so a refusal is one of its own kind,
@@ -18,20 +18,47 @@ from typing import Any
 import httpx2
 import pytest
 from fastapi import FastAPI
-from openai import AsyncOpenAI, AuthenticationError, NotFoundError, PermissionDeniedError
+from openai import (
+    APIStatusError,
+    AsyncOpenAI,
+    AuthenticationError,
+    BadRequestError,
+    InternalServerError,
+    NotFoundError,
+    PermissionDeniedError,
+    RateLimitError,
+)
+from openai.types.chat import ChatCompletion
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from actio.app import create_app
 from actio.core.settings import Settings
 from actio.identity import accounts
 from actio.identity.passwords import Passwords
+from actio_llm import (
+    Finish,
+    FinishReason,
+    LLMError,
+    ProviderUnavailableError,
+    ReasoningDelta,
+    StreamInterruptedError,
+    TextDelta,
+    TookTooLongError,
+    Usage,
+)
 
 pytestmark = pytest.mark.anyio
 
 DENIZ = {"email": "deniz@example.com", "password": "a long password"}
-DEV = {"dev": {"title": "Developer", "api_keys": 2}}
-"""A plan beside the tests' two, `guest` and `member`, which allow no keys: two at once."""
-OFFERED = ["standard", "local", "away"]
+DEV = {
+    "dev": {"title": "Developer", "api_keys": 2, "session_credits": 1_000, "week_credits": 10_000}
+}
+"""A plan beside the tests' two, `guest` and `member`, which allow no keys: two at once,
+and a thousand credits a session, a credit a token."""
+OFFERED = ["standard", "local", "away", "rationed"]
+DONE = Finish(FinishReason.STOP, Usage(input_tokens=12, output_tokens=5))
+TOO_LONG = "pedal " * 2_000
+"""A message that alone needs more than the plan allows in a session."""
 
 
 def never_made() -> str:
@@ -46,22 +73,33 @@ def never_made() -> str:
 
 @dataclass(frozen=True)
 class Gateway:
-    """An app that offers three models, one of which has no server, and an account on
-    `dev` that has made `key`."""
+    """An app that offers four models, one of which has no server and one a budget of
+    one request a minute, and an account on `dev` that has made `key`. `standard` and
+    `rationed` say what a test scripts them to say."""
 
     app: FastAPI
     settings: Settings
     key: str
     db: AsyncSession
+    models: dict[str, Any]
+    sent: list[str]
+    """The path of each request any of the SDK's clients sent, in order."""
 
-    def sdk(self, key: str) -> AsyncOpenAI:
-        """The SDK's async client, with `key`, sending its requests straight to the app:
-        to be used in `async with`, which closes it."""
+    def sdk(self, key: str, *, retries: int = 0) -> AsyncOpenAI:
+        """The SDK's async client, with `key`, sending its requests straight to the app,
+        and trying a request `retries` more times: to be used in `async with`, which
+        closes it."""
+
+        async def noted(request: httpx2.Request) -> None:
+            self.sent.append(request.url.path)
+
         return AsyncOpenAI(
             api_key=key,
             base_url=f"{self.settings.public_url}/v1",
-            http_client=httpx2.AsyncClient(transport=httpx2.ASGITransport(app=self.app)),
-            max_retries=0,
+            http_client=httpx2.AsyncClient(
+                transport=httpx2.ASGITransport(app=self.app), event_hooks={"request": [noted]}
+            ),
+            max_retries=retries,
         )
 
     async def take_the_plan_away(self) -> None:
@@ -81,9 +119,10 @@ async def gateway(
     db: AsyncSession,
 ) -> AsyncIterator[Gateway]:
     assert migrated == settings.database_url.get_secret_value()
-    lineup.add("standard")
+    standard = lineup.add("standard", thinking=True)
     lineup.add("local")
     lineup.add("away", state="unreachable")
+    rationed = lineup.add("rationed", budget={"requests_a_minute": 1})
     app = create_app(
         settings,
         passwords=passwords,
@@ -102,7 +141,8 @@ async def gateway(
         await db.commit()
         made = await browser.post("/api/keys", json={"name": "The SDK"})
         assert made.status_code == 201, made.text
-        yield Gateway(app, settings, made.json()["key"], db)
+        models = {"standard": standard, "rationed": rationed}
+        yield Gateway(app, settings, made.json()["key"], db, models, [])
 
 
 async def test_the_sdk_lists_the_models_and_reads_one(gateway: Gateway) -> None:
@@ -170,3 +210,138 @@ async def test_a_model_nobody_offers_is_the_sdks_not_found_error(
     assert raised.value.message == (
         "Error code: 404 - No model is called that. GET /v1/models lists them."
     )
+
+
+# --- A chat completion ----------------------------------------------------------------
+
+
+def question(text: str = "2+2?") -> Any:
+    return [{"role": "user", "content": text}]
+
+
+async def test_the_sdk_reads_a_whole_answer_as_its_chat_completion(gateway: Gateway) -> None:
+    """With the words, why the model stopped, the tokens counted and the model that
+    wrote it; and the thought as the message's `reasoning`, which the SDK keeps as a
+    member of its own."""
+    gateway.models["standard"].script = [ReasoningDelta("Two and two."), TextDelta("Four."), DONE]
+
+    async with gateway.sdk(gateway.key) as sdk:
+        answered = await sdk.chat.completions.create(
+            model="standard", messages=question(), reasoning_effort="low"
+        )
+
+    assert isinstance(answered, ChatCompletion)
+    assert answered.id.startswith("chatcmpl-")
+    assert (answered.object, answered.model) == ("chat.completion", "standard")
+    [choice] = answered.choices
+    assert (choice.index, choice.finish_reason, choice.logprobs) == (0, "stop", None)
+    assert (choice.message.role, choice.message.content) == ("assistant", "Four.")
+    assert choice.message.to_dict()["reasoning"] == "Two and two."
+    assert answered.usage is not None
+    assert (
+        answered.usage.prompt_tokens,
+        answered.usage.completion_tokens,
+        answered.usage.total_tokens,
+    ) == (12, 5, 17)
+    assert answered.usage.prompt_tokens_details is not None
+    assert answered.usage.prompt_tokens_details.cached_tokens == 0
+
+
+@pytest.mark.parametrize(
+    ("asked", "param", "said"),
+    [
+        ({"n": 2}, "n", "One answer is written for a request here: leave `n` out, or send 1."),
+        (
+            {"messages": []},
+            "messages",
+            "The request doesn't have the expected form: `messages`: List should have at least"
+            " 1 item after validation, not 0.",
+        ),
+    ],
+)
+async def test_a_request_the_gateway_refuses_is_the_sdks_bad_request_with_its_param(
+    gateway: Gateway, asked: Any, param: str, said: str
+) -> None:
+    async with gateway.sdk(gateway.key) as sdk:
+        with pytest.raises(BadRequestError) as raised:
+            await sdk.chat.completions.create(
+                **{"model": "standard", "messages": question()} | asked
+            )
+
+    assert raised.value.status_code == 400
+    assert (raised.value.type, raised.value.code, raised.value.param) == (
+        "invalid_request_error",
+        None,
+        param,
+    )
+    assert raised.value.message == f"Error code: 400 - {said}"
+    assert gateway.models["standard"].requests == []
+
+
+async def test_a_model_nobody_offers_is_the_sdks_not_found_error_for_a_chat_completion(
+    gateway: Gateway,
+) -> None:
+    async with gateway.sdk(gateway.key) as sdk:
+        with pytest.raises(NotFoundError) as raised:
+            await sdk.chat.completions.create(model="zeppelin", messages=question())
+
+    assert (raised.value.status_code, raised.value.code) == (404, "model_not_found")
+
+
+async def test_both_refusals_of_a_429_are_the_sdks_rate_limit_error_each_with_its_code(
+    gateway: Gateway,
+) -> None:
+    """A usage limit of the key's account, and a model whose provider's budget is spent,
+    which it was by the request before."""
+    gateway.models["rationed"].script = [TextDelta("Once."), DONE]
+
+    async with gateway.sdk(gateway.key) as sdk:
+        with pytest.raises(RateLimitError) as over_the_plan:
+            await sdk.chat.completions.create(model="standard", messages=question(TOO_LONG))
+        await sdk.chat.completions.create(model="rationed", messages=question())
+        with pytest.raises(RateLimitError) as no_budget:
+            await sdk.chat.completions.create(model="rationed", messages=question())
+
+    assert (over_the_plan.value.type, over_the_plan.value.code) == (
+        "rate_limit_error",
+        "insufficient_quota",
+    )
+    assert over_the_plan.value.response.headers["x-should-retry"] == "false"
+    assert (no_budget.value.type, no_budget.value.code) == (
+        "rate_limit_error",
+        "rate_limit_exceeded",
+    )
+    assert int(no_budget.value.response.headers["retry-after"]) > 0
+
+
+@pytest.mark.parametrize(
+    ("error", "status", "kind"),
+    [
+        (ProviderUnavailableError("busy"), 503, "service_unavailable_error"),
+        (StreamInterruptedError("cut"), 502, "server_error"),
+        (TookTooLongError("slow"), 504, "server_error"),
+    ],
+)
+async def test_a_model_that_failed_is_the_sdks_status_error(
+    gateway: Gateway, error: LLMError, status: int, kind: str
+) -> None:
+    gateway.models["standard"].script = [error]
+
+    async with gateway.sdk(gateway.key) as sdk:
+        with pytest.raises(InternalServerError) as raised:
+            await sdk.chat.completions.create(model="standard", messages=question())
+
+    assert isinstance(raised.value, APIStatusError)
+    assert (raised.value.status_code, raised.value.type, raised.value.code) == (status, kind, None)
+
+
+async def test_with_its_own_retries_the_sdk_sends_a_request_over_the_usage_limit_once(
+    gateway: Gateway,
+) -> None:
+    """It would try a 429 twice more, unless told not to: `x-should-retry` tells it."""
+    async with gateway.sdk(gateway.key, retries=2) as sdk:
+        with pytest.raises(RateLimitError) as raised:
+            await sdk.chat.completions.create(model="standard", messages=question(TOO_LONG))
+
+    assert raised.value.code == "insufficient_quota"
+    assert gateway.sent == ["/v1/chat/completions"]

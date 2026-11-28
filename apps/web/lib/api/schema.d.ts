@@ -527,10 +527,316 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/chat/completions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Chat Completion
+         * @description A whole answer to the request's messages, in the form OpenAI's API gives a chat
+         *     completion. Not streamed, and with no tools.
+         *
+         *     When the model can't answer before its first word, a model asked in its place does,
+         *     as `GET /api/models` lists them (`then`): the answer's `model` names the model that
+         *     wrote it. The request costs what a request to the model named costs, whoever
+         *     answers, and its credits are counted for the key's account, as the usage limits of
+         *     its plan allow: `GET /api/usage` says how much is left. Its messages and its answer
+         *     are kept nowhere.
+         *
+         *     A program that closes the connection before the answer is whole stops the model:
+         *     what it had written is counted all the same.
+         */
+        post: operations["create_chat_completion"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /**
+         * ChatCompletion
+         * @description A whole answer, as OpenAI's API gives a chat completion.
+         */
+        ChatCompletion: {
+            /**
+             * Id
+             * @description The request's own id, after `chatcmpl-`. Its row of the usage ledger is kept
+             *     under it.
+             */
+            id: string;
+            /**
+             * Object
+             * @description Always `chat.completion`.
+             * @constant
+             */
+            object: "chat.completion";
+            /**
+             * Created
+             * @description When the request came, as a Unix time, in seconds.
+             */
+            created: number;
+            /**
+             * Model
+             * @description The name of the model that wrote the answer, as `GET /v1/models` lists it: the
+             *     one asked, or one asked in its place.
+             */
+            model: string;
+            /**
+             * Choices
+             * @description The one answer.
+             */
+            choices: components["schemas"]["ChatCompletionChoice"][];
+            usage: components["schemas"]["CompletionUsage"];
+        };
+        /**
+         * ChatCompletionChoice
+         * @description The one answer.
+         */
+        ChatCompletionChoice: {
+            /**
+             * Index
+             * @description Always 0.
+             */
+            index: number;
+            message: components["schemas"]["ChatCompletionMessage"];
+            /**
+             * Logprobs
+             * @description Always `null`: the chance of each token isn't given here.
+             */
+            logprobs: null;
+            /**
+             * @description Why the model stopped: `stop` when it finished, `length` when the answer was cut,
+             *     at its longest, at the end of the model's window or at its server's time for a
+             *     whole answer, and `content_filter` when its provider's filter cut it.
+             */
+            finish_reason: components["schemas"]["CompletionFinishReason"];
+        };
+        /**
+         * ChatCompletionContentPart
+         * @description A part of a message's content. Any member beside these is passed over.
+         */
+        ChatCompletionContentPart: {
+            /**
+             * Type
+             * @description `text`. Any other part, such as an image, audio, a file or a refusal, is refused:
+             *     only text is taken here.
+             */
+            type: string;
+            /**
+             * Text
+             * @description What a part of type `text` says.
+             */
+            text?: string | null;
+        };
+        /**
+         * ChatCompletionMessage
+         * @description The answer, as OpenAI's API gives one.
+         */
+        ChatCompletionMessage: {
+            /**
+             * Role
+             * @description Always `assistant`.
+             * @constant
+             */
+            role: "assistant";
+            /**
+             * Content
+             * @description The model's words: an empty string when it wrote none.
+             */
+            content: string;
+            /**
+             * Reasoning
+             * @description What the model thought before it answered, when it did: left out when it thought
+             *     nothing.
+             * @default
+             */
+            reasoning: string;
+        };
+        /**
+         * ChatCompletionRequest
+         * @description A request for a whole answer to some messages, in the form OpenAI's API takes
+         *     one. Any member beside these, known to OpenAI's API or not, such as `user`,
+         *     `metadata`, `store`, `service_tier`, the penalties or `logit_bias`, is passed over,
+         *     whatever it says.
+         */
+        ChatCompletionRequest: {
+            /**
+             * Model
+             * @description The name of the model to ask, as `GET /v1/models` lists it, such as `standard`.
+             *     When it can't answer before its first word, a model asked in its place does, and the
+             *     answer's `model` names that one. The request costs what a request to the model
+             *     named costs, whoever answers.
+             */
+            model: string;
+            /**
+             * Messages
+             * @description The conversation so far, oldest first, at least one message. The model is shown
+             *     them as they are, in this order, and nothing else: no instructions are added.
+             */
+            messages: components["schemas"]["ChatCompletionRequestMessage"][];
+            /**
+             * Max Completion Tokens
+             * @description The most tokens the answer may have, its reasoning included: never more than the
+             *     model's own longest answer, nor than the usage limits of the key's account leave
+             *     room for. Left out: as many as those allow.
+             */
+            max_completion_tokens?: number | null;
+            /**
+             * Max Tokens
+             * @description The older name of `max_completion_tokens`, which counts when both are sent.
+             */
+            max_tokens?: number | null;
+            /**
+             * Temperature
+             * @description How freely the model chooses its words, from 0 to 2. Left out: the model's own
+             *     default.
+             */
+            temperature?: number | null;
+            /**
+             * Top P
+             * @description Of the words the model may choose next, the most likely that together have this
+             *     share of the chance, from 0 to 1. Left out: the model's own default.
+             */
+            top_p?: number | null;
+            /**
+             * Seed
+             * @description For a model that can, the same answer to the same request each time.
+             */
+            seed?: number | null;
+            /**
+             * Stop
+             * @description A string, or 1 to 4 strings, at which the answer ends: none of them is in it.
+             */
+            stop?: (string | string[]) | null;
+            /**
+             * @description Whether the model reasons before it answers: `none`, or left out, for not at all,
+             *     and any other level for as the model reasons. The level itself isn't passed on: a
+             *     model that can reason is told only whether to. Refused for a model that can't.
+             */
+            reasoning_effort?: components["schemas"]["ReasoningEffort"] | null;
+            /**
+             * Stream
+             * @description `false`, or left out: the answer comes whole. Refused when `true`: answers aren't
+             *     streamed here yet.
+             */
+            stream?: boolean | null;
+            /**
+             * N
+             * @description 1, or left out: one answer. Any other number is refused.
+             */
+            n?: number | null;
+            /**
+             * Tools
+             * @description Refused unless it is empty: no tools are offered to a model here yet.
+             */
+            tools?: unknown[] | null;
+            /**
+             * Functions
+             * @description Refused unless it is empty: no tools are offered to a model here yet.
+             */
+            functions?: unknown[] | null;
+            /** @description Of type `text`, or left out. Any other type is refused. */
+            response_format?: components["schemas"]["ChatCompletionResponseFormat"] | null;
+            /**
+             * Logprobs
+             * @description `false`, or left out. Refused when `true`: the chance of each token isn't given
+             *     here.
+             */
+            logprobs?: boolean | null;
+            /**
+             * Modalities
+             * @description `["text"]`, or left out. Anything else is refused: answers here are text alone.
+             */
+            modalities?: string[] | null;
+            /**
+             * Audio
+             * @description Refused, but for `null`: answers here are text alone.
+             */
+            audio?: {
+                [key: string]: unknown;
+            } | null;
+        };
+        /**
+         * ChatCompletionRequestMessage
+         * @description A message of the conversation, in the form OpenAI's API takes one. Any member
+         *     beside these, such as `name`, is passed over.
+         */
+        ChatCompletionRequestMessage: {
+            /**
+             * Role
+             * @description `system` or `developer`, the instructions, which are one and the same here; `user`,
+             *     what the person asks; or `assistant`, an earlier answer. Any other role is refused,
+             *     `tool` and `function` among them: no tools are offered to a model here yet.
+             */
+            role: string;
+            /**
+             * Content
+             * @description What the message says: a string, or a list of parts of type `text`, whose texts
+             *     are joined by a line break. Every message here needs it, an earlier answer too.
+             */
+            content?: (string | components["schemas"]["ChatCompletionContentPart"][]) | null;
+            /**
+             * Tool Calls
+             * @description Of an earlier answer: refused unless it is empty, since no tools are offered to a
+             *     model here yet.
+             */
+            tool_calls?: unknown[] | null;
+            /**
+             * Function Call
+             * @description Of an earlier answer: refused, since no tools are offered to a model here yet.
+             */
+            function_call?: {
+                [key: string]: unknown;
+            } | null;
+        };
+        /**
+         * ChatCompletionResponseFormat
+         * @description The form an answer is to have. Any member beside `type`, such as a schema, is
+         *     passed over.
+         */
+        ChatCompletionResponseFormat: {
+            /**
+             * Type
+             * @description `text`. Any other, such as `json_object` or `json_schema`, is refused: an answer is
+             *     written as text here, in whatever form the model gives it.
+             */
+            type: string;
+        };
+        /** @enum {string} */
+        CompletionFinishReason: "stop" | "length" | "content_filter";
+        /**
+         * CompletionUsage
+         * @description The tokens counted for the request, which its account's usage was counted by: the
+         *     model's server's own count where it gave one that can be right, otherwise Actio's
+         *     guess, and zeros when nothing was counted.
+         */
+        CompletionUsage: {
+            /**
+             * Prompt Tokens
+             * @description The tokens read: the messages, and what the model's template adds to them.
+             */
+            prompt_tokens: number;
+            /**
+             * Completion Tokens
+             * @description The tokens written: the answer, and the reasoning before it.
+             */
+            completion_tokens: number;
+            /**
+             * Total Tokens
+             * @description The two together.
+             */
+            total_tokens: number;
+            prompt_tokens_details: components["schemas"]["PromptTokensDetails"];
+        };
         /** ConversationList */
         ConversationList: {
             /** Items */
@@ -1075,6 +1381,14 @@ export interface components {
              */
             cached_input: number;
         };
+        /** PromptTokensDetails */
+        PromptTokensDetails: {
+            /**
+             * Cached Tokens
+             * @description How many of the tokens read its server read again from its cache.
+             */
+            cached_tokens: number;
+        };
         /**
          * Readiness
          * @description What is missing, by name. Never why: a failure's details go to the log, because
@@ -1107,6 +1421,8 @@ export interface components {
              */
             worker?: "ok" | "not working";
         };
+        /** @enum {string} */
+        ReasoningEffort: "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
         /**
          * ReasoningPart
          * @description What a model thought before answering. Shown apart from the answer, and never
@@ -1391,15 +1707,20 @@ export interface components {
             type: string;
             /**
              * Param
-             * @description The member of the request that is wrong: always `null`, since no route here takes
-             *     a body.
+             * @description The member of the request that is wrong, as the request wrote it, such as
+             *     `messages[0].content`: for a body that isn't of the expected form, the place of the
+             *     first thing wrong in it, and for a member that is refused, that member. `null` when
+             *     no member is to blame, or the body as a whole is: none at all, no JSON, or no
+             *     object.
              */
             param: string | null;
             /**
              * Code
              * @description A word a program can tell the error by, where there is one: `invalid_api_key` for
-             *     any 401, a key missing, not known, or one of two different keys, and
-             *     `model_not_found` for a model nobody offers. Otherwise `null`.
+             *     any 401, a key missing, not known, or one of two different keys; `model_not_found`
+             *     for a model nobody offers; `insufficient_quota` for a usage limit of the key's
+             *     account that is reached; `rate_limit_exceeded` for any other 429; and
+             *     `context_length_exceeded` for messages too long for the model. Otherwise `null`.
              */
             code: string | null;
         };
@@ -2617,6 +2938,102 @@ export interface operations {
             };
             /** @description No model is called that. `code` says `model_not_found`. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpenAIErrorResponse"];
+                };
+            };
+        };
+    };
+    create_chat_completion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChatCompletionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatCompletion"];
+                };
+            };
+            /** @description The body isn't of the expected form, or holds a member that isn't taken here, such as `stream: true`: `param` names where, as the request wrote it. Or reasoning is asked of a model that can't reason, or the model's server refused the request, or the messages are too long for the model, which `code` says as `context_length_exceeded`. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpenAIErrorResponse"];
+                };
+            };
+            /** @description No API key, one that isn't known, mistyped or revoked, or two different keys in `Authorization` and `x-api-key`. `WWW-Authenticate` says `Bearer`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpenAIErrorResponse"];
+                };
+            };
+            /** @description The plan of the key's account allows no API keys. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpenAIErrorResponse"];
+                };
+            };
+            /** @description No model is called that. `code` says `model_not_found`. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpenAIErrorResponse"];
+                };
+            };
+            /** @description The usage limit of the key's account is reached: `code` says `insufficient_quota`, `x-should-retry` says `false`, and `Retry-After` how long until it starts over, unless the request alone needs more than the plan allows. Or no model that could answer can take the request right now, the installation having reached the limits of its models' providers: `code` says `rate_limit_exceeded`, and `Retry-After` how long to wait. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpenAIErrorResponse"];
+                };
+            };
+            /** @description The model's answer broke off, or its server failed. */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpenAIErrorResponse"];
+                };
+            };
+            /** @description The model can't answer right now, nor can any model asked in its place. Or usage can't be counted right now, or this server is stopping, and the answer wasn't finished. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpenAIErrorResponse"];
+                };
+            };
+            /** @description The model took too long, and wrote no answer. */
+            504: {
                 headers: {
                     [name: string]: unknown;
                 };

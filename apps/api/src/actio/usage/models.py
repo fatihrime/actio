@@ -31,7 +31,8 @@ class UsageEntry(Base):
     )
 
     reservation_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
-    """The reservation that was settled: for a turn, the turn's own id. Being the key,
+    """The reservation that was settled: for a turn, the turn's own id, and for a
+    request of the developer gateway's, the id made for it (ADR 0035). Being the key,
     it also keeps a request from being written twice."""
     user_id: Mapped[uuid.UUID]
     model: Mapped[str]

@@ -1,0 +1,371 @@
+"""Following a model's answer for a request that has no turn's row: a request of the
+developer gateway's, whose program waits for the whole answer (ADR 0035).
+
+`relay` asks the models of a chain as a turn asks them (`actio.chat.answering`): in
+order, each through the client that counts what it takes of its model's budget and
+records each try in its breaker (`actio.catalog.asked_through`), each behind its own
+gate, as the answer of the account that asked, and the next one only when the one
+before it failed before anything was handed on (`actio_llm.Walk`). Nobody is told how
+many answers it waits behind at a gate: the log says how long it waited, as a turn's
+does. While it runs, the hold on its credits is renewed, every `RENEWED_EVERY` for
+`HELD_FOR`, as a turn's is with each beat: a process that dies stops renewing it, and
+the credits come back soon after.
+
+It ends as a turn does, by the same rules, each written once in `answering` and called
+from both (`Answer`, `code_for`, `reason_for`, `believed`, `used`):
+
+- **the model finishes:** `completed`, counted by the provider's count, or by guess
+  when it gave none, or one that can't be right;
+- **the model is still writing at its server's time** for a whole answer
+  (`actio_llm.TookTooLongError`) and has written something: `completed`, with the
+  reason `time_limit`, counted by guess;
+- **the model fails:** `failed`, with the code a turn's failure is stored under, which
+  costs nothing;
+- **halted** (`Halt`): `stopped`, when its program hung up, with what was written
+  counted by guess; `interrupted`, when the process is shutting down, which costs
+  nothing. A cancellation from outside is `interrupted` too.
+
+Then it records what the request cost, under a shield, as a turn's record does it: its
+row of the usage ledger in a transaction of its own, under the request's own id, which
+is its reservation's; then the counters are told (`settle`); then, once they were, the
+note that they weren't is taken away, in a transaction of its own that fails nothing.
+A request that used nothing is released instead. Nothing else of it is stored: neither
+its messages nor its answer. A row that can't be written is `NotRecordedError`, once
+the hold is given back: an answer never leaves uncounted.
+
+The log says what a turn's says, in a request's line, `request <id>`: a model asked once
+more, failed and passed over, answered in another's place, still writing at its
+server's time, how the request ended when its model failed, and that its program hung
+up. Names, kinds and numbers alone: never an error's text, nor a word of the messages
+or of the answer.
+
+Nothing here knows of HTTP or of OpenAI's form: `actio.api.gateway` asks, and answers
+in that form.
+"""
+
+import asyncio
+import logging
+import uuid
+from collections.abc import AsyncIterator, Callable, Sequence
+from contextlib import aclosing, asynccontextmanager
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
+from functools import partial
+
+import anyio
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from actio.catalog import Gate, asked_through
+from actio.chat.answering import Answer, Asking, Halt, Used, believed, code_for, reason_for, used
+from actio.chat.turns import Ending
+from actio.core.budget import Budgets
+from actio.usage.limits import Reserved, UsageLimits
+from actio_llm import Link, LLMError, StreamInterruptedError, TookTooLongError, Walk
+
+logger = logging.getLogger(__name__)
+
+HELD_FOR = timedelta(seconds=60)
+"""How long the hold on a request's credits lasts, from when it is made or last renewed:
+as long as a turn's (`turns.STALE_AFTER`)."""
+
+RENEWED_EVERY = timedelta(seconds=15)
+"""How often the hold is renewed while the request runs: as often as a turn beats
+(`turns.BEAT`), so that three renewals can be missed before it runs out."""
+
+
+class NotRecordedError(Exception):
+    """What a request used couldn't be written to the usage ledger, and its hold was
+    given back. Its answer isn't to be given: an answer never leaves uncounted."""
+
+
+@dataclass(frozen=True, slots=True)
+class Relayed:
+    """How a request ended, and what it cost."""
+
+    ending: Ending
+    """How it ended, with what the model wrote, and the model that wrote it
+    (`Ending.answered_by`)."""
+    at: datetime
+    """When it was recorded."""
+    credits: int | None
+    """What it cost its account. `None`: nothing, and nothing was written to the usage
+    ledger."""
+    counted: Used | None
+    """The tokens its row of the ledger counts. `None`: nothing was counted."""
+
+
+async def relay(
+    chain: Sequence[Asking],
+    *,
+    model: str,
+    account: uuid.UUID,
+    request_id: uuid.UUID,
+    open_session: async_sessionmaker[AsyncSession],
+    clock: Callable[[], datetime],
+    usage: UsageLimits,
+    reserved: Reserved,
+    budgets: Budgets,
+    tokens: int,
+    halt: Halt,
+) -> Relayed:
+    """Ask the models of `chain`, in order, until one answers, collect its answer, and
+    record what the request cost once it is over.
+
+    `chain` holds the models that can be asked now: the one the request names, `model`,
+    when it is ready, and those that stand in for it, each with its own request. What
+    each request to a model takes of its budget is counted in `budgets`, from `tokens`,
+    the guess at the prompt that the request was admitted with, each by `clock`. At a
+    model's gate, the request waits as the answer of `account`, the id of the account
+    whose key asked. `reserved` holds the credits it may cost, under `request_id`.
+
+    `halt` ends it early: `stopped`, when its program hung up, or `interrupted`, at a
+    shutdown. Returns once what it cost is recorded. Raises `NotRecordedError` when that
+    couldn't be, and a mistake of Actio's own as it came, once the request is recorded
+    as failed, which costs nothing."""
+    collected = Answer()
+    ending: Ending | None = None
+    # Each model is asked only once the request has passed its gate, and gives its place
+    # back as soon as its last try's stream is closed: before the next one's gate is
+    # waited at.
+    walk = Walk(
+        [
+            Link(
+                asking.offered.name,
+                asked_through(asking.offered, budgets, tokens, clock),
+                asking.request,
+                _through(asking.offered.gate, account, request_id, clock),
+            )
+            for asking in chain
+        ],
+        on_failed=partial(_passed_over, request_id, several=len(chain) > 1),
+        on_again=partial(_asked_again, request_id),
+    )
+    holding = asyncio.create_task(_hold(usage, reserved, clock), name=f"hold-{request_id}")
+    try:
+        # Only waiting, for a gate or for a model, can be halted.
+        with halt.scope:
+            async with aclosing(walk.stream()) as events:
+                async for event in events:
+                    collected.take(event)
+        if collected.finish is not None:
+            kept = believed(
+                collected.finish.usage, collected.parts, reserved, f"request {request_id}"
+            )
+            # The window of the request that was answered: a stand-in's is its own.
+            answered = walk.answered
+            ending = Ending(
+                "completed",
+                collected.parts,
+                finish_reason=reason_for(
+                    collected.finish,
+                    kept,
+                    context_window=None if answered is None else answered.request.context_window,
+                ),
+                usage=kept,
+            )
+        elif halt.reason is not None:
+            ending = Ending(halt.reason, collected.parts)
+        else:
+            raise StreamInterruptedError("the model's answer ended without saying why")
+    except LLMError as error:
+        if isinstance(error, TookTooLongError) and collected.parts:
+            # As for a turn: an answer that reached a limit, paid for by guess.
+            logger.warning(
+                "request %s: model %s was still writing when its server's time for an answer"
+                " was over, and the answer stops here",
+                request_id,
+                model if walk.answered is None else walk.answered.name,
+            )
+            ending = Ending("completed", collected.parts, finish_reason="time_limit")
+        else:
+            # Its kind, never its text: that can quote the messages, or what the model
+            # had written.
+            failed_as = code_for(error)
+            logger.warning(
+                "request %s: the model failed (%s), and it is answered as %s",
+                request_id,
+                type(error).__name__,
+                failed_as,
+            )
+            ending = Ending("failed", collected.parts, error=failed_as)
+    except Exception:
+        ending = Ending("failed", collected.parts, error="internal_error")
+        raise
+    except BaseException:
+        # Cancelled from outside, without a `Halt`.
+        ending = Ending("interrupted", collected.parts)
+        raise
+    finally:
+        holding.cancel()
+        if walk.answered is not None and walk.answered.name != model:
+            logger.warning(
+                "request %s: model %s answered in place of %s",
+                request_id,
+                walk.answered.name,
+                model,
+            )
+        if ending is not None:
+            ending = replace(
+                ending, answered_by=None if walk.answered is None else walk.answered.name
+            )
+            if ending.status == "stopped":
+                logger.warning(
+                    "request %s: its program hung up, and its model was stopped", request_id
+                )
+            finished = clock()
+            # Shielded: if this task is being cancelled, an unshielded write would be
+            # cancelled with it, and what was written would go uncounted.
+            with anyio.CancelScope(shield=True):
+                await asyncio.wait({holding})  # so that no hold is renewed after the record
+                credits, counted = await _record(
+                    open_session, request_id, ending, finished, usage, reserved
+                )
+    return Relayed(ending, finished, credits, counted)
+
+
+@asynccontextmanager
+async def _through(
+    gate: Gate | None, account: uuid.UUID, request_id: uuid.UUID, clock: Callable[[], datetime]
+) -> AsyncIterator[None]:
+    """Wait until the model's server has room for the answer, as `account`'s, and keep
+    its place there until the end of the block. Without a gate, the server is asked at
+    once. A request that had to wait says so in the log, with how long, whether it got
+    its turn or not."""
+    if gate is None:
+        yield
+        return
+    came = clock() if gate.full else None
+    passed = False
+    try:
+        async with gate.passing(account):
+            passed = True
+            if came is not None:
+                _waited(request_id, came, clock)
+            yield
+    finally:
+        if not passed and came is not None:
+            _waited(request_id, came, clock, ", and didn't get its turn")
+
+
+async def _hold(usage: UsageLimits, reserved: Reserved, clock: Callable[[], datetime]) -> None:
+    """Renew the hold on the request's credits every `RENEWED_EVERY`, for `HELD_FOR`, for
+    as long as it runs. A renewal that fails runs out by itself (`UsageLimits.extend`)."""
+    while True:
+        await asyncio.sleep(RENEWED_EVERY.total_seconds())
+        await usage.extend(reserved, hold_for=HELD_FOR, now=clock())
+
+
+def _passed_over(
+    request_id: uuid.UUID, failed: Link, error: LLMError, later: Link | None, *, several: bool
+) -> None:
+    """Say in the log that a model failed before the first word, and which is asked
+    next: its error's kind, never its text. A request of one model says nothing here:
+    the line that says how it ended says it."""
+    kind = type(error).__name__
+    if later is not None:
+        logger.warning(
+            "request %s: model %s failed (%s), and %s is asked next",
+            request_id,
+            failed.name,
+            kind,
+            later.name,
+        )
+    elif several:
+        logger.warning(
+            "request %s: model %s failed (%s), and no other is left to ask",
+            request_id,
+            failed.name,
+            kind,
+        )
+
+
+def _asked_again(request_id: uuid.UUID, failed: Link, error: LLMError, pause: float) -> None:
+    """Say in the log that a model failed before the first word, and is asked once more,
+    after how long: its error's kind, never its text."""
+    kind = type(error).__name__
+    if pause:
+        logger.warning(
+            "request %s: model %s failed (%s), and is asked once more after %g s",
+            request_id,
+            failed.name,
+            kind,
+            pause,
+        )
+    else:
+        logger.warning(
+            "request %s: model %s failed (%s), and is asked once more",
+            request_id,
+            failed.name,
+            kind,
+        )
+
+
+def _waited(
+    request_id: uuid.UUID, came: datetime, clock: Callable[[], datetime], how: str = ""
+) -> None:
+    waited = (clock() - came).total_seconds()
+    logger.warning("request %s: waited %.1f s for the model's server%s", request_id, waited, how)
+
+
+async def _record(
+    open_session: async_sessionmaker[AsyncSession],
+    request_id: uuid.UUID,
+    ending: Ending,
+    now: datetime,
+    usage: UsageLimits,
+    reserved: Reserved,
+) -> tuple[int | None, Used | None]:
+    """Write what the request used to the usage ledger, in a transaction of its own; then
+    tell the counters, and once they were told, note that they were, in a transaction of
+    its own. A request that used nothing is released instead. Returns what it cost, and
+    the tokens counted.
+
+    In that order, because the counters can be lost and are then rebuilt from the ledger,
+    as for a turn (`answering`): what the counters weren't told, the worker tells them
+    later, by the note that stays."""
+    counts = used(ending, reserved)
+    if counts is None:
+        await usage.release(reserved, now=now)
+        return None, None
+    try:
+        async with open_session() as db:
+            credits = usage.record(
+                db,
+                reserved,
+                input_tokens=counts.input_tokens,
+                cached_input_tokens=counts.cached_input_tokens,
+                output_tokens=counts.output_tokens,
+                estimated=counts.estimated,
+                now=now,
+            )
+            await db.commit()
+    except (SQLAlchemyError, OSError) as error:
+        logger.error(
+            "request %s: what it used couldn't be recorded (%s)", request_id, type(error).__name__
+        )
+        await usage.release(reserved, now=now)
+        raise NotRecordedError(f"request {request_id}: what it used couldn't be recorded") from None
+    if await usage.settle(reserved, credits, now=now) is not None:
+        await _counted(open_session, request_id, usage, reserved)
+    return credits, counts
+
+
+async def _counted(
+    open_session: async_sessionmaker[AsyncSession],
+    request_id: uuid.UUID,
+    usage: UsageLimits,
+    reserved: Reserved,
+) -> None:
+    """Note that the counters were told of what the request used. A note that can't be
+    written fails nothing: the worker settles the row again later, and takes it away."""
+    try:
+        async with open_session() as db:
+            await usage.counted(db, reserved)
+            await db.commit()
+    except (SQLAlchemyError, OSError) as error:
+        logger.warning(
+            "request %s: couldn't note that its usage was counted (%s)",
+            request_id,
+            type(error).__name__,
+        )
