@@ -1,12 +1,17 @@
-// The developer gateway through the whole stack (ADR 0034): a key made in the account's
-// place on the page lists the models with OpenAI's own JavaScript SDK, pointed at the
-// stack's address with /v1 and trying nothing twice, and the gateway's refusals are
+// The developer gateway through the whole stack (ADR 0034, ADR 0035): a key made in the
+// account's place on the page lists the models with OpenAI's own JavaScript SDK, pointed
+// at the stack's address with /v1 and trying nothing twice, and is given whole answers
+// by the fake model, which the account's usage counts; and the gateway's refusals are
 // OpenAI's errors, which the SDK reads, the proxy's refusal of a body too large among
 // them. What each route answers, member by member, is the API's tests'
 // (apps/api/tests/test_gateway_api.py).
 import { randomInt } from "node:crypto";
 
-import OpenAI, { AuthenticationError, NotFoundError } from "openai";
+import OpenAI, {
+  AuthenticationError,
+  BadRequestError,
+  NotFoundError,
+} from "openai";
 
 import { anAccountsKeys, make } from "./api-keys";
 import { expect, test } from "./chat";
@@ -80,6 +85,120 @@ test("a key made in the page lists the models with OpenAI's SDK, as the page's o
       message: "404 No model is called that. GET /v1/models lists them.",
     });
   }
+});
+
+/** One question, as OpenAI's API takes a conversation of it. */
+function question(text: string): { role: "user"; content: string }[] {
+  return [{ role: "user", content: text }];
+}
+
+/** About 80 words of plain text, which the fake model echoes after "Echo: ": its whole
+ * answer is over the 512 bytes under which the proxy compresses nothing, and the
+ * question and its echo far under the 500 credits an account has a session here. */
+const LONG = Array.from(
+  { length: 6 },
+  (_, index) =>
+    `On ride ${String(index + 1)} the Velora Cycles club went along the river to the old mill.`,
+).join(" ");
+
+test("a key made in the page is given a whole answer with OpenAI's SDK, which the account's usage counts", async ({
+  chat,
+  page,
+  baseURL,
+}) => {
+  const { keys } = await anAccountsKeys(chat, page);
+  const sdk = gateway(await make(keys, "SDK"), baseURL);
+
+  const answered = await sdk.chat.completions.create({
+    model: "standard",
+    messages: question("Name a bike part."),
+  });
+
+  expect(answered.id).toMatch(/^chatcmpl-/);
+  expect(answered.object).toBe("chat.completion");
+  expect(answered.model).toBe("standard");
+  expect(answered.choices).toHaveLength(1);
+  expect(answered.choices[0]?.message).toEqual({
+    role: "assistant",
+    content: "Echo: Name a bike part.",
+  });
+  expect(answered.choices[0]?.finish_reason).toBe("stop");
+  // The fake counts a word as a token: four read, five written.
+  expect(answered.usage).toEqual({
+    prompt_tokens: 4,
+    completion_tokens: 5,
+    total_tokens: 9,
+    prompt_tokens_details: { cached_tokens: 0 },
+  });
+  // What the page reads, with its session: a credit a word here.
+  const usage = await page.request.get("/api/usage");
+  expect(usage.status()).toBe(200);
+  const { windows } = (await usage.json()) as {
+    windows: { name: string; used: number; reserved: number }[];
+  };
+  expect(windows.find((window) => window.name === "session")).toMatchObject({
+    used: 9,
+    reserved: 0,
+  });
+});
+
+test("a long answer comes compressed through the proxy, and the SDK reads it whole", async ({
+  chat,
+  page,
+  baseURL,
+}) => {
+  const { keys } = await anAccountsKeys(chat, page);
+  const sdk = gateway(await make(keys, "SDK"), baseURL);
+
+  const { data, response } = await sdk.chat.completions
+    .create({ model: "standard", messages: question(LONG) })
+    .withResponse();
+
+  expect(response.headers.get("content-encoding")).toBe("gzip");
+  expect(data.choices[0]?.message.content).toBe(`Echo: ${LONG}`);
+});
+
+test("a model asked in another's place names itself, and the gateway refuses what it doesn't offer", async ({
+  chat,
+  page,
+  baseURL,
+}) => {
+  const { keys } = await anAccountsKeys(chat, page);
+  const sdk = gateway(await make(keys, "SDK"), baseURL);
+
+  // The server of "away" refuses the connection, and "standard" stands in for it.
+  const answered = await sdk.chat.completions.create({
+    model: "away",
+    messages: question("Who answers?"),
+  });
+  expect(answered.model).toBe("standard");
+  expect(answered.choices[0]?.message.content).toBe("Echo: Who answers?");
+
+  const nobodyOffers = await refusal(
+    sdk.chat.completions.create({
+      model: "zeppelin",
+      messages: question("Who answers?"),
+    }),
+  );
+  expect(nobodyOffers).toBeInstanceOf(NotFoundError);
+  expect(nobodyOffers).toMatchObject({ status: 404, code: "model_not_found" });
+
+  const streamed = await refusal(
+    sdk.chat.completions.create({
+      model: "standard",
+      messages: question("Who answers?"),
+      stream: true,
+    }),
+  );
+  expect(streamed).toBeInstanceOf(BadRequestError);
+  expect(streamed).toMatchObject({
+    status: 400,
+    type: "invalid_request_error",
+    code: null,
+    param: "stream",
+    message:
+      "400 Answers aren't streamed here yet: leave `stream` out, or send false.",
+  });
 });
 
 test("a key no row has is the SDK's authentication error, and a body too large for the proxy is OpenAI's error", async ({
