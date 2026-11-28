@@ -156,3 +156,15 @@ On 2026-11-28, on the development machine, with OpenAI's Python SDK 3.46.0 and i
     - **another site's page can't call `/v1` from a browser:** the API sends no CORS headers;
     - **every model is listed for every plan,** as every plan may ask every model.
 - **How to reverse it:** take out `actio.api.gateway` and its router in `actio.app`, `actio.api.openai_format`, the gateway's branch of the handlers and of `describe` in `actio.api.problems`, with `GATEWAY`, `on_the_gateway` and `Problem`'s `code`; the `handle @gateway` of the Caddyfile's `handle_errors 413`; the smoke check; `apps/api/tests/test_gateway_api.py`, `apps/api/tests/test_gateway_sdk.py`, `apps/web/e2e/gateway.spec.ts` and `openai` among the web app's dev dependencies; and the changes to `test_api_description.py` and `test_compose_policy.py`. Then `make openapi`. Keys stay as they are.
+
+## Revisions
+
+### 2026-11-28: a route under `/v1` answers a question, and a body's refusal has a form there
+
+`POST /v1/chat/completions` answers a program's messages with one whole chat completion ([ADR 0035](0035-a-chat-completion-is-asked-as-a-turn-is.md)). It is the first route under `/v1` that takes a body, and three things of this decision change with it:
+
+- **A body that isn't of the expected form is a 400 under `/v1/`,** OpenAI's own status for it, in OpenAI's form: the handler of `actio.api.problems` that answers it chooses by the path, as the other handlers do. Its `message` names the first thing wrong, where it is and what is wrong in the framework's words, and how many more there are; its `param` is that place, as the request wrote it, such as `messages[0].content`, and `null` for the body itself; its `code` is `null`; and it never repeats what was sent. Beside the gateway, the 422 problem document is as it was, byte for byte. In the description, a route under `/v1` that takes a body lists its 400 itself, and the framework's 422 stays taken out there.
+- **`param` is no longer always `null`.** `Problem` takes it, as a keyword that only OpenAI's error says, as `code` is, and `openai_format.error_response` puts it there: the member of the request an error is about, such as `stream` for a stream asked for, or `reasoning_effort` for reasoning asked of a model that can't. A problem document never shows it. The description of `OpenAIError.param` says so.
+- **A 429 whose raiser gave no code says `rate_limit_exceeded`** (`openai_format.CODES`), as a 401's says `invalid_api_key`: a refusal for now, which a provider's budget makes. A usage limit's 429 gives its own, `insufficient_quota`.
+
+"Nothing under `/v1` answers a question" and "a request that isn't of the expected form has no form of its own there", under "What it leaves", no longer hold. **Tests:** `test_gateway_api.py`, a body's refusal through a small app on the gateway and beside it, a `Problem`'s `param` said under `/v1/` alone, and a 429's code by its status; `test_api_description.py`, the new route's errors as OpenAI's and no 422 claimed under `/v1/`.

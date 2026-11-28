@@ -162,7 +162,7 @@ What was used is kept in the database, in a ledger that only ever grows. See [AD
 
 ## API keys
 
-An account can make API keys, for a program that works as that account. A key says which account it is, and on which plan, at `GET /api/key`, and lists the models on offer at the developer gateway, under `/v1`, in the form OpenAI's API has. Those are the routes that take a key, and a route that needs a session takes no key in its place ([ADR 0033](adr/0033-api-keys-kept-as-their-hashes.md), [ADR 0034](adr/0034-the-gateway-answers-in-openais-form.md)).
+An account can make API keys, for a program that works as that account. A key says which account it is, and on which plan, at `GET /api/key`, and at the developer gateway, under `/v1`, lists the models on offer and asks them questions, in the form OpenAI's API has. Those are the routes that take a key, and a route that needs a session takes no key in its place ([ADR 0033](adr/0033-api-keys-kept-as-their-hashes.md), [ADR 0034](adr/0034-the-gateway-answers-in-openais-form.md), [ADR 0035](adr/0035-a-chat-completion-is-asked-as-a-turn-is.md)).
 
 - **The account's plan has to allow them.** The shipped plans file lets an account on `dev` have 10 keys at once, and guests and the other accounts none: put the account on `dev` first, with `make plan` (above). `api_keys` in `config/plans.toml` says how many keys each plan allows.
 - **A key is shown once,** when it is made: keep it as you keep a password. Actio keeps only its hash, and lists a key by its first twelve characters, its prefix: `act_` and eight more.
@@ -222,7 +222,39 @@ print([model.id for model in client.models.list()])
 print(client.models.retrieve("standard"))
 ```
 
-A refusal is the SDK's own exception for its status, `AuthenticationError`, `PermissionDeniedError` or `NotFoundError`, with the words and the `code` above. Nothing under `/v1` answers a question.
+A refusal is the SDK's own exception for its status, `AuthenticationError`, `PermissionDeniedError` or `NotFoundError`, with the words and the `code` above.
+
+### A question, as OpenAI's API answers one
+
+With the same key, `POST /v1/chat/completions` answers a conversation's messages with one whole answer, a chat completion, as OpenAI's API gives one. It is asked as a question in the chat is: of the model named, or of one that stands in for it, at the named model's price, out of the usage limits of the key's account, which `GET /api/usage` says with the account's session ([ADR 0035](adr/0035-a-chat-completion-is-asked-as-a-turn-is.md)):
+
+```sh
+curl --silent --header "Authorization: Bearer $key" --header 'Content-Type: application/json' \
+  --data '{"model": "standard", "messages": [{"role": "user", "content": "Name a bike part."}]}' \
+  http://localhost:8080/v1/chat/completions
+```
+
+The answer is `{"id": "chatcmpl-…", "object": "chat.completion", "created": …, "model": "standard", "choices": [{"index": 0, "message": {"role": "assistant", "content": "…"}, "logprobs": null, "finish_reason": "stop"}], "usage": {…}}`:
+
+- **`model`** names the model that wrote the answer: the one asked, or one that stood in for it;
+- **`usage`** says the tokens counted for it, which its credits were counted by;
+- **what the model thought,** when it was asked to reason (`reasoning_effort`, any level but `none`) and can, is the message's `reasoning`, beside `content`;
+- **`finish_reason`** is `stop`, or `length` for an answer that was cut, at its longest, at the end of the model's window or at its server's time.
+
+The messages go to the model as they are sent, `system`, `developer`, `user` and `assistant`, and nothing is kept of them, nor of the answer: only what it cost. With the SDK:
+
+```python
+answer = client.chat.completions.create(
+    model="standard", messages=[{"role": "user", "content": "Name a bike part."}]
+)
+print(answer.choices[0].message.content, answer.usage)
+```
+
+- **Not done yet, and refused with a 400 that names the member as its `param`:** a streamed answer (`stream: true`), more than one answer (`n`), tools, an answer in JSON's form (`response_format`), the chance of each token (`logprobs`), audio, and a message that isn't text. Any other member, such as `user` or `metadata`, is passed over.
+- **A body that isn't of the expected form** is a 400 too, which names where the first thing wrong is, such as `messages[0].content`.
+- **A usage limit reached** is a 429 with `"code": "insufficient_quota"` and `x-should-retry: false`, which OpenAI's SDKs heed: they don't ask again. **A request no model can take right now,** the providers' limits being reached, is a 429 with `"code": "rate_limit_exceeded"` and a `Retry-After`, which the SDKs wait out by themselves when it is short: up to a minute in JavaScript's, and two in Python's.
+- **A model that can't answer** is a 503, one whose answer broke off a 502, and one that took too long a 504.
+- **A program that closes its connection** before the answer is whole stops the model: what it had written is counted.
 
 ## Develop it
 

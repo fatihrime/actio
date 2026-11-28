@@ -537,3 +537,13 @@ A plan of the file gains `api_keys`: how many API keys an account on it may have
 - **The shipped file and the example's give `dev` 10,** and `guest` and `free` none. The end-to-end stack's file says nothing of keys.
 - **A guest never has a key, whatever its plan says:** the routes hold that, and not the file's checks, so a file with one plan for guests and accounts is still right.
 - **Which plan decides is `Plans.plan_for`,** as for the rest: asked when a key is made, when the keys are listed, and at every use of a key. An account taken off a plan that allows keys has its keys refused from its next request, and still listed, to be revoked; put back, they work again. An account on a plan the file doesn't have is held to the accounts' plan for its keys too.
+
+### 2026-11-28: a reservation that is no turn's: a gateway's request, by an id of its own
+
+A chat completion of the developer gateway's ([ADR 0035](0035-a-chat-completion-is-asked-as-a-turn-is.md)) costs credits as a turn does, and goes through `actio.usage.limits` in the same order, for the account whose API key asked, never a guest's: `reserve` before the model is asked, `record` in a transaction of its own once the answer has ended, `settle` after it is committed, or `release` when nothing was used, and `counted` once the counters were told. It has no turn's row, and needs none:
+
+- **The reservation's id is the request's own,** made for it (`NewId`), and the ledger's row is keyed by it, as by a turn's id. The answer says it, after `chatcmpl-`. The worker's jobs that tell the counters what they missed and compare them with the ledger read the ledger alone, and take such a row as any other.
+- **It is held at the asked model's price, whoever answers,** for a prompt of Actio's guess and no longer an answer than the model's own longest nor than the request asks for. The hold lasts as long as a turn's, and is renewed every 15 s while the request runs, as a turn's is with each beat (`actio.chat.relay`).
+- **What is counted is decided as for a turn,** by the same functions, `answering.believed` and `answering.used`: the provider's count when it can be right, otherwise Actio's guess, nothing for a failure or a shutdown, and what was written by guess for a program that hung up.
+- **A row that can't be written** gives the hold back, and the request is answered 503: an answer never leaves uncounted.
+- **Not passed:** the plan's `answers_at_once`, which is counted from turns' rows.

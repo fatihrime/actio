@@ -1,0 +1,218 @@
+# 0035. A chat completion is asked as a turn is, counted for the key's account, and stored nowhere but in the ledger
+
+- **Status:** accepted
+- **Date:** 2026-11-28
+
+## Context
+
+The developer gateway opened under `/v1` with the list of the models on offer, in the form OpenAI's API has, for any API key that works ([ADR 0034](0034-the-gateway-answers-in-openais-form.md)). Nothing there answered a question. This decision is the first route that does: `POST /v1/chat/completions`, a program's messages answered with one whole chat completion. Not streamed, which is the next step; no tools, the one after; and no limits of the gateway's own per key, which come later still.
+
+What the choice had to fit:
+
+- **A turn already asks a model, and every rule of it holds for a request of the gateway's too:** the model's chain by what is known of it ([ADR 0028](0028-a-model-names-those-that-stand-in-for-it.md)), the room ([ADR 0029](0029-a-model-is-passed-over-for-a-request-too-large.md)), the providers' budgets and a provider's own wait ([ADR 0030](0030-the-providers-budgets-are-counted.md)), the breakers ([ADR 0031](0031-a-model-that-keeps-failing-is-asked-last.md)), the one rule that orders them (`Chain.asked_with`), the gates ([ADR 0023](0023-answers-that-wait-their-turn.md)), and the client through which each try is counted and recorded (`asked_through`). A turn's credits are held before the work and counted when it ends, the ledger before the counters ([ADR 0020](0020-usage-limits-on-turns.md)).
+- **But a turn is a row of a conversation,** and its answer a message there, which the page reads. `answering.answer` records that row, and can't be called for a request that has none. A program that asks the gateway has no conversation here: it sends the whole of it each time.
+- **A turn runs apart from its request,** in the app's `TurnRunner`, so that a reader who leaves ends nothing and a shutdown ends it while its readers are still there ([ADR 0022](0022-turns-that-run-apart-from-their-request.md)). A program's answer has one reader, the program, and nobody can join it later.
+- **OpenAI's published specification** (`openai/openai-openapi`, `main` as pushed 2026-11-27, `info.version` 2.3.0): a chat completion requires `id`, `object` (`chat.completion`), `created`, `model` and `choices`; a choice `index`, `message`, `finish_reason` and `logprobs`; the message `role` and `content`; `usage`, when there, its three counts. `finish_reason` is one of `stop`, `length`, `tool_calls`, `content_filter` and `function_call`. The route's own responses there are 200, 400 ("Invalid chat completion request or incompatible request parameters"), 401, 403, 404, 429, 500 and 503. The request requires `model` and `messages`; `stop` is a string or 1 to 4 strings; `temperature` 0 to 2; `top_p` 0 to 1; `reasoning_effort` one of `none`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max`.
+- **OpenAI's SDKs,** read in the source of the versions in this repository, the Python SDK 3.46.0 and the JavaScript SDK 7.65.0: both leave `refusal` optional on the message, in their types too. Both obey `x-should-retry: false`; otherwise both try a 408, 409, 429 and any 5xx twice more. The Python SDK waits a `Retry-After` of up to 120 s, and doesn't try again at all when it is longer; the JavaScript SDK waits one of up to 60 s, and after a longer one tries again by its own short waits. Each gives a request 10 minutes.
+- **A program's hang-up reaches the route** ("Measured"), and the framework answers a missing key before a body of the wrong form.
+- **One person maintains it:** no new dependency, no setting, no migration.
+
+## Options considered
+
+**What keeps the record of a request** (decision 1):
+
+1. **A table of the gateway's own,** a row for each request, as a turn's.
+    - Con: a migration, and a second record of what the ledger already holds: who, which model, when, what it cost.
+    - Con: a place that could keep the messages and the answer, which nothing needs.
+2. **The usage ledger's row, and nothing else.** Chosen.
+    - Pro: the ledger is keyed by any reservation's id. A request's own id, made for it, is that id, and the answer says it, after `chatcmpl-`. The worker's jobs that catch the counters up and compare them with the ledger read the ledger alone, and take such a row as any other.
+    - Con: nothing says which key asked, nor that a request failed, which costs nothing and leaves no row.
+
+**A body that isn't of the expected form, under `/v1/`** (decision 6):
+
+1. **The problem document, 422, as everywhere** (ADR 0034).
+    - Con: an SDK raises its error for a 422, which OpenAI's API never answers, and reads neither the words nor the place: a problem document's `errors` has no place in OpenAI's error.
+2. **OpenAI's error, 400, with the place of the first thing wrong as `param`.** Chosen.
+    - Pro: OpenAI's own status for it, and each SDK's `BadRequestError`, with the member to blame, as the request wrote it.
+    - Con: one thing wrong is named, and the others counted: a problem document lists them all.
+
+**What the request may hold** (decision 7):
+
+1. **Only what is taken, and the rest refused:** a strict body, as the API's own are.
+    - Con: a newer SDK sends members this installation has never heard of, and the programs written for OpenAI's API send many it has no use for, such as `user` or `metadata`: each would be a 400 to a program that did nothing wrong.
+2. **Everything known taken, and the rest passed over.**
+    - Con: a program that asks for a stream, several answers, a tool, an answer in JSON's form or the chance of each token would get a whole answer without what it then reads, and fail somewhere else, or not at all, reading what isn't there.
+3. **Three kinds of member: taken, refused by name, passed over.** Chosen.
+    - Pro: a member is refused when the answer wouldn't hold what the program then reads, with words that say what to send instead; every other one, known to OpenAI's API or not, is passed over, as the servers that speak OpenAI's API do.
+
+**Reasoning** (decision 8):
+
+1. **The level passed on,** `low` to `max`, to the model's server.
+    - Con: the models file says, for each provider, what a model is told for on and for off ([ADR 0027](0027-cloud-models-through-their-openai-compatible-layers.md)), and Ollama knows no levels. A level that one provider takes is an error at another, and the walk would move on for it.
+2. **On or off, by whether a level other than `none` is asked for.** Chosen.
+    - Pro: every model is told what it is told in the chat, by its own status, as `start_turn` tells it.
+    - Con: `minimal` and `max` are the same here.
+
+**Where the request runs** (decision 11):
+
+1. **In the route's own task,** the walk awaited there.
+    - Con: a shutdown doesn't see it. The web server waits for its requests for 25 s before the application's shutdown, and then cuts off those still running: the program's connection is closed without a word, and what the request cost is recorded while the application shuts down around it, the database perhaps closed by then.
+2. **In the app's `TurnRunner`, as a `request`,** with the route waiting for it, or for the program's hang-up. Chosen.
+    - Pro: a shutdown gives it the turns' grace and then halts it, as `interrupted`, recorded while the database is open, and the route answers 503. A hang-up stops it through the runner, as a stop stops a turn: its model's stream is closed, and what was written is counted.
+    - Con: a mistake of Actio's own inside the work has to reach the route without the runner's line of the log beside it: the work hands it to the route, which raises it, once.
+
+**Whether a 429 says not to try again:**
+
+1. **Neither says it:** both 429s carry what they carry, and the SDKs try them again by their own rules.
+    - Con: a usage limit is the account's, and its window starts over in hours or days. The JavaScript SDK would try it twice more, by its own short waits, after a `Retry-After` longer than it waits, and be refused twice more; and both SDKs would, for a request that alone needs more than the plan allows, which names no wait at all.
+2. **Both say it.**
+    - Con: a refusal for now is most often a minute or less of a provider's budget, and an SDK that waits it out by itself is what `Retry-After` is for.
+3. **`x-should-retry: false` with the usage limit's 429 alone.** Chosen.
+    - Pro: a program's owner minds its account's allowance, and the SDK raises at once. A refusal for now carries `Retry-After`, and nothing else.
+    - Con: a refusal for now can be long too, up to a day, when a provider's budget of a day is spent or its provider said to wait that long. The Python SDK doesn't try such a one again; the JavaScript SDK tries it twice more, by its own short waits, and is refused twice more, each time at the cost of one look at the budgets, with no model asked.
+
+## Decision
+
+**`POST /v1/chat/completions` answers a program's messages with one whole chat completion, in OpenAI's form: asked through the chain of models in the order a turn's start asks them, its credits held and counted for the key's account at the asked model's price, run in the app's `TurnRunner` and stopped when its program hangs up, and recorded in the usage ledger alone.**
+
+**1. The record of a request is the usage ledger's row, and nothing else.** No table, and no migration. The reservation's id is an id made for the request (`NewId`), and the answer says it: `id` is `chatcmpl-` and that id. Neither the messages nor the answer is stored, or logged.
+
+**2. The request is the asked model's, as a turn is.** `model` is required, and looked up as it is among the catalog's names, as `GET /v1/models/{model}` does: never `catalog.get`, which gives the default for no name. Credits are held and counted at the asked model's price, whoever answers. The answer's `model` names the model that wrote it, by its name in the models file: the asked one, or the one that stood in.
+
+**3. The order, before a model is asked,** each refusal leaving nothing behind:
+
+1. the key (`CurrentKey`), then the body's form, then the members refused by name;
+2. the model: 404, `model_not_found`;
+3. `catalog.chain_as_known`; none ready: the 503 a turn gets, without its extra members;
+4. reasoning asked of a model that can't, the first ready one's to say, as for a turn: 400, `param` `reasoning_effort`, "This model can't reason before it answers: leave `reasoning_effort` out, or send "none".";
+5. the messages translated, and `prompt_tokens` of them: the guess, made once;
+6. `chain.look`, `with_own_waits`, `failing` and `asked_with`, as `start_turn` calls them, a look that can't be had included. Refused for now: 429 with `Retry-After`, "No model can take this request right now: this installation has reached the limits of its models' providers. Try again in …", and one warning by the request's id in a turn's words;
+7. `usage.reserve` for the key's account, never a guest's, with no longer an answer than the model's own longest nor than the request asks for (`max_completion_tokens`, or else `max_tokens`). A limit reached: 429, `code` `insufficient_quota`, `x-should-retry: false`, and `Retry-After` when the window starts over: "The usage limit of this key's account is reached for this {window}. It resets in …", or "This request alone needs more than the plan of this key's account allows in a {window}." Valkey away: 503, "Usage can't be counted right now. Try again in a moment.";
+8. the request's database session committed: no connection is held while the model writes. A commit that fails gives the hold back at once, as a turn's start does: the request never started. Then the log says what a turn's says of the models passed over, asked last, or failing, by the request's id.
+
+**Not passed, on purpose:** the chat's rate limit on turns, a person's pace, and the plan's `answers_at_once`, counted from turns' rows. A key's account is bounded by its usage limits and the providers' budgets.
+
+**4. `x-should-retry: false` goes with the usage limit's 429 alone.** A refusal for now carries `Retry-After` and nothing else.
+
+**5. `openai_format.CODES` gains `429: "rate_limit_exceeded"`,** the code of a 429 whose raiser gave none. The usage limit gives its own.
+
+**6. A body that isn't of the expected form is answered 400 under `/v1/`,** in OpenAI's form, by the handler of `actio.api.problems` that answers it everywhere, chosen by the path as the other handlers choose. Everywhere else the 422 problem document, byte for byte as before.
+
+- **`message`:** "The request doesn't have the expected form: `<place>`: <what is wrong>." for the first thing wrong, in the framework's words, and when there are more, how many: "One more thing is wrong in it too.", "2 more things are wrong in it too." The place of the body itself is "its body".
+- **`param`:** the place of the first thing wrong, as the request wrote it, such as `messages[0].content`, found by following the framework's place through the body as it was read: a name that isn't the request's own, such as that of a branch of a union, and an offset in a text that is no JSON, are left out. `null` when the place is the body itself: none at all, no JSON, or no object.
+- **`code`:** `null`. It never repeats what was sent, as the 422 doesn't.
+- **`Problem` gains `param`,** a keyword that only OpenAI's error says, as `code` is: `openai_format.error_response` takes it.
+- **`describe`:** a route under `/v1` that takes a body lists its 400 itself; the framework's 422 stays taken out there.
+
+**7. What the request may hold** (`openai_format.ChatCompletionRequest`, a `Body`, each member described for a reader of the API):
+
+- **Taken:** `model`; `messages`, at least one; `max_completion_tokens`, and `max_tokens` as its older name, 1 or more, the first counting when both are sent; `temperature` 0 to 2; `top_p` 0 to 1; `seed`; `stop`, a string or 1 to 4 strings; `reasoning_effort`; `stream`, `false` or `null`; `n`, 1 or `null`; and, for what they say when they ask for nothing that isn't done, `tools` and `functions` empty, `response_format` of type `text`, `logprobs` `false`, `modalities` `["text"]` and `audio` `null`.
+- **Refused by name, 400 with its `param`,** because the answer would not hold what the program then reads, each in words that say what isn't done and what to send instead: `stream: true`; `n` other than 1; `tools` or `functions` that aren't empty; `response_format` of a type other than `text`; `logprobs: true`; `modalities` with anything but `text`; and `audio`.
+- **Passed over, whatever it says:** every other member, known to OpenAI's API or not, such as `user`, `metadata`, `store`, `service_tier`, the penalties, `logit_bias` and `tool_choice`.
+- **A message** has a `role` and a `content`. `system` and `developer` are instructions, `user` a question, `assistant` an earlier answer: passed on in the order sent, and nothing added, no instructions of Actio's own and no date. `content` is a string, or a list of parts of type `text`, whose texts are joined by a line break. Refused, with the place as `param`: any other part, an image, audio, a file or a refusal (`messages[i].content`); a role `tool`, `function` or any other (`messages[i].role`); an earlier answer's `tool_calls` that aren't empty, or its `function_call` (`messages[i].tool_calls`, `messages[i].function_call`); and a message without `content` (`messages[i].content`). A message's `name`, and any other member of it, is passed over.
+
+**8. Reasoning.** `reasoning_effort` left out, `null` or `none` asks for none; any other level asks for some. The level is not passed on: a model is told what the models file has for on and for off, `thinking=True` or `False` where its status says it can reason, and nothing where it can't, each model of the chain by its own status, as `start_turn` does. What the model thought is the message's `reasoning`, a string beside `content`, left out of the JSON when it thought nothing: the member Groq's layer and the fake model answer with, and this repository's own client reads.
+
+**9. The answer,** `openai_format.ChatCompletion`:
+
+```json
+{"id": "chatcmpl-<the request's id>", "object": "chat.completion", "created": 1795867200,
+ "model": "standard",
+ "choices": [{"index": 0,
+              "message": {"role": "assistant", "content": "…"},
+              "logprobs": null, "finish_reason": "stop"}],
+ "usage": {"prompt_tokens": 12, "completion_tokens": 5, "total_tokens": 17,
+           "prompt_tokens_details": {"cached_tokens": 0}}}
+```
+
+- **`created`** is the moment the request arrived (`Now`), in whole seconds.
+- **`content`** is always a string: the model's words, and `""` when it wrote none.
+- **`finish_reason`:** the model's `stop`, `length` and `content_filter` as they are; an answer that reached the end of the window (`context_window`) or its server's time (`time_limit`) is `length`, the one word of OpenAI's for an answer that was cut. Any other is `stop`. Written once, `openai_format.FINISH_REASONS`.
+- **`usage`** says what was counted for the request, the numbers of its ledger's row: the provider's count where it gave one that can be right, otherwise Actio's guess, and zeros when nothing was counted. `total_tokens` is the two together.
+- **No `refusal`, `system_fingerprint` or `service_tier`.**
+
+**10. How it is asked: `actio.chat.relay`,** a module beside `answering` that knows nothing of HTTP or of OpenAI's form. `relay.relay` takes the `Asking`s, the asked model's name, the account, the request's id, `open_session`, `clock`, `usage`, `reserved`, `budgets`, `tokens` and a `Halt`, and returns `Relayed`: how the request ended, as a `turns.Ending`, when, what it cost, and the tokens counted.
+
+- **A `Walk` of `Link`s as `answering.answer` builds them:** `asked_through(offered, budgets, tokens, clock)`, the model's own request, and its gate passed as the key's account, `gate.passing(account)`, without being told how many answers it waits behind. A wait at a gate says one line in the log, as a turn's does.
+- **While it runs, the hold on its credits is renewed** (`usage.extend`), every `RENEWED_EVERY`, 15 s, for `HELD_FOR`, 60 s, as a turn's is with each beat.
+- **It ends as a turn does, by the same rules, each written once and called from both:** `Answer`, `code_for`, `reason_for`, and `believed`, `used` and `Used`, made public in `answering` and told whose line the log's is, `turn <id>` word for word as before, or `request <id>`. Completed; cut at its server's time with something written, `completed` and `time_limit`, counted by guess; failed, which costs nothing; halted as `stopped`, its program having hung up, with what was written counted by guess; halted as `interrupted`, a shutdown, which costs nothing; and a cancellation from outside, `interrupted`.
+- **It records under a shield, in that order:** `usage.record` in a transaction of its own, and its commit; then `settle`; then `counted` in a transaction of its own, which fails nothing. `release` when nothing was used. A ledger's row that can't be written: an error line, `release`, and `relay.NotRecordedError`, which the route answers 503 with the words of usage that can't be counted: an answer never leaves uncounted.
+- **Its log lines are a turn's, by `request <id>`:** a model asked once more, failed and passed over, answered in another's place, still writing at its server's time, "the model failed (<kind>), and it is answered as <code>", and that its program hung up and its model was stopped. Never an error's text, never a word of the messages or the answer.
+- **`answering.answer`, `answering._record`, `start_turn` and `titles._ask` are as they were.**
+
+**11. It runs in the app's `TurnRunner`,** `runner.start(request_id, work, kind="request")`: `kind`, which defaults to `turn`, names the task (`request-<id>`) and the runner's line of the log when the work raises; a turn's names and lines are as they were. The route waits for the first of two: the outcome, or the program's hang-up, which a task of the route's own hears as `http.disconnect` from the request's `receive`.
+
+- **A hang-up:** `await runner.stop(request_id)`, which halts it as `stopped` and waits until it is recorded. Nobody reads what the route then returns: an empty response, 499. uvicorn writes nothing to a connection that is gone, its access line included ("Measured").
+- **A shutdown:** the runner halts it as `interrupted` after its grace, and the route answers 503, "This server is stopping, and the answer wasn't finished. Try again in a moment."
+- **A mistake of Actio's own inside the work** is handed to the route, which raises it, once: one trace in the log, and no line of the runner's beside it.
+- **The task that hears the hang-up is cancelled once the outcome is in,** and the route leaves no task behind, however it ends.
+
+**12. A model that failed, as the route answers it,** by the code a turn's failure is stored under (`answering.code_for`), in one table in `actio.api.gateway` (`FAILED`), with a failed turn's words (`answering.EXPLANATIONS`) unless said:
+
+| Code | Status | Beside the words |
+|---|---|---|
+| `model_unavailable` | 503 | |
+| `model_missing` | 503 | |
+| `model_too_slow` | 504 | |
+| `answer_interrupted` | 502 | |
+| `model_error` | 502 | |
+| `model_refused` | 400 | |
+| `context_overflow` | 400 | `code` `context_length_exceeded`, `param` `messages`, "These messages are too long for the model. Send fewer, or shorter ones." |
+
+**13. The description.** The route is under `gateway`, with both ways to send a key as its security, its body, its 200, and each error it answers, described, as OpenAI's error: 400, 401, 403, 404, 429, 502, 503 and 504. `OpenAIError.param`'s description no longer says that it is always `null`.
+
+**Tests:**
+
+- **the route** (`apps/api/tests/test_gateway_api.py`), with scripted models (`lineup`) and a plain client: a whole answer, exactly, with the provider's count, its ledger's row under the request's id and noted as counted, and the account's usage in `GET /api/usage`; the messages passed on as sent, the list's parts joined, and `temperature`, `top_p`, `seed`, `stop` and both names of the longest answer; members passed over that change nothing, those taken for what they say among them; each member refused by name, and each refusal in a message, with its `param` and words, asking no model and leaving nothing held or counted; a body of the wrong form at each kind of place, the body itself, a member missing, an item of a list, a part of a content, a union's branch, a bound, a literal, and two and three mistakes at once, never with what was sent; the key before the body's form; `""`, a name on a provider's server, another case and a name nobody offers, 404, with nothing left behind; a model not ready, 503 without its status; reasoning on, off and left out, a model that can't reason told nothing and refusing a level, and the thought as `reasoning`; a stand-in named as the answer's `model`, the ledger's row the asked model's at its price, and each told about reasoning by its own status; the answer held to the model's own longest, to the request's and, near a usage limit, to what was held, a stand-in's too; a count that can't be right and no count, both by guess; an answer of nothing; each row of the failures' table, before the first word, costing nothing, and a failure after some words; an answer cut at its server's time; the three finish reasons; a refusal for now before a usage limit, with `Retry-After`, its code, no `x-should-retry` and nothing held, counted or taken from the budget; a request larger than the plan, `insufficient_quota` with `x-should-retry`, asking no model and taking nothing from its budget; a usage limit reached after a first request admitted with less room, with `Retry-After` and `x-should-retry`; Valkey away at the reserve; the ledger's row and its note committed before the settle, and the note taken away after it; a settle Valkey missed, the answer given and its note left; a row that can't be written, a 503 and the hold given back; no database connection checked out while the model writes; a commit that fails after the hold, which gives the hold back and asks no model; a hold renewed through three minutes at a gate, by the test's clock; a shutdown, a 503 that costs nothing, with no task left, and one whose request the runner had to cut off, answered all the same; a request cancelled from outside, by its task and by a scope around it, which gives its hold back and counts nothing; a request's tasks by their names while its model writes, and none after; what a request takes of its model's budget, a provider's wait that refuses the next request for now, and a breaker told of each try; a stand-in asked for no longer an answer than its own longest; what was read from the cache, and never more than was read; a mistake of Actio's own raised once, with no line of the runner's; and no line of the log, at any level, with a word of the messages or the answer. And with a small app: a body's refusal, 400 under `/v1/` and the 422 problem document beside it, and `param` said under `/v1/` alone;
+- **what OpenAI's Python SDK makes of it** (`apps/api/tests/test_gateway_sdk.py`), in process, trying nothing twice: a `ChatCompletion` with the words, the reason, the usage and the model, and the thought as the message's `reasoning`; `BadRequestError` with its `param`; `NotFoundError`; `RateLimitError` for both 429s, each with its code; `InternalServerError`s, `APIStatusError`s, for the 5xx. And with the SDK's retries as it ships them, a usage limit's refusal sent once;
+- **a program that hangs up** (`apps/api/tests/test_turns_live.py`), over a real connection to uvicorn, closed while the model is held, after some words and before any: the model's stream closed, the place at its gate given back, what was written counted by guess or nothing, and the hold given back;
+- **the runner** (`apps/api/tests/test_turn_runner.py`): a request's task and its line of the log say `request`;
+- **the description** (`apps/api/tests/test_api_description.py`): the route's errors described as OpenAI's, and no 422 claimed under `/v1/`;
+- **end to end** (`apps/web/e2e/gateway.spec.ts`), with OpenAI's JavaScript SDK and an account of its own for each test: a whole answer of the fake's, with its usage, which the page's `GET /api/usage` for the same account shows used; a long answer that leaves the proxy compressed, read whole; `away` asked, and `model` saying `standard`; a model nobody offers; and `stream: true` refused with its `param`.
+
+## Measured
+
+On 2026-11-28, on the development machine, with FastAPI 0.162.0, uvicorn 0.54.0 and the pinned Caddy 2.11.9.
+
+- **A hang-up reaches a route:** with the body read, `await request.receive()` returned `{"type": "http.disconnect"}` 1.00 s after a client that gave up at 1 s, directly at uvicorn and through the proxy alike. `SameOriginOnly` is a plain ASGI class, and doesn't wrap `receive`.
+- **What uvicorn does with the response to a client that is gone,** read in its source (`httptools_impl`, `send`): it returns before the status line and before its access line. The 499 is written for nobody.
+- **The framework's order:** without a key, a body of the wrong form is answered 401, the dependency first. A body that is no JSON is refused before the key is looked at, with the place `("body", 9)`, an offset; no body, a body that is no object, and a right body sent as `text/plain` have the place `("body",)`.
+- **The least an answer is held for:** `Estimate.tokens` takes the smaller of the plans file's `min_answer_tokens` and the request's longest answer for the least, so a request that asks for fewer tokens than that is held as it asks.
+- **What the Python SDK sends,** read at a transport that answers nothing real: `chat.completions.create` with a model and messages sends those two members and no other; its helper `chat.completions.parse` sends `stream: false` with them.
+- **On the stack as `make up` runs it,** with the shipped config and its one model, `qwen3.5:4b-q4_K_M` on Ollama 0.40.16, through the proxy, as an account put on `dev`, with a key made for the look and revoked after it:
+    - the first answer took 4.1 s, the model being loaded, and the short ones after it 0.16 to 0.74 s, each a `chat.completion` with the four counts of its `usage`: 25 tokens read and 4 written for a question of eleven words, 21 of the 25 from the server's cache when it was asked again;
+    - with `reasoning_effort` `low`, the answer was "yes" with the model's thought as its `reasoning`, 318 tokens written in all, in 8.4 s, and it left the proxy compressed; with `none`, "Yes", 2 tokens, and no `reasoning`;
+    - `max_completion_tokens` 5, and `max_tokens` 5, each cut the answer at 5 tokens, with `finish_reason` `length`;
+    - each refusal was as decided: a stream, tools, an answer in JSON's form, a role `tool`, and a part that is an image, each a 400 with its `param`; a body with a number for a message's content and a temperature of 9, "`messages[0].content`: Input should be a string, or a list of parts. One more thing is wrong in it too.", without the number that was sent; no `messages`; a body that is no JSON, and none at all, with `param` `null`; a model nobody offers and no name, 404; no key, and a key no row has, 401;
+    - **a program that hung up** 2 s into a long answer: the log said so in one line, by the request's id, and nothing else; its row of the ledger counted 29 tokens read and 83 written, by guess; nothing was left held; a short question asked right after was answered in 0.22 s; and the server wrote no access line for it;
+    - the Python SDK, with its retries as it ships them, read an answer as a `ChatCompletion` and the thought as the message's `reasoning`, and each refusal as its `BadRequestError` or `NotFoundError`, with its `param` or its `code`;
+    - eleven rows of the ledger, for the ten answers and the request that was hung up on, none of them left noted as not counted.
+- **On the end-to-end stack,** with the fake model:
+    - a chat completion took 8.3 to 8.8 ms at the median and 10.1 to 11.5 ms at the 95th percentile, over 200 requests on one connection, twice; `GET /v1/models` beside it, 2.9 ms and 4.2 to 4.5 ms. What the route adds to recognizing its key, the status, the hold, the fake's answer, the ledger's row, the settle and its note, is between 5 and 6 ms;
+    - **the SDKs' retries as they ship,** at the model with a budget of one request a minute, right after that request was taken: the Python SDK was answered 429 with `Retry-After: 60`, waited 60.0 s and was answered 200, in one call; the JavaScript SDK, 429 with `Retry-After: 52`, 52.1 s, and 200.
+- **Mistakes were planted,** one at a time, in a scratch copy of the tree: 101 in the relay, the route, the format, the handlers and the runner, against the API's tests.
+    - Of the first 97, 90 failed a test at once. One of the other seven was caught by a test of another file than the ones run for it. Six were gaps, each closed by a test: nothing held that a request counts in its model's budget, tells its breaker and notes its provider's wait; that a stand-in is asked for no longer an answer than its own longest; that a request cancelled from outside, and not by its `Halt`, gives its hold back; that no more is said to be read from the cache than was read, nor that anything is; that the task which listens for a hang-up ends with the wait for an answer; and that a request's tasks run under its own names, where every test had only looked for none left.
+    - Four more were planted for those tests, and two of them failed nothing at first: a request that the runner cuts off at a shutdown must still have its route answered. The test written for it passed for another reason, a model's stream that closes at once under a halt, and was rewritten with a hold that can't be given back.
+    - A commit that fails after the credits are held left them held until they ran out: found by reading and by the review, before any planting, and fixed with a test.
+
+## Consequences
+
+- **Easier:**
+    - a program written for OpenAI's API, with an SDK of OpenAI's or one like them, asks this installation's models with a key its owner made, and reads the answer, its usage and each refusal as it reads OpenAI's own;
+    - the chain's rules hold for a program as for a person, and its credits come out of the same allowance, read in `GET /api/usage`;
+    - a shutdown, and a program that hangs up, end a request as they end a turn, and nothing is left held or uncounted.
+- **Harder:**
+    - **two places follow a model's answer to its end,** `answering.answer` for a turn, with its row, its stream and its beat, and `relay.relay` for a request, with neither: a change to how an answer ends is made in both, and the rules they share are written once in `answering`;
+    - **a request's models are chosen by a third caller of the same eight lines,** the look, the provider's own wait, the breakers, the one rule and what the log says of them, beside `start_turn` and `titles._ask`: a change to that order is made in three places;
+    - **two forms of a body's refusal,** chosen by the path.
+- **What it leaves:**
+    - **no stream:** `stream: true` is refused until the next step;
+    - **no tools:** `tools`, `functions`, an earlier answer's calls and a tool's result are refused;
+    - **no JSON mode:** `response_format` of any type but `text` is refused;
+    - **no limit of the gateway's own,** neither a pace for a key nor answers at once: a key's account is bounded by its usage limits and the providers' budgets, and the chat's rate limit on turns and the plan's answers at once aren't asked;
+    - **no record of which key asked:** the ledger's row names the account, and a request that failed leaves nothing;
+    - **the level of reasoning isn't passed on:** a model is told to reason or not;
+    - **a long refusal for now is tried again by the JavaScript SDK:** twice more, within seconds, when its `Retry-After` is over a minute, and refused each time;
+    - **one thing wrong in a body is named:** the others are counted;
+    - **a usage warning, 75 % or 90 % of a window, isn't said:** the answer has no place for it, and the page says it when it next reads the usage.
+- **How to reverse it:** take out the route in `actio.api.gateway`, with its table, `actio.chat.relay`, the chat completion's half of `actio.api.openai_format`, the gateway's branch of `invalid_request` in `actio.api.problems` and `Problem`'s `param`, `CODES`' 429, and `TurnRunner.start`'s `kind`; put `believed`, `used` and `Used` back as private names of `answering`; take out the tests named above, and the changes to `test_api_description.py`; then `make openapi`. The ledger's rows of requests stay, as any row does.

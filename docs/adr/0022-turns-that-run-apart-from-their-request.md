@@ -487,3 +487,13 @@ A test starts `actio --role all --reload` for real, and sends its server a SIGTE
 - **A usage warning that such a turn was the first to earn isn't sent.** A turn whose conversation was deleted meanwhile is still counted, and can be the one that takes its account past 75 % or 90 % of a limit. The notice of that goes out beside a turn's ending, which this stream no longer has. The counts themselves are right whenever the usage is read; only that one notice is missed.
 - **A turn whose conversation was deleted by another process is still counted** for what it used, as before, and as an answer that a delete stops first is.
 - **The page's words for an interrupted turn,** "The server was restarted while this answer was being written.", didn't bear out a turn given up on while its process was only slow, until the same day, when [ADR 0015](0015-the-web-chat-calls-the-api-from-the-browser.md), revision "the page says which limit an answer reached", changed them.
+
+### 2026-11-28: the runner runs a gateway's request too, which a hang-up stops
+
+A chat completion of the developer gateway's ([ADR 0035](0035-a-chat-completion-is-asked-as-a-turn-is.md)) is asked of its models in the app's `TurnRunner`, as a turn is, so that a shutdown ends it as it ends a turn: the turns' grace, then halted as `interrupted`, recorded while the database is open, and its request answered 503. Asked in its request's own task, it would run on for as long as the web server waits for its requests, 25 s, and then be cut off: its program's connection closed without a word, and what it cost recorded while the application shuts down around it.
+
+- **What the runner runs is named by its kind:** `runner.start(id, work, kind="request")` names the task `request-<id>`, and the line the log says when the work raises `request <id>: it ended with an error`. `kind` defaults to `turn`, and a turn's names and lines are as they were.
+- **Its request reads along, and is the only reader:** it waits for the first of the outcome, which the work hands it, and the program's hang-up. A program's answer has nobody else to read it, nor anyone to join it later, so here, and only here, a connection that closes stops the work: `runner.stop(id)`, which halts it as `stopped` and waits until it is recorded, what was written counted by guess. A turn's reader who leaves still ends nothing.
+- **A mistake of Actio's own in the work is the request's to raise,** once: the work hands it over, and the runner has nothing to log.
+
+**Tests:** `test_turn_runner.py`, a request's task and its line; `test_gateway_api.py`, a shutdown that answers a request 503 and leaves no task, and a mistake raised once; `test_turns_live.py`, a program that hangs up over a real connection.
