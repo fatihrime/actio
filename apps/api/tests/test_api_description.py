@@ -180,6 +180,45 @@ async def test_a_chat_completion_is_described_whole_and_streamed(
     assert "Refused" not in asked["stream"]["description"]
 
 
+async def test_the_tools_of_a_chat_completion_and_their_calls_are_described(
+    description: dict[str, Any],
+) -> None:
+    """Every model a program's tools are taken in, and a model's calls of them answered
+    in, whole and streamed, and every member of each; an earlier call's arguments as the
+    text they are sent as; and the route's 400 and 502 say what of them is refused, and a
+    call not made as required (ADR 0037)."""
+    schemas = description["components"]["schemas"]
+    responses = operations(description)["POST /v1/chat/completions"]["responses"]
+
+    for name in (
+        "ChatCompletionTool",
+        "ChatCompletionToolFunction",
+        "ChatCompletionNamedToolChoice",
+        "ChatCompletionNamedToolChoiceFunction",
+        "ChatCompletionRequestToolCall",
+        "ChatCompletionRequestToolCallFunction",
+        "ChatCompletionMessageToolCall",
+        "ChatCompletionToolCallFunction",
+        "ChatCompletionChunkToolCall",
+    ):
+        assert schemas[name]["description"], name
+        for member, about in schemas[name]["properties"].items():
+            assert about.get("description"), f"{name}.{member}"
+    asked = schemas["ChatCompletionRequest"]["properties"]
+    for member in ("tools", "tool_choice", "parallel_tool_calls", "functions"):
+        assert "yet" not in asked[member]["description"], member
+    message = schemas["ChatCompletionRequestMessage"]["properties"]
+    assert message["tool_call_id"]["description"]
+    arguments = schemas["ChatCompletionRequestToolCallFunction"]["properties"]["arguments"]
+    assert arguments["type"] == "string"
+    assert schemas["ChatCompletionMessage"]["properties"]["tool_calls"]["description"]
+    assert schemas["ChatCompletionChunkDelta"]["properties"]["tool_calls"]["description"]
+    assert "tool_calls" in schemas["CompletionFinishReason"]["enum"]
+    assert "a tool that isn't a function" in responses["400"]["description"]
+    assert "can't call them" in responses["400"]["description"]
+    assert "`tool_choice`" in responses["502"]["description"]
+
+
 async def test_no_operation_of_the_gateway_claims_a_422(description: dict[str, Any]) -> None:
     """The framework describes one for a route with a path parameter, or a body. No
     route under `/v1/` answers one: a body that isn't of the expected form is a 400

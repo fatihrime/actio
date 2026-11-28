@@ -1,8 +1,9 @@
 """OpenAI's official Python SDK reads the gateway's answers: proof that their form is
-OpenAI's (ADR 0034, ADR 0035, ADR 0036). The SDK sends its requests straight to the app,
-in this process, and tries nothing twice, but where a test says otherwise. And it reads
-the recorded answers of `fixtures/gateway/` (`test_gateway_fixtures.py`), each at a
-transport that hands it a file's bytes.
+OpenAI's (ADR 0034, ADR 0035, ADR 0036), the calls of a program's tools among them, and
+that what it sends back of them is taken (ADR 0037). The SDK sends its requests straight
+to the app, in this process, and tries nothing twice, but where a test says otherwise.
+And it reads the recorded answers of `fixtures/gateway/` (`test_gateway_fixtures.py`),
+each at a transport that hands it a file's bytes.
 
 The SDK chooses its exception's class by the status alone, and reads `message`, `type`,
 `param` and `code` from the body's `error` member: so a refusal is one of its own kind,
@@ -12,6 +13,7 @@ gateway answers, member by member, is `test_gateway_api.py`'s.
 No key is written in this file: each is made when the test runs, through the routes,
 or drawn as a key is, for one that no row has."""
 
+import json
 import secrets
 import string
 from collections.abc import AsyncIterator
@@ -33,6 +35,7 @@ from openai import (
     PermissionDeniedError,
     RateLimitError,
 )
+from openai.lib.streaming.chat import FunctionToolCallArgumentsDoneEvent
 from openai.types.chat import ChatCompletion, ChatCompletionChunk
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -41,6 +44,7 @@ from actio.core.settings import Settings
 from actio.identity import accounts
 from actio.identity.passwords import Passwords
 from actio_llm import (
+    Assistant,
     Finish,
     FinishReason,
     LLMError,
@@ -49,7 +53,10 @@ from actio_llm import (
     StreamInterruptedError,
     TextDelta,
     TookTooLongError,
+    ToolCall,
+    ToolResult,
     Usage,
+    User,
 )
 
 pytestmark = pytest.mark.anyio
@@ -423,6 +430,119 @@ async def test_a_streamed_request_the_gateway_refuses_is_the_sdks_bad_request(
     assert gateway.models["standard"].requests == []
 
 
+# --- Tools ----------------------------------------------------------------------------
+
+WEATHER: Any = {
+    "type": "function",
+    "function": {
+        "name": "get_weather",
+        "description": "The weather in a city, now.",
+        "parameters": {
+            "type": "object",
+            "properties": {"city": {"type": "string"}},
+            "required": ["city"],
+        },
+    },
+}
+IZMIR = ToolCall("call_1", "get_weather", {"city": "Izmir"})
+CALLS_DONE = Finish(FinishReason.TOOL_CALLS, Usage(input_tokens=12, output_tokens=5))
+
+
+async def test_the_sdks_own_message_of_a_call_sent_back_with_its_result_is_answered(
+    gateway: Gateway,
+) -> None:
+    """The loop: the program reads the call, runs the tool, and sends back the SDK's own
+    message object, as it hands it on, with `content` empty and the model's `reasoning`
+    beside its calls, and the result after it. The model is sent the earlier answer's
+    call, and the result, linked to it by its id and the tool's name; the reasoning is
+    passed over."""
+    standard = gateway.models["standard"]
+    standard.script = [ReasoningDelta("A tool's to say."), IZMIR, CALLS_DONE]
+    asked: list[Any] = [{"role": "user", "content": "Weather in Izmir?"}]
+
+    async with gateway.sdk(gateway.key) as sdk:
+        called = await sdk.chat.completions.create(
+            model="standard", messages=asked, tools=[WEATHER], reasoning_effort="low"
+        )
+        [choice] = called.choices
+        assert choice.finish_reason == "tool_calls"
+        assert choice.message.content == ""
+        assert choice.message.to_dict()["reasoning"] == "A tool's to say."
+        [call] = choice.message.tool_calls or []
+        assert call.type == "function"
+        assert (call.id, call.function.name) == ("call_1", "get_weather")
+        assert json.loads(call.function.arguments) == {"city": "Izmir"}
+        standard.script = [TextDelta("It is 18 degrees."), DONE]
+        answered = await sdk.chat.completions.create(
+            model="standard",
+            messages=[
+                *asked,
+                choice.message,  # type: ignore[list-item] # the SDK's own, as programs send it
+                {"role": "tool", "tool_call_id": call.id, "content": "18 degrees"},
+            ],
+            tools=[WEATHER],
+        )
+
+    assert answered.choices[0].message.content == "It is 18 degrees."
+    first, second = standard.requests
+    assert first.tools == second.tools
+    assert second.messages == [
+        User("Weather in Izmir?"),
+        Assistant("", tool_calls=(IZMIR,)),
+        ToolResult("call_1", "get_weather", "18 degrees"),
+    ]
+
+
+async def test_the_sdk_reads_calls_streamed_by_its_helper_whose_final_message_has_them(
+    gateway: Gateway,
+) -> None:
+    gateway.models["standard"].script = [TextDelta("Let me look. "), IZMIR, CALLS_DONE]
+
+    async with (
+        gateway.sdk(gateway.key) as sdk,
+        sdk.chat.completions.stream(
+            model="standard", messages=question("Weather in Izmir?"), tools=[WEATHER]
+        ) as stream,
+    ):
+        done = [
+            (event.index, event.name)
+            async for event in stream
+            if isinstance(event, FunctionToolCallArgumentsDoneEvent)
+        ]
+        final = await stream.get_final_completion()
+
+    assert done == [(0, "get_weather")]
+    [choice] = final.choices
+    assert (choice.message.content, choice.finish_reason) == ("Let me look. ", "tool_calls")
+    [call] = choice.message.tool_calls or []
+    assert (call.id, call.function.name, call.function.arguments) == (
+        "call_1",
+        "get_weather",
+        '{"city":"Izmir"}',
+    )
+
+
+async def test_a_call_required_that_the_model_didnt_make_is_the_sdks_status_error(
+    gateway: Gateway,
+) -> None:
+    gateway.models["standard"].script = [TextDelta("It is sunny."), DONE]
+
+    async with gateway.sdk(gateway.key) as sdk:
+        with pytest.raises(InternalServerError) as raised:
+            await sdk.chat.completions.create(
+                model="standard",
+                messages=question("Weather in Izmir?"),
+                tools=[WEATHER],
+                tool_choice="required",
+            )
+
+    assert (raised.value.status_code, raised.value.type, raised.value.param) == (
+        502,
+        "server_error",
+        "tool_choice",
+    )
+
+
 # --- The recorded answers -------------------------------------------------------------
 
 RECORDED = Path(__file__).parent / "fixtures" / "gateway"
@@ -460,6 +580,9 @@ class Read:
     error: tuple[str, str | None, str | None, bool] | None
     """Its message, type and code, when it raised an `APIError`, and whether that is one
     that has a status."""
+    calls: tuple[tuple[int, str, str, str, str], ...] = ()
+    """Each call of a tool, as its chunk had it: its index, id, type, name and
+    arguments."""
 
 
 USAGE = (12, 5, 17, 0)
@@ -487,6 +610,29 @@ RECORDED_STREAMS = {
     "nothing.sse": Read("", "", ["stop"], {"standard"}, None, 0, None),
     "broke_off.sse": Read("Half an ", "", [], {"standard"}, None, 0, BROKE_OFF),
     "stopping.sse": Read("Half an ", "", [], {"standard"}, None, 0, STOPPING),
+    "called.sse": Read(
+        "Let me look. ",
+        "The weather is a tool's to say.",
+        ["tool_calls"],
+        {"standard"},
+        None,
+        0,
+        None,
+        ((0, "call_1", "function", "get_weather", '{"city":"Izmir"}'),),
+    ),
+    "called_twice.sse": Read(
+        "",
+        "",
+        ["tool_calls"],
+        {"standard"},
+        USAGE,
+        1,
+        None,
+        (
+            (0, "call_1", "function", "get_weather", '{"city":"Izmir"}'),
+            (1, "call_2", "function", "get_time", "{}"),
+        ),
+    ),
 }
 
 
@@ -495,10 +641,12 @@ async def test_the_sdk_reads_each_recorded_stream_as_it_was_meant(
     name: str, expected: Read
 ) -> None:
     """The words, the thought, why the model stopped, the model, the usage where there
-    is one, and how many chunks have no choice; and for a stream that broke off, the
-    words before it, and the error, with no status."""
+    is one, how many chunks have no choice, and each call of a tool, whole in its chunk;
+    and for a stream that broke off, the words before it, and the error, with no
+    status."""
     words, thought, reasons, models = "", "", list[str](), set[str]()
     usage, without_a_choice, error = None, 0, None
+    calls: list[tuple[int, str, str, str, str]] = []
     async with replaying(name) as sdk:
         try:
             async for chunk in await sdk.chat.completions.create(
@@ -519,13 +667,27 @@ async def test_the_sdk_reads_each_recorded_stream_as_it_was_meant(
                 [choice] = chunk.choices
                 words += choice.delta.content or ""
                 thought += str(choice.delta.to_dict().get("reasoning", ""))
+                for call in choice.delta.tool_calls or ():
+                    assert call.function is not None
+                    calls.append(
+                        (
+                            call.index,
+                            call.id or "",
+                            call.type or "",
+                            call.function.name or "",
+                            call.function.arguments or "",
+                        )
+                    )
                 if choice.finish_reason is not None:
                     reasons.append(choice.finish_reason)
         except APIError as raised:
             # A status error is what the SDK raises for a status: a stream has none.
             error = (raised.message, raised.type, raised.code, isinstance(raised, APIStatusError))
 
-    assert Read(words, thought, reasons, models, usage, without_a_choice, error) == expected
+    assert (
+        Read(words, thought, reasons, models, usage, without_a_choice, error, tuple(calls))
+        == expected
+    )
 
 
 async def test_the_sdks_helper_makes_the_whole_answer_of_a_stream_with_its_usage() -> None:
@@ -558,4 +720,41 @@ async def test_the_sdks_helper_makes_the_whole_answer_of_a_stream_with_its_usage
             "total_tokens": 17,
             "prompt_tokens_details": {"cached_tokens": 0},
         }
+    assert final.id == whole.id
+
+
+async def test_the_sdks_helper_makes_of_a_stream_with_a_call_the_message_the_whole_answer_has() -> (
+    None
+):
+    """`stream()`, from `called.sse`: its final message has the call, and the words, as
+    the same answer asked whole, `called.json`, has them; and the helper says that the
+    call's arguments are done, once."""
+    async with (
+        replaying("called.sse") as sdk,
+        sdk.chat.completions.stream(
+            model="standard", messages=question(), tools=[WEATHER]
+        ) as stream,
+    ):
+        done = [
+            (event.index, event.name, json.loads(event.arguments))
+            async for event in stream
+            if isinstance(event, FunctionToolCallArgumentsDoneEvent)
+        ]
+        final = await stream.get_final_completion()
+    async with replaying("called.json") as sdk:
+        whole = await sdk.chat.completions.create(
+            model="standard", messages=question(), tools=[WEATHER]
+        )
+
+    assert done == [(0, "get_weather", {"city": "Izmir"})]
+    for read in (final, whole):
+        [choice] = read.choices
+        assert (choice.message.content, choice.finish_reason) == ("Let me look. ", "tool_calls")
+        [call] = choice.message.tool_calls or []
+        assert call.type == "function"
+        assert (call.id, call.function.name, call.function.arguments) == (
+            "call_1",
+            "get_weather",
+            '{"city":"Izmir"}',
+        )
     assert final.id == whole.id

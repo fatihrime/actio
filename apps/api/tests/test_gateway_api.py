@@ -2,7 +2,8 @@
 answer in the form OpenAI's API has, and its errors, which are OpenAI's whoever raised
 them (ADR 0034); and a chat completion, a whole answer asked through the chain of
 models as a turn is, its credits held and counted for the key's account (ADR 0035), or
-streamed from its first piece on (ADR 0036). What OpenAI's own SDK makes of them is
+streamed from its first piece on (ADR 0036), and whose model may call the program's own
+tools (ADR 0037). What OpenAI's own SDK makes of them is
 `test_gateway_sdk.py`'s, a stream's recorded bytes `test_gateway_fixtures.py`'s, and a
 program that hangs up over a connection `test_turns_live.py`'s: only a real connection
 closes. Here, a program that hangs up as a stream begins, or reads slowly, is the app
@@ -49,15 +50,16 @@ from actio.app import create_app
 from actio.catalog import Budget, Catalog, Gate
 from actio.chat import relay, running
 from actio.chat.answering import Asking, Halt
-from actio.chat.relay import Piece
+from actio.chat.relay import Called, Handed, Piece
 from actio.chat.running import TurnRunner
 from actio.core.budget import Budgets
 from actio.core.ids import new_id
 from actio.core.resources import Resources, open_resources
 from actio.core.settings import Settings
+from actio.core.text import NESTED_AT_MOST
 from actio.identity import accounts
 from actio.identity.passwords import Passwords
-from actio.usage.limits import Account, UsageLimits
+from actio.usage.limits import Account, UsageLimits, held_for_prompt
 from actio.usage.models import Uncounted, UsageEntry
 from actio.usage.plans import Plans
 from actio_llm import (
@@ -68,6 +70,7 @@ from actio_llm import (
     FinishReason,
     LLMError,
     ModelNotFoundError,
+    MustCall,
     ProviderError,
     ProviderUnavailableError,
     RateLimitedError,
@@ -77,8 +80,13 @@ from actio_llm import (
     System,
     TextDelta,
     TookTooLongError,
+    ToolCall,
+    ToolResult,
+    ToolSpec,
+    UnsupportedFeatureError,
     Usage,
     User,
+    call_tokens,
     prompt_tokens,
     tokens_in,
 )
@@ -736,17 +744,84 @@ async def test_a_member_passed_over_changes_nothing(gateway: Gateway, lineup: An
     assert with_more.json()["choices"] == plain.json()["choices"]
 
 
+WEATHER: dict[str, Any] = {
+    "type": "function",
+    "function": {
+        "name": "get_weather",
+        "description": "The weather in a city, now.",
+        "parameters": {
+            "type": "object",
+            "properties": {"city": {"type": "string"}},
+            "required": ["city"],
+        },
+        "strict": True,
+    },
+}
+"""A tool a program offers, as OpenAI's API takes one: `strict` is passed over."""
+WEATHER_SPEC = ToolSpec(
+    "get_weather",
+    "The weather in a city, now.",
+    {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]},
+)
+"""`WEATHER` as the model is offered it, in the neutral format."""
+CLOCK_TOOL: dict[str, Any] = {"type": "function", "function": {"name": "get_time"}}
+"""A tool with no description and no parameters."""
+CLOCK_SPEC = ToolSpec("get_time", "", {"type": "object", "properties": {}})
+
+NO_TOOL_TO_CALL = (
+    "The request offers no tool, so none can be required: send its `tools`, or leave"
+    " `tool_choice` out."
+)
+CHOICE_FORM = (
+    'A `tool_choice` here is "auto", "none", "required", or one of the request\'s tools by'
+    ' its name: {"type": "function", "function": {"name": …}}.'
+)
+NAMED = {"type": "function", "function": {"name": "get_weather"}}
+"""A `tool_choice` that names `WEATHER`."""
+
 REFUSED_BY_NAME: list[tuple[str, dict[str, Any], str]] = [
     ("n", {"n": 2}, "One answer is written for a request here: leave `n` out, or send 1."),
     (
-        "tools",
-        {"tools": [{"type": "function", "function": {"name": "weather"}}]},
-        "Tools aren't offered to a model here yet: leave `tools` out, or send an empty list.",
+        "tools[1].type",
+        {"tools": [WEATHER, {"type": "custom", "custom": {"name": "grep"}}]},
+        'Only functions are offered to a model here: send each tool of type "function", with'
+        " its `function`.",
+    ),
+    (
+        "tools[2].function.name",
+        {"tools": [WEATHER, CLOCK_TOOL, WEATHER]},
+        "Two tools of this request have the same name: give each a name of its own.",
     ),
     (
         "functions",
         {"functions": [{"name": "weather"}]},
-        "Tools aren't offered to a model here yet: leave `functions` out, or send an empty list.",
+        "`functions` is OpenAI's older form of tools, and isn't taken here: send them as"
+        ' `tools`, each of type "function".',
+    ),
+    ("tool_choice", {"tool_choice": "required"}, NO_TOOL_TO_CALL),
+    ("tool_choice", {"tools": [], "tool_choice": "required"}, NO_TOOL_TO_CALL),
+    ("tool_choice", {"tools": None, "tool_choice": NAMED}, NO_TOOL_TO_CALL),
+    (
+        "tool_choice",
+        {"tools": [CLOCK_TOOL], "tool_choice": NAMED},
+        "`tool_choice` names a tool that `tools` doesn't offer: name one of them, by its"
+        " `function.name`.",
+    ),
+    (
+        "tool_choice",
+        {
+            "tools": [WEATHER],
+            "tool_choice": {
+                "type": "allowed_tools",
+                "allowed_tools": {"mode": "auto", "tools": [NAMED]},
+            },
+        },
+        CHOICE_FORM,
+    ),
+    (
+        "tool_choice",
+        {"tools": [WEATHER], "tool_choice": {"type": "custom", "custom": {"name": "grep"}}},
+        CHOICE_FORM,
     ),
     (
         "response_format",
@@ -772,12 +847,23 @@ REFUSED_BY_NAME: list[tuple[str, dict[str, Any], str]] = [
 ]
 
 ROLE = (
-    "A message's role here is `system`, `developer`, `user` or `assistant`: no tools are"
-    " offered to a model yet, so no tool's result is taken either."
+    "A message's role here is `system`, `developer`, `user`, `assistant`, or `tool` for a"
+    " tool's result."
 )
-CALLED = (
-    "Tools aren't offered to a model here yet, so an earlier answer that called one isn't"
-    " taken either: leave its `{member}` out, and send its words as its `content`."
+FUNCTION_ROLE = (
+    "The role `function` is OpenAI's older form of a tool's result, and isn't taken here:"
+    " send the result with the role `tool`, and the `id` of its call as its `tool_call_id`."
+)
+FUNCTION_CALL = (
+    "`function_call` is OpenAI's older form of an earlier answer's call, and isn't taken"
+    " here: send the call in its `tool_calls`."
+)
+NO_CALL_ID = (
+    "A tool's result needs the `id` of the call it is the result of, as its `tool_call_id`."
+)
+UNANSWERED = (
+    "A tool's result is the result of a call that an earlier answer in the request made:"
+    " its `tool_call_id` is the `id` of no call before it."
 )
 WORDLESS = (
     "A message here needs its words: send its `content`, as a string or a list of parts of"
@@ -789,25 +875,47 @@ NOT_TEXT = (
 )
 EARLIER = {"role": "user", "content": "What is a derailleur?"}
 
+
+def called(call_id: str = "call_1", name: str = "get_weather", arguments: str = "{}") -> Any:
+    """A call of a tool in an earlier answer, as a program sends it back."""
+    return {"id": call_id, "type": "function", "function": {"name": name, "arguments": arguments}}
+
+
+def calling(*calls: Any, **more: Any) -> Any:
+    """An earlier answer that made `calls`, as a program sends it back."""
+    return {"role": "assistant", "tool_calls": list(calls), **more}
+
+
+def result(call_id: str | None = "call_1", content: Any = "Sunny, 18 degrees.") -> Any:
+    """A tool's result, as a program sends it: `None` for an id of `null`."""
+    return {"role": "tool", "tool_call_id": call_id, "content": content}
+
+
 REFUSED_IN_A_MESSAGE = [
-    ("messages[1].role", {"role": "tool", "content": "Sunny", "tool_call_id": "a"}, ROLE),
-    ("messages[1].role", {"role": "function", "content": "Sunny", "name": "weather"}, ROLE),
+    ("messages[1].tool_call_id", result("a"), UNANSWERED),
+    ("messages[1].tool_call_id", {"role": "tool", "content": "Sunny"}, NO_CALL_ID),
+    ("messages[1].tool_call_id", result(""), NO_CALL_ID),
+    ("messages[1].tool_call_id", result(None), NO_CALL_ID),
+    (
+        "messages[1].role",
+        {"role": "function", "content": "Sunny", "name": "weather"},
+        FUNCTION_ROLE,
+    ),
     ("messages[1].role", {"role": "narrator", "content": "Meanwhile."}, ROLE),
     (
-        "messages[1].tool_calls",
-        {
-            "role": "assistant",
-            "content": None,
-            "tool_calls": [{"id": "a", "type": "function", "function": {"name": "weather"}}],
-        },
-        CALLED.format(member="tool_calls"),
+        "messages[1].tool_calls[1].type",
+        calling(called(), {"id": "c2", "type": "custom", "custom": {"name": "grep", "input": ""}}),
+        "Only calls of functions are taken in an earlier answer here: send each call of type"
+        ' "function", with its `function`.',
     ),
     (
         "messages[1].function_call",
         {"role": "assistant", "content": "", "function_call": {"name": "weather"}},
-        CALLED.format(member="function_call"),
+        FUNCTION_CALL,
     ),
     ("messages[1].content", {"role": "assistant"}, WORDLESS),
+    ("messages[1].content", {"role": "assistant", "tool_calls": []}, WORDLESS),
+    ("messages[1].content", {"role": "tool", "tool_call_id": "call_1"}, WORDLESS),
     ("messages[1].content", {"role": "user", "content": None}, WORDLESS),
     (
         "messages[1].content",
@@ -827,6 +935,29 @@ REFUSED_IN_A_MESSAGE = [
     ),
 ]
 
+REFUSED_IN_THE_MESSAGES: list[tuple[str, list[Any], str]] = [
+    # A result that comes before its call.
+    ("messages[1].tool_call_id", [EARLIER, result(), calling(called())], UNANSWERED),
+    # One whose id the earlier answer's call doesn't have: matched exactly.
+    (
+        "messages[2].tool_call_id",
+        [EARLIER, calling(called("call_1")), result("Call_1")],
+        UNANSWERED,
+    ),
+    (
+        "messages[2].tool_call_id",
+        [EARLIER, calling(called("call_1")), result("call_1 ")],
+        UNANSWERED,
+    ),
+    # Calls in a message that isn't an earlier answer are passed over: none was made.
+    (
+        "messages[1].tool_call_id",
+        [{"role": "user", "content": "Weather?", "tool_calls": [called()]}, result()],
+        UNANSWERED,
+    ),
+]
+"""Messages refused for what comes before them: as the request sends them, whole."""
+
 
 @pytest.mark.parametrize(
     ("param", "sent", "said"),
@@ -836,13 +967,18 @@ REFUSED_IN_A_MESSAGE = [
             (param, {"model": "standard", "messages": [EARLIER, message]}, said)
             for param, message, said in REFUSED_IN_A_MESSAGE
         ),
+        *(
+            (param, {"model": "standard", "messages": messages, "tools": [WEATHER]}, said)
+            for param, messages, said in REFUSED_IN_THE_MESSAGES
+        ),
     ],
 )
 async def test_a_member_the_answer_wouldnt_hold_is_refused_by_name_and_leaves_nothing_behind(
     gateway: Gateway, lineup: Any, db: AsyncSession, param: str, sent: Any, said: str
 ) -> None:
     """What isn't done here, and what to send instead, with the member as `param`: the
-    model is asked nothing, and nothing is held or counted."""
+    model is asked nothing, and nothing is held or counted. Never what was sent: no
+    tool's name, no id."""
     model = lineup.add("standard", TextDelta("Never."), DONE)
     catalog = lineup.catalog()
     opened = await gateway.opened(catalog, plans=gateway.limited(catalog))
@@ -852,6 +988,8 @@ async def test_a_member_the_answer_wouldnt_hold_is_refused_by_name_and_leaves_no
     assert response.status_code == 400
     assert response.headers["content-type"] == JSON
     assert response.json() == openais(said, code=None, param=param)
+    for sent_name in ("weather", "get_time", "grep", "call_1", "Call_1"):
+        assert sent_name not in response.text
     assert model.requests == []
     assert await ledger(db) == []
     assert await opened.session() == (0, 0)
@@ -2872,6 +3010,1302 @@ async def test_the_models_are_asked_the_same_whether_the_answer_is_streamed_or_w
     assert second == first
 
 
+# --- Tools ------------------------------------------------------------------------------
+#
+# A program offers its own tools to the model, reads the model's calls of them, whole or
+# in a stream, runs them itself, and sends the results back in its next request (ADR
+# 0037). Nothing here runs a tool: the tools are passed on to the model, and its calls on
+# to the program.
+
+CALLS_DONE = Finish(FinishReason.TOOL_CALLS, Usage(input_tokens=12, output_tokens=5))
+"""An answer's last event when its model called tools, with its provider's count."""
+IZMIR = ToolCall("call_1", "get_weather", {"city": "İzmir", "days": [1, 2]})
+"""A call as a model's client hands it on: whole, its arguments read."""
+IZMIR_SAID = {
+    "id": "call_1",
+    "type": "function",
+    "function": {"name": "get_weather", "arguments": '{"city":"İzmir","days":[1,2]}'},
+}
+"""`IZMIR`, as an answer says it: its arguments JSON's compact text, their characters as
+they are."""
+THE_TIME = ToolCall("call_2", "get_time", {})
+THE_TIME_SAID = {
+    "id": "call_2",
+    "type": "function",
+    "function": {"name": "get_time", "arguments": "{}"},
+}
+NOT_CALLED = (
+    "The model didn't call a tool, as the request's `tool_choice` requires. Try again, or"
+    ' send `tool_choice` as "auto".'
+)
+CANT_CALL = "This model can't call tools: leave `tools` out, or ask another model."
+
+
+def with_tools(text: str = "Weather in İzmir?", **more: Any) -> Any:
+    """A request for a chat completion of one question, which offers `WEATHER`."""
+    return asked(text, **({"tools": [WEATHER]} | more))
+
+
+def message_of(response: httpx.Response) -> Any:
+    """The message of a whole answer."""
+    assert response.status_code == 200, response.text
+    return response.json()["choices"][0]["message"]
+
+
+async def sent_as_text(opened: Opened, body: Any) -> httpx.Response:
+    """Ask for a chat completion of `body`, as Python's own `json` writes it: `NaN` and
+    `Infinity` as they are, which a client's `json=` refuses to write, and half a
+    surrogate pair as its escape."""
+    return await asyncio.wait_for(
+        opened.program.post(
+            COMPLETIONS,
+            content=json.dumps(body).encode(),
+            headers=bearer(opened.key) | {"content-type": JSON},
+        ),
+        PATIENCE_S,
+    )
+
+
+async def test_a_call_of_a_tool_offered_is_in_the_whole_answer_its_arguments_compact(
+    gateway: Gateway, lineup: Any, clock: Any, server_ids: Any
+) -> None:
+    """The tools go to the model in the neutral format, `strict` passed over, a tool of
+    no parameters given a schema of none, and nothing required of it. The answer's
+    message holds the call, `content` empty, and its reason is `tool_calls`."""
+    model = lineup.add("standard", IZMIR, CALLS_DONE)
+    opened = await gateway.opened(lineup.catalog())
+
+    response = await opened.ask(asked("Weather in İzmir?", tools=[WEATHER, CLOCK_TOOL]))
+
+    expected = completion(
+        server_ids.made[-1],
+        created=clock.now,
+        content="",
+        read=12,
+        written=5,
+        finish_reason="tool_calls",
+    )
+    expected["choices"][0]["message"]["tool_calls"] = [IZMIR_SAID]
+    assert response.status_code == 200, response.text
+    assert response.json() == expected
+    assert '"arguments":"{\\"city\\":\\"İzmir\\",\\"days\\":[1,2]}"' in response.text
+    [request] = model.requests
+    assert (list(request.tools), request.must_call) == ([WEATHER_SPEC, CLOCK_SPEC], None)
+
+
+@pytest.mark.parametrize(
+    ("more", "usage"),
+    [
+        ({}, {}),
+        (
+            WITH_USAGE,
+            {
+                "usage": {
+                    "prompt_tokens": 12,
+                    "completion_tokens": 5,
+                    "total_tokens": 17,
+                    "prompt_tokens_details": {"cached_tokens": 0},
+                }
+            },
+        ),
+    ],
+    ids=["without its usage", "with it"],
+)
+async def test_a_stream_that_begins_with_a_call_says_it_whole_in_a_chunk_of_its_own(
+    gateway: Gateway, lineup: Any, clock: Any, server_ids: Any, more: Any, usage: Any
+) -> None:
+    """The first chunk as ever, the call's with all five of its members, the last chunk
+    with `tool_calls`, the usage after it when asked for, and `[DONE]`."""
+    lineup.add("standard", IZMIR, CALLS_DONE)
+    opened = await gateway.opened(lineup.catalog())
+
+    response = await opened.ask(streamed("Weather in İzmir?", tools=[WEATHER], **more))
+
+    each: dict[str, Any] = {"usage": None} if usage else {}
+    of = partial(chunk, server_ids.made[-1], clock.now)
+    assert response.status_code == 200
+    assert events_of(response) == [
+        of({"role": "assistant", "content": ""}, **each),
+        of({"tool_calls": [{"index": 0, **IZMIR_SAID}]}, **each),
+        of({}, finish_reason="tool_calls", **each),
+        *([of(None, **usage)] if usage else []),
+        "[DONE]",
+    ]
+
+
+async def test_calls_keep_their_place_among_the_pieces_and_are_counted_from_0(
+    gateway: Gateway, lineup: Any, clock: Any, server_ids: Any
+) -> None:
+    """A thought, words, a call, more words and a second call: streamed in that order, the
+    calls `index` 0 and 1; and whole, the words joined, and the calls in their order."""
+    script = [
+        ReasoningDelta("Both."),
+        TextDelta("Let me look. "),
+        IZMIR,
+        TextDelta("And the time. "),
+        THE_TIME,
+        CALLS_DONE,
+    ]
+    lineup.add("standard", *script, thinking=True)
+    opened = await gateway.opened(lineup.catalog())
+    sent = asked("Both?", tools=[WEATHER, CLOCK_TOOL], reasoning_effort="low")
+
+    response = await opened.ask({**sent, "stream": True})
+    request_id = server_ids.made[-1]
+    whole = await opened.ask(sent)
+
+    of = partial(chunk, request_id, clock.now)
+    assert events_of(response) == [
+        of({"role": "assistant", "content": ""}),
+        of({"reasoning": "Both."}),
+        of({"content": "Let me look. "}),
+        of({"tool_calls": [{"index": 0, **IZMIR_SAID}]}),
+        of({"content": "And the time. "}),
+        of({"tool_calls": [{"index": 1, **THE_TIME_SAID}]}),
+        of({}, finish_reason="tool_calls"),
+        "[DONE]",
+    ]
+    assert message_of(whole) == {
+        "role": "assistant",
+        "content": "Let me look. And the time. ",
+        "reasoning": "Both.",
+        "tool_calls": [IZMIR_SAID, THE_TIME_SAID],
+    }
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
+@pytest.mark.parametrize(
+    "more",
+    [{}, {"tools": []}, {"tools": [WEATHER], "tool_choice": "none"}],
+    ids=["no tools", "an empty list", "tool_choice none"],
+)
+async def test_a_call_by_a_model_offered_no_tools_is_its_failure_as_ever(
+    gateway: Gateway,
+    lineup: Any,
+    db: AsyncSession,
+    server_ids: Any,
+    caplog: pytest.LogCaptureFixture,
+    more: Any,
+    stream: bool,
+) -> None:
+    """With `tool_choice` "none" the tools aren't shown to the model at all: a model that
+    calls one all the same has called a tool nobody offered it. The 502 of a model's
+    failure, before anything was handed on, whole or streamed, and nothing counted."""
+    model = lineup.add("standard", IZMIR, CALLS_DONE)
+    catalog = lineup.catalog()
+    opened = await gateway.opened(catalog, plans=gateway.limited(catalog))
+
+    response = await opened.ask(streamed(**more) if stream else asked(**more))
+
+    request_id = server_ids.made[-1]
+    assert response.status_code == 502
+    assert response.headers["content-type"] == JSON
+    assert response.json() == openais("The model's server failed.", kind="server_error", code=None)
+    [request] = model.requests
+    assert (list(request.tools), request.must_call) == ([], None)
+    assert await ledger(db) == []
+    assert await opened.session() == (0, 0)
+    assert told(caplog, request_id) == [
+        f"request {request_id}: the model failed (ProviderError), and it is answered as model_error"
+    ]
+
+
+async def test_the_guess_at_the_prompt_counts_the_tools_shown_to_the_model_and_none_for_none(
+    gateway: Gateway, lineup: Any, db: AsyncSession
+) -> None:
+    """The credits are held by it, and the request counted by it without a provider's
+    count, as its row of the ledger has it: the tools shown to the model are read with
+    the messages, and with `tool_choice` "none" none is shown, nor counted. With "auto"
+    the same request offers them."""
+    hold = asyncio.Event()
+    model = lineup.add("standard", TextDelta("Sunny."), hold, Finish(FinishReason.STOP, None))
+    catalog = lineup.catalog()
+    opened = await gateway.opened(catalog, plans=gateway.limited(catalog))
+    question = [User("Weather in İzmir?")]
+    sent: dict[str, dict[str, Any]] = {
+        "no tools": {},
+        "none shown": {"tools": [WEATHER], "tool_choice": "none"},
+        "one": {"tools": [WEATHER], "tool_choice": "auto"},
+        "two": {"tools": [WEATHER, CLOCK_TOOL]},
+    }
+    guesses = {
+        "no tools": prompt_tokens(question),
+        "none shown": prompt_tokens(question),
+        "one": prompt_tokens(question, [WEATHER_SPEC]),
+        "two": prompt_tokens(question, [WEATHER_SPEC, CLOCK_SPEC]),
+    }
+    holding: dict[str, int] = {}
+
+    for name, more in sent.items():
+        hold.clear()
+        asking = opened.asking(asked("Weather in İzmir?", **more))
+        try:
+            await held(model)
+            holding[name] = (await opened.session())[1]
+        finally:
+            hold.set()
+        assert (await ended(asking)).status_code == 200
+
+    assert [list(request.tools) for request in model.requests] == [
+        [],
+        [],
+        [WEATHER_SPEC],
+        [WEATHER_SPEC, CLOCK_SPEC],
+    ]
+    assert guesses["no tools"] < guesses["one"] < guesses["two"]
+    # By guess, the prompt's: the rows' moments are the same, by the test's clock.
+    assert sorted(entry.input_tokens for entry in await ledger(db)) == sorted(guesses.values())
+    for name, guess in guesses.items():
+        assert holding[name] - holding["no tools"] == held_for_prompt(guess) - held_for_prompt(
+            guesses["no tools"]
+        ), name
+
+
+async def test_what_a_request_with_tools_takes_of_its_models_budget_counts_them_and_its_calls(
+    gateway: Gateway, lineup: Any, clock: Any, budgets: Budgets
+) -> None:
+    """Without a provider's count: the guess at the prompt, the tools shown to the model
+    in it, and what was handed on, a call as its name and its arguments' text."""
+    model = lineup.add(
+        "standard",
+        TextDelta("Fine."),
+        Finish(FinishReason.STOP, None),
+        budget={"tokens_a_minute": 10_000},
+    )
+    catalog = lineup.catalog()
+    opened = await gateway.opened(catalog)
+    budget = budget_of(catalog, "standard")
+    question = [User("Weather in İzmir?")]
+
+    async def took(body: Any) -> int:
+        before = (await taken(budgets, budget, clock.now))["tokens a minute"]
+        assert (await opened.ask(body)).status_code == 200
+        return (await taken(budgets, budget, clock.now))["tokens a minute"] - before
+
+    plain = await took(asked("Weather in İzmir?"))
+    offered = await took(with_tools())
+    model.script = [IZMIR, Finish(FinishReason.TOOL_CALLS, None)]
+    called_it = await took(with_tools())
+
+    assert plain == prompt_tokens(question) + tokens_in("Fine.")
+    assert offered == prompt_tokens(question, [WEATHER_SPEC]) + tokens_in("Fine.")
+    assert called_it == prompt_tokens(question, [WEATHER_SPEC]) + call_tokens(IZMIR)
+
+
+@pytest.mark.parametrize(
+    ("finish", "counts"),
+    [
+        (
+            Finish(FinishReason.TOOL_CALLS, None),
+            (prompt_tokens([User("Weather?")], [WEATHER_SPEC]), call_tokens(IZMIR), True),
+        ),
+        (
+            Finish(FinishReason.TOOL_CALLS, Usage(input_tokens=12, output_tokens=0)),
+            (prompt_tokens([User("Weather?")], [WEATHER_SPEC]), call_tokens(IZMIR), True),
+        ),
+        (CALLS_DONE, (12, 5, False)),
+    ],
+    ids=["no count", "a count of nothing written", "a count"],
+)
+async def test_an_answer_that_is_a_call_alone_is_never_free(
+    gateway: Gateway,
+    lineup: Any,
+    db: AsyncSession,
+    server_ids: Any,
+    caplog: pytest.LogCaptureFixture,
+    finish: Finish,
+    counts: tuple[int, int, bool],
+) -> None:
+    """Without a count, or with one that says nothing was written beside the call, which
+    can't be right either, by guess, the call counted as its name and its arguments'
+    text; with a count, by the count."""
+    lineup.add("standard", IZMIR, finish)
+    catalog = lineup.catalog()
+    opened = await gateway.opened(catalog, plans=gateway.limited(catalog))
+
+    response = await opened.ask(with_tools("Weather?"))
+
+    request_id = server_ids.made[-1]
+    assert message_of(response)["tool_calls"] == [IZMIR_SAID]
+    [entry] = await ledger(db)
+    assert (entry.input_tokens, entry.output_tokens, entry.estimated) == counts
+    assert entry.credits > 0
+    disbelieved = [line for line in told(caplog, request_id) if "can't be right" in line]
+    assert len(disbelieved) == (finish.usage is not None and finish.usage.output_tokens == 0)
+
+
+async def test_a_model_that_cant_call_tools_is_refused_them_and_asked_without(
+    gateway: Gateway, lineup: Any, db: AsyncSession
+) -> None:
+    """No ready model of its chain can call any: 400, `param` `tools`, before anything is
+    held. With `tool_choice` "none" no tool is offered to it, and it is asked."""
+    model = lineup.add("standard", TextDelta("Sunny."), DONE, tools=False)
+    lineup.add("away", then=["standard"], state="unreachable")
+    catalog = lineup.catalog()
+    opened = await gateway.opened(catalog, plans=gateway.limited(catalog))
+
+    refused = await opened.ask(with_tools())
+    refused_for_its_stand_in = await opened.ask(with_tools(model="away"))
+    left = (model.requests[:], await ledger(db), await opened.session())
+    shown_none = await opened.ask(with_tools(tool_choice="none"))
+
+    for response in (refused, refused_for_its_stand_in):
+        assert response.status_code == 400
+        assert response.json() == openais(CANT_CALL, code=None, param="tools")
+    assert left == ([], [], (0, 0))
+    assert message_of(shown_none)["content"] == "Sunny."
+    [request] = model.requests
+    assert list(request.tools) == []
+    assert len(await ledger(db)) == 1
+
+
+async def test_a_model_that_cant_call_tools_is_asked_with_them_beside_a_stand_in_that_can(
+    gateway: Gateway, lineup: Any
+) -> None:
+    """As any: its server refuses, and the walk moves on, to one that calls."""
+    deep = lineup.add("deep", UnsupportedFeatureError("no tools"), then=["plain"], tools=False)
+    plain = lineup.add("plain", IZMIR, CALLS_DONE)
+    opened = await gateway.opened(lineup.catalog())
+
+    response = await opened.ask(with_tools(model="deep"))
+
+    assert response.json()["model"] == "plain"
+    assert message_of(response)["tool_calls"] == [IZMIR_SAID]
+    assert [list(r.tools) for r in (*deep.requests, *plain.requests)] == [[WEATHER_SPEC]] * 2
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
+async def test_a_stand_ins_call_names_the_stand_in(
+    gateway: Gateway, lineup: Any, clock: Any, server_ids: Any, stream: bool
+) -> None:
+    lineup.add("deep", ProviderUnavailableError("busy"), then=["plain"])
+    lineup.add("plain", IZMIR, CALLS_DONE)
+    opened = await gateway.opened(lineup.catalog())
+
+    response = await opened.ask(with_tools(model="deep", stream=stream))
+
+    if stream:
+        of = partial(chunk, server_ids.made[-1], clock.now, model="plain")
+        assert events_of(response)[:2] == [
+            of({"role": "assistant", "content": ""}),
+            of({"tool_calls": [{"index": 0, **IZMIR_SAID}]}),
+        ]
+    else:
+        assert response.json()["model"] == "plain"
+        assert message_of(response)["tool_calls"] == [IZMIR_SAID]
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
+async def test_a_calls_id_name_and_arguments_are_made_storable_where_they_come_in(
+    gateway: Gateway, lineup: Any, clock: Any, server_ids: Any, stream: bool
+) -> None:
+    """Half a surrogate pair and U+0000, in its id, its name, its arguments' values and
+    their members' names, at any depth: U+FFFD, answered as strict JSON."""
+    odd = ToolCall(
+        "call_\ud800",
+        "get_\udc00weather",
+        {"city": "\ud800zmir", "deep": [{"\udc00": {"x": "\x00"}}]},
+    )
+    lineup.add("standard", odd, CALLS_DONE)
+    opened = await gateway.opened(lineup.catalog())
+
+    response = await opened.ask(with_tools(stream=stream))
+
+    said = {
+        "id": "call_�",
+        "type": "function",
+        "function": {
+            "name": "get_�weather",
+            "arguments": '{"city":"�zmir","deep":[{"�":{"x":"�"}}]}',
+        },
+    }
+    if stream:
+        of = partial(chunk, server_ids.made[-1], clock.now)
+        assert events_of(response)[1] == of({"tool_calls": [{"index": 0, **said}]})
+    else:
+        assert message_of(response)["tool_calls"] == [said]
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
+@pytest.mark.parametrize(
+    "arguments",
+    [{"t": math.nan}, {"t": [1, {"u": math.inf}]}, {"t": -math.inf}],
+    ids=["NaN", "Infinity, deeper", "minus Infinity"],
+)
+async def test_a_call_whose_arguments_json_cant_write_is_the_models_failure(
+    gateway: Gateway,
+    lineup: Any,
+    db: AsyncSession,
+    server_ids: Any,
+    caplog: pytest.LogCaptureFixture,
+    arguments: Any,
+    stream: bool,
+) -> None:
+    """Never a 500: the 502 of a model's failure, whole or streamed, nothing having been
+    handed on, and nothing counted."""
+    lineup.add("standard", ToolCall("call_1", "get_weather", arguments), CALLS_DONE)
+    catalog = lineup.catalog()
+    opened = await gateway.opened(catalog, plans=gateway.limited(catalog))
+
+    response = await opened.ask(with_tools(stream=stream))
+
+    request_id = server_ids.made[-1]
+    assert response.status_code == 502
+    assert response.json() == openais("The model's server failed.", kind="server_error", code=None)
+    assert await ledger(db) == []
+    assert told(caplog, request_id) == [
+        f"request {request_id}: the model failed (ProviderError), and it is answered as model_error"
+    ]
+
+
+async def test_a_model_that_fails_after_a_call_ends_the_stream_with_its_error_and_no_stand_in(
+    gateway: Gateway, lineup: Any, clock: Any, server_ids: Any, db: AsyncSession
+) -> None:
+    """A call is something handed on: the walk doesn't move on after it. The stream's last
+    event is the error, with no `[DONE]`, and nothing is counted."""
+    lineup.add("standard", IZMIR, StreamInterruptedError("cut"), then=["second"])
+    second = lineup.add("second", TextDelta("Never."), DONE)
+    catalog = lineup.catalog()
+    opened = await gateway.opened(catalog, plans=gateway.limited(catalog))
+
+    response = await opened.ask(with_tools(stream=True))
+
+    of = partial(chunk, server_ids.made[-1], clock.now)
+    assert events_of(response) == [
+        of({"role": "assistant", "content": ""}),
+        of({"tool_calls": [{"index": 0, **IZMIR_SAID}]}),
+        openais(
+            "The answer broke off: the connection to the model was lost.",
+            kind="server_error",
+            code=None,
+        ),
+    ]
+    assert second.requests == []
+    assert await ledger(db) == []
+
+
+async def test_a_model_that_fails_after_a_call_fails_a_whole_answer_and_no_stand_in_is_asked(
+    gateway: Gateway, lineup: Any, db: AsyncSession
+) -> None:
+    """The same for an answer asked whole: its status, nothing of the call, nothing
+    counted, and the model that stands in never asked."""
+    lineup.add("standard", IZMIR, StreamInterruptedError("cut"), then=["second"])
+    second = lineup.add("second", TextDelta("Never."), DONE)
+    opened = await gateway.opened(lineup.catalog())
+
+    response = await opened.ask(with_tools())
+
+    assert (response.status_code, response.headers["content-type"]) == (502, JSON)
+    assert response.json() == openais(
+        "The answer broke off: the connection to the model was lost.",
+        kind="server_error",
+        code=None,
+    )
+    assert second.requests == []
+    assert await ledger(db) == []
+
+
+THREE_CALLS = (
+    IZMIR,
+    THE_TIME,
+    ToolCall("call_3", "get_weather", {"city": "Bursa"}),
+    CALLS_DONE,
+)
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
+async def test_one_call_at_most_keeps_the_models_first_and_drops_the_others(
+    gateway: Gateway,
+    lineup: Any,
+    clock: Any,
+    server_ids: Any,
+    caplog: pytest.LogCaptureFixture,
+    stream: bool,
+) -> None:
+    """`parallel_tool_calls: false`, of a model that makes three: the first, `index` 0,
+    and the reason `tool_calls`; the log says how many were dropped, by the request's id,
+    and nothing else of them. The model's server isn't told."""
+    model = lineup.add("standard", *THREE_CALLS)
+    opened = await gateway.opened(lineup.catalog())
+
+    response = await opened.ask(
+        asked(tools=[WEATHER, CLOCK_TOOL], parallel_tool_calls=False, stream=stream)
+    )
+
+    request_id = server_ids.made[-1]
+    if stream:
+        of = partial(chunk, request_id, clock.now)
+        assert events_of(response) == [
+            of({"role": "assistant", "content": ""}),
+            of({"tool_calls": [{"index": 0, **IZMIR_SAID}]}),
+            of({}, finish_reason="tool_calls"),
+            "[DONE]",
+        ]
+    else:
+        assert message_of(response)["tool_calls"] == [IZMIR_SAID]
+        assert response.json()["choices"][0]["finish_reason"] == "tool_calls"
+    assert told(caplog, request_id) == [
+        f"request {request_id}: dropped 2 of the model's calls, after the first: its request"
+        " takes one at most"
+    ]
+    [request] = model.requests
+    assert request.must_call is None
+
+
+@pytest.mark.parametrize("parallel", [{}, {"parallel_tool_calls": True}], ids=["left out", "true"])
+async def test_without_one_call_at_most_every_call_is_in_the_answer(
+    gateway: Gateway, lineup: Any, server_ids: Any, caplog: pytest.LogCaptureFixture, parallel: Any
+) -> None:
+    lineup.add("standard", *THREE_CALLS)
+    opened = await gateway.opened(lineup.catalog())
+
+    response = await opened.ask(asked(tools=[WEATHER, CLOCK_TOOL], **parallel))
+
+    assert [call["id"] for call in message_of(response)["tool_calls"]] == [
+        "call_1",
+        "call_2",
+        "call_3",
+    ]
+    assert told(caplog, server_ids.made[-1]) == []
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
+@pytest.mark.parametrize(
+    ("choice", "required"),
+    [("required", MustCall()), (NAMED, MustCall("get_weather"))],
+    ids=["any tool", "the one named"],
+)
+async def test_a_call_required_is_passed_on_and_an_answer_in_words_is_a_502_that_costs_nothing(
+    gateway: Gateway,
+    lineup: Any,
+    db: AsyncSession,
+    server_ids: Any,
+    caplog: pytest.LogCaptureFixture,
+    choice: Any,
+    required: MustCall,
+    stream: bool,
+) -> None:
+    """Whoever answered: the request each model is asked with says it, and the answer is
+    held to it here. Nothing of the model's words was handed on while no call came, so a
+    stream never began: the 502 status, with `param` `tool_choice`, and no event, as a
+    whole answer's. Nothing in the ledger, and the hold given back. The log says so
+    once, by the request's id."""
+    model = lineup.add("standard", ReasoningDelta("Hm."), TextDelta("It is sunny."), DONE)
+    catalog = lineup.catalog()
+    opened = await gateway.opened(catalog, plans=gateway.limited(catalog))
+
+    response = await opened.ask(
+        asked(tools=[WEATHER, CLOCK_TOOL], tool_choice=choice, stream=stream, **WITH_USAGE)
+    )
+
+    request_id = server_ids.made[-1]
+    assert response.status_code == 502
+    assert response.headers["content-type"] == JSON
+    assert response.json() == openais(
+        NOT_CALLED, kind="server_error", code=None, param="tool_choice"
+    )
+    assert "sunny" not in response.text
+    [request] = model.requests
+    assert (list(request.tools), request.must_call) == ([WEATHER_SPEC, CLOCK_SPEC], required)
+    assert await ledger(db) == []
+    assert await opened.session() == (0, 0)
+    assert told(caplog, request_id) == [
+        f"request {request_id}: the model's answer holds no call of the tool its request"
+        " requires, and it is answered as tool_not_called"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("script", "choice", "answered"),
+    [
+        ((TextDelta("It is sunny."), DONE), "auto", True),
+        ((TextDelta("It is sunny."), DONE), None, True),
+        ((IZMIR, CALLS_DONE), "required", True),
+        ((THE_TIME, CALLS_DONE), "required", True),
+        ((IZMIR, CALLS_DONE), NAMED, True),
+        ((IZMIR, THE_TIME, CALLS_DONE), NAMED, True),
+        ((THE_TIME, CALLS_DONE), NAMED, False),
+    ],
+    ids=[
+        "words, auto",
+        "words, left out",
+        "a call, required",
+        "another call, required",
+        "the call named",
+        "the call named, and another",
+        "another than the one named",
+    ],
+)
+async def test_an_answer_is_held_to_the_call_required_and_to_nothing_else(
+    gateway: Gateway, lineup: Any, db: AsyncSession, script: Any, choice: Any, answered: bool
+) -> None:
+    """With a tool named, a call of any other tool is dropped: an answer that holds none
+    but such calls fails the request, as one of words does."""
+    lineup.add("standard", *script)
+    catalog = lineup.catalog()
+    opened = await gateway.opened(catalog, plans=gateway.limited(catalog))
+    more = {} if choice is None else {"tool_choice": choice}
+
+    response = await opened.ask(asked(tools=[WEATHER, CLOCK_TOOL], **more))
+
+    assert response.status_code == (200 if answered else 502), response.text
+    assert len(await ledger(db)) == (1 if answered else 0)
+
+
+@pytest.mark.parametrize(
+    "script",
+    [(TextDelta("It is sunny."), DONE), (Finish(FinishReason.STOP, Usage(12, 0)),)],
+    ids=["words", "nothing at all"],
+)
+async def test_a_call_required_and_not_made_streams_nothing_and_its_twin_streams_as_ever(
+    gateway: Gateway, lineup: Any, clock: Any, server_ids: Any, script: Any
+) -> None:
+    """Required: the 502 status, as a whole answer's, never an event. The same script
+    with `"auto"` streams its words as they came, and completes."""
+    lineup.add("standard", *script)
+    opened = await gateway.opened(lineup.catalog())
+
+    required = await opened.ask(with_tools(stream=True, tool_choice="required"))
+    auto = await opened.ask(with_tools(stream=True, tool_choice="auto"))
+
+    assert (required.status_code, required.headers["content-type"]) == (502, JSON)
+    assert required.json() == openais(
+        NOT_CALLED, kind="server_error", code=None, param="tool_choice"
+    )
+    of = partial(chunk, server_ids.made[-1], clock.now)
+    words = [of({"content": "It is sunny."})] if len(script) == 2 else []
+    assert events_of(auto) == [
+        of({"role": "assistant", "content": ""}),
+        *words,
+        of({}, finish_reason="stop"),
+        "[DONE]",
+    ]
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
+async def test_a_call_of_another_tool_than_the_one_named_is_dropped_before_the_named_one(
+    gateway: Gateway,
+    lineup: Any,
+    clock: Any,
+    server_ids: Any,
+    caplog: pytest.LogCaptureFixture,
+    stream: bool,
+) -> None:
+    """Never handed on, nor in the answer: the named one is the answer's call, `index`
+    0, and the log says how many were dropped, by the request's id, and no name."""
+    lineup.add("standard", THE_TIME, IZMIR, ToolCall("call_4", "get_time", {}), CALLS_DONE)
+    opened = await gateway.opened(lineup.catalog())
+
+    response = await opened.ask(
+        asked(tools=[WEATHER, CLOCK_TOOL], tool_choice=NAMED, stream=stream)
+    )
+
+    request_id = server_ids.made[-1]
+    if stream:
+        of = partial(chunk, request_id, clock.now)
+        assert events_of(response) == [
+            of({"role": "assistant", "content": ""}),
+            of({"tool_calls": [{"index": 0, **IZMIR_SAID}]}),
+            of({}, finish_reason="tool_calls"),
+            "[DONE]",
+        ]
+    else:
+        assert message_of(response)["tool_calls"] == [IZMIR_SAID]
+    assert told(caplog, request_id) == [
+        f"request {request_id}: dropped 2 of the model's calls, of other tools than the one"
+        " its request requires"
+    ]
+
+
+async def test_one_call_at_most_of_the_tool_named_is_its_first_call(
+    gateway: Gateway, lineup: Any, server_ids: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """`parallel_tool_calls: false` counts the calls handed on: of a model that calls the
+    named tool twice, the answer holds the first."""
+    bursa = ToolCall("call_3", "get_weather", {"city": "Bursa"})
+    lineup.add("standard", THE_TIME, IZMIR, bursa, CALLS_DONE)
+    opened = await gateway.opened(lineup.catalog())
+
+    response = await opened.ask(
+        asked(tools=[WEATHER, CLOCK_TOOL], tool_choice=NAMED, parallel_tool_calls=False)
+    )
+
+    request_id = server_ids.made[-1]
+    assert message_of(response)["tool_calls"] == [IZMIR_SAID]
+    assert told(caplog, request_id) == [
+        f"request {request_id}: dropped 1 of the model's calls, of other tools than the one"
+        " its request requires",
+        f"request {request_id}: dropped 1 of the model's calls, after the first: its request"
+        " takes one at most",
+    ]
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
+async def test_a_call_required_of_an_answer_cut_at_its_servers_time_holds_it_too(
+    gateway: Gateway, lineup: Any, db: AsyncSession, stream: bool
+) -> None:
+    """Completed with what was written, words or a call, and held to the call required
+    as any completed answer is: words alone are the 502, nothing of them handed on, and
+    a call is the answer, cut there, counted by guess."""
+    model = lineup.add("standard", TextDelta("It is "), TookTooLongError("over"))
+    catalog = lineup.catalog()
+    opened = await gateway.opened(catalog, plans=gateway.limited(catalog))
+
+    words_only = await opened.ask(with_tools(tool_choice="required", stream=stream))
+    model.script = [IZMIR, TookTooLongError("over")]
+    called_it = await opened.ask(with_tools(tool_choice="required"))
+
+    assert (words_only.status_code, words_only.headers["content-type"]) == (502, JSON)
+    assert words_only.json()["error"]["param"] == "tool_choice"
+    assert message_of(called_it)["tool_calls"] == [IZMIR_SAID]
+    assert called_it.json()["choices"][0]["finish_reason"] == "length"
+    [entry] = await ledger(db)
+    assert (entry.output_tokens, entry.estimated) == (call_tokens(IZMIR), True)
+
+
+# The loop's second request: an earlier answer's calls, and their results, sent back.
+
+ODD_IDS = [
+    "fc_89ca8b03-4d36-4b23-a2e6-4f13072074e7",  # as Groq writes one
+    "call_7538256037716524643",  # as the Gemini API does
+    "call_k2httecv",  # as Ollama does
+    "call/with:a.slash-colon-dot",
+    "c" * 300,
+]
+
+
+@pytest.mark.parametrize("call_id", ODD_IDS)
+async def test_an_earlier_answers_call_and_its_result_go_to_the_model_by_its_id_as_it_is(
+    gateway: Gateway, lineup: Any, call_id: str
+) -> None:
+    """Ids as other systems write them, taken as they are and matched exactly: the
+    result's name is that of the tool its call called, which Ollama links it by."""
+    model = lineup.add("standard", TextDelta("It is 18 degrees in İzmir."), DONE)
+    opened = await gateway.opened(lineup.catalog())
+    messages = [
+        {"role": "user", "content": "Weather in İzmir?"},
+        calling(called(call_id, arguments='{"city": "İzmir"}'), content=None),
+        result(call_id, "18 degrees"),
+    ]
+
+    response = await opened.ask({"model": "standard", "messages": messages, "tools": [WEATHER]})
+
+    assert message_of(response)["content"] == "It is 18 degrees in İzmir."
+    [request] = model.requests
+    assert request.messages == [
+        User("Weather in İzmir?"),
+        Assistant("", tool_calls=(ToolCall(call_id, "get_weather", {"city": "İzmir"}),)),
+        ToolResult(call_id, "get_weather", "18 degrees"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("content", "said"),
+    [
+        ({}, ""),
+        ({"content": None}, ""),
+        ({"content": ""}, ""),
+        ({"content": "Let me look."}, "Let me look."),
+        (
+            {"content": [{"type": "text", "text": "Let me"}, {"type": "text", "text": "look."}]},
+            "Let me\nlook.",
+        ),
+    ],
+    ids=["left out", "null", "empty", "words", "parts"],
+)
+async def test_an_earlier_answer_with_calls_needs_no_words(
+    gateway: Gateway, lineup: Any, content: Any, said: str
+) -> None:
+    """Whether or not the request offers tools now. Two results for one call, and a call
+    with no result, are the model's server's to make of, and taken."""
+    model = lineup.add("standard", TextDelta("Fine."), DONE)
+    opened = await gateway.opened(lineup.catalog())
+    messages = [
+        {"role": "user", "content": "Weather and time?"},
+        calling(called("call_1"), called("call_2", "get_time"), **content),
+        result("call_1", "Sunny"),
+        result("call_1", "Still sunny"),
+    ]
+
+    response = await opened.ask({"model": "standard", "messages": messages})
+
+    assert message_of(response)["content"] == "Fine."
+    [request] = model.requests
+    assert request.messages == [
+        User("Weather and time?"),
+        Assistant(
+            said,
+            tool_calls=(
+                ToolCall("call_1", "get_weather", {}),
+                ToolCall("call_2", "get_time", {}),
+            ),
+        ),
+        ToolResult("call_1", "get_weather", "Sunny"),
+        ToolResult("call_1", "get_weather", "Still sunny"),
+    ]
+    assert list(request.tools) == []
+
+
+async def test_a_result_is_named_by_the_latest_call_before_it_of_its_id(
+    gateway: Gateway, lineup: Any
+) -> None:
+    """Two answers of one conversation may both have called `call_1`: a server that gives
+    its calls no ids has them numbered from 1 in each answer. Each result is its own
+    answer's call's, the latest before it, and takes that tool's name, which Ollama links
+    a result to its call by."""
+    model = lineup.add("standard", TextDelta("Fine."), DONE)
+    opened = await gateway.opened(lineup.catalog())
+    messages = [
+        {"role": "user", "content": "Weather and time?"},
+        calling(called("call_1")),
+        result("call_1", "Sunny"),
+        calling(called("call_1", "get_time")),
+        result("call_1", "Noon"),
+    ]
+
+    response = await opened.ask({"model": "standard", "messages": messages})
+
+    assert message_of(response)["content"] == "Fine."
+    [request] = model.requests
+    assert [said for said in request.messages if isinstance(said, ToolResult)] == [
+        ToolResult("call_1", "get_weather", "Sunny"),
+        ToolResult("call_1", "get_time", "Noon"),
+    ]
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
+@pytest.mark.parametrize(
+    ("script", "answered"),
+    [((TextDelta("It is sunny."), DONE), False), ((IZMIR, CALLS_DONE), True)],
+    ids=["words", "a call"],
+)
+async def test_a_stand_in_is_held_to_the_call_required_as_the_asked_model_is(
+    gateway: Gateway, lineup: Any, db: AsyncSession, script: Any, answered: bool, stream: bool
+) -> None:
+    """Whoever answered: the model asked in another's place is sent the requirement, and
+    its answer waits for the call as the asked model's does. In words, the 502 status and
+    nothing of them, for a stream too; with the call, the answer, which names it."""
+    lineup.add("deep", ProviderUnavailableError("busy"), then=["plain"])
+    plain = lineup.add("plain", *script)
+    opened = await gateway.opened(lineup.catalog())
+
+    response = await opened.ask(with_tools(model="deep", tool_choice="required", stream=stream))
+
+    [request] = plain.requests
+    assert request.must_call == MustCall()
+    if answered:
+        assert response.status_code == 200, response.text
+        named_as = events_of(response)[0]["model"] if stream else response.json()["model"]
+        assert named_as == "plain"
+        assert len(await ledger(db)) == 1
+    else:
+        assert (response.status_code, response.headers["content-type"]) == (502, JSON)
+        assert response.json() == openais(
+            NOT_CALLED, kind="server_error", code=None, param="tool_choice"
+        )
+        assert "sunny" not in response.text
+        assert await ledger(db) == []
+
+
+async def test_a_shutdown_while_words_wait_for_the_call_required_is_the_503_and_no_stream(
+    open_app: Any,
+    settings: Settings,
+    migrated: str,
+    lineup: Any,
+    plans_with: Any,
+    db: AsyncSession,
+) -> None:
+    """The words wait in the relay for a call that never comes: a shutdown ends the
+    request as it ends a whole answer's, the 503 status, and nothing of the words is
+    handed on on the way out. Without the requirement the same script is the stream that
+    ends with the error (the test of a streamed answer's shutdown, after a piece)."""
+    assert migrated
+    never = asyncio.Event()
+    model = lineup.add("standard", TextDelta("Half an "), never, DONE)
+    plans = plans_with(plans=DEV, models=lineup.names)
+    async with (
+        asyncio.timeout(PATIENCE_S),
+        open_app(settings, catalog=lineup.catalog(), plans=plans) as program,
+    ):
+        key = await keyed(program, db)
+        body = with_tools(stream=True, tool_choice="required")
+        asking = asyncio.create_task(program.post(COMPLETIONS, json=body, headers=bearer(key)))
+        await held(model)
+        # Leaving the block is the shutdown.
+    response = await ended(asking)
+
+    assert (response.status_code, response.headers["content-type"]) == (503, JSON)
+    assert response.json() == openais(
+        "This server is stopping, and the answer wasn't finished. Try again in a moment.",
+        kind="service_unavailable_error",
+        code=None,
+    )
+    assert "Half" not in response.text
+    assert model.closed.is_set()
+    assert await ledger(db) == []
+    assert [named(prefix) for prefix in ("request-", "hang-up-", "hold-")] == [[], [], []]
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
+async def test_a_model_that_fails_while_words_wait_for_the_call_required_is_its_status(
+    gateway: Gateway, lineup: Any, db: AsyncSession, stream: bool
+) -> None:
+    """Nothing was handed on, so the failure is a status for a stream too, by the code
+    the model's failure is answered with: never a stream that begins with the words on
+    its way out and ends in an error. Without the requirement the same script is that
+    stream (the test of a model that fails after a piece)."""
+    lineup.add("standard", TextDelta("Half an "), StreamInterruptedError("cut"))
+    opened = await gateway.opened(lineup.catalog())
+
+    response = await opened.ask(with_tools(tool_choice="required", stream=stream))
+
+    assert (response.status_code, response.headers["content-type"]) == (502, JSON)
+    assert response.json() == openais(
+        "The answer broke off: the connection to the model was lost.",
+        kind="server_error",
+        code=None,
+    )
+    assert "Half" not in response.text
+    assert await ledger(db) == []
+
+
+TOOLS_OF_THE_WRONG_FORM: list[tuple[Any, str, str]] = [
+    (
+        # The form of an earlier answer's calls, and of a result's id, is checked in any
+        # message, whatever its role: what they say is passed over where they don't belong.
+        {"messages": [{"role": "user", "content": "MARKER", "tool_calls": [1]}]},
+        "messages[0].tool_calls[0]",
+        "Input should be a valid dictionary or object to extract fields from",
+    ),
+    (
+        {"messages": [{"role": "user", "content": "MARKER", "tool_call_id": 5}]},
+        "messages[0].tool_call_id",
+        "Input should be a valid string",
+    ),
+    (
+        {"tools": [{"type": "function", "function": {"name": "get weather"}}]},
+        "tools[0].function.name",
+        "String should match pattern '^[A-Za-z0-9_-]{1,64}$'",
+    ),
+    (
+        {"tools": [{"type": "function", "function": {"name": "x" * 65}}]},
+        "tools[0].function.name",
+        "String should match pattern '^[A-Za-z0-9_-]{1,64}$'",
+    ),
+    (
+        {"tools": [{"type": "function", "function": {"name": ""}}]},
+        "tools[0].function.name",
+        "String should match pattern '^[A-Za-z0-9_-]{1,64}$'",
+    ),
+    (
+        {"tools": [WEATHER, {"type": "function"}]},
+        "tools[1]",
+        "A tool of type `function` needs its `function`",
+    ),
+    (
+        {"tools": [CLOCK_TOOL] * 129},
+        "tools",
+        "List should have at most 128 items after validation, not 129",
+    ),
+    (
+        {"tools": [{"type": "function", "function": {"name": "f", "parameters": [1]}}]},
+        "tools[0].function.parameters",
+        "Input should be a valid dictionary",
+    ),
+    (
+        {"tools": [WEATHER], "tool_choice": "always"},
+        "tool_choice",
+        "Input should be 'auto', 'none' or 'required'",
+    ),
+    (
+        {"tools": [WEATHER], "tool_choice": 1},
+        "tool_choice",
+        'Input should be "auto", "none", "required", or an object that names a tool',
+    ),
+    (
+        {"tools": [WEATHER], "tool_choice": {"type": "function"}},
+        "tool_choice",
+        "A choice of type `function` needs its `function`",
+    ),
+    (
+        {"tools": [WEATHER], "parallel_tool_calls": "MARKER"},
+        "parallel_tool_calls",
+        "Input should be a valid boolean, unable to interpret input",
+    ),
+]
+
+
+@pytest.mark.parametrize(("more", "param", "said"), TOOLS_OF_THE_WRONG_FORM)
+async def test_a_tool_or_a_choice_of_the_wrong_form_is_the_bodys_400_and_leaves_nothing(
+    gateway: Gateway, lineup: Any, db: AsyncSession, more: Any, param: str, said: str
+) -> None:
+    model = lineup.add("standard", TextDelta("Never."), DONE)
+    catalog = lineup.catalog()
+    opened = await gateway.opened(catalog, plans=gateway.limited(catalog))
+
+    response = await opened.ask(asked(**more))
+
+    assert response.status_code == 400
+    assert response.json()["error"]["param"] == param
+    assert response.json()["error"]["message"].startswith(f"{PREFIX}`{param}`: {said}.")
+    assert "MARKER" not in response.text
+    assert model.requests == []
+    assert await ledger(db) == []
+    assert await opened.session() == (0, 0)
+
+
+def nested(depth: int, innermost: Any) -> Any:
+    """`innermost` inside `depth` objects, each the member `a` of the one around it: with
+    `{}` innermost, `depth` and one levels in all."""
+    for _ in range(depth):
+        innermost = {"a": innermost}
+    return innermost
+
+
+AT_THE_BOUND = nested(NESTED_AT_MOST - 1, {})
+"""`NESTED_AT_MOST` objects inside each other, the most JSON passed on may hold."""
+PAST_THE_BOUND = nested(NESTED_AT_MOST, {})
+"""One level more."""
+
+
+def a_tool(parameters: Any) -> Any:
+    return {"type": "function", "function": {"name": "f", "parameters": parameters}}
+
+
+def a_call(arguments: str) -> Any:
+    """An earlier answer of one call, with these arguments, after a question."""
+    return [EARLIER, calling(called(arguments=arguments))]
+
+
+ARGUMENTS = "messages[1].tool_calls[0].function.arguments"
+
+
+@pytest.mark.parametrize(
+    ("body", "param", "said"),
+    [
+        *(
+            (
+                asked(tools=[a_tool(nested(depth, {"t": number}))]),
+                "tools[0].function.parameters",
+                "number",
+            )
+            for depth in (0, 30)
+            for number in (math.nan, math.inf, -math.inf)
+        ),
+        (
+            asked(tools=[a_tool({"t": [1, 2, {"u": math.nan}]})]),
+            "tools[0].function.parameters",
+            "number",
+        ),
+        *(
+            (
+                {"model": "standard", "messages": a_call(json.dumps(nested(depth, {"t": number})))},
+                ARGUMENTS,
+                "number",
+            )
+            for depth in (0, 30)
+            for number in (math.nan, math.inf)
+        ),
+        *(
+            (asked(tools=[a_tool(deep)]), "tools[0].function.parameters", "deep")
+            for deep in (PAST_THE_BOUND, nested(5_000, {}))
+        ),
+        *(
+            ({"model": "standard", "messages": a_call(json.dumps(deep))}, ARGUMENTS, "deep")
+            for deep in (PAST_THE_BOUND, nested(5_000, {}))
+        ),
+        *(
+            ({"model": "standard", "messages": a_call(arguments)}, ARGUMENTS, "object")
+            for arguments in ("[1]", "1", "null", '"a"', "{", " ", "NaN")
+        ),
+    ],
+)
+async def test_json_passed_on_that_its_text_cant_write_or_nested_too_deep_is_the_bodys_400(
+    gateway: Gateway, lineup: Any, db: AsyncSession, body: Any, param: str, said: str
+) -> None:
+    """`NaN`, `Infinity` and `-Infinity` at any depth of a tool's schema, or of an earlier
+    call's arguments, which are JSON inside a string; one level past the bound, and 5,000,
+    which Python reads; and arguments that are no object: never an error of the model's
+    client while it writes the body, nor a 500."""
+    model = lineup.add("standard", TextDelta("Never."), DONE)
+    catalog = lineup.catalog()
+    opened = await gateway.opened(catalog, plans=gateway.limited(catalog))
+    words = {
+        "number": "Input should hold JSON's numbers alone, never NaN or Infinity",
+        "deep": f"Input should hold {NESTED_AT_MOST} objects and lists inside each other at"
+        " the most",
+        "object": "Input should be JSON's text of an object, or empty for none",
+    }
+
+    response = await sent_as_text(opened, body)
+
+    assert response.status_code == 400
+    assert response.json() == openais(f"{PREFIX}`{param}`: {words[said]}.", code=None, param=param)
+    assert model.requests == []
+    assert await ledger(db) == []
+    assert await opened.session() == (0, 0)
+
+
+async def test_1e999_which_python_reads_as_infinite_is_the_bodys_400_too(
+    gateway: Gateway, lineup: Any
+) -> None:
+    model = lineup.add("standard", TextDelta("Never."), DONE)
+    opened = await gateway.opened(lineup.catalog())
+    text = json.dumps(asked(tools=[a_tool({"maximum": "HUGE"})])).replace('"HUGE"', "1e999")
+    in_arguments = json.dumps({"model": "standard", "messages": a_call('{"t": 1e999}')})
+
+    for sent, param in ((text, "tools[0].function.parameters"), (in_arguments, ARGUMENTS)):
+        response = await asyncio.wait_for(
+            opened.program.post(
+                COMPLETIONS,
+                content=sent.encode(),
+                headers=bearer(opened.key) | {"content-type": JSON},
+            ),
+            PATIENCE_S,
+        )
+        assert response.status_code == 400, param
+        assert response.json()["error"]["param"] == param
+    assert model.requests == []
+
+
+async def test_json_passed_on_at_the_bound_is_taken_whole(gateway: Gateway, lineup: Any) -> None:
+    """`NESTED_AT_MOST` levels, a tool's schema and an earlier call's arguments: passed on
+    to the model as they came."""
+    model = lineup.add("standard", TextDelta("Fine."), DONE)
+    opened = await gateway.opened(lineup.catalog())
+    body = {
+        "model": "standard",
+        "messages": [*a_call(json.dumps(AT_THE_BOUND)), result()],
+        "tools": [a_tool(AT_THE_BOUND)],
+    }
+
+    response = await opened.ask(body)
+
+    assert response.status_code == 200, response.text
+    [request] = model.requests
+    [tool] = request.tools
+    assert tool.parameters == AT_THE_BOUND
+    assert request.messages[1] == Assistant(
+        "", tool_calls=(ToolCall("call_1", "get_weather", AT_THE_BOUND),)
+    )
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
+async def test_a_models_call_is_taken_to_the_bound_and_one_level_past_it_is_its_failure(
+    gateway: Gateway, lineup: Any, db: AsyncSession, stream: bool
+) -> None:
+    """At `NESTED_AT_MOST` levels its arguments are answered as they came; one level more
+    is the model's failure, the 502 of `model_error`, nothing handed on, nothing counted,
+    whole or streamed."""
+    model = lineup.add("standard", ToolCall("call_1", "get_weather", AT_THE_BOUND), CALLS_DONE)
+    catalog = lineup.catalog()
+    opened = await gateway.opened(catalog, plans=gateway.limited(catalog))
+
+    taken = await opened.ask(with_tools())
+    model.script = [ToolCall("call_1", "get_weather", PAST_THE_BOUND), CALLS_DONE]
+    refused = await opened.ask(with_tools(stream=stream))
+
+    [call] = message_of(taken)["tool_calls"]
+    assert json.loads(call["function"]["arguments"]) == AT_THE_BOUND
+    assert (refused.status_code, refused.headers["content-type"]) == (502, JSON)
+    assert refused.json() == openais("The model's server failed.", kind="server_error", code=None)
+    assert len(await ledger(db)) == 1
+
+
+async def test_empty_arguments_are_none(gateway: Gateway, lineup: Any) -> None:
+    """As the model's client reads a call: `{}`."""
+    model = lineup.add("standard", TextDelta("Fine."), DONE)
+    opened = await gateway.opened(lineup.catalog())
+
+    response = await opened.ask({"model": "standard", "messages": [*a_call(""), result()]})
+
+    assert response.status_code == 200, response.text
+    [request] = model.requests
+    assert request.messages[1] == Assistant("", tool_calls=(ToolCall("call_1", "get_weather", {}),))
+
+
+async def test_what_body_doesnt_look_at_is_made_storable_where_it_is_taken(
+    gateway: Gateway, lineup: Any
+) -> None:
+    """Half a surrogate pair and U+0000 in a tool's schema below the sixteen levels `Body`
+    looks through, names of members too, and inside an earlier call's arguments, which
+    `Body` sees as plain text: U+FFFD, and the request is answered."""
+    model = lineup.add("standard", TextDelta("Fine."), DONE)
+    opened = await gateway.opened(lineup.catalog())
+    odd = {"description": "\ud800 and \x00", "\udc00": ["\x00"]}
+    arguments = json.dumps({"city": "\ud800zmir", "\udc00": [{"x": "\x00"}]})
+    assert "\\ud800" in arguments  # JSON's escape, inside the string
+    body = {
+        "model": "standard",
+        "messages": [*a_call(arguments), result()],
+        "tools": [a_tool(nested(30, odd))],
+    }
+
+    response = await sent_as_text(opened, body)
+
+    assert response.status_code == 200, response.text
+    [request] = model.requests
+    [tool] = request.tools
+    assert tool.parameters == nested(30, {"description": "� and �", "�": ["�"]})
+    assert request.messages[1] == Assistant(
+        "",
+        tool_calls=(ToolCall("call_1", "get_weather", {"city": "�zmir", "�": [{"x": "�"}]}),),
+    )
+
+
+async def test_the_log_says_nothing_of_a_tool(
+    gateway: Gateway, lineup: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """No name, no description, no argument, no result, at any level: a request that
+    offers tools, one whose answer is a call, one whose calls after the first are
+    dropped, one whose calls of another tool than the one named are, and one whose model
+    didn't call as required."""
+    caplog.set_level(logging.DEBUG)
+    call = ToolCall("call_1", "LOOKUPMARK", {"sku": "VALUEMARK"})
+    model = lineup.add("standard", call, ToolCall("call_2", "LOOKUPMARK", {}), CALLS_DONE)
+    opened = await gateway.opened(lineup.catalog())
+    tool = {
+        "type": "function",
+        "function": {
+            "name": "LOOKUPMARK",
+            "description": "DESCRIBEDMARK",
+            "parameters": {"type": "object", "properties": {"SCHEMAMARK": {}}},
+        },
+    }
+    messages = [
+        {"role": "user", "content": "Is it in stock?"},
+        calling(called("call_0", "LOOKUPMARK", '{"sku": "VALUEMARK"}')),
+        result("call_0", "RESULTMARK"),
+    ]
+
+    answered = await opened.ask({"model": "standard", "messages": messages, "tools": [tool]})
+    dropped = await opened.ask(
+        {"model": "standard", "messages": messages, "tools": [tool], "parallel_tool_calls": False}
+    )
+    model.script = [ToolCall("call_3", "OTHERMARK", {"x": "VALUEMARK"}), call, CALLS_DONE]
+    other = {"type": "function", "function": {"name": "OTHERMARK"}}
+    named = {"type": "function", "function": {"name": "LOOKUPMARK"}}
+    another_dropped = await opened.ask(
+        {"model": "standard", "messages": messages, "tools": [tool, other], "tool_choice": named}
+    )
+    model.script = [TextDelta("In stock."), DONE]
+    not_called = await opened.ask(
+        {"model": "standard", "messages": messages, "tools": [tool], "tool_choice": "required"}
+    )
+    streamed_call = await opened.ask(
+        {"model": "standard", "messages": messages, "tools": [tool], "stream": True}
+    )
+
+    assert [
+        r.status_code for r in (answered, dropped, another_dropped, not_called, streamed_call)
+    ] == [200, 200, 200, 502, 200]
+    assert sum(" dropped " in m for m in caplog.messages) == 2
+    assert sum("tool_not_called" in m for m in caplog.messages) == 1
+    for record in caplog.records:
+        written = " ".join([record.getMessage(), str(record.args), record.exc_text or ""])
+        assert "MARK" not in written, record.getMessage()
+
+
 # --- A stream, and the program that reads it -------------------------------------------
 
 
@@ -3110,6 +4544,170 @@ async def test_a_program_that_hangs_up_once_its_model_has_ended_stops_nothing(
     assert not any("hung up" in m for m in caplog.messages)
 
 
+async def test_a_program_that_hangs_up_after_a_calls_chunk_stops_its_model_and_pays_for_the_call(
+    bare: Any,
+    gateway: Gateway,
+    lineup: Any,
+    db: AsyncSession,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """It read the call, and the model goes on: the program hangs up. The model is
+    stopped, what was handed on counted by guess, words and the call, as its name and
+    its arguments' text, with the guess at the prompt the tools are read in, and the
+    hold given back."""
+    never = asyncio.Event()
+    model = lineup.add("standard", TextDelta("Let me look. "), IZMIR, never, CALLS_DONE)
+    catalog = lineup.catalog()
+    served: Bare = await bare(catalog, gateway.limited(catalog))
+    sent: list[Any] = []
+    took_the_call = asyncio.Event()
+
+    async def send(message: Any) -> None:
+        sent.append(message)
+        if '"tool_calls"' in bodies(sent):
+            took_the_call.set()
+
+    async def hangs_up() -> Any:
+        await took_the_call.wait()
+        return {"type": "http.disconnect"}
+
+    await asyncio.wait_for(
+        served.app(served.scope(), receiving(with_tools(stream=True), hangs_up), send),
+        PATIENCE_S,
+    )
+    await asyncio.wait_for(model.closed.wait(), PATIENCE_S)
+
+    assert '"delta":{"tool_calls":[{"index":0,"id":"call_1"' in bodies(sent)
+    [entry] = await ledger(db)
+    assert (entry.estimated, entry.input_tokens, entry.output_tokens) == (
+        True,
+        prompt_tokens([User("Weather in İzmir?")], [WEATHER_SPEC]),
+        tokens_in("Let me look. ") + call_tokens(IZMIR),
+    )
+    assert await served.session() == (entry.credits, 0)
+    assert [m for m in caplog.messages if m.endswith("its model was stopped")] == [
+        f"request {entry.reservation_id}: its program hung up, and its model was stopped"
+    ]
+    assert [named(prefix) for prefix in ("request-", "hang-up-", "hold-")] == [[], [], []]
+
+
+def events_in(sent: list[Any]) -> list[Any]:
+    """The events a response sent of its body, so far: each as its JSON, and `[DONE]`
+    as it is."""
+    return [
+        data if data == "[DONE]" else json.loads(data)
+        for block in bodies(sent).split("\n\n")
+        if (data := block.removeprefix("data: "))
+    ]
+
+
+async def test_with_a_call_required_nothing_is_sent_before_the_call_and_then_all_as_it_came(
+    bare: Any, gateway: Gateway, lineup: Any, clock: Any, server_ids: Any
+) -> None:
+    """The model has thought and written, and waits before its call: the response hasn't
+    begun. Once the call comes, the thought, the words and the call go out, in that
+    order; and what the model writes after the call goes out as it comes, while it
+    still writes."""
+    before_the_call, after_it = asyncio.Event(), asyncio.Event()
+    model = lineup.add(
+        "standard",
+        ReasoningDelta("A tool's to say."),
+        TextDelta("Let me look. "),
+        before_the_call,
+        IZMIR,
+        TextDelta("Looking."),
+        after_it,
+        TextDelta(" Done."),
+        CALLS_DONE,
+        thinking=True,
+    )
+    catalog = lineup.catalog()
+    served: Bare = await bare(catalog, gateway.limited(catalog))
+    sent: list[Any] = []
+
+    async def send(message: Any) -> None:
+        sent.append(message)
+
+    body = with_tools(stream=True, tool_choice="required", reasoning_effort="low")
+    asking = asyncio.create_task(
+        served.app(served.scope(), receiving(body, asyncio.Event().wait), send)
+    )
+    try:
+        await held(model)
+        before = list(sent)
+        before_the_call.set()
+        await until(lambda: '"Looking."' in bodies(sent))
+        while_writing = (events_in(sent), model.closed.is_set())
+    finally:
+        before_the_call.set()
+        after_it.set()
+    await asyncio.wait_for(asking, PATIENCE_S)
+
+    of = partial(chunk, server_ids.made[-1], clock.now)
+    begun = [
+        of({"role": "assistant", "content": ""}),
+        of({"reasoning": "A tool's to say."}),
+        of({"content": "Let me look. "}),
+        of({"tool_calls": [{"index": 0, **IZMIR_SAID}]}),
+        of({"content": "Looking."}),
+    ]
+    assert before == []
+    assert while_writing == (begun, False)
+    assert events_in(sent) == [
+        *begun,
+        of({"content": " Done."}),
+        of({}, finish_reason="tool_calls"),
+        "[DONE]",
+    ]
+
+
+async def test_a_program_that_hangs_up_while_the_words_wait_for_the_call_stops_its_model(
+    bare: Any,
+    gateway: Gateway,
+    lineup: Any,
+    db: AsyncSession,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Nothing was sent: the route's own listener hears it, as before a first piece. The
+    model is stopped, what it wrote counted by guess, the hold given back, and the
+    relay's line says so once."""
+    never = asyncio.Event()
+    model = lineup.add("standard", TextDelta("Let me look. "), never, IZMIR, CALLS_DONE)
+    catalog = lineup.catalog()
+    served: Bare = await bare(catalog, gateway.limited(catalog))
+    sent: list[Any] = []
+    hangs_up = asyncio.Event()
+    read = False
+
+    async def receive() -> Any:
+        nonlocal read
+        if not read:
+            read = True
+            body = with_tools(stream=True, tool_choice="required")
+            return {"type": "http.request", "body": json.dumps(body).encode(), "more_body": False}
+        await hangs_up.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message: Any) -> None:
+        sent.append(message)
+
+    asking = asyncio.create_task(served.app(served.scope(), receive, send))
+    await held(model)
+    hangs_up.set()
+    await asyncio.wait_for(asking, PATIENCE_S)
+    await asyncio.wait_for(model.closed.wait(), PATIENCE_S)
+
+    assert [m.get("status") for m in sent if m["type"] == "http.response.start"] == [499]
+    assert bodies(sent) == ""
+    [entry] = await ledger(db)
+    assert (entry.estimated, entry.output_tokens) == (True, tokens_in("Let me look. "))
+    assert await served.session() == (entry.credits, 0)
+    assert [m for m in caplog.messages if m.endswith("its model was stopped")] == [
+        f"request {entry.reservation_id}: its program hung up, and its model was stopped"
+    ]
+    assert [named(prefix) for prefix in ("request-", "hang-up-", "hold-")] == [[], [], []]
+
+
 # --- The relay by itself -----------------------------------------------------------------
 
 
@@ -3144,7 +4742,7 @@ async def test_the_relay_hands_each_piece_on_once_in_order_with_the_model_that_w
         for name in ("deep", "plain")
     ]
 
-    async def relayed(emit: Callable[[Piece], None] | None) -> Any:
+    async def relayed(emit: Callable[[Handed], None] | None) -> Any:
         request_id = new_id()
         reserved = await usage.reserve(
             db,
@@ -3157,7 +4755,7 @@ async def test_the_relay_hands_each_piece_on_once_in_order_with_the_model_that_w
             now=clock.now,
         )
         await db.commit()
-        more = {} if emit is None else {"emit": emit}
+        more: dict[str, Any] = {} if emit is None else {"emit": emit}
         return await asyncio.wait_for(
             relay.relay(
                 asking,
@@ -3176,7 +4774,7 @@ async def test_the_relay_hands_each_piece_on_once_in_order_with_the_model_that_w
             PATIENCE_S,
         )
 
-    handed: list[Piece] = []
+    handed: list[Handed] = []
     with_emit = await relayed(handed.append)
     without = await relayed(None)
 
@@ -3190,6 +4788,78 @@ async def test_the_relay_hands_each_piece_on_once_in_order_with_the_model_that_w
     assert [part.text for part in with_emit.ending.parts] == ["Let me think.", "Four."]
     assert with_emit.ending.answered_by == "plain"
     assert (len(deep.requests), len(plain.requests)) == (2, 2)
+
+
+async def test_the_relay_hands_each_call_on_whole_among_the_pieces_and_returns_them_in_order(
+    gateway: Gateway,
+    lineup: Any,
+    clock: Any,
+    resources_opened: list[Resources],
+    db: AsyncSession,
+) -> None:
+    """Each with the model that writes, and in what it returns, in the order made; with
+    one call at most, the first alone. The answer is completed, by its model's reason."""
+    lineup.add("standard", TextDelta("Both. "), IZMIR, THE_TIME, CALLS_DONE)
+    catalog = lineup.catalog()
+    plans = gateway.limited(catalog)
+    opened = await gateway.opened(catalog, plans=plans)
+    resources = resources_opened[-1]
+    usage = UsageLimits(resources.quota, plans)
+    me = uuid.UUID((await opened.browser.get("/api/me")).json()["id"])
+    offered = catalog.get("standard")
+    request = ChatRequest(
+        model=offered.model, messages=[User("Both?")], tools=[WEATHER_SPEC, CLOCK_SPEC]
+    )
+
+    async def relayed(one_call: bool) -> tuple[list[Handed], relay.Relayed]:
+        handed: list[Handed] = []
+        request_id = new_id()
+        reserved = await usage.reserve(
+            db,
+            Account(me, is_guest=False, own_plan="dev"),
+            request_id,
+            model="standard",
+            prompt_tokens=10,
+            max_output_tokens=LONGEST,
+            hold_for=relay.HELD_FOR,
+            now=clock.now,
+        )
+        await db.commit()
+        done = await asyncio.wait_for(
+            relay.relay(
+                [Asking(offered, request)],
+                model="standard",
+                account=me,
+                request_id=request_id,
+                open_session=resources.database,
+                clock=lambda: clock.now,
+                usage=usage,
+                reserved=reserved,
+                budgets=resources.budgets,
+                tokens=10,
+                halt=Halt(),
+                emit=handed.append,
+                one_call=one_call,
+            ),
+            PATIENCE_S,
+        )
+        return handed, done
+
+    every, with_every = await relayed(one_call=False)
+    first, with_one = await relayed(one_call=True)
+
+    assert every == [
+        Piece("text", "Both. ", "standard"),
+        Called(IZMIR, "standard"),
+        Called(THE_TIME, "standard"),
+    ]
+    assert with_every.calls == (IZMIR, THE_TIME)
+    assert (with_every.ending.status, with_every.ending.finish_reason) == (
+        "completed",
+        "tool_calls",
+    )
+    assert first == every[:2]
+    assert with_one.calls == (IZMIR,)
 
 
 # --- The log --------------------------------------------------------------------------

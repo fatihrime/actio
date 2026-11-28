@@ -1,10 +1,11 @@
-// The developer gateway through the whole stack (ADR 0034, ADR 0035, ADR 0036): a key made
-// in the account's place on the page lists the models with OpenAI's own JavaScript SDK,
-// pointed at the stack's address with /v1 and trying nothing twice, and is given answers
-// by the fake model, whole and streamed through the proxy as they are written, which the
-// account's usage counts; and the gateway's refusals are OpenAI's errors, which the SDK
-// reads, the proxy's refusal of a body too large among them. What each route answers,
-// member by member, is the API's tests' (apps/api/tests/test_gateway_api.py).
+// The developer gateway through the whole stack (ADR 0034, ADR 0035, ADR 0036, ADR 0037):
+// a key made in the account's place on the page lists the models with OpenAI's own
+// JavaScript SDK, pointed at the stack's address with /v1 and trying nothing twice, and
+// is given answers by the fake model, whole and streamed through the proxy as they are
+// written, which the account's usage counts, and the fake's calls of the program's own
+// tools; and the gateway's refusals are OpenAI's errors, which the SDK reads, the proxy's
+// refusal of a body too large among them. What each route answers, member by member, is
+// the API's tests' (apps/api/tests/test_gateway_api.py).
 import { randomInt } from "node:crypto";
 
 import type { Page } from "@playwright/test";
@@ -327,6 +328,120 @@ test("a stream the program gives up in the middle stops its model, and what it w
       return reserved === 0 && used > 0;
     })
     .toBe(true);
+});
+
+/** A program's own tool, which the fake calls when a question says `[[call: …]]`. */
+const WEATHER = {
+  type: "function" as const,
+  function: {
+    name: "get_weather",
+    description: "The weather in a city, now.",
+    parameters: {
+      type: "object",
+      properties: { city: { type: "string" } },
+      required: ["city"],
+    },
+  },
+};
+
+/** A question the fake answers with a call of `WEATHER`, its arguments spaced as the
+ * fake writes them, which the answer says compact. */
+const CALLING = question('[[call: get_weather {"city": "Izmir"}]] Weather?');
+
+test("a key made in the page is given a call of the program's own tool, and the loop's next request, with the call's result, is answered", async ({
+  chat,
+  page,
+  baseURL,
+}) => {
+  const { keys } = await anAccountsKeys(chat, page);
+  const sdk = gateway(await make(keys, "SDK"), baseURL);
+
+  const called = await sdk.chat.completions.create({
+    model: "standard",
+    messages: CALLING,
+    tools: [WEATHER],
+  });
+  const [choice] = called.choices;
+  expect(choice?.finish_reason).toBe("tool_calls");
+  expect(choice?.message.content).toBe("");
+  expect(choice?.message.tool_calls).toEqual([
+    {
+      id: "call_fake_000001",
+      type: "function",
+      function: { name: "get_weather", arguments: '{"city":"Izmir"}' },
+    },
+  ]);
+  const message = choice?.message;
+  if (message === undefined) throw new Error("The answer has no choice.");
+
+  // The program runs the tool, and sends back the answer that called it, as the SDK
+  // gave it, and the result: the fake echoes a tool's result.
+  const answered = await sdk.chat.completions.create({
+    model: "standard",
+    messages: [
+      ...CALLING,
+      message,
+      { role: "tool", tool_call_id: "call_fake_000001", content: "18 degrees" },
+    ],
+    tools: [WEATHER],
+  });
+  expect(answered.choices[0]?.message).toEqual({
+    role: "assistant",
+    content: "Echo: 18 degrees",
+  });
+  expect(answered.choices[0]?.finish_reason).toBe("stop");
+});
+
+test("a call streamed is read whole by the SDK's helper, and a call required of a model that answers in words is the SDK's 502", async ({
+  chat,
+  page,
+  baseURL,
+}) => {
+  const { keys } = await anAccountsKeys(chat, page);
+  const sdk = gateway(await make(keys, "SDK"), baseURL);
+
+  // The fake streams the arguments in fragments of twelve characters: the call comes
+  // whole, in one chunk, and the helper says once that its arguments are done.
+  const done: string[] = [];
+  const final = await sdk.chat.completions
+    .stream({ model: "standard", messages: CALLING, tools: [WEATHER] })
+    .on("tool_calls.function.arguments.done", (event) => {
+      done.push(`${event.name} ${event.arguments}`);
+    })
+    .finalChatCompletion();
+  expect(done).toEqual(['get_weather {"city":"Izmir"}']);
+  expect(final.choices[0]?.finish_reason).toBe("tool_calls");
+  expect(final.choices[0]?.message.tool_calls).toEqual([
+    {
+      id: "call_fake_000001",
+      type: "function",
+      function: { name: "get_weather", arguments: '{"city":"Izmir"}' },
+    },
+  ]);
+
+  // The fake answers in words whatever `tool_choice` says. Nothing of them is handed on
+  // without the call, so a stream never begins either: the 502 is the status, whole or
+  // streamed.
+  for (const stream of [false, true]) {
+    const notCalled = await refusal(
+      sdk.chat.completions.create({
+        model: "standard",
+        messages: question("Weather?"),
+        tools: [WEATHER],
+        tool_choice: "required",
+        stream,
+      }),
+    );
+    expect(notCalled, `stream: ${String(stream)}`).toBeInstanceOf(
+      InternalServerError,
+    );
+    expect(notCalled, `stream: ${String(stream)}`).toMatchObject({
+      status: 502,
+      type: "server_error",
+      code: null,
+      param: "tool_choice",
+    });
+  }
 });
 
 test("a key no row has is the SDK's authentication error, and a body too large for the proxy is OpenAI's error", async ({

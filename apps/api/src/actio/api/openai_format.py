@@ -30,6 +30,12 @@ stopped:
 
     data: [DONE]
 
+A model offered the request's tools may call them (ADR 0037): a whole answer's message
+holds the calls, as `tool_calls`, and a stream says each in a chunk of its own, whole,
+its arguments JSON's compact text, and the last chunk's reason is `tool_calls`:
+
+    data: {"id":"chatcmpl-…",…,"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"get_weather","arguments":"{\"city\":\"Izmir\"}"}}]},"logprobs":null,"finish_reason":null}]}
+
 With `stream_options.include_usage`, every chunk has `usage`, `null`, and one more after
 the last, with no choice, has the tokens counted. What goes wrong once a stream has
 begun is its last event, OpenAI's error, and nothing follows it, `[DONE]` neither:
@@ -48,6 +54,10 @@ each time, as its specification requires:
   a member is refused when the answer wouldn't hold what the program then reads, such
   as several answers; one this installation has no use for, known to OpenAI's API or
   not, is passed over, as the servers that speak OpenAI's API do;
+- **a program's tools are passed on, and nothing here runs one** (`tools_of`): a tool's
+  schema, and an earlier call's arguments, are JSON passed on as it came, made storable
+  at every level where it is taken, and refused, as the place of its form, when JSON's
+  text couldn't write it again, or it holds more than `NESTED_AT_MOST` levels;
 - **an error's `type` goes by its status alone** (`error_type`). OpenAI's guide to its
   error codes names `invalid_request_error`, `rate_limit_error` and
   `service_unavailable_error`; `server_error`, for any other 5xx, is this installation's
@@ -76,14 +86,32 @@ from datetime import datetime
 from typing import Annotated, Any, Literal, Self
 
 from fastapi.responses import JSONResponse
-from pydantic import Discriminator, Field, Tag, model_validator
+from pydantic import (
+    AfterValidator,
+    BeforeValidator,
+    Discriminator,
+    Field,
+    Tag,
+    WithJsonSchema,
+    model_validator,
+)
 from pydantic_core import PydanticCustomError
 
 from actio.api.body import Body
 from actio.api.described import Described
 from actio.chat.answering import Kind
 from actio.chat.parts import Part, ReasoningPart, TextPart
-from actio_llm import Assistant, Message, System, User
+from actio.core.text import NESTED_AT_MOST, TooDeepError, storable_json
+from actio_llm import (
+    Assistant,
+    Message,
+    MustCall,
+    System,
+    ToolCall,
+    ToolResult,
+    ToolSpec,
+    User,
+)
 
 TYPES = {429: "rate_limit_error", 503: "service_unavailable_error"}
 """An error's `type` by its status, where it is neither of the two below."""
@@ -229,22 +257,198 @@ Stop = Annotated[
 ]
 
 
+def _passed_on(sent: dict[str, Any]) -> dict[str, Any]:
+    """JSON that is passed on as it came, a tool's schema or an earlier call's arguments,
+    as it is taken: made storable at every level, below where `Body` looks too; or
+    refused as the place of its form, when JSON's text couldn't write it again to the
+    model's server, or it holds more than `NESTED_AT_MOST` levels."""
+    try:
+        taken: dict[str, Any] = storable_json(sent)
+    except TooDeepError:
+        raise PydanticCustomError(
+            "json_depth",
+            "Input should hold {most} objects and lists inside each other at the most",
+            {"most": NESTED_AT_MOST},
+        ) from None
+    except ValueError:
+        raise PydanticCustomError(
+            "json_number", "Input should hold JSON's numbers alone, never NaN or Infinity"
+        ) from None
+    return taken
+
+
+def _arguments(sent: Any) -> Any:
+    """An earlier call's `arguments`, as JSON's text of an object, read as that object:
+    `{}` for empty text, as the model's client reads a call. Made storable after this,
+    as a schema is: JSON inside a string, whose escapes `Body` saw as plain text."""
+    if not isinstance(sent, str):
+        raise PydanticCustomError("string_type", "Input should be a valid string")
+    if not sent:
+        return {}
+    try:
+        read = json.loads(sent)
+    except (ValueError, RecursionError):
+        read = None
+    if not isinstance(read, dict):
+        raise PydanticCustomError(
+            "arguments", "Input should be JSON's text of an object, or empty for none"
+        )
+    return read
+
+
+Schema = Annotated[dict[str, Any], AfterValidator(_passed_on)]
+
+Arguments = Annotated[
+    dict[str, Any],
+    BeforeValidator(_arguments),
+    AfterValidator(_passed_on),
+    WithJsonSchema({"type": "string"}),
+]
+"""Sent as JSON's text, and taken as the object it writes."""
+
+TOOL_NAME = r"^[A-Za-z0-9_-]{1,64}$"
+"""A tool's name, as OpenAI's API takes one: 1 to 64 letters, digits, `_` and `-`."""
+
+
+class ChatCompletionToolFunction(Described):
+    """A function the model may call, as the program describes it to the model. Any
+    member beside these, `strict` among them, is passed over: nothing here holds the
+    arguments a model calls it with to its schema."""
+
+    name: str = Field(pattern=TOOL_NAME)
+    """The name the model calls it by: 1 to 64 letters, digits, `_` and `-`. No two tools
+    of a request may have the same."""
+    description: str | None = None
+    """What it does, which the model chooses by. Left out: nothing."""
+    parameters: Schema | None = None
+    """The JSON Schema of its arguments, passed on to the model's server as it was sent:
+    what that server makes of a schema it doesn't take is its own refusal. 100 objects
+    and lists inside each other at the most, itself included. Left out, or `null`: it
+    takes no arguments."""
+
+
+class ChatCompletionTool(Described):
+    """A tool the program offers the model: the program runs it when the model calls it,
+    and sends back the result in its next request. Nothing here runs a tool. Any member
+    beside these is passed over."""
+
+    type: str
+    """`function`. Any other, such as `custom`, is refused: only functions are offered to
+    a model here."""
+    function: ChatCompletionToolFunction | None = None
+    """The function, which a tool of type `function` needs."""
+
+    @model_validator(mode="after")
+    def _has_its_function(self) -> Self:
+        if self.type == "function" and self.function is None:
+            raise PydanticCustomError(
+                "function_missing", "A tool of type `function` needs its `function`"
+            )
+        return self
+
+
+class ChatCompletionNamedToolChoiceFunction(Described):
+    """The tool the model has to call."""
+
+    name: str
+    """Its name, as `tools` names it."""
+
+
+class ChatCompletionNamedToolChoice(Described):
+    """One of the request's tools, which the model has to call. Any member beside these
+    is passed over."""
+
+    type: str
+    """`function`. Any other, such as `allowed_tools` or `custom`, is refused."""
+    function: ChatCompletionNamedToolChoiceFunction | None = None
+    """The tool, by its name, which a choice of type `function` needs."""
+
+    @model_validator(mode="after")
+    def _has_its_function(self) -> Self:
+        if self.type == "function" and self.function is None:
+            raise PydanticCustomError(
+                "function_missing", "A choice of type `function` needs its `function`"
+            )
+        return self
+
+
+def _choice(sent: Any) -> str | None:
+    """Which form `tool_choice` was sent in: a word, an object that names a tool, or
+    neither, which is one mistake, said in words of this API's own."""
+    if isinstance(sent, str):
+        return "word"
+    if isinstance(sent, dict):
+        return "named"
+    return None
+
+
+ToolChoice = Annotated[
+    Annotated[Literal["auto", "none", "required"], Tag("word")]
+    | Annotated[ChatCompletionNamedToolChoice, Tag("named")],
+    Discriminator(
+        _choice,
+        custom_error_type="tool_choice_type",
+        custom_error_message='Input should be "auto", "none", "required", or an object that'
+        " names a tool",
+    ),
+]
+
+
+class ChatCompletionRequestToolCallFunction(Described):
+    """The function an earlier answer called, and what with."""
+
+    name: str = Field(min_length=1)
+    """Its name."""
+    arguments: Arguments
+    """What it was called with, as the answer gave it: JSON's text of an object, 100
+    objects and lists inside each other at the most, itself included, or an empty string
+    for nothing."""
+
+
+class ChatCompletionRequestToolCall(Described):
+    """A call of a tool in an earlier answer, as the answer gave it. Any member beside
+    these is passed over."""
+
+    id: str = Field(min_length=1)
+    """The call's id, as the answer gave it: the result of the call names it as its
+    `tool_call_id`."""
+    type: str
+    """`function`. Any other is refused."""
+    function: ChatCompletionRequestToolCallFunction | None = None
+    """The function called, which a call of type `function` needs."""
+
+    @model_validator(mode="after")
+    def _has_its_function(self) -> Self:
+        if self.type == "function" and self.function is None:
+            raise PydanticCustomError(
+                "function_missing", "A call of type `function` needs its `function`"
+            )
+        return self
+
+
 class ChatCompletionRequestMessage(Described):
     """A message of the conversation, in the form OpenAI's API takes one. Any member
-    beside these, such as `name`, is passed over."""
+    beside these, such as `name`, or an earlier answer's `reasoning`, is passed over."""
 
     role: str
     """`system` or `developer`, the instructions, which are one and the same here; `user`,
-    what the person asks; or `assistant`, an earlier answer. Any other role is refused,
-    `tool` and `function` among them: no tools are offered to a model here yet."""
+    what the person asks; `assistant`, an earlier answer; or `tool`, the result of a call
+    of a tool that an earlier answer made. Any other role is refused, `function` among
+    them: a tool's result is sent with the role `tool`."""
     content: Content | None = None
     """What the message says: a string, or a list of parts of type `text`, whose texts
-    are joined by a line break. Every message here needs it, an earlier answer too."""
-    tool_calls: list[Any] | None = None
-    """Of an earlier answer: refused unless it is empty, since no tools are offered to a
-    model here yet."""
+    are joined by a line break. Every message here needs it, a tool's result too, but an
+    earlier answer that called tools."""
+    tool_calls: list[ChatCompletionRequestToolCall] | None = None
+    """Of an earlier answer: the calls of tools it made, in its order. In any other
+    message what it says is passed over, and its form is checked all the same."""
+    tool_call_id: str | None = None
+    """Of a tool's result: the `id` of the call it is the result of, which an earlier
+    answer in the request made. In any other message what it says is passed over, and
+    its form is checked all the same."""
     function_call: dict[str, Any] | None = None
-    """Of an earlier answer: refused, since no tools are offered to a model here yet."""
+    """Of an earlier answer: refused, as OpenAI's older form of a call. Send its call in
+    `tool_calls`."""
 
 
 class ChatCompletionResponseFormat(Described):
@@ -314,10 +518,27 @@ class ChatCompletionRequest(Body):
     when `stream` isn't `true`; its form is checked either way."""
     n: int | None = None
     """1, or left out: one answer. Any other number is refused."""
-    tools: list[Any] | None = None
-    """Refused unless it is empty: no tools are offered to a model here yet."""
+    tools: list[ChatCompletionTool] | None = Field(default=None, max_length=128)
+    """The tools the model may call, 128 at most, each a function the program runs
+    itself: the answer holds the calls, and the program sends each result back in its
+    next request, as a message of role `tool`. Nothing here runs a tool. Empty, or left
+    out: none."""
+    tool_choice: ToolChoice | None = None
+    """Whether the model calls a tool: `auto`, or left out, as it chooses; `none`, never,
+    and the tools aren't shown to it at all; `required`, it has to call one; or
+    `{"type": "function", "function": {"name": …}}`, it has to call that one, and a call
+    of any other is dropped. With a call required, nothing of the answer is given before
+    that call comes, streamed or not: what the model thought and wrote before it comes
+    with it. An answer without it isn't given at all: the request fails, 502, with
+    `param` `tool_choice`, streamed too, and costs nothing. A model whose server can't be
+    told this may answer in words all the same."""
+    parallel_tool_calls: bool | None = None
+    """`false`: the answer holds one call at most, the model's first, and those after it
+    are dropped. `true`, or left out: as many as the model makes. The model's server isn't
+    told."""
     functions: list[Any] | None = None
-    """Refused unless it is empty: no tools are offered to a model here yet."""
+    """OpenAI's older form of `tools`: refused unless it is empty. Send them as
+    `tools`."""
     response_format: ChatCompletionResponseFormat | None = None
     """Of type `text`, or left out. Any other type is refused."""
     logprobs: bool | None = None
@@ -350,15 +571,24 @@ ROLES: dict[str, Callable[[str], Message]] = {
 def refused(request: ChatCompletionRequest) -> Refused | None:
     """The first member of `request` that is refused by name, the request's own before
     its messages', or `None`. A member is refused when the answer wouldn't hold what the
-    program then reads: several answers, a call of a tool, an answer in JSON's form, the
-    chance of each token, or audio; and a message that isn't text, or that answers or
-    makes a call of a tool."""
+    program then reads: several answers, a tool other than a function, an answer in
+    JSON's form, the chance of each token, or audio; when it can't be done as asked: two
+    tools of one name, or a call required of a tool that isn't offered; and a message
+    that isn't text, a call that isn't of a function, or a tool's result that answers no
+    call before it. OpenAI's older forms of a tool and of its call are refused, with what
+    to send instead."""
     if request.n is not None and request.n != 1:
         return Refused("n", "One answer is written for a request here: leave `n` out, or send 1.")
-    if request.tools:
-        return Refused("tools", _no_tools("leave `tools` out, or send an empty list"))
+    if (found := _refused_tools(request)) is not None:
+        return found
     if request.functions:
-        return Refused("functions", _no_tools("leave `functions` out, or send an empty list"))
+        return Refused(
+            "functions",
+            "`functions` is OpenAI's older form of tools, and isn't taken here: send them"
+            ' as `tools`, each of type "function".',
+        )
+    if (found := _refused_choice(request)) is not None:
+        return found
     if request.response_format is not None and request.response_format.type != "text":
         return Refused(
             "response_format",
@@ -377,64 +607,197 @@ def refused(request: ChatCompletionRequest) -> Refused | None:
         )
     if request.audio is not None:
         return Refused("audio", "Answers here are text alone, never audio: leave `audio` out.")
+    called: set[str] = set()  # the ids of the calls the messages so far made
     for number, message in enumerate(request.messages):
-        if (found := _refused_in(message, f"messages[{number}]")) is not None:
+        if (found := _refused_in(message, f"messages[{number}]", called)) is not None:
             return found
+        if message.role == "assistant":
+            called.update(call.id for call in message.tool_calls or ())
     return None
 
 
-def _refused_in(message: ChatCompletionRequestMessage, at: str) -> Refused | None:
-    """What of `message`, at `at` in its request, is refused, if anything."""
-    if message.role not in ROLES:
+def _refused_tools(request: ChatCompletionRequest) -> Refused | None:
+    """The first of the request's tools that is refused by name, if any: one that isn't a
+    function, or one whose name an earlier tool has."""
+    named: set[str] = set()
+    for number, tool in enumerate(request.tools or ()):
+        function = tool.function
+        if tool.type != "function" or function is None:  # the form needs a function's
+            return Refused(
+                f"tools[{number}].type",
+                'Only functions are offered to a model here: send each tool of type "function",'
+                " with its `function`.",
+            )
+        if function.name in named:
+            return Refused(
+                f"tools[{number}].function.name",
+                "Two tools of this request have the same name: give each a name of its own.",
+            )
+        named.add(function.name)
+    return None
+
+
+def _refused_choice(request: ChatCompletionRequest) -> Refused | None:
+    """Why the request's `tool_choice` is refused, if it is: a form of OpenAI's that isn't
+    taken here, or a call required that no tool of the request can be. Never the name it
+    sent."""
+    choice = request.tool_choice
+    if choice is None or choice in ("auto", "none"):
+        return None
+    if isinstance(choice, ChatCompletionNamedToolChoice) and (
+        choice.type != "function" or choice.function is None
+    ):
         return Refused(
-            f"{at}.role",
-            "A message's role here is `system`, `developer`, `user` or `assistant`: no tools"
-            " are offered to a model yet, so no tool's result is taken either.",
+            "tool_choice",
+            'A `tool_choice` here is "auto", "none", "required", or one of the request\'s tools'
+            ' by its name: {"type": "function", "function": {"name": …}}.',
         )
-    if message.role == "assistant" and message.tool_calls:
-        return Refused(f"{at}.tool_calls", CALLED_A_TOOL.format(member="tool_calls"))
+    if not request.tools:
+        return Refused(
+            "tool_choice",
+            "The request offers no tool, so none can be required: send its `tools`, or leave"
+            " `tool_choice` out.",
+        )
+    required = must_call(request)
+    if required is not None and required.tool is not None and required.tool not in _names(request):
+        return Refused(
+            "tool_choice",
+            "`tool_choice` names a tool that `tools` doesn't offer: name one of them, by its"
+            " `function.name`.",
+        )
+    return None
+
+
+def _names(request: ChatCompletionRequest) -> set[str]:
+    """The names of the request's tools."""
+    return {tool.function.name for tool in request.tools or () if tool.function is not None}
+
+
+ROLE = (
+    "A message's role here is `system`, `developer`, `user`, `assistant`, or `tool` for a"
+    " tool's result."
+)
+
+FUNCTION_ROLE = (
+    "The role `function` is OpenAI's older form of a tool's result, and isn't taken here:"
+    " send the result with the role `tool`, and the `id` of its call as its `tool_call_id`."
+)
+
+
+def _refused_in(message: ChatCompletionRequestMessage, at: str, called: set[str]) -> Refused | None:
+    """What of `message`, at `at` in its request, is refused, if anything. `called`: the
+    ids of the calls that the messages before it made."""
+    if message.role == "function":
+        return Refused(f"{at}.role", FUNCTION_ROLE)
+    if message.role not in ROLES and message.role != "tool":
+        return Refused(f"{at}.role", ROLE)
+    calls = (message.tool_calls or []) if message.role == "assistant" else []
+    for number, call in enumerate(calls):
+        if call.type != "function" or call.function is None:  # the form needs a function's
+            return Refused(
+                f"{at}.tool_calls[{number}].type",
+                "Only calls of functions are taken in an earlier answer here: send each call"
+                ' of type "function", with its `function`.',
+            )
     if message.role == "assistant" and message.function_call is not None:
-        return Refused(f"{at}.function_call", CALLED_A_TOOL.format(member="function_call"))
-    if message.content is None:
+        return Refused(
+            f"{at}.function_call",
+            "`function_call` is OpenAI's older form of an earlier answer's call, and isn't"
+            " taken here: send the call in its `tool_calls`.",
+        )
+    if message.content is None and not calls:
         return Refused(
             f"{at}.content",
             "A message here needs its words: send its `content`, as a string or a list of"
             " parts of type `text`.",
         )
-    if not isinstance(message.content, str) and any(
-        part.type != "text" for part in message.content
-    ):
+    if isinstance(message.content, list) and any(part.type != "text" for part in message.content):
         return Refused(
             f"{at}.content",
             "Only text is taken in a message here: send its `content` as a string, or as a"
             " list of parts of type `text`.",
         )
+    if message.role == "tool" and not message.tool_call_id:
+        return Refused(
+            f"{at}.tool_call_id",
+            "A tool's result needs the `id` of the call it is the result of, as its"
+            " `tool_call_id`.",
+        )
+    if message.role == "tool" and message.tool_call_id not in called:
+        return Refused(
+            f"{at}.tool_call_id",
+            "A tool's result is the result of a call that an earlier answer in the request"
+            " made: its `tool_call_id` is the `id` of no call before it.",
+        )
     return None
-
-
-def _no_tools(instead: str) -> str:
-    return f"Tools aren't offered to a model here yet: {instead}."
-
-
-CALLED_A_TOOL = (
-    "Tools aren't offered to a model here yet, so an earlier answer that called one isn't"
-    " taken either: leave its `{member}` out, and send its words as its `content`."
-)
 
 
 def messages_of(request: ChatCompletionRequest) -> list[Message]:
     """The messages of a request that nothing in was refused (`refused`), in the neutral
     format, in the order sent, and nothing added: each with its text, a list's parts
-    joined by a line break."""
+    joined by a line break; an earlier answer with its calls of tools, each with its
+    arguments as it was taken; and a tool's result with the name of the tool its call
+    called, the latest call before it of its id."""
     made: list[Message] = []
+    called: dict[str, str] = {}  # each call's id, and the name of the tool it called
     for message in request.messages:
         content = message.content
         if isinstance(content, str):
             text = content
         else:
             text = "\n".join(part.text or "" for part in content or ())
-        made.append(ROLES.get(message.role, User)(text))
+        if message.role == "tool":
+            call_id = message.tool_call_id or ""
+            made.append(ToolResult(call_id, called.get(call_id, ""), text))
+        elif message.role == "assistant" and message.tool_calls:
+            calls = tuple(
+                ToolCall(call.id, function.name, function.arguments)
+                for call in message.tool_calls
+                if (function := call.function) is not None
+            )
+            called.update((call.id, call.name) for call in calls)
+            made.append(Assistant(text, tool_calls=calls))
+        else:
+            made.append(ROLES.get(message.role, User)(text))
     return made
+
+
+def tools_of(request: ChatCompletionRequest) -> tuple[ToolSpec, ...]:
+    """The tools a request that nothing in was refused (`refused`) offers its model, in
+    the neutral format, in the order sent: none when it offers none, or its `tool_choice`
+    says "none", which shows the model none at all. Each with its description, empty
+    for none, and its schema as it was taken, or one of no arguments for none."""
+    if request.tool_choice == "none":
+        return ()
+    return tuple(
+        ToolSpec(
+            function.name,
+            function.description or "",
+            {"type": "object", "properties": {}}
+            if function.parameters is None
+            else function.parameters,
+        )
+        for tool in request.tools or ()
+        if (function := tool.function) is not None
+    )
+
+
+def must_call(request: ChatCompletionRequest) -> MustCall | None:
+    """The call of a tool that a request requires of its model, by its `tool_choice`: of
+    any tool, `required`, or of the one it names. `None`: the model decides, or calls
+    none."""
+    choice = request.tool_choice
+    if choice == "required":
+        return MustCall()
+    if isinstance(choice, ChatCompletionNamedToolChoice) and choice.function is not None:
+        return MustCall(choice.function.name)
+    return None
+
+
+def one_call(request: ChatCompletionRequest) -> bool:
+    """Whether the request's answer holds one call of a tool at most: when it says
+    `parallel_tool_calls` is `false`."""
+    return request.parallel_tool_calls is False
 
 
 def thinks(request: ChatCompletionRequest) -> bool:
@@ -476,18 +839,45 @@ def with_usage(request: ChatCompletionRequest) -> bool:
 # --- A chat completion: the answer ----------------------------------------------------
 
 
-type CompletionFinishReason = Literal["stop", "length", "content_filter"]
+type CompletionFinishReason = Literal["stop", "length", "tool_calls", "content_filter"]
 
 FINISH_REASONS: dict[str, CompletionFinishReason] = {
     "stop": "stop",
     "length": "length",
+    "tool_calls": "tool_calls",
     "content_filter": "content_filter",
     # OpenAI's API has one word for an answer that was cut, whichever limit cut it.
     "context_window": "length",
     "time_limit": "length",
 }
 """Why the model stopped, in OpenAI's words, by the words an ending is recorded with.
-Any other is `stop`: no tool is offered, so no answer ends by calling one."""
+Any other is `stop`."""
+
+
+class ChatCompletionToolCallFunction(Described):
+    """The function a model called, and what with."""
+
+    name: str
+    """Its name, as the request's `tools` named it."""
+    arguments: str
+    """What the model called it with: JSON's text of an object, compact, written here
+    from what the model gave, never in the model's own spacing. Nothing here holds it to
+    the tool's `parameters`: the program checks it before it runs the tool."""
+
+
+class ChatCompletionMessageToolCall(Described):
+    """A call of one of the request's tools. The program runs the tool, and sends its
+    result back in its next request, as a message of role `tool` whose `tool_call_id` is
+    this call's `id`, after this answer, sent back as a message of role `assistant` with
+    its `tool_calls`."""
+
+    id: str
+    """The call's id, as the model's server gave it, or `call_1` and on when it gave
+    none."""
+    type: Literal["function"]
+    """Always `function`."""
+    function: ChatCompletionToolCallFunction
+    """The function called, and what with."""
 
 
 class ChatCompletionMessage(Described):
@@ -500,6 +890,11 @@ class ChatCompletionMessage(Described):
     reasoning: str = Field(default="", exclude_if=lambda reasoning: not reasoning)
     """What the model thought before it answered, when it did: left out when it thought
     nothing."""
+    tool_calls: list[ChatCompletionMessageToolCall] = Field(
+        default_factory=list, exclude_if=lambda calls: not calls
+    )
+    """The calls of the request's tools that the model made, in the order it made them:
+    left out when it made none."""
 
 
 class ChatCompletionChoice(Described):
@@ -511,9 +906,10 @@ class ChatCompletionChoice(Described):
     logprobs: None
     """Always `null`: the chance of each token isn't given here."""
     finish_reason: CompletionFinishReason
-    """Why the model stopped: `stop` when it finished, `length` when the answer was cut,
-    at its longest, at the end of the model's window or at its server's time for a
-    whole answer, and `content_filter` when its provider's filter cut it."""
+    """Why the model stopped: `stop` when it finished, `tool_calls` when it called tools,
+    `length` when the answer was cut, at its longest, at the end of the model's window
+    or at its server's time for a whole answer, and `content_filter` when its
+    provider's filter cut it."""
 
 
 class PromptTokensDetails(Described):
@@ -572,10 +968,11 @@ def completion(
     parts: Sequence[Part],
     finish_reason: str | None,
     counted: CompletionUsage,
+    calls: Sequence[ToolCall] = (),
 ) -> ChatCompletion:
     """The whole answer to the request called `request_id`, which came at `created`:
-    what the model called `model` wrote, `parts`, why it stopped, and the tokens
-    `counted` for it."""
+    what the model called `model` wrote, `parts`, and the `calls` of tools it made, why
+    it stopped, and the tokens `counted` for it."""
     words = "".join(part.text for part in parts if isinstance(part, TextPart))
     thought = "".join(part.text for part in parts if isinstance(part, ReasoningPart))
     return ChatCompletion(
@@ -586,13 +983,33 @@ def completion(
         choices=[
             ChatCompletionChoice(
                 index=0,
-                message=ChatCompletionMessage(role="assistant", content=words, reasoning=thought),
+                message=ChatCompletionMessage(
+                    role="assistant",
+                    content=words,
+                    reasoning=thought,
+                    tool_calls=[
+                        ChatCompletionMessageToolCall(
+                            id=call.id, type="function", function=_function_of(call)
+                        )
+                        for call in calls
+                    ],
+                ),
                 logprobs=None,
                 finish_reason=_finish_reason(finish_reason),
             )
         ],
         usage=counted,
     )
+
+
+def _function_of(call: ToolCall) -> ChatCompletionToolCallFunction:
+    """The function a call called, with its arguments as JSON's compact text, their
+    characters as they are. They were made storable, and their numbers JSON's own, where
+    the call came in (`actio.chat.relay`): the text is strict JSON."""
+    arguments = json.dumps(
+        call.arguments, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+    )
+    return ChatCompletionToolCallFunction(name=call.name, arguments=arguments)
 
 
 def _finish_reason(recorded: str | None) -> CompletionFinishReason:
@@ -646,10 +1063,25 @@ DONE = b"data: [DONE]\n\n"
 """A stream's last event, once its answer is whole and recorded."""
 
 
+class ChatCompletionChunkToolCall(Described):
+    """A call of one of the request's tools, whole, in a chunk of its own: never in
+    fragments, so each chunk of a call has every member."""
+
+    index: int
+    """Its place among the answer's calls, from 0, in the order they came."""
+    id: str
+    """The call's id, as the model's server gave it, or `call_1` and on when it gave
+    none."""
+    type: Literal["function"]
+    """Always `function`."""
+    function: ChatCompletionToolCallFunction
+    """The function called, and what with."""
+
+
 class ChatCompletionChunkDelta(Described):
     """What a chunk adds to the answer. A member it doesn't add is left out: the first
     chunk has `role` and an empty `content`, a piece of the answer `content` or
-    `reasoning`, and the last chunk nothing."""
+    `reasoning`, a call of a tool `tool_calls`, and the last chunk nothing."""
 
     role: Literal["assistant"] | None = None
     """Always `assistant`, in the first chunk alone."""
@@ -658,6 +1090,8 @@ class ChatCompletionChunkDelta(Described):
     reasoning: str | None = None
     """The next of what the model thinks before it answers, when it was asked to
     reason, and does."""
+    tool_calls: list[ChatCompletionChunkToolCall] | None = None
+    """The next call of a tool, whole: one a chunk."""
 
 
 class ChatCompletionChunkChoice(Described):
@@ -671,9 +1105,9 @@ class ChatCompletionChunkChoice(Described):
     """Always `null`: the chance of each token isn't given here."""
     finish_reason: CompletionFinishReason | None
     """`null` in every chunk but the last, which says why the model stopped: `stop` when
-    it finished, `length` when the answer was cut, at its longest, at the end of the
-    model's window or at its server's time for a whole answer, and `content_filter`
-    when its provider's filter cut it."""
+    it finished, `tool_calls` when it called tools, `length` when the answer was cut, at
+    its longest, at the end of the model's window or at its server's time for a whole
+    answer, and `content_filter` when its provider's filter cut it."""
 
 
 class ChatCompletionChunk(Described):
@@ -728,6 +1162,13 @@ class Stream:
         if kind == "reasoning":
             return self._chunk(ChatCompletionChunkDelta(reasoning=text))
         return self._chunk(ChatCompletionChunkDelta(content=text))
+
+    def called(self, index: int, call: ToolCall) -> bytes:
+        """The chunk of one call of a tool, whole, the answer's `index`-th from 0."""
+        made = ChatCompletionChunkToolCall(
+            index=index, id=call.id, type="function", function=_function_of(call)
+        )
+        return self._chunk(ChatCompletionChunkDelta(tool_calls=[made]))
 
     def finished(self, finish_reason: str | None) -> bytes:
         """The last chunk: why the model stopped, from the words its ending is recorded

@@ -105,6 +105,8 @@ from actio_llm import (
     TextDelta,
     Timeouts,
     TookTooLongError,
+    ToolCall,
+    call_tokens,
     hands_on,
     tokens_in,
 )
@@ -834,6 +836,10 @@ class ModelStatus:
     `unreachable`: the server doesn't answer, or answers nonsense."""
     thinking: bool
     """Whether the model can reason before it answers. False when that isn't known."""
+    tools: bool = True
+    """Whether the model can call tools: what Ollama says of a model on it, and taken
+    to be so of a model on any other server, whose answer to a request with tools is its
+    own to give. False for a model that isn't ready."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -1418,14 +1424,18 @@ class Catalog:
         try:
             if isinstance(offered.chat, Ollama):
                 described = await offered.chat.describe(offered.model)
-                return ModelStatus("ready", thinking=described.can("thinking"))
+                return ModelStatus(
+                    "ready", thinking=described.can("thinking"), tools=described.can("tools")
+                )
             if isinstance(offered.chat, OpenAICompatible):
                 served = await offered.chat.models()
-                return ModelStatus("ready" if offered.model in served else "missing", declared)
+                if offered.model in served:
+                    return ModelStatus("ready", declared)
+                return ModelStatus("missing", declared, tools=False)
         except ModelNotFoundError:
-            return ModelStatus("missing", thinking=False)
+            return ModelStatus("missing", thinking=False, tools=False)
         except LLMError:
-            return ModelStatus("unreachable", thinking=False)
+            return ModelStatus("unreachable", thinking=False, tools=False)
         return ModelStatus("ready", declared)  # a provider that can't be asked: take its word
 
 
@@ -1446,7 +1456,7 @@ def counted(
       request and the guess are given back. After anything else, another error, a
       `Finish` without a count, or a stream closed before its end by a stop, a cut or a
       cancellation, the guess stays, and a guess at what was handed on of the answer,
-      its text and its reasoning, is added.
+      its text, its reasoning and its calls of tools, is added.
 
     Each is dated by `clock`, when it happens. The model's events are handed on as they
     come, and its errors as they came, the same objects: the walk sorts them by kind.
@@ -1485,6 +1495,7 @@ class _Counted:
     async def stream(self, request: ChatRequest) -> AsyncGenerator[StreamEvent]:
         counting = await self._add(requests=1, tokens=self._tokens)
         written: list[str] = []
+        called: list[ToolCall] = []
         finish: Finish | None = None
         sent = True
         try:
@@ -1492,6 +1503,8 @@ class _Counted:
                 async for event in events:
                     if isinstance(event, TextDelta | ReasoningDelta):
                         written.append(event.text)
+                    elif isinstance(event, ToolCall):
+                        called.append(event)
                     elif isinstance(event, Finish):
                         finish = event
                     yield event
@@ -1506,14 +1519,16 @@ class _Counted:
                     if not sent:  # nothing reached the server
                         await self._add(requests=-1, tokens=-self._tokens)
                     else:
-                        await self._add(requests=0, tokens=self._more(finish, written))
+                        await self._add(requests=0, tokens=self._more(finish, written, called))
 
-    def _more(self, finish: Finish | None, written: list[str]) -> int:
+    def _more(self, finish: Finish | None, written: list[str], called: list[ToolCall]) -> int:
         """How many tokens a request that was sent took beyond the guess that was taken
         for it, or fewer when negative."""
         if finish is not None and finish.usage is not None:
             return finish.usage.input_tokens + finish.usage.output_tokens - self._tokens
-        return tokens_in("".join(written))
+        # As the model's client yielded them, before anything made them storable: the
+        # guess takes any text, half a pair too, and must never fail the answer here.
+        return tokens_in("".join(written)) + sum(call_tokens(call) for call in called)
 
     async def _add(self, *, requests: int, tokens: int) -> bool:
         """Add `requests` to the budget's buckets of requests and `tokens` to those of

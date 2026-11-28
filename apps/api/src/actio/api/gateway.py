@@ -35,6 +35,15 @@ response to send them (`_Pieces`); what goes wrong is the stream's last event, a
 last chunk is said only once the request is recorded. When the response is over,
 however that came about, its model is stopped (`_Streaming`): a program that hung up in
 the middle has its model stopped there, as before its first piece.
+
+A program may offer its own tools to the model (ADR 0037): they are passed on, and the
+model's calls of them are its answer's, whole, or each in a chunk of its own in a
+stream, which a call begins as a piece does. Nothing here runs a tool. Tools offered to
+a model when no ready model of its chain can call any are refused, at the place where
+reasoning asked of a model that can't is. A call that `tool_choice` requires is passed
+on to the model's server, and its answer held to it in the relay, which hands nothing on
+before the call: so a stream begins with it, and an answer without it fails, 502, as a
+status, having given nothing.
 """
 
 import asyncio
@@ -78,7 +87,7 @@ from actio.api.usage import UNAVAILABLE
 from actio.catalog import Asked, ModelStatus, OfferedModel, Spent
 from actio.chat import answering, relay
 from actio.chat.answering import Asking, Halt, Used
-from actio.chat.relay import Piece, Relayed
+from actio.chat.relay import Called, Handed, Relayed
 from actio.chat.running import TurnRunner
 from actio.core.budget import Budgets, BudgetsUnavailableError
 from actio.identity.keys import KeyHolder
@@ -103,6 +112,16 @@ NOT_OFFERED: dict[int | str, dict[str, Any]] = {
 CANT_REASON = (
     'This model can\'t reason before it answers: leave `reasoning_effort` out, or send "none".'
 )
+
+CANT_CALL = "This model can't call tools: leave `tools` out, or ask another model."
+"""For a request that offers tools when no ready model of its model's chain can call
+any (`ModelStatus.tools`)."""
+
+NOT_CALLED = (
+    "The model didn't call a tool, as the request's `tool_choice` requires. Try again, or"
+    ' send `tool_choice` as "auto".'
+)
+"""For a request whose answer doesn't hold the call its `tool_choice` requires."""
 
 STOPPING = "This server is stopping, and the answer wasn't finished. Try again in a moment."
 """For the 503 of a request a shutdown ended before its model had finished."""
@@ -136,6 +155,7 @@ FAILED = {
         code="context_length_exceeded",
         param="messages",
     ),
+    relay.TOOL_NOT_CALLED: _Failed(502, NOT_CALLED, param="tool_choice"),
 }
 """A model that failed, by the code its failure is stored under (`answering.code_for`),
 as the route answers it."""
@@ -180,10 +200,13 @@ async def get_gateway_model(model: str, _: CurrentKey, catalog: Models) -> OpenA
         },
         400: {
             "description": "The body isn't of the expected form, or holds a member that "
-            "isn't taken here, such as `n` other than 1: `param` names where, as the "
-            "request wrote it. Or reasoning is asked of a model that can't reason, or the "
-            "model's server refused the request, or the messages are too long for the "
-            "model, which `code` says as `context_length_exceeded`."
+            "isn't taken here, such as `n` other than 1, or a tool that isn't a function: "
+            "`param` names where, as the request wrote it. Or two tools have one name, or "
+            "`tool_choice` requires a call that no tool of the request can be, or a tool's "
+            "result answers no call before it. Or reasoning is asked of a model that can't "
+            "reason, or tools are offered to a model that can't call them, or the model's "
+            "server refused the request, or the messages are too long for the model, which "
+            "`code` says as `context_length_exceeded`."
         },
         **NO_KEY,
         **NOT_OFFERED,
@@ -195,7 +218,11 @@ async def get_gateway_model(model: str, _: CurrentKey, catalog: Models) -> OpenA
             "the installation having reached the limits of its models' providers: `code` "
             "says `rate_limit_exceeded`, and `Retry-After` how long to wait."
         },
-        502: {"description": "The model's answer broke off, or its server failed."},
+        502: {
+            "description": "The model's answer broke off, or its server failed. Or the "
+            "model didn't call a tool as `tool_choice` requires: `param` says `tool_choice`, "
+            "and nothing of that answer was given, so a stream never began."
+        },
         503: {
             "description": "The model can't answer right now, nor can any model asked in "
             "its place. Or usage can't be counted right now, or this server is stopping, "
@@ -219,7 +246,13 @@ async def create_chat_completion(
 ) -> ChatCompletion | Response:
     """An answer to the request's messages, in the form OpenAI's API gives a chat
     completion: whole, or with `stream: true` as it is written, as OpenAI's API streams
-    one. With no tools.
+    one.
+
+    The model may call the tools the request offers: the answer holds the calls, and the
+    program runs each tool itself, and sends its result back in its next request, after
+    the answer that called it. Nothing here runs a tool. With a call required by
+    `tool_choice`, nothing of the answer is given before the call, streamed or not, and
+    an answer without it isn't given at all.
 
     When the model can't answer before its first word, a model asked in its place does,
     as `GET /api/models` lists them (`then`): the answer's `model` names the model that
@@ -250,10 +283,17 @@ async def create_chat_completion(
     thinking = openai_format.thinks(body)
     if thinking and not chain.ready[0][1].thinking:
         raise Problem(400, CANT_REASON, param="reasoning_effort")
+    # The tools the models are shown: none when `tool_choice` says "none". One that
+    # can't call them, among others that can, is asked as any: its server refuses, and
+    # the walk moves on.
+    tools = openai_format.tools_of(body)
+    if tools and not any(status.tools for _, status in chain.ready):
+        raise Problem(400, CANT_CALL, param="tools")
     messages = openai_format.messages_of(body)
     # Actio's guess at the prompt, made once: what the credits are held by, each model's
-    # room is held against, and a request is first counted as in a model's budget.
-    tokens = prompt_tokens(messages)
+    # room is held against, and a request is first counted as in a model's budget. The
+    # tools shown to the model are read with the messages.
+    tokens = prompt_tokens(messages, tools)
     request_id = new_id()
     # As a turn's start does, in its order: the look, a provider's own wait, the
     # breakers, and the one rule.
@@ -289,12 +329,16 @@ async def create_chat_completion(
         raise
     _say_how_asked(request_id, chain.passed_over, asked, tokens, unread)
     stop = openai_format.stops(body)
+    # Of any tool, or of the one named: passed on, and the answer held to it either way.
+    must_call = openai_format.must_call(body) if tools else None
     asking = [
         Asking(
             model,
             ChatRequest(
                 model=model.model,
                 messages=messages,
+                tools=tools,
+                must_call=must_call,
                 # No more than was held for the asked model, whoever answers.
                 max_output_tokens=min(model.max_output_tokens, reserved.max_output_tokens),
                 context_window=model.context_window,
@@ -325,6 +369,7 @@ async def create_chat_completion(
             budgets=resources.budgets,
             tokens=tokens,
             pieces=pieces,
+            one_call=openai_format.one_call(body),
         ),
         kind="request",
     )
@@ -352,6 +397,7 @@ async def create_chat_completion(
         parts=ending.parts,
         finish_reason=ending.finish_reason,
         counted=_counted(relayed.counted),
+        calls=relayed.calls,
     )
 
 
@@ -369,19 +415,19 @@ def _counted(counted: Used | None) -> CompletionUsage:
 
 
 class _Pieces:
-    """The pieces of a streamed answer, on their way from the relay to the response that
-    sends them: they wait in the process, in the order they came, without a bound but the
-    answer's longest. The relay hands each on as it comes and never waits (`hand_on`): a
-    program that reads slowly, or stops reading without hanging up, holds no model, no
-    place at a gate and no record."""
+    """The pieces of a streamed answer, and its calls of tools, on their way from the
+    relay to the response that sends them: they wait in the process, in the order they
+    came, without a bound but the answer's longest. The relay hands each on as it comes
+    and never waits (`hand_on`): a program that reads slowly, or stops reading without
+    hanging up, holds no model, no place at a gate and no record."""
 
     def __init__(self) -> None:
-        self._waiting: asyncio.Queue[Piece | None] = asyncio.Queue()
+        self._waiting: asyncio.Queue[Handed | None] = asyncio.Queue()
         self.begun: asyncio.Future[None] = asyncio.get_running_loop().create_future()
-        """Done once the first piece is handed on."""
+        """Done once the first piece, or call, is handed on."""
 
-    def hand_on(self, piece: Piece) -> None:
-        """One more piece, as the relay hands it on."""
+    def hand_on(self, piece: Handed) -> None:
+        """One more piece, or call, as the relay hands it on."""
         self._waiting.put_nowait(piece)
         if not self.begun.done():
             self.begun.set_result(None)
@@ -390,8 +436,9 @@ class _Pieces:
         """No piece comes after this one: the request is over, and its outcome is in."""
         self._waiting.put_nowait(None)
 
-    async def next(self) -> Piece | None:
-        """The next piece, once it has come, or `None` once the request is over."""
+    async def next(self) -> Handed | None:
+        """The next piece, or call, once it has come, or `None` once the request is
+        over."""
         return await self._waiting.get()
 
 
@@ -483,16 +530,22 @@ async def _streamed(
     with_usage: bool,
 ) -> AsyncIterator[bytes]:
     """The request's answer as OpenAI's API streams one: the first chunk with the first
-    piece, a chunk for each piece as it comes, then, once the request is recorded, the
-    last chunk, the tokens counted when they were asked for, and `[DONE]`; or, when it
-    didn't complete, the error its answer would have been given whole, and nothing
-    after it. The model is the one that writes the answer, or else `asked`."""
+    piece, or call, a chunk for each piece and each call as it comes, then, once the
+    request is recorded, the last chunk, the tokens counted when they were asked for, and
+    `[DONE]`; or, when it didn't complete, the error its answer would have been given
+    whole, and nothing after it. The model is the one that writes the answer, or else
+    `asked`."""
     stream: openai_format.Stream | None = None
+    calls = 0  # how many were handed on: the next one's place among them
     while (piece := await pieces.next()) is not None:
         if stream is None:
             stream = openai_format.Stream(request_id, created, piece.model, with_usage)
             yield stream.begun()
-        yield stream.piece(piece.kind, piece.text)
+        if isinstance(piece, Called):
+            yield stream.called(calls, piece.call)
+            calls += 1
+        else:
+            yield stream.piece(piece.kind, piece.text)
     # Every piece is in, and the request is recorded: how it ended can be said now, and
     # never before.
     try:
@@ -529,12 +582,14 @@ def _asked(
     budgets: Budgets,
     tokens: int,
     pieces: _Pieces | None = None,
+    one_call: bool = False,
 ) -> Callable[[Halt], Coroutine[Any, Any, None]]:
     """The work the runner runs for the request: its models asked through `relay`, and
     how that ended handed to `outcome`, a mistake of Actio's own too, which the route
     raises, once, or says in a stream's last event. A cancellation from outside cancels
-    `outcome`. A streamed request's pieces are handed to `pieces` as they come, and their
-    end once the outcome is in."""
+    `outcome`. A streamed request's pieces, and calls, are handed to `pieces` as they
+    come, and their end once the outcome is in. `one_call`: the answer holds one call of
+    a tool at most."""
 
     async def work(halt: Halt) -> None:
         try:
@@ -551,6 +606,7 @@ def _asked(
                 tokens=tokens,
                 halt=halt,
                 emit=None if pieces is None else pieces.hand_on,
+                one_call=one_call,
             )
         except Exception as error:  # noqa: BLE001 - handed to the route, which raises it
             # Raised by the route, and logged there with its trace: not by the runner too.

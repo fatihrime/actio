@@ -22,6 +22,7 @@ from contextlib import (
     asynccontextmanager,
     contextmanager,
 )
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, LiteralString, Protocol
 
@@ -578,7 +579,9 @@ class Lineup:
     models on it share. The first model added is the default.
 
     A model may name others that stand in for it (`then`), and say what its server says
-    of it (`state`), and whether it can reason (`thinking`). Each has a window of 4,096
+    of it (`state`), whether it can reason (`thinking`), and whether it can call tools
+    (`tools`), as Ollama says of a model, which every other server is taken to
+    (`ModelStatus.tools`). Each has a window of 4,096
     tokens and answers of 512 at most, no limit of tokens a minute, and no budget, unless
     a test says otherwise.
 
@@ -598,6 +601,7 @@ class Lineup:
     def __init__(self) -> None:
         self._offered: dict[str, OfferedModel] = {}
         self._thinking: dict[str, bool] = {}
+        self._tools: dict[str, bool] = {}
         self._states: dict[str, State] = {}
         self._holds: dict[str, Held] = {}
         self._breakers: dict[str, Breaker] = {}
@@ -615,6 +619,7 @@ class Lineup:
         then: Iterable[str] = (),
         state: State = "ready",
         thinking: bool = False,
+        tools: bool = True,
         context_window: int = 4096,
         max_output_tokens: int = 512,
         tokens_a_minute: int | None = None,
@@ -631,6 +636,7 @@ class Lineup:
             then=then,
             state=state,
             thinking=thinking,
+            tools=tools,
             context_window=context_window,
             max_output_tokens=max_output_tokens,
             tokens_a_minute=tokens_a_minute,
@@ -648,6 +654,7 @@ class Lineup:
         then: Iterable[str] = (),
         state: State = "ready",
         thinking: bool = False,
+        tools: bool = True,
         context_window: int = 4096,
         max_output_tokens: int = 512,
         tokens_a_minute: int | None = None,
@@ -657,9 +664,10 @@ class Lineup:
         """Offer `chat` as the model called `name`, behind `gate` if any: for a model
         that is more than its script, such as one whose server can load it ahead. `then`
         names the models asked in its place, `state` is what its server says of it,
-        `thinking` whether it can reason, which a model that isn't ready never can, and
-        `tokens_a_minute` how many tokens its server takes in a minute, which with its
-        window makes its room (`OfferedModel.room`), and nothing else.
+        `thinking` whether it can reason and `tools` whether it can call tools, which a
+        model that isn't ready never can, and `tokens_a_minute` how many tokens its
+        server takes in a minute, which with its window makes its room
+        (`OfferedModel.room`), and nothing else.
 
         `budget` gives it a budget, from what a models file would state of its
         provider's limits, such as `{"requests_a_day": 10}`: each figure is kept as the
@@ -683,6 +691,7 @@ class Lineup:
             own_wait=self._own_waits.setdefault(model, OwnWait()),
         )
         self._thinking[name] = thinking
+        self._tools[name] = tools
         self._states[name] = state
 
     def becomes(self, name: str, state: State) -> None:
@@ -736,10 +745,13 @@ class _LinedUp(Catalog):
         if state == "missing":
             # As a server that speaks OpenAI's API and hasn't got the model: the file's
             # word on reasoning stands.
-            return ModelStatus(state, thinking=self._declared_thinking.get(offered.name, False))
+            return ModelStatus(
+                state, thinking=self._declared_thinking.get(offered.name, False), tools=False
+            )
         if state != "ready":
-            return ModelStatus(state, thinking=False)
-        return await super()._ask(offered)
+            return ModelStatus(state, thinking=False, tools=False)
+        # As Ollama says of a model whether it can call tools.
+        return replace(await super()._ask(offered), tools=self._lineup._tools[offered.name])
 
 
 @pytest.fixture

@@ -7,7 +7,8 @@
 // test fails when the gateway stops answering exactly them. Here the SDK reads the same
 // files, at a `fetch` that answers with one: through `create({ stream: true })`, which
 // hands on each chunk, and through its helper, whose `finalChatCompletion()` makes the
-// whole answer of them. So a stream the SDK would read otherwise fails here.
+// whole answer of them, the calls of a program's tools among them (ADR 0037). So a
+// stream the SDK would read otherwise fails here.
 //
 // In Node, as a program runs: in the simulated page the SDK refuses to run, taking it for
 // a browser.
@@ -45,6 +46,16 @@ interface Read {
     code: string | null | undefined;
     status: number | undefined;
   } | null;
+  /** Each call of a tool, as its chunk had it, whole. */
+  calls: Call[];
+}
+
+interface Call {
+  index: number;
+  id: string | undefined;
+  type: string | undefined;
+  name: string | undefined;
+  arguments: string | undefined;
 }
 
 async function read(name: string): Promise<Read> {
@@ -56,6 +67,7 @@ async function read(name: string): Promise<Read> {
     usage: null,
     withoutAChoice: 0,
     error: null,
+    calls: [],
   };
   try {
     const stream = await replaying(name).chat.completions.create({
@@ -75,6 +87,15 @@ async function read(name: string): Promise<Read> {
       // A member of the gateway's own, which the SDK hands on as it came.
       const { reasoning } = choice.delta as { reasoning?: string };
       found.thought += reasoning ?? "";
+      for (const call of choice.delta.tool_calls ?? []) {
+        found.calls.push({
+          index: call.index,
+          id: call.id,
+          type: call.type,
+          name: call.function?.name,
+          arguments: call.function?.arguments,
+        });
+      }
       if (choice.finish_reason) found.reasons.push(choice.finish_reason);
     }
   } catch (raised) {
@@ -97,6 +118,27 @@ const USAGE = {
   total_tokens: 17,
   prompt_tokens_details: { cached_tokens: 0 },
 };
+/** The call of the program's tool in the recorded answers that call one, in its chunk. */
+const WEATHER_CALL: Call = {
+  index: 0,
+  id: "call_1",
+  type: "function",
+  name: "get_weather",
+  arguments: '{"city":"Izmir"}',
+};
+/** The program's tool, as it offers it. */
+const WEATHER = {
+  type: "function" as const,
+  function: {
+    name: "get_weather",
+    description: "The weather in a city, now.",
+    parameters: {
+      type: "object",
+      properties: { city: { type: "string" } },
+      required: ["city"],
+    },
+  },
+};
 
 /** What each recorded stream says, read whole. */
 const STREAMS: Record<string, Read> = {
@@ -117,6 +159,28 @@ const STREAMS: Record<string, Read> = {
     "This server is stopping, and the answer wasn't finished. Try again in a moment.",
     "service_unavailable_error",
   ),
+  "called.sse": {
+    ...answer("Let me look. "),
+    thought: "The weather is a tool's to say.",
+    reasons: ["tool_calls"],
+    calls: [WEATHER_CALL],
+  },
+  "called_twice.sse": {
+    ...answer(""),
+    reasons: ["tool_calls"],
+    usage: USAGE,
+    withoutAChoice: 1,
+    calls: [
+      WEATHER_CALL,
+      {
+        index: 1,
+        id: "call_2",
+        type: "function",
+        name: "get_time",
+        arguments: "{}",
+      },
+    ],
+  },
 };
 
 function answer(words: string): Read {
@@ -128,6 +192,7 @@ function answer(words: string): Read {
     usage: null,
     withoutAChoice: 0,
     error: null,
+    calls: [],
   };
 }
 
@@ -167,6 +232,46 @@ it("the helper makes of a stream with its usage what the same answer asked whole
     expect(answered.choices[0]?.message.content).toBe(WORDS);
     expect(answered.choices[0]?.finish_reason).toBe("stop");
     expect(answered.usage).toEqual(USAGE);
+  }
+  expect(final.id).toBe(whole.id);
+});
+
+it("the helper makes of a stream with a call the message the same answer asked whole has", async () => {
+  const done: { index: number; name: string; arguments: string }[] = [];
+  const final = await replaying("called.sse")
+    .chat.completions.stream({
+      model: "standard",
+      messages: QUESTION,
+      tools: [WEATHER],
+    })
+    .on("tool_calls.function.arguments.done", (event) => {
+      done.push({
+        index: event.index,
+        name: event.name,
+        arguments: event.arguments,
+      });
+    })
+    .finalChatCompletion();
+  const whole = await replaying("called.json").chat.completions.create({
+    model: "standard",
+    messages: QUESTION,
+    tools: [WEATHER],
+  });
+
+  expect(done).toEqual([
+    { index: 0, name: "get_weather", arguments: '{"city":"Izmir"}' },
+  ]);
+  for (const answered of [final, whole]) {
+    const [choice] = answered.choices;
+    expect(choice?.finish_reason).toBe("tool_calls");
+    expect(choice?.message.content).toBe("Let me look. ");
+    expect(choice?.message.tool_calls).toEqual([
+      {
+        id: "call_1",
+        type: "function",
+        function: { name: "get_weather", arguments: '{"city":"Izmir"}' },
+      },
+    ]);
   }
   expect(final.id).toBe(whole.id);
 });

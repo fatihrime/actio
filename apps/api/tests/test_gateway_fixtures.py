@@ -41,6 +41,7 @@ from actio_llm import (
     ReasoningDelta,
     StreamInterruptedError,
     TextDelta,
+    ToolCall,
     Usage,
 )
 
@@ -56,6 +57,35 @@ DEV = {"dev": {"title": "Developer", "api_keys": 2}}
 ACCOUNT = {"email": "deniz@example.com", "password": "a long password"}
 WORDS = (TextDelta("A chain, "), TextDelta("a crank "), TextDelta("and a saddle."), DONE)
 """An answer in three pieces, with its provider's count."""
+TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "get_weather",
+            "description": "The weather in a city, now.",
+            "parameters": {
+                "type": "object",
+                "properties": {"city": {"type": "string"}},
+                "required": ["city"],
+            },
+        },
+    },
+    {"type": "function", "function": {"name": "get_time", "description": "The time now."}},
+]
+"""The program's tools, offered to the model."""
+CALLED = (
+    ReasoningDelta("The weather is a tool's to say."),
+    TextDelta("Let me look. "),
+    ToolCall("call_1", "get_weather", {"city": "Izmir"}),
+    Finish(FinishReason.TOOL_CALLS, Usage(input_tokens=12, output_tokens=5)),
+)
+"""A thought, words, then one call of a tool."""
+CALLED_TWICE = (
+    ToolCall("call_1", "get_weather", {"city": "Izmir"}),
+    ToolCall("call_2", "get_time", {}),
+    Finish(FinishReason.TOOL_CALLS, Usage(input_tokens=12, output_tokens=5)),
+)
+"""Two calls, and no words."""
 
 # The key's id comes from the test's `server_ids`, 01900000-0000-7000-8000-000000000001,
 # and the request's after it, …002: every chunk's `id` says `chatcmpl-` and the second.
@@ -128,6 +158,12 @@ async def asked(
         ),
         ("nothing.sse", (Finish(FinishReason.STOP, Usage(input_tokens=12, output_tokens=0)),), {}),
         ("broke_off.sse", (TextDelta("Half an "), StreamInterruptedError("cut")), {}),
+        ("called.sse", CALLED, {"tools": TOOLS, "reasoning_effort": "low"}),
+        (
+            "called_twice.sse",
+            CALLED_TWICE,
+            {"tools": TOOLS, "stream_options": {"include_usage": True}},
+        ),
     ],
 )
 async def test_a_stream_is_what_was_recorded(
@@ -142,8 +178,10 @@ async def test_a_stream_is_what_was_recorded(
     more: Any,
 ) -> None:
     """An answer in several pieces, with and without its usage; a thought in two pieces,
-    then words; an answer cut at its longest; one of no words; and one whose model's
-    stream broke off after some words, which ends with the error, and no `[DONE]`."""
+    then words; an answer cut at its longest; one of no words; one whose model's stream
+    broke off after some words, which ends with the error, and no `[DONE]`; and, with
+    the program's tools offered, a thought, words and a call, and two calls and no words,
+    with the usage (ADR 0037)."""
     assert migrated
     lineup.add("standard", *script, thinking=True)
 
@@ -172,6 +210,32 @@ async def test_the_same_answer_asked_whole_is_what_was_recorded(
 
     assert response.status_code == 200, response.text
     as_recorded("whole.json", json.dumps(response.json(), indent=2) + "\n")
+
+
+async def test_the_answer_of_a_call_asked_whole_is_what_was_recorded(
+    start_app: Any,
+    settings: Settings,
+    migrated: str,
+    plans_with: Any,
+    db: AsyncSession,
+    lineup: Any,
+) -> None:
+    """The body of `called.sse`'s answer, asked whole: its message holds the call, for an
+    SDK to read beside the stream, and to send back in the loop's next request."""
+    assert migrated
+    lineup.add("standard", *CALLED, thinking=True)
+
+    response = await asked(
+        start_app,
+        settings,
+        plans_with,
+        db,
+        lineup.catalog(),
+        body(tools=TOOLS, reasoning_effort="low"),
+    )
+
+    assert response.status_code == 200, response.text
+    as_recorded("called.json", json.dumps(response.json(), indent=2) + "\n")
 
 
 async def test_a_stream_by_a_model_that_stood_in_is_what_was_recorded(

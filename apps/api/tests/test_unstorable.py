@@ -22,7 +22,7 @@ from actio.app import create_app
 from actio.chat.answering import Answer, Closed, Opened, Wrote
 from actio.core.ids import new_id
 from actio.core.settings import Settings
-from actio.core.text import storable
+from actio.core.text import NESTED_AT_MOST, TooDeepError, storable, storable_json
 from actio_llm import Finish, FinishReason, ReasoningDelta, TextDelta, Usage
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated")]
@@ -86,6 +86,43 @@ def test_what_cant_be_stored_becomes_the_mark_and_all_else_is_left(text: str, ke
     assert storable(text) == kept
     assert storable(kept) == kept
     kept.encode("utf-8")  # it can be sent, and stored
+
+
+def levels_of(count: int, inside: Any = None) -> Any:
+    """`count` objects and lists inside each other, by turns, the outermost an object,
+    `inside` in the innermost: what JSON passed on is looked through by."""
+    value: Any = {"at": inside}
+    for level in range(count - 1):
+        value = [value] if level % 2 == 0 else {"at": value}
+    return value
+
+
+def test_json_passed_on_is_made_storable_at_every_level_and_its_numbers_said() -> None:
+    """Its strings and the names of its members, as text is, down to the bound and at
+    it; everything else as it is; and a number that JSON's text can't write again,
+    wherever it is, raises."""
+    # The bound's last two levels: an object, and a list in it.
+    sent = levels_of(NESTED_AT_MOST - 2, {NUL: [HALF, 1.5, 7, True, None], "b": OTHER_HALF})
+    kept = levels_of(NESTED_AT_MOST - 2, {MARK: [MARK, 1.5, 7, True, None], "b": MARK})
+
+    assert storable_json(sent) == kept
+    assert storable_json(levels_of(NESTED_AT_MOST)) == levels_of(NESTED_AT_MOST)
+    json.dumps(kept, allow_nan=False).encode("utf-8")  # it can be written, sent and stored
+    for number in (float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(ValueError, match="can't write"):
+            storable_json(levels_of(30, [1, {"t": number}]))
+
+
+@pytest.mark.parametrize("count", [NESTED_AT_MOST + 1, 5_000])
+def test_json_passed_on_is_looked_through_to_its_bound_by_a_count_of_its_own(count: int) -> None:
+    """One level past the bound, and the 5,000 that Python reads, where a walk by
+    recursion alone fails, at a depth that goes by where it was called from: the count
+    says it, never Python's limit. A bound of the caller's own is held as this one."""
+    with pytest.raises(TooDeepError):
+        storable_json(levels_of(count))
+    assert storable_json(levels_of(3), levels=3) == levels_of(3)
+    with pytest.raises(TooDeepError):
+        storable_json(levels_of(3), levels=2)
 
 
 # --- From people ----------------------------------------------------------------------

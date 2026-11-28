@@ -83,11 +83,13 @@ from actio_llm import (
     TextDelta,
     Timeouts,
     TookTooLongError,
+    ToolCall,
     UnsupportedFeatureError,
     UnsupportedServerError,
     Usage,
     User,
     Walk,
+    call_tokens,
     tokens_in,
 )
 from actio_llm.breaker import Opened, Outcome
@@ -1728,6 +1730,52 @@ async def test_a_stream_closed_before_its_end_takes_the_guess_and_what_was_hande
     assert await taken(budgets, model_budget(model)) == {
         "requests a minute": 1,
         "tokens a minute": GUESS + tokens_in("A derailleur"),
+    }
+
+
+async def test_a_call_of_a_tool_handed_on_is_counted_with_the_words_when_nobody_counted(
+    budgets: Budgets, valkey: Valkey
+) -> None:
+    """Its name and its arguments' text, by guess: a model that answers with a call alone
+    took something of its budget too. With the provider's count, the count alone."""
+    call = ToolCall("call_1", "get_weather", {"city": "Izmir"})
+    uncounted = counted_model(
+        Says(TextDelta("Let me look."), call, Finish(FinishReason.STOP, None))
+    )
+    by_count = counted_model(Says(call, Finish(FinishReason.TOOL_CALLS, Usage(100, 30))))
+
+    await read(counted(uncounted, budgets, GUESS, lambda: NOON), into=[])
+
+    assert await taken(budgets, model_budget(uncounted)) == {
+        "requests a minute": 1,
+        "tokens a minute": GUESS + tokens_in("Let me look.") + call_tokens(call),
+    }
+    assert call_tokens(call) > 0
+
+    other = Budgets(valkey, prefix=f"test-{uuid.uuid4().hex}")  # buckets of its own
+    await read(counted(by_count, other, GUESS, lambda: NOON), into=[])
+
+    assert (await taken(other, model_budget(by_count)))["tokens a minute"] == 130
+
+
+async def test_what_a_model_wrote_that_no_utf8_holds_is_counted_and_fails_nothing(
+    budgets: Budgets,
+) -> None:
+    """An emoji whose halves a server sent in two pieces, and half a pair in a call's
+    name and in its arguments: counted here as the model's client yielded them, before
+    anything makes them storable. The guess raised on such text until 2026-11-28, here,
+    in the stream's own `finally`, which failed the answer as a mistake of Actio's."""
+    call = ToolCall("call_1", "look\ud800up", {"q": "\udfff"})
+    pieces = (TextDelta("A \ud83d"), TextDelta("\ude00 chain"))
+    model = counted_model(Says(*pieces, call, Finish(FinishReason.STOP, None)))
+    received: list[StreamEvent] = []
+
+    await read(counted(model, budgets, GUESS, lambda: NOON), into=received)
+
+    assert len(received) == 4  # every event handed on, the last one too
+    assert await taken(budgets, model_budget(model)) == {
+        "requests a minute": 1,
+        "tokens a minute": GUESS + tokens_in("A 😀 chain") + call_tokens(call),
     }
 
 
@@ -4042,10 +4090,17 @@ thinking_off = {}
     [
         ({"qwen3.5:4b-q4_K_M": ["completion", "tools", "thinking"]}, ModelStatus("ready", True)),
         ({"qwen3.5:4b-q4_K_M": ["completion", "tools"]}, ModelStatus("ready", False)),
-        ({"granite4:micro": ["completion"]}, ModelStatus("missing", False)),  # not pulled
+        (
+            {"qwen3.5:4b-q4_K_M": ["completion", "thinking"]},
+            ModelStatus("ready", True, tools=False),
+        ),
+        (
+            {"granite4:micro": ["completion"]},
+            ModelStatus("missing", False, tools=False),  # not pulled
+        ),
     ],
 )
-async def test_ollama_says_whether_it_has_a_model_and_whether_the_model_can_reason(
+async def test_ollama_says_whether_it_has_a_model_and_whether_the_model_can_reason_or_call(
     has: dict[str, list[str]], expected: ModelStatus
 ) -> None:
     ollama = FakeOllama(has)
@@ -4073,8 +4128,8 @@ async def test_a_server_that_does_not_answer_is_unreachable_not_an_error() -> No
         statuses = each_own(await catalog.chains(now=NOON))
 
     assert statuses == {
-        "standard": ModelStatus("unreachable", False),
-        "big": ModelStatus("unreachable", False),
+        "standard": ModelStatus("unreachable", False, tools=False),
+        "big": ModelStatus("unreachable", False, tools=False),
     }
 
 
@@ -4101,16 +4156,17 @@ async def test_a_server_whose_answers_cant_be_unpacked_is_unreachable_not_an_err
         statuses = each_own(await catalog.chains(now=NOON))
 
     assert statuses == {
-        "standard": ModelStatus("unreachable", False),
-        "big": ModelStatus("unreachable", False),
+        "standard": ModelStatus("unreachable", False, tools=False),
+        "big": ModelStatus("unreachable", False, tools=False),
     }
 
 
 @pytest.mark.parametrize(
     ("served", "expected"),
     [
-        (["fake-chat", "fake-embed"], ModelStatus("ready", True)),  # `thinking = true` in the file
-        (["some-other-model"], ModelStatus("missing", True)),
+        # `thinking = true` in the file. Whether it can call tools isn't asked: it can.
+        (["fake-chat", "fake-embed"], ModelStatus("ready", True, tools=True)),
+        (["some-other-model"], ModelStatus("missing", True, tools=False)),
     ],
 )
 async def test_an_openai_compatible_server_is_asked_for_its_list_of_models(
@@ -4170,7 +4226,7 @@ async def test_a_cloud_models_status_is_asked_with_the_catalogs_short_patience(
     ):
         status = await catalog.status("big", now=NOON)
 
-    assert status == ModelStatus("unreachable", False)
+    assert status == ModelStatus("unreachable", False, tools=False)
 
 
 async def test_an_answer_about_a_model_is_reused_for_a_quarter_of_a_minute() -> None:
@@ -4257,7 +4313,7 @@ async def test_every_models_chain_is_given_with_what_its_server_says() -> None:
         ["big"],
     ]
     assert each_own(chains) == {
-        "standard": ModelStatus("ready", True),
+        "standard": ModelStatus("ready", True, tools=False),  # Ollama says it can't call
         "big": ModelStatus("ready", True),
     }
 

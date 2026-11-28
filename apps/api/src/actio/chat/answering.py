@@ -105,8 +105,10 @@ from actio_llm import (
     TextDelta,
     Timings,
     TookTooLongError,
+    ToolCall,
     Usage,
     Walk,
+    call_tokens,
     tokens_in,
 )
 from actio_quota import UsageWarning
@@ -719,7 +721,12 @@ class Used:
 
 
 def believed(
-    reported: Usage | None, written: list[Part], reserved: Reserved, whose: str
+    reported: Usage | None,
+    written: list[Part],
+    reserved: Reserved,
+    whose: str,
+    *,
+    calls: Sequence[ToolCall] = (),
 ) -> Usage | None:
     """What the model's server counted for a turn, or for a gateway's request, unless
     that can't be right. Then nothing, as if the server had counted nothing: it keeps
@@ -729,9 +736,10 @@ def believed(
     A count can't be right when it can't be recorded at all, as a negative one can't,
     or one beyond what a row holds (`can_be_recorded`); or when it says that nothing was
     written, beside an answer that has words: one that Actio's own guess counts tokens
-    in. Such counts are someone else's mistake, and must not keep an answer that was
-    written from being recorded. Whether a count that passes is true, nothing here can
-    tell: it is taken as it is.
+    in, or that holds `calls`, the calls of tools a gateway's request was answered with.
+    Such counts are someone else's mistake, and must not keep an answer that was written
+    from being recorded. Whether a count that passes is true, nothing here can tell: it
+    is taken as it is. A turn has no calls, and is told of none.
     """
     if reported is None:
         return None
@@ -742,8 +750,8 @@ def believed(
         cached_input_tokens=reported.cached_input_tokens,
     )
     # By the guess that would count the turn instead: an answer of nothing but line
-    # breaks has no tokens by it, and would then cost nothing at all.
-    has_words = any(tokens_in(part.text) for part in written)
+    # breaks has no tokens by it, and would then cost nothing at all. A call always has.
+    has_words = any(tokens_in(part.text) for part in written) or bool(calls)
     if possible and (reported.output_tokens > 0 or not has_words):
         return reported
     logger.warning(
@@ -781,20 +789,22 @@ def _kept(reported: Timings | None, turn_id: uuid.UUID) -> Timings | None:
     return None
 
 
-def used(ending: Ending, reserved: Reserved) -> Used | None:
-    """What to count for a turn that ended this way, or a gateway's request. `None`:
-    nothing.
+def used(ending: Ending, reserved: Reserved, *, calls: Sequence[ToolCall] = ()) -> Used | None:
+    """What to count for a turn that ended this way, or a gateway's request, which may
+    have been answered with `calls` of tools beside its parts. `None`: nothing.
 
     - **A failed turn costs nothing,** and neither does one that a shutdown
       interrupted. The fault was the model's, or Actio's own.
     - **A provider's count is taken as it is.** One that couldn't be right was dropped
       when the turn ended (`believed`), and never gets here.
     - **Without one, what was written is counted by guess,** with the guess at the
-      prompt that was made before the turn started. That is every stopped turn: a
-      stream that is closed never sends its count. So stopping an answer at its last
-      word doesn't make it free.
+      prompt that was made before the turn started: its parts, and each call as its
+      name and its arguments' text are (`call_tokens`), so that an answer that is a call
+      alone is never free. That is every stopped turn: a stream that is closed never
+      sends its count. So stopping an answer at its last word doesn't make it free.
     - **A turn that wrote nothing, and has no count, costs nothing.** Nobody can say
-      whether the model had even begun to read.
+      whether the model had even begun to read. A turn has no calls, and is told of
+      none.
     """
     if _costs_nothing(ending):
         return None
@@ -802,6 +812,7 @@ def used(ending: Ending, reserved: Reserved) -> Used | None:
         counted = ending.usage
         return Used(counted.input_tokens, counted.cached_input_tokens, counted.output_tokens, False)
     written = sum(tokens_in(part.text) for part in ending.parts)
+    written += sum(call_tokens(call) for call in calls)
     if written == 0:
         return None
     return Used(reserved.prompt_tokens, 0, written, estimated=True)

@@ -23,9 +23,13 @@ of this API goes deeper than five in what a route reads: a chat completion of th
 gateway's, its messages, one of them, its content, and a part of that
 (`actio.api.openai_format`). Below this nothing is looked at, and no route reads
 anything there: a body nested a thousand deep isn't walked to its bottom. What is down
-there is refused for its form, or passed over where a body may hold more than it needs.
-The refusal of a body says where it is wrong and never repeats what was sent
-(`actio.api.problems`), so what wasn't looked at isn't written into a response."""
+there is refused for its form, or passed over where a body may hold more than it needs,
+or, where a route passes JSON on as it came, made storable at every level, up to a
+bound of its own, by the model that takes it: a tool's schema, and the arguments of an
+earlier call of it
+(`actio.api.openai_format`). The refusal of a body says where it is wrong and never
+repeats what was sent (`actio.api.problems`), so what wasn't looked at isn't written
+into a response."""
 
 
 class Body(Described):

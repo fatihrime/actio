@@ -1495,7 +1495,7 @@
           "gateway"
         ],
         "summary": "Create Chat Completion",
-        "description": "An answer to the request's messages, in the form OpenAI's API gives a chat\ncompletion: whole, or with `stream: true` as it is written, as OpenAI's API streams\none. With no tools.\n\nWhen the model can't answer before its first word, a model asked in its place does,\nas `GET /api/models` lists them (`then`): the answer's `model` names the model that\nwrote it. The request costs what a request to the model named costs, whoever\nanswers, and its credits are counted for the key's account, as the usage limits of\nits plan allow: `GET /api/usage` says how much is left. Its messages and its answer\nare kept nowhere.\n\nA stream begins with the model's first piece: until then, a refusal or a model that\nfailed is answered with its status, as for a whole answer. With\n`stream_options.include_usage`, one more chunk after the last says the tokens\ncounted.\n\nA program that closes the connection before the answer is whole stops the model:\nwhat it had written is counted all the same.",
+        "description": "An answer to the request's messages, in the form OpenAI's API gives a chat\ncompletion: whole, or with `stream: true` as it is written, as OpenAI's API streams\none.\n\nThe model may call the tools the request offers: the answer holds the calls, and the\nprogram runs each tool itself, and sends its result back in its next request, after\nthe answer that called it. Nothing here runs a tool. With a call required by\n`tool_choice`, nothing of the answer is given before the call, streamed or not, and\nan answer without it isn't given at all.\n\nWhen the model can't answer before its first word, a model asked in its place does,\nas `GET /api/models` lists them (`then`): the answer's `model` names the model that\nwrote it. The request costs what a request to the model named costs, whoever\nanswers, and its credits are counted for the key's account, as the usage limits of\nits plan allow: `GET /api/usage` says how much is left. Its messages and its answer\nare kept nowhere.\n\nA stream begins with the model's first piece: until then, a refusal or a model that\nfailed is answered with its status, as for a whole answer. With\n`stream_options.include_usage`, one more chunk after the last says the tokens\ncounted.\n\nA program that closes the connection before the answer is whole stops the model:\nwhat it had written is counted all the same.",
         "operationId": "create_chat_completion",
         "requestBody": {
           "content": {
@@ -1524,7 +1524,7 @@
             }
           },
           "400": {
-            "description": "The body isn't of the expected form, or holds a member that isn't taken here, such as `n` other than 1: `param` names where, as the request wrote it. Or reasoning is asked of a model that can't reason, or the model's server refused the request, or the messages are too long for the model, which `code` says as `context_length_exceeded`.",
+            "description": "The body isn't of the expected form, or holds a member that isn't taken here, such as `n` other than 1, or a tool that isn't a function: `param` names where, as the request wrote it. Or two tools have one name, or `tool_choice` requires a call that no tool of the request can be, or a tool's result answers no call before it. Or reasoning is asked of a model that can't reason, or tools are offered to a model that can't call them, or the model's server refused the request, or the messages are too long for the model, which `code` says as `context_length_exceeded`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1574,7 +1574,7 @@
             }
           },
           "502": {
-            "description": "The model's answer broke off, or its server failed.",
+            "description": "The model's answer broke off, or its server failed. Or the model didn't call a tool as `tool_choice` requires: `param` says `tool_choice`, and nothing of that answer was given, so a stream never began.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1681,7 +1681,7 @@
           },
           "finish_reason": {
             "$ref": "#/components/schemas/CompletionFinishReason",
-            "description": "Why the model stopped: `stop` when it finished, `length` when the answer was cut,\nat its longest, at the end of the model's window or at its server's time for a\nwhole answer, and `content_filter` when its provider's filter cut it."
+            "description": "Why the model stopped: `stop` when it finished, `tool_calls` when it called tools,\n`length` when the answer was cut, at its longest, at the end of the model's window\nor at its server's time for a whole answer, and `content_filter` when its\nprovider's filter cut it."
           }
         },
         "type": "object",
@@ -1739,6 +1739,14 @@
             "title": "Reasoning",
             "description": "What the model thought before it answered, when it did: left out when it thought\nnothing.",
             "default": ""
+          },
+          "tool_calls": {
+            "items": {
+              "$ref": "#/components/schemas/ChatCompletionMessageToolCall"
+            },
+            "type": "array",
+            "title": "Tool Calls",
+            "description": "The calls of the request's tools that the model made, in the order it made them:\nleft out when it made none."
           }
         },
         "type": "object",
@@ -1748,6 +1756,74 @@
         ],
         "title": "ChatCompletionMessage",
         "description": "The answer, as OpenAI's API gives one."
+      },
+      "ChatCompletionMessageToolCall": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id",
+            "description": "The call's id, as the model's server gave it, or `call_1` and on when it gave\nnone."
+          },
+          "type": {
+            "type": "string",
+            "const": "function",
+            "title": "Type",
+            "description": "Always `function`."
+          },
+          "function": {
+            "$ref": "#/components/schemas/ChatCompletionToolCallFunction",
+            "description": "The function called, and what with."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "type",
+          "function"
+        ],
+        "title": "ChatCompletionMessageToolCall",
+        "description": "A call of one of the request's tools. The program runs the tool, and sends its\nresult back in its next request, as a message of role `tool` whose `tool_call_id` is\nthis call's `id`, after this answer, sent back as a message of role `assistant` with\nits `tool_calls`."
+      },
+      "ChatCompletionNamedToolChoice": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "title": "Type",
+            "description": "`function`. Any other, such as `allowed_tools` or `custom`, is refused."
+          },
+          "function": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChatCompletionNamedToolChoiceFunction"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The tool, by its name, which a choice of type `function` needs."
+          }
+        },
+        "type": "object",
+        "required": [
+          "type"
+        ],
+        "title": "ChatCompletionNamedToolChoice",
+        "description": "One of the request's tools, which the model has to call. Any member beside these\nis passed over."
+      },
+      "ChatCompletionNamedToolChoiceFunction": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "Its name, as `tools` names it."
+          }
+        },
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "ChatCompletionNamedToolChoiceFunction",
+        "description": "The tool the model has to call."
       },
       "ChatCompletionRequest": {
         "properties": {
@@ -1904,15 +1980,54 @@
           "tools": {
             "anyOf": [
               {
-                "items": {},
-                "type": "array"
+                "items": {
+                  "$ref": "#/components/schemas/ChatCompletionTool"
+                },
+                "type": "array",
+                "maxItems": 128
               },
               {
                 "type": "null"
               }
             ],
             "title": "Tools",
-            "description": "Refused unless it is empty: no tools are offered to a model here yet."
+            "description": "The tools the model may call, 128 at most, each a function the program runs\nitself: the answer holds the calls, and the program sends each result back in its\nnext request, as a message of role `tool`. Nothing here runs a tool. Empty, or left\nout: none."
+          },
+          "tool_choice": {
+            "anyOf": [
+              {
+                "oneOf": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "auto",
+                      "none",
+                      "required"
+                    ]
+                  },
+                  {
+                    "$ref": "#/components/schemas/ChatCompletionNamedToolChoice"
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tool Choice",
+            "description": "Whether the model calls a tool: `auto`, or left out, as it chooses; `none`, never,\nand the tools aren't shown to it at all; `required`, it has to call one; or\n`{\"type\": \"function\", \"function\": {\"name\": …}}`, it has to call that one, and a call\nof any other is dropped. With a call required, nothing of the answer is given before\nthat call comes, streamed or not: what the model thought and wrote before it comes\nwith it. An answer without it isn't given at all: the request fails, 502, with\n`param` `tool_choice`, streamed too, and costs nothing. A model whose server can't be\ntold this may answer in words all the same."
+          },
+          "parallel_tool_calls": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parallel Tool Calls",
+            "description": "`false`: the answer holds one call at most, the model's first, and those after it\nare dropped. `true`, or left out: as many as the model makes. The model's server isn't\ntold."
           },
           "functions": {
             "anyOf": [
@@ -1925,7 +2040,7 @@
               }
             ],
             "title": "Functions",
-            "description": "Refused unless it is empty: no tools are offered to a model here yet."
+            "description": "OpenAI's older form of `tools`: refused unless it is empty. Send them as\n`tools`."
           },
           "response_format": {
             "anyOf": [
@@ -1992,7 +2107,7 @@
           "role": {
             "type": "string",
             "title": "Role",
-            "description": "`system` or `developer`, the instructions, which are one and the same here; `user`,\nwhat the person asks; or `assistant`, an earlier answer. Any other role is refused,\n`tool` and `function` among them: no tools are offered to a model here yet."
+            "description": "`system` or `developer`, the instructions, which are one and the same here; `user`,\nwhat the person asks; `assistant`, an earlier answer; or `tool`, the result of a call\nof a tool that an earlier answer made. Any other role is refused, `function` among\nthem: a tool's result is sent with the role `tool`."
           },
           "content": {
             "anyOf": [
@@ -2014,12 +2129,14 @@
               }
             ],
             "title": "Content",
-            "description": "What the message says: a string, or a list of parts of type `text`, whose texts\nare joined by a line break. Every message here needs it, an earlier answer too."
+            "description": "What the message says: a string, or a list of parts of type `text`, whose texts\nare joined by a line break. Every message here needs it, a tool's result too, but an\nearlier answer that called tools."
           },
           "tool_calls": {
             "anyOf": [
               {
-                "items": {},
+                "items": {
+                  "$ref": "#/components/schemas/ChatCompletionRequestToolCall"
+                },
                 "type": "array"
               },
               {
@@ -2027,7 +2144,19 @@
               }
             ],
             "title": "Tool Calls",
-            "description": "Of an earlier answer: refused unless it is empty, since no tools are offered to a\nmodel here yet."
+            "description": "Of an earlier answer: the calls of tools it made, in its order. In any other\nmessage what it says is passed over, and its form is checked all the same."
+          },
+          "tool_call_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tool Call Id",
+            "description": "Of a tool's result: the `id` of the call it is the result of, which an earlier\nanswer in the request made. In any other message what it says is passed over, and\nits form is checked all the same."
           },
           "function_call": {
             "anyOf": [
@@ -2040,7 +2169,7 @@
               }
             ],
             "title": "Function Call",
-            "description": "Of an earlier answer: refused, since no tools are offered to a model here yet."
+            "description": "Of an earlier answer: refused, as OpenAI's older form of a call. Send its call in\n`tool_calls`."
           }
         },
         "type": "object",
@@ -2048,7 +2177,62 @@
           "role"
         ],
         "title": "ChatCompletionRequestMessage",
-        "description": "A message of the conversation, in the form OpenAI's API takes one. Any member\nbeside these, such as `name`, is passed over."
+        "description": "A message of the conversation, in the form OpenAI's API takes one. Any member\nbeside these, such as `name`, or an earlier answer's `reasoning`, is passed over."
+      },
+      "ChatCompletionRequestToolCall": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Id",
+            "description": "The call's id, as the answer gave it: the result of the call names it as its\n`tool_call_id`."
+          },
+          "type": {
+            "type": "string",
+            "title": "Type",
+            "description": "`function`. Any other is refused."
+          },
+          "function": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChatCompletionRequestToolCallFunction"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The function called, which a call of type `function` needs."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "type"
+        ],
+        "title": "ChatCompletionRequestToolCall",
+        "description": "A call of a tool in an earlier answer, as the answer gave it. Any member beside\nthese is passed over."
+      },
+      "ChatCompletionRequestToolCallFunction": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Name",
+            "description": "Its name."
+          },
+          "arguments": {
+            "type": "string",
+            "title": "Arguments",
+            "description": "What it was called with, as the answer gave it: JSON's text of an object, 100\nobjects and lists inside each other at the most, itself included, or an empty string\nfor nothing."
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "arguments"
+        ],
+        "title": "ChatCompletionRequestToolCallFunction",
+        "description": "The function an earlier answer called, and what with."
       },
       "ChatCompletionResponseFormat": {
         "properties": {
@@ -2084,11 +2268,100 @@
         "title": "ChatCompletionStreamOptions",
         "description": "What a streamed answer says beside the answer. Any member beside this one is\npassed over."
       },
+      "ChatCompletionTool": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "title": "Type",
+            "description": "`function`. Any other, such as `custom`, is refused: only functions are offered to\na model here."
+          },
+          "function": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChatCompletionToolFunction"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The function, which a tool of type `function` needs."
+          }
+        },
+        "type": "object",
+        "required": [
+          "type"
+        ],
+        "title": "ChatCompletionTool",
+        "description": "A tool the program offers the model: the program runs it when the model calls it,\nand sends back the result in its next request. Nothing here runs a tool. Any member\nbeside these is passed over."
+      },
+      "ChatCompletionToolCallFunction": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "Its name, as the request's `tools` named it."
+          },
+          "arguments": {
+            "type": "string",
+            "title": "Arguments",
+            "description": "What the model called it with: JSON's text of an object, compact, written here\nfrom what the model gave, never in the model's own spacing. Nothing here holds it to\nthe tool's `parameters`: the program checks it before it runs the tool."
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "arguments"
+        ],
+        "title": "ChatCompletionToolCallFunction",
+        "description": "The function a model called, and what with."
+      },
+      "ChatCompletionToolFunction": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Name",
+            "description": "The name the model calls it by: 1 to 64 letters, digits, `_` and `-`. No two tools\nof a request may have the same."
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description",
+            "description": "What it does, which the model chooses by. Left out: nothing."
+          },
+          "parameters": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parameters",
+            "description": "The JSON Schema of its arguments, passed on to the model's server as it was sent:\nwhat that server makes of a schema it doesn't take is its own refusal. 100 objects\nand lists inside each other at the most, itself included. Left out, or `null`: it\ntakes no arguments."
+          }
+        },
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "ChatCompletionToolFunction",
+        "description": "A function the model may call, as the program describes it to the model. Any\nmember beside these, `strict` among them, is passed over: nothing here holds the\narguments a model calls it with to its schema."
+      },
       "CompletionFinishReason": {
         "type": "string",
         "enum": [
           "stop",
           "length",
+          "tool_calls",
           "content_filter"
         ]
       },
@@ -3620,7 +3893,7 @@
                 "type": "null"
               }
             ],
-            "description": "`null` in every chunk but the last, which says why the model stopped: `stop` when\nit finished, `length` when the answer was cut, at its longest, at the end of the\nmodel's window or at its server's time for a whole answer, and `content_filter`\nwhen its provider's filter cut it."
+            "description": "`null` in every chunk but the last, which says why the model stopped: `stop` when\nit finished, `tool_calls` when it called tools, `length` when the answer was cut, at\nits longest, at the end of the model's window or at its server's time for a whole\nanswer, and `content_filter` when its provider's filter cut it."
           }
         },
         "required": [
@@ -3633,7 +3906,7 @@
         "type": "object"
       },
       "ChatCompletionChunkDelta": {
-        "description": "What a chunk adds to the answer. A member it doesn't add is left out: the first\nchunk has `role` and an empty `content`, a piece of the answer `content` or\n`reasoning`, and the last chunk nothing.",
+        "description": "What a chunk adds to the answer. A member it doesn't add is left out: the first\nchunk has `role` and an empty `content`, a piece of the answer `content` or\n`reasoning`, a call of a tool `tool_calls`, and the last chunk nothing.",
         "properties": {
           "role": {
             "anyOf": [
@@ -3674,9 +3947,58 @@
             "default": null,
             "description": "The next of what the model thinks before it answers, when it was asked to\nreason, and does.",
             "title": "Reasoning"
+          },
+          "tool_calls": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ChatCompletionChunkToolCall"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The next call of a tool, whole: one a chunk.",
+            "title": "Tool Calls"
           }
         },
         "title": "ChatCompletionChunkDelta",
+        "type": "object"
+      },
+      "ChatCompletionChunkToolCall": {
+        "description": "A call of one of the request's tools, whole, in a chunk of its own: never in\nfragments, so each chunk of a call has every member.",
+        "properties": {
+          "index": {
+            "description": "Its place among the answer's calls, from 0, in the order they came.",
+            "title": "Index",
+            "type": "integer"
+          },
+          "id": {
+            "description": "The call's id, as the model's server gave it, or `call_1` and on when it gave\nnone.",
+            "title": "Id",
+            "type": "string"
+          },
+          "type": {
+            "const": "function",
+            "description": "Always `function`.",
+            "title": "Type",
+            "type": "string"
+          },
+          "function": {
+            "$ref": "#/components/schemas/ChatCompletionToolCallFunction",
+            "description": "The function called, and what with."
+          }
+        },
+        "required": [
+          "index",
+          "id",
+          "type",
+          "function"
+        ],
+        "title": "ChatCompletionChunkToolCall",
         "type": "object"
       },
       "OpenAIError": {

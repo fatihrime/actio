@@ -540,7 +540,13 @@ export interface paths {
          * Create Chat Completion
          * @description An answer to the request's messages, in the form OpenAI's API gives a chat
          *     completion: whole, or with `stream: true` as it is written, as OpenAI's API streams
-         *     one. With no tools.
+         *     one.
+         *
+         *     The model may call the tools the request offers: the answer holds the calls, and the
+         *     program runs each tool itself, and sends its result back in its next request, after
+         *     the answer that called it. Nothing here runs a tool. With a call required by
+         *     `tool_choice`, nothing of the answer is given before the call, streamed or not, and
+         *     an answer without it isn't given at all.
          *
          *     When the model can't answer before its first word, a model asked in its place does,
          *     as `GET /api/models` lists them (`then`): the answer's `model` names the model that
@@ -620,9 +626,10 @@ export interface components {
              */
             logprobs: null;
             /**
-             * @description Why the model stopped: `stop` when it finished, `length` when the answer was cut,
-             *     at its longest, at the end of the model's window or at its server's time for a
-             *     whole answer, and `content_filter` when its provider's filter cut it.
+             * @description Why the model stopped: `stop` when it finished, `tool_calls` when it called tools,
+             *     `length` when the answer was cut, at its longest, at the end of the model's window
+             *     or at its server's time for a whole answer, and `content_filter` when its
+             *     provider's filter cut it.
              */
             finish_reason: components["schemas"]["CompletionFinishReason"];
         };
@@ -666,6 +673,60 @@ export interface components {
              * @default
              */
             reasoning: string;
+            /**
+             * Tool Calls
+             * @description The calls of the request's tools that the model made, in the order it made them:
+             *     left out when it made none.
+             */
+            tool_calls?: components["schemas"]["ChatCompletionMessageToolCall"][];
+        };
+        /**
+         * ChatCompletionMessageToolCall
+         * @description A call of one of the request's tools. The program runs the tool, and sends its
+         *     result back in its next request, as a message of role `tool` whose `tool_call_id` is
+         *     this call's `id`, after this answer, sent back as a message of role `assistant` with
+         *     its `tool_calls`.
+         */
+        ChatCompletionMessageToolCall: {
+            /**
+             * Id
+             * @description The call's id, as the model's server gave it, or `call_1` and on when it gave
+             *     none.
+             */
+            id: string;
+            /**
+             * Type
+             * @description Always `function`.
+             * @constant
+             */
+            type: "function";
+            /** @description The function called, and what with. */
+            function: components["schemas"]["ChatCompletionToolCallFunction"];
+        };
+        /**
+         * ChatCompletionNamedToolChoice
+         * @description One of the request's tools, which the model has to call. Any member beside these
+         *     is passed over.
+         */
+        ChatCompletionNamedToolChoice: {
+            /**
+             * Type
+             * @description `function`. Any other, such as `allowed_tools` or `custom`, is refused.
+             */
+            type: string;
+            /** @description The tool, by its name, which a choice of type `function` needs. */
+            function?: components["schemas"]["ChatCompletionNamedToolChoiceFunction"] | null;
+        };
+        /**
+         * ChatCompletionNamedToolChoiceFunction
+         * @description The tool the model has to call.
+         */
+        ChatCompletionNamedToolChoiceFunction: {
+            /**
+             * Name
+             * @description Its name, as `tools` names it.
+             */
+            name: string;
         };
         /**
          * ChatCompletionRequest
@@ -750,12 +811,35 @@ export interface components {
             n?: number | null;
             /**
              * Tools
-             * @description Refused unless it is empty: no tools are offered to a model here yet.
+             * @description The tools the model may call, 128 at most, each a function the program runs
+             *     itself: the answer holds the calls, and the program sends each result back in its
+             *     next request, as a message of role `tool`. Nothing here runs a tool. Empty, or left
+             *     out: none.
              */
-            tools?: unknown[] | null;
+            tools?: components["schemas"]["ChatCompletionTool"][] | null;
+            /**
+             * Tool Choice
+             * @description Whether the model calls a tool: `auto`, or left out, as it chooses; `none`, never,
+             *     and the tools aren't shown to it at all; `required`, it has to call one; or
+             *     `{"type": "function", "function": {"name": …}}`, it has to call that one, and a call
+             *     of any other is dropped. With a call required, nothing of the answer is given before
+             *     that call comes, streamed or not: what the model thought and wrote before it comes
+             *     with it. An answer without it isn't given at all: the request fails, 502, with
+             *     `param` `tool_choice`, streamed too, and costs nothing. A model whose server can't be
+             *     told this may answer in words all the same.
+             */
+            tool_choice?: (("auto" | "none" | "required") | components["schemas"]["ChatCompletionNamedToolChoice"]) | null;
+            /**
+             * Parallel Tool Calls
+             * @description `false`: the answer holds one call at most, the model's first, and those after it
+             *     are dropped. `true`, or left out: as many as the model makes. The model's server isn't
+             *     told.
+             */
+            parallel_tool_calls?: boolean | null;
             /**
              * Functions
-             * @description Refused unless it is empty: no tools are offered to a model here yet.
+             * @description OpenAI's older form of `tools`: refused unless it is empty. Send them as
+             *     `tools`.
              */
             functions?: unknown[] | null;
             /** @description Of type `text`, or left out. Any other type is refused. */
@@ -782,35 +866,83 @@ export interface components {
         /**
          * ChatCompletionRequestMessage
          * @description A message of the conversation, in the form OpenAI's API takes one. Any member
-         *     beside these, such as `name`, is passed over.
+         *     beside these, such as `name`, or an earlier answer's `reasoning`, is passed over.
          */
         ChatCompletionRequestMessage: {
             /**
              * Role
              * @description `system` or `developer`, the instructions, which are one and the same here; `user`,
-             *     what the person asks; or `assistant`, an earlier answer. Any other role is refused,
-             *     `tool` and `function` among them: no tools are offered to a model here yet.
+             *     what the person asks; `assistant`, an earlier answer; or `tool`, the result of a call
+             *     of a tool that an earlier answer made. Any other role is refused, `function` among
+             *     them: a tool's result is sent with the role `tool`.
              */
             role: string;
             /**
              * Content
              * @description What the message says: a string, or a list of parts of type `text`, whose texts
-             *     are joined by a line break. Every message here needs it, an earlier answer too.
+             *     are joined by a line break. Every message here needs it, a tool's result too, but an
+             *     earlier answer that called tools.
              */
             content?: (string | components["schemas"]["ChatCompletionContentPart"][]) | null;
             /**
              * Tool Calls
-             * @description Of an earlier answer: refused unless it is empty, since no tools are offered to a
-             *     model here yet.
+             * @description Of an earlier answer: the calls of tools it made, in its order. In any other
+             *     message what it says is passed over, and its form is checked all the same.
              */
-            tool_calls?: unknown[] | null;
+            tool_calls?: components["schemas"]["ChatCompletionRequestToolCall"][] | null;
+            /**
+             * Tool Call Id
+             * @description Of a tool's result: the `id` of the call it is the result of, which an earlier
+             *     answer in the request made. In any other message what it says is passed over, and
+             *     its form is checked all the same.
+             */
+            tool_call_id?: string | null;
             /**
              * Function Call
-             * @description Of an earlier answer: refused, since no tools are offered to a model here yet.
+             * @description Of an earlier answer: refused, as OpenAI's older form of a call. Send its call in
+             *     `tool_calls`.
              */
             function_call?: {
                 [key: string]: unknown;
             } | null;
+        };
+        /**
+         * ChatCompletionRequestToolCall
+         * @description A call of a tool in an earlier answer, as the answer gave it. Any member beside
+         *     these is passed over.
+         */
+        ChatCompletionRequestToolCall: {
+            /**
+             * Id
+             * @description The call's id, as the answer gave it: the result of the call names it as its
+             *     `tool_call_id`.
+             */
+            id: string;
+            /**
+             * Type
+             * @description `function`. Any other is refused.
+             */
+            type: string;
+            /** @description The function called, which a call of type `function` needs. */
+            function?: components["schemas"]["ChatCompletionRequestToolCallFunction"] | null;
+        };
+        /**
+         * ChatCompletionRequestToolCallFunction
+         * @description The function an earlier answer called, and what with.
+         */
+        ChatCompletionRequestToolCallFunction: {
+            /**
+             * Name
+             * @description Its name.
+             */
+            name: string;
+            /**
+             * Arguments
+             * @description What it was called with, as the answer gave it: JSON's text of an object, 100
+             *     objects and lists inside each other at the most, itself included, or an empty string
+             *     for nothing.
+             */
+            arguments: string;
         };
         /**
          * ChatCompletionResponseFormat
@@ -839,8 +971,71 @@ export interface components {
              */
             include_usage?: boolean | null;
         };
+        /**
+         * ChatCompletionTool
+         * @description A tool the program offers the model: the program runs it when the model calls it,
+         *     and sends back the result in its next request. Nothing here runs a tool. Any member
+         *     beside these is passed over.
+         */
+        ChatCompletionTool: {
+            /**
+             * Type
+             * @description `function`. Any other, such as `custom`, is refused: only functions are offered to
+             *     a model here.
+             */
+            type: string;
+            /** @description The function, which a tool of type `function` needs. */
+            function?: components["schemas"]["ChatCompletionToolFunction"] | null;
+        };
+        /**
+         * ChatCompletionToolCallFunction
+         * @description The function a model called, and what with.
+         */
+        ChatCompletionToolCallFunction: {
+            /**
+             * Name
+             * @description Its name, as the request's `tools` named it.
+             */
+            name: string;
+            /**
+             * Arguments
+             * @description What the model called it with: JSON's text of an object, compact, written here
+             *     from what the model gave, never in the model's own spacing. Nothing here holds it to
+             *     the tool's `parameters`: the program checks it before it runs the tool.
+             */
+            arguments: string;
+        };
+        /**
+         * ChatCompletionToolFunction
+         * @description A function the model may call, as the program describes it to the model. Any
+         *     member beside these, `strict` among them, is passed over: nothing here holds the
+         *     arguments a model calls it with to its schema.
+         */
+        ChatCompletionToolFunction: {
+            /**
+             * Name
+             * @description The name the model calls it by: 1 to 64 letters, digits, `_` and `-`. No two tools
+             *     of a request may have the same.
+             */
+            name: string;
+            /**
+             * Description
+             * @description What it does, which the model chooses by. Left out: nothing.
+             */
+            description?: string | null;
+            /**
+             * Parameters
+             * @description The JSON Schema of its arguments, passed on to the model's server as it was sent:
+             *     what that server makes of a schema it doesn't take is its own refusal. 100 objects
+             *     and lists inside each other at the most, itself included. Left out, or `null`: it
+             *     takes no arguments.
+             */
+            parameters?: {
+                [key: string]: unknown;
+            } | null;
+        };
         /** @enum {string} */
-        CompletionFinishReason: "stop" | "length" | "content_filter";
+        CompletionFinishReason: "stop" | "length" | "tool_calls" | "content_filter";
         /**
          * CompletionUsage
          * @description The tokens counted for the request, which its account's usage was counted by: the
@@ -1780,9 +1975,9 @@ export interface components {
             logprobs: null;
             /**
              * @description `null` in every chunk but the last, which says why the model stopped: `stop` when
-             *     it finished, `length` when the answer was cut, at its longest, at the end of the
-             *     model's window or at its server's time for a whole answer, and `content_filter`
-             *     when its provider's filter cut it.
+             *     it finished, `tool_calls` when it called tools, `length` when the answer was cut, at
+             *     its longest, at the end of the model's window or at its server's time for a whole
+             *     answer, and `content_filter` when its provider's filter cut it.
              */
             finish_reason: components["schemas"]["CompletionFinishReason"] | null;
         };
@@ -1790,7 +1985,7 @@ export interface components {
          * ChatCompletionChunkDelta
          * @description What a chunk adds to the answer. A member it doesn't add is left out: the first
          *     chunk has `role` and an empty `content`, a piece of the answer `content` or
-         *     `reasoning`, and the last chunk nothing.
+         *     `reasoning`, a call of a tool `tool_calls`, and the last chunk nothing.
          */
         ChatCompletionChunkDelta: {
             /**
@@ -1812,6 +2007,38 @@ export interface components {
              * @default null
              */
             reasoning: string | null;
+            /**
+             * Tool Calls
+             * @description The next call of a tool, whole: one a chunk.
+             * @default null
+             */
+            tool_calls: components["schemas"]["ChatCompletionChunkToolCall"][] | null;
+        };
+        /**
+         * ChatCompletionChunkToolCall
+         * @description A call of one of the request's tools, whole, in a chunk of its own: never in
+         *     fragments, so each chunk of a call has every member.
+         */
+        ChatCompletionChunkToolCall: {
+            /**
+             * Index
+             * @description Its place among the answer's calls, from 0, in the order they came.
+             */
+            index: number;
+            /**
+             * Id
+             * @description The call's id, as the model's server gave it, or `call_1` and on when it gave
+             *     none.
+             */
+            id: string;
+            /**
+             * Type
+             * @description Always `function`.
+             * @constant
+             */
+            type: "function";
+            /** @description The function called, and what with. */
+            function: components["schemas"]["ChatCompletionToolCallFunction"];
         };
         /**
          * OpenAIError
@@ -3095,7 +3322,7 @@ export interface operations {
                     "text/event-stream": components["schemas"]["ChatCompletionChunk"];
                 };
             };
-            /** @description The body isn't of the expected form, or holds a member that isn't taken here, such as `n` other than 1: `param` names where, as the request wrote it. Or reasoning is asked of a model that can't reason, or the model's server refused the request, or the messages are too long for the model, which `code` says as `context_length_exceeded`. */
+            /** @description The body isn't of the expected form, or holds a member that isn't taken here, such as `n` other than 1, or a tool that isn't a function: `param` names where, as the request wrote it. Or two tools have one name, or `tool_choice` requires a call that no tool of the request can be, or a tool's result answers no call before it. Or reasoning is asked of a model that can't reason, or tools are offered to a model that can't call them, or the model's server refused the request, or the messages are too long for the model, which `code` says as `context_length_exceeded`. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -3140,7 +3367,7 @@ export interface operations {
                     "application/json": components["schemas"]["OpenAIErrorResponse"];
                 };
             };
-            /** @description The model's answer broke off, or its server failed. */
+            /** @description The model's answer broke off, or its server failed. Or the model didn't call a tool as `tool_choice` requires: `param` says `tool_choice`, and nothing of that answer was given, so a stream never began. */
             502: {
                 headers: {
                     [name: string]: unknown;
