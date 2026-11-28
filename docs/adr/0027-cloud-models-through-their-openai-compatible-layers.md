@@ -181,3 +181,7 @@ The window is read for one thing that is recorded, though: which limit an answer
 ### 2026-11-27: a cloud model is chosen in the page
 
 The decision said of the example that "the page asks the default model and has no way yet to choose another, so a cloud model is chatted with in the page by making it the default in the copy". The page has a way now: the first button under the box opens a list of the models on offer, and the reader's choice is the browser's, for every conversation ([ADR 0032](0032-the-reader-chooses-the-model-that-answers.md)). `default` in the copy decides which model a new browser starts with, and nothing else of the example changed. Its two files' heads say so.
+
+### 2026-11-28: a program's tools are offered to a model, and a thought's signature still isn't sent back
+
+"No tool is offered to a model yet", under "Known, and left", no longer holds: a chat completion of the developer gateway's offers its program's tools to the model, and hands the model's calls on ([ADR 0037](0037-a-chat-completions-model-may-call-its-programs-tools.md)). The client writes a call required as `tool_choice`, which Groq's layer and the Gemini API's take. A thought's signature still isn't read or sent back: asked on 2026-11-28, `gemini-3.5-flash-lite` refused a call sent back with its result, with the tools and without, HTTP 400, "Function call is missing a thought_signature in functionCall parts". So a program's loop through the Gemini API ends at its second request, as a request its model's server refused, until the client sends the signature back.

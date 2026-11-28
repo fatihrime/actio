@@ -166,3 +166,15 @@ On 2026-11-28, on the development machine, with Starlette 1.10.0, uvicorn 0.54.0
     - **no usage on a stream that broke off,** even asked for: its last event is the error;
     - **still no tools, no limit of the gateway's own,** neither a pace for a key nor answers at once, **and no request id** in a header, which the SDKs would read.
 - **How to reverse it:** refuse `stream: true` by name again in `openai_format.refused`, with `stream_options` taken out; take out `_Pieces`, `_Streaming`, `_stream`, `_streamed` and the stream's branches of the route in `actio.api.gateway`, the stream's half of `actio.api.openai_format` with `error_body` folded back into `error_response`, `relay.relay`'s `emit` with `Piece`, the chunk's schema in `actio.api.problems.describe`, and the gateway's folder in the two hooks of `.pre-commit-config.yaml`; take out `apps/api/tests/fixtures/gateway/`, `test_gateway_fixtures.py`, `apps/web/tests/contract/gateway-stream.test.ts` with its helper in `tests/recorded.ts`, and the tests named above; then `make openapi`.
+
+## Revisions
+
+### 2026-11-28: a chunk may carry a call of a tool
+
+A chat completion's model may call the tools its program offers ([ADR 0037](0037-a-chat-completions-model-may-call-its-programs-tools.md)), and a stream says each call in a chunk of its own, whole: `delta.tool_calls`, one call with all five of its members, `index`, `id`, `type`, and `function`'s `name` and `arguments`, its `index` counting the calls from 0, in the order they came among the pieces. What changes of this decision:
+
+- **Decision 1:** a call begins the response as a piece does: the first chunk, as ever, comes before it. With a call required (`tool_choice`), nothing is handed on before the call, so the response begins with it, the pieces that waited for it in the relay before it, in their order; and an answer that never makes it has handed nothing on, so its 502, with `param` `tool_choice`, is the status, as for a whole answer, never a stream's last event.
+- **Decision 2:** beside a thought's chunk and the words', one for each call; the last chunk's `finish_reason` may be `tool_calls`.
+- **Decisions 5 and 6:** the relay hands each call on through the same `emit`, as a `relay.Called` beside a `relay.Piece`, and still never awaits it; the calls wait in `_Pieces` with the pieces, in the order they came.
+
+A stream without a call, and without a call required, is byte for byte as before. "Still no tools", under "What it leaves", no longer holds. **Tests:** those named in ADR 0037.

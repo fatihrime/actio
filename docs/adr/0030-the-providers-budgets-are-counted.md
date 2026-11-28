@@ -586,3 +586,17 @@ The second read, of the rule for what ends a wait, found nothing to change in th
 ### 2026-11-27: the list says a spent budget and a provider's wait for the shortest question
 
 `GET /api/models` now says, for each model, what the shortest question to it would meet right now, by the rule a turn is decided by (`Chain.asked_with`), with the reads a turn's start makes: a look at the budgets, for one request of one token, and the providers' own waits. A model without budget left, by the count or by its provider's word, is listed with the stand-in that has some as the model the question would be given to first (`asked_first`); one that is refused for now, how long for, in whole seconds, the very number a question's 429 names in that moment (`retry_after`). One look for the whole list asks Valkey once for every chain (`look_at_chains`), and none when no ready model has a budget. It writes nothing; with Valkey away the list says no count is spent, and nothing goes to the log. A row of the page's menu of models says "At its provider's limit for about 1 minute", or which model answers for now, as the list said it, never counted down ([ADR 0032](0032-the-reader-chooses-the-model-that-answers.md), revision "the list says what a question to a model would meet now, and the menu's rows say it").
+
+### 2026-11-28: the guess at what was handed on never fails an answer, and counts a call
+
+**What was wrong.** When a provider gave no count, what a request took of its model's budget was put right by a guess at the text handed on (`_Counted._more`, decision 3). That text is the model's as its client yielded it, before anything makes it storable, and the guess, `actio_llm.tokens_in`, raised `UnicodeEncodeError` on half of a surrogate pair, which a server sends when it cuts an emoji in two. It raised in the stream's own `finally`, so an answer of a model with a budget, stopped or uncounted, with such a piece in it, would have ended as a mistake of Actio's own. No such answer was seen: the fault was read in the code.
+
+**Why it surfaced only now.** The count gained the calls of tools that a chat completion's model makes ([ADR 0037](0037-a-chat-completions-model-may-call-its-programs-tools.md)), and a call's name was tried with half a pair in it. The tests of the guess drew their texts without surrogates, as the test library does by itself.
+
+**What changed.**
+
+- **The guess takes any text:** half a pair counts as the three bytes it would take. `tokens_in` never raises, for this caller and every other.
+- **A call handed on is counted with the words,** by its name and its arguments' text (`actio_llm.call_tokens`), when the provider counted nothing: a model that answers with a call alone took something of its budget too.
+- **A tool's and a call's JSON is counted with its characters as they are,** never by its escapes. Counted by the escapes, the guess at a tool described in Turkish was 102 tokens for 86, and at one in Japanese 157 for 82, where the same tool in English is 84 either way (measured on the three texts, 2026-11-28). Only a request with tools is counted differently for it, and no request had any before that day.
+
+Tests in `packages/llm/tests/test_estimate.py` draw texts with surrogates in them, and tests in `apps/api/tests/test_catalog.py` hold the count of a call, and of a text and a call with half a pair in them.

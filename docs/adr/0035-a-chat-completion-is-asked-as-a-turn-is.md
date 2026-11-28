@@ -228,3 +228,14 @@ On 2026-11-28, on the development machine, with FastAPI 0.162.0, uvicorn 0.54.0 
 - **The relay hands each piece on,** to a function it is given and calls without waiting, which a whole answer doesn't give it: for one, `relay.relay` does what it did, line for line. Its record, its log and the hang-up of a program that waits for a whole answer are as they were.
 
 "No stream", under "What it leaves", no longer holds. **Tests:** those named in ADR 0036.
+
+### 2026-11-28: a program's tools are taken, and `tool_choice` with them
+
+A chat completion's model may call the tools its program offers, and the program sends each result back in its next request ([ADR 0037](0037-a-chat-completions-model-may-call-its-programs-tools.md)). What this decision left as "no tools" is that one's, and four things of it change with it:
+
+- **Decision 7, what the request may hold:** `tools`, a message of role `tool` with its `tool_call_id`, and an earlier answer's `tool_calls` are taken, each of its form, and an earlier answer with calls needs no `content`. `tool_choice` and `parallel_tool_calls` are no longer among the members passed over: they are taken, and their form is checked. Still refused by name, in words that say what to send instead: `functions`, an earlier answer's `function_call` and the role `function`; and a tool of another type than `function`, two tools of one name, a call required that no tool of the request can be, and a tool's result that answers no call before it are new refusals, each leaving nothing behind.
+- **Decision 3, the order:** one more refusal, right after reasoning asked of a model that can't: tools offered to a model none of whose ready chain can call any, 400 with `param` `tools`. The guess at the prompt counts the tools shown to the model.
+- **Decision 9, the answer:** its message holds the model's calls, as `tool_calls`, left out when it holds none, and `finish_reason` may be `tool_calls`. A whole answer without a call is byte for byte as before.
+- **Decision 12, a model that failed:** `FAILED` gains `tool_not_called`, 502 with `param` `tool_choice`, for an answer that doesn't hold the call its request requires.
+
+Everything else is as it was: the record, the credits, the runner, the hang-up and the shutdown, and a turn, which offers no tools. "No tools", under "What it leaves", no longer holds. **Tests:** those named in ADR 0037.

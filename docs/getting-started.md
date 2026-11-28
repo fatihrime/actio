@@ -239,9 +239,9 @@ The answer is `{"id": "chatcmpl-…", "object": "chat.completion", "created": �
 - **`model`** names the model that wrote the answer: the one asked, or one that stood in for it;
 - **`usage`** says the tokens counted for it, which its credits were counted by;
 - **what the model thought,** when it was asked to reason (`reasoning_effort`, any level but `none`) and can, is the message's `reasoning`, beside `content`;
-- **`finish_reason`** is `stop`, or `length` for an answer that was cut, at its longest, at the end of the model's window or at its server's time.
+- **`finish_reason`** is `stop`, `tool_calls` when the model called a program's tools (below), or `length` for an answer that was cut, at its longest, at the end of the model's window or at its server's time.
 
-The messages go to the model as they are sent, `system`, `developer`, `user` and `assistant`, and nothing is kept of them, nor of the answer: only what it cost. With the SDK:
+The messages go to the model as they are sent, `system`, `developer`, `user`, `assistant` and `tool`, and nothing is kept of them, nor of the answer: only what it cost. With the SDK:
 
 ```python
 answer = client.chat.completions.create(
@@ -277,11 +277,52 @@ for chunk in stream:
 
 A stream begins with the model's first piece. Until then, a refusal or a model that can't answer is a status, as for a whole answer, and the SDK raises its error for it. After it, what goes wrong is the stream's last event, OpenAI's error, with no `[DONE]` after it, which the SDK raises as its `APIError`, with no status.
 
-- **Not done yet, and refused with a 400 that names the member as its `param`:** more than one answer (`n`), tools, an answer in JSON's form (`response_format`), the chance of each token (`logprobs`), audio, and a message that isn't text. Any other member, such as `user` or `metadata`, is passed over.
+- **Not done yet, and refused with a 400 that names the member as its `param`:** more than one answer (`n`), an answer in JSON's form (`response_format`), the chance of each token (`logprobs`), audio, and a message that isn't text. Any other member, such as `user` or `metadata`, is passed over.
 - **A body that isn't of the expected form** is a 400 too, which names where the first thing wrong is, such as `messages[0].content`.
 - **A usage limit reached** is a 429 with `"code": "insufficient_quota"` and `x-should-retry: false`, which OpenAI's SDKs heed: they don't ask again. **A request no model can take right now,** the providers' limits being reached, is a 429 with `"code": "rate_limit_exceeded"` and a `Retry-After`, which the SDKs wait out by themselves when it is short: up to a minute in JavaScript's, and two in Python's.
 - **A model that can't answer** is a 503, one whose answer broke off a 502, and one that took too long a 504: in a stream that has begun, the same error is its last event.
 - **A program that closes its connection** before the answer is whole stops the model, streamed or not: what it had written is counted.
+
+### A program's own tools
+
+A program may offer the model tools of its own, and the model may call them: the answer holds the calls, and the program runs each tool itself, and sends back what it returned in its next request. Actio passes the tools on, and runs none ([ADR 0037](adr/0037-a-chat-completions-model-may-call-its-programs-tools.md)):
+
+```python
+weather = {
+    "type": "function",
+    "function": {
+        "name": "get_weather",
+        "description": "The weather in a city, now.",
+        "parameters": {
+            "type": "object",
+            "properties": {"city": {"type": "string"}},
+            "required": ["city"],
+        },
+    },
+}
+messages = [{"role": "user", "content": "What is the weather in Izmir?"}]
+answer = client.chat.completions.create(model="standard", messages=messages, tools=[weather])
+called = answer.choices[0].message
+for call in called.tool_calls or []:
+    print(call.id, call.function.name, call.function.arguments)  # … get_weather {"city":"Izmir"}
+```
+
+An answer that calls tools says `"finish_reason": "tool_calls"`, and its `content` may be empty. The loop's next request sends that answer back as it came, and after it the result of each call, by the call's id:
+
+```python
+messages += [called] + [
+    {"role": "tool", "tool_call_id": call.id, "content": "Sunny, 18 degrees."}
+    for call in called.tool_calls or []
+]
+answer = client.chat.completions.create(model="standard", messages=messages, tools=[weather])
+print(answer.choices[0].message.content)
+```
+
+- **Streamed,** each call comes whole, in a chunk of its own, `delta.tool_calls`, never in fragments, and the SDK's `stream()` helper gives the final message with the calls.
+- **`tool_choice`:** `"auto"`, or left out, lets the model decide; `"none"` shows it no tools at all; `"required"`, or one tool by its name, `{"type": "function", "function": {"name": "get_weather"}}`, asks for a call, and with a tool named a call of another is dropped. With a call required nothing of the answer comes before the call, streamed or not: what the model thought and wrote before it comes with it. An answer without it is a 502 with `"param": "tool_choice"`, as a status, streamed too, and costs nothing. A model on Ollama can't be told so, and may answer in words all the same, which is that 502. A provider may refuse such an answer itself, as Groq does, at the end of the model's stream: then the request is a 502 in the words of an answer that broke off, and nothing of that answer is given either.
+- **`parallel_tool_calls: false`** keeps the model's first call alone.
+- **A model that can't call tools,** as Ollama says of one, is refused them, a 400 with `"param": "tools"`, unless one that stands in for it can.
+- **Not done:** nothing checks the arguments against the tool's schema, `strict` included; OpenAI's older `functions` and `function_call`, and the role `function`, are refused, with what to send instead; and through the Gemini API the loop's next request is refused for now, since the client doesn't send back the signature of the model's thought that came with its call.
 
 ## Develop it
 
