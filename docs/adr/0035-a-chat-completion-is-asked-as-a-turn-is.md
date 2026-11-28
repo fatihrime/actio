@@ -216,3 +216,15 @@ On 2026-11-28, on the development machine, with FastAPI 0.162.0, uvicorn 0.54.0 
     - **one thing wrong in a body is named:** the others are counted;
     - **a usage warning, 75 % or 90 % of a window, isn't said:** the answer has no place for it, and the page says it when it next reads the usage.
 - **How to reverse it:** take out the route in `actio.api.gateway`, with its table, `actio.chat.relay`, the chat completion's half of `actio.api.openai_format`, the gateway's branch of `invalid_request` in `actio.api.problems` and `Problem`'s `param`, `CODES`' 429, and `TurnRunner.start`'s `kind`; put `believed`, `used` and `Used` back as private names of `answering`; take out the tests named above, and the changes to `test_api_description.py`; then `make openapi`. The ledger's rows of requests stay, as any row does.
+
+## Revisions
+
+### 2026-11-28: a chat completion can be streamed, and "never uncounted" is a whole answer's
+
+`POST /v1/chat/completions` with `stream: true` answers as OpenAI's API streams a chat completion, from its model's first piece on ([ADR 0036](0036-a-chat-completion-is-streamed-from-its-first-piece.md)). What this decision left as "no stream" is that one's, and three things of it change with it:
+
+- **`stream: true` is no longer refused by name:** it is taken, with `stream_options`: what that says is passed over when `stream` isn't `true`, and its form is checked either way, so that one of the wrong form is now a 400 for a whole answer too. The 400's description no longer names a stream as its example, and `refused` no longer looks at `stream`. Everything else of decision 7 stands, and so does everything before a model is asked: its order, its refusals and what they leave.
+- **"An answer never leaves uncounted" holds for a whole answer alone** (decision 10). A streamed answer's pieces leave as they are written, and its row of the ledger is written once its model has ended: a row that can't be written then is the stream's last event, an error with the words of usage that can't be counted, and its pieces had left already. The hold is given back, as ever.
+- **The relay hands each piece on,** to a function it is given and calls without waiting, which a whole answer doesn't give it: for one, `relay.relay` does what it did, line for line. Its record, its log and the hang-up of a program that waits for a whole answer are as they were.
+
+"No stream", under "What it leaves", no longer holds. **Tests:** those named in ADR 0036.

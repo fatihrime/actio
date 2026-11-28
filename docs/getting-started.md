@@ -226,7 +226,7 @@ A refusal is the SDK's own exception for its status, `AuthenticationError`, `Per
 
 ### A question, as OpenAI's API answers one
 
-With the same key, `POST /v1/chat/completions` answers a conversation's messages with one whole answer, a chat completion, as OpenAI's API gives one. It is asked as a question in the chat is: of the model named, or of one that stands in for it, at the named model's price, out of the usage limits of the key's account, which `GET /api/usage` says with the account's session ([ADR 0035](adr/0035-a-chat-completion-is-asked-as-a-turn-is.md)):
+With the same key, `POST /v1/chat/completions` answers a conversation's messages with one answer, a chat completion, whole or streamed, as OpenAI's API gives one. It is asked as a question in the chat is: of the model named, or of one that stands in for it, at the named model's price, out of the usage limits of the key's account, which `GET /api/usage` says with the account's session ([ADR 0035](adr/0035-a-chat-completion-is-asked-as-a-turn-is.md)):
 
 ```sh
 curl --silent --header "Authorization: Bearer $key" --header 'Content-Type: application/json' \
@@ -250,11 +250,38 @@ answer = client.chat.completions.create(
 print(answer.choices[0].message.content, answer.usage)
 ```
 
-- **Not done yet, and refused with a 400 that names the member as its `param`:** a streamed answer (`stream: true`), more than one answer (`n`), tools, an answer in JSON's form (`response_format`), the chance of each token (`logprobs`), audio, and a message that isn't text. Any other member, such as `user` or `metadata`, is passed over.
+With `"stream": true` the answer comes as it is written, as OpenAI's API streams one: server-sent events, each a chunk of it on a `data:` line, the first with the role, then one for each piece the model writes, `delta.content` for its words and `delta.reasoning` for what it thinks, then one with its `finish_reason`, and `data: [DONE]` last ([ADR 0036](adr/0036-a-chat-completion-is-streamed-from-its-first-piece.md)). `curl -N` shows each as it comes:
+
+```sh
+curl -N --silent --header "Authorization: Bearer $key" --header 'Content-Type: application/json' \
+  --data '{"model": "standard", "stream": true, "stream_options": {"include_usage": true},
+           "messages": [{"role": "user", "content": "Name three bike parts."}]}' \
+  http://localhost:8080/v1/chat/completions
+```
+
+`"stream_options": {"include_usage": true}` asks for one more chunk after the last, with no choice and the tokens counted, and has every chunk say `usage`, `null`; without it, no chunk says `usage`. With the SDK:
+
+```python
+stream = client.chat.completions.create(
+    model="standard",
+    messages=[{"role": "user", "content": "Name three bike parts."}],
+    stream=True,
+    stream_options={"include_usage": True},
+)
+for chunk in stream:
+    if chunk.choices:
+        print(chunk.choices[0].delta.content or "", end="", flush=True)
+    elif chunk.usage:
+        print("\n", chunk.usage)
+```
+
+A stream begins with the model's first piece. Until then, a refusal or a model that can't answer is a status, as for a whole answer, and the SDK raises its error for it. After it, what goes wrong is the stream's last event, OpenAI's error, with no `[DONE]` after it, which the SDK raises as its `APIError`, with no status.
+
+- **Not done yet, and refused with a 400 that names the member as its `param`:** more than one answer (`n`), tools, an answer in JSON's form (`response_format`), the chance of each token (`logprobs`), audio, and a message that isn't text. Any other member, such as `user` or `metadata`, is passed over.
 - **A body that isn't of the expected form** is a 400 too, which names where the first thing wrong is, such as `messages[0].content`.
 - **A usage limit reached** is a 429 with `"code": "insufficient_quota"` and `x-should-retry: false`, which OpenAI's SDKs heed: they don't ask again. **A request no model can take right now,** the providers' limits being reached, is a 429 with `"code": "rate_limit_exceeded"` and a `Retry-After`, which the SDKs wait out by themselves when it is short: up to a minute in JavaScript's, and two in Python's.
-- **A model that can't answer** is a 503, one whose answer broke off a 502, and one that took too long a 504.
-- **A program that closes its connection** before the answer is whole stops the model: what it had written is counted.
+- **A model that can't answer** is a 503, one whose answer broke off a 502, and one that took too long a 504: in a stream that has begun, the same error is its last event.
+- **A program that closes its connection** before the answer is whole stops the model, streamed or not: what it had written is counted.
 
 ## Develop it
 

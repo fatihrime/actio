@@ -59,6 +59,7 @@ nav = [
     { "0033. API keys kept as their hashes" = "adr/0033-api-keys-kept-as-their-hashes.md" },
     { "0034. The gateway answers in OpenAI's form" = "adr/0034-the-gateway-answers-in-openais-form.md" },
     { "0035. A chat completion is asked as a turn is" = "adr/0035-a-chat-completion-is-asked-as-a-turn-is.md" },
+    { "0036. A chat completion is streamed from its first piece" = "adr/0036-a-chat-completion-is-streamed-from-its-first-piece.md" },
     { "Template" = "adr/0000-template.md" },
   ] },
 ]
