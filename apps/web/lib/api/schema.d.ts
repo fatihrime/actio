@@ -538,8 +538,9 @@ export interface paths {
         put?: never;
         /**
          * Create Chat Completion
-         * @description A whole answer to the request's messages, in the form OpenAI's API gives a chat
-         *     completion. Not streamed, and with no tools.
+         * @description An answer to the request's messages, in the form OpenAI's API gives a chat
+         *     completion: whole, or with `stream: true` as it is written, as OpenAI's API streams
+         *     one. With no tools.
          *
          *     When the model can't answer before its first word, a model asked in its place does,
          *     as `GET /api/models` lists them (`then`): the answer's `model` names the model that
@@ -547,6 +548,11 @@ export interface paths {
          *     answers, and its credits are counted for the key's account, as the usage limits of
          *     its plan allow: `GET /api/usage` says how much is left. Its messages and its answer
          *     are kept nowhere.
+         *
+         *     A stream begins with the model's first piece: until then, a refusal or a model that
+         *     failed is answered with its status, as for a whole answer. With
+         *     `stream_options.include_usage`, one more chunk after the last says the tokens
+         *     counted.
          *
          *     A program that closes the connection before the answer is whole stops the model:
          *     what it had written is counted all the same.
@@ -663,10 +669,10 @@ export interface components {
         };
         /**
          * ChatCompletionRequest
-         * @description A request for a whole answer to some messages, in the form OpenAI's API takes
-         *     one. Any member beside these, known to OpenAI's API or not, such as `user`,
-         *     `metadata`, `store`, `service_tier`, the penalties or `logit_bias`, is passed over,
-         *     whatever it says.
+         * @description A request for an answer to some messages, whole or streamed, in the form OpenAI's
+         *     API takes one. Any member beside these, known to OpenAI's API or not, such as
+         *     `user`, `metadata`, `store`, `service_tier`, the penalties or `logit_bias`, is
+         *     passed over, whatever it says.
          */
         ChatCompletionRequest: {
             /**
@@ -725,10 +731,18 @@ export interface components {
             reasoning_effort?: components["schemas"]["ReasoningEffort"] | null;
             /**
              * Stream
-             * @description `false`, or left out: the answer comes whole. Refused when `true`: answers aren't
-             *     streamed here yet.
+             * @description `true`: the answer comes as it is written, as server-sent events, each a chunk of
+             *     it, and `data: [DONE]` once it is whole. The events begin with the model's first
+             *     piece: until then a refusal, or a model that failed, is answered with its status,
+             *     as for a whole answer, and after it what goes wrong is the last event, an `error`,
+             *     with no `[DONE]` after it. `false`, or left out: the answer comes whole.
              */
             stream?: boolean | null;
+            /**
+             * @description For a streamed answer, what it says beside the answer. What it says is passed over
+             *     when `stream` isn't `true`; its form is checked either way.
+             */
+            stream_options?: components["schemas"]["ChatCompletionStreamOptions"] | null;
             /**
              * N
              * @description 1, or left out: one answer. Any other number is refused.
@@ -810,6 +824,20 @@ export interface components {
              *     written as text here, in whatever form the model gives it.
              */
             type: string;
+        };
+        /**
+         * ChatCompletionStreamOptions
+         * @description What a streamed answer says beside the answer. Any member beside this one is
+         *     passed over.
+         */
+        ChatCompletionStreamOptions: {
+            /**
+             * Include Usage
+             * @description `true`: every chunk has `usage`, `null`, and one more chunk after the last, with
+             *     no choice, has the tokens counted for the request. `false`, or left out: no chunk
+             *     has `usage`.
+             */
+            include_usage?: boolean | null;
         };
         /** @enum {string} */
         CompletionFinishReason: "stop" | "length" | "content_filter";
@@ -1687,6 +1715,103 @@ export interface components {
             detail: string;
         } & {
             [key: string]: unknown;
+        };
+        /**
+         * ChatCompletionChunk
+         * @description A chunk of a streamed answer, as OpenAI's API streams a chat completion: one
+         *     server-sent event of the stream, on a `data:` line. The stream ends with
+         *     `data: [DONE]` once the answer is whole; or, once it has begun, with an event that
+         *     is OpenAI's error, when something went wrong, and nothing after that.
+         */
+        ChatCompletionChunk: {
+            /**
+             * Id
+             * @description The request's own id, after `chatcmpl-`, the same in every chunk. Its row of the
+             *     usage ledger is kept under it.
+             */
+            id: string;
+            /**
+             * Object
+             * @description Always `chat.completion.chunk`.
+             * @constant
+             */
+            object: "chat.completion.chunk";
+            /**
+             * Created
+             * @description When the request came, as a Unix time, in seconds: the same in every chunk.
+             */
+            created: number;
+            /**
+             * Model
+             * @description The name of the model that writes the answer, as `GET /v1/models` lists it: the
+             *     one asked, or one asked in its place. The same in every chunk.
+             */
+            model: string;
+            /**
+             * Choices
+             * @description The one answer, as this chunk adds to it. Empty in the chunk that says the tokens
+             *     counted, after the last.
+             */
+            choices: components["schemas"]["ChatCompletionChunkChoice"][];
+            /**
+             * @description Only when the request asked for it (`stream_options.include_usage`): `null` in
+             *     every chunk but one more after the last, which has the tokens counted for the
+             *     request. Left out otherwise.
+             * @default null
+             */
+            usage: components["schemas"]["CompletionUsage"] | null;
+        };
+        /**
+         * ChatCompletionChunkChoice
+         * @description The one answer, as a chunk adds to it.
+         */
+        ChatCompletionChunkChoice: {
+            /**
+             * Index
+             * @description Always 0.
+             */
+            index: number;
+            /** @description What this chunk adds to the answer. */
+            delta: components["schemas"]["ChatCompletionChunkDelta"];
+            /**
+             * Logprobs
+             * @description Always `null`: the chance of each token isn't given here.
+             */
+            logprobs: null;
+            /**
+             * @description `null` in every chunk but the last, which says why the model stopped: `stop` when
+             *     it finished, `length` when the answer was cut, at its longest, at the end of the
+             *     model's window or at its server's time for a whole answer, and `content_filter`
+             *     when its provider's filter cut it.
+             */
+            finish_reason: components["schemas"]["CompletionFinishReason"] | null;
+        };
+        /**
+         * ChatCompletionChunkDelta
+         * @description What a chunk adds to the answer. A member it doesn't add is left out: the first
+         *     chunk has `role` and an empty `content`, a piece of the answer `content` or
+         *     `reasoning`, and the last chunk nothing.
+         */
+        ChatCompletionChunkDelta: {
+            /**
+             * Role
+             * @description Always `assistant`, in the first chunk alone.
+             * @default null
+             */
+            role: "assistant" | null;
+            /**
+             * Content
+             * @description The next of the model's words.
+             * @default null
+             */
+            content: string | null;
+            /**
+             * Reasoning
+             * @description The next of what the model thinks before it answers, when it was asked to
+             *     reason, and does.
+             * @default null
+             */
+            reasoning: string | null;
         };
         /**
          * OpenAIError
@@ -2960,16 +3085,17 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Successful Response */
+            /** @description The answer: whole, as a chat completion; or, asked with `stream: true`, as it is written, in server-sent events, each a chunk of it on a `data:` line, and `data: [DONE]` once it is whole and counted. A stream begins with the model's first piece. What goes wrong after that is its last event, OpenAI's error, with nothing after it. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["ChatCompletion"];
+                    "text/event-stream": components["schemas"]["ChatCompletionChunk"];
                 };
             };
-            /** @description The body isn't of the expected form, or holds a member that isn't taken here, such as `stream: true`: `param` names where, as the request wrote it. Or reasoning is asked of a model that can't reason, or the model's server refused the request, or the messages are too long for the model, which `code` says as `context_length_exceeded`. */
+            /** @description The body isn't of the expected form, or holds a member that isn't taken here, such as `n` other than 1: `param` names where, as the request wrote it. Or reasoning is asked of a model that can't reason, or the model's server refused the request, or the messages are too long for the model, which `code` says as `context_length_exceeded`. */
             400: {
                 headers: {
                     [name: string]: unknown;

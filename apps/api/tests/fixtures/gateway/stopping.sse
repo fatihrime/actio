@@ -1,0 +1,6 @@
+data: {"id":"chatcmpl-01900000-0000-7000-8000-000000000002","object":"chat.completion.chunk","created":1794312000,"model":"standard","choices":[{"index":0,"delta":{"role":"assistant","content":""},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-01900000-0000-7000-8000-000000000002","object":"chat.completion.chunk","created":1794312000,"model":"standard","choices":[{"index":0,"delta":{"content":"Half an "},"logprobs":null,"finish_reason":null}]}
+
+data: {"error":{"message":"This server is stopping, and the answer wasn't finished. Try again in a moment.","type":"service_unavailable_error","param":null,"code":null}}
+

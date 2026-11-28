@@ -4,7 +4,8 @@ that carries an API key (ADR 0034).
 - `GET /v1/models`: every model on offer;
 - `GET /v1/models/{model}`: one of them, by all that follows in the path: an id with a
   slash in it is one id, and a model nobody offers;
-- `POST /v1/chat/completions`: a whole answer to the request's messages (ADR 0035).
+- `POST /v1/chat/completions`: an answer to the request's messages, whole (ADR 0035), or
+  as it is written (ADR 0036).
 
 Each takes a key, any key that works, and no session: a session's cookie is not looked
 at (`CurrentKey`). A model is named by its name in the models file, and the list is the
@@ -24,20 +25,31 @@ the route waits for it: a program that hangs up stops its model, since nobody el
 read the answer. Nothing of it is stored but what it cost, its row of the usage ledger
 (`actio.chat.relay`). Not passed, on purpose: the chat's rate limit, a person's pace,
 and the plan's answers at once, counted from turns' rows.
+
+A streamed answer's response begins with the model's first piece (ADR 0036). Until
+then everything is as for a whole answer: a model that failed, a shutdown, a row of the
+ledger that couldn't be written and a mistake of Actio's own are answered with their
+status, and a hang-up stops the model. From then on the relay hands each piece on as it
+comes, never waiting for the program, and the pieces wait in the process for the
+response to send them (`_Pieces`); what goes wrong is the stream's last event, and its
+last chunk is said only once the request is recorded. When the response is over,
+however that came about, its model is stopped (`_Streaming`): a program that hung up in
+the middle has its model stopped there, as before its first piece.
 """
 
 import asyncio
 import logging
 import math
 import uuid
-from collections.abc import Callable, Coroutine, Sequence
+from collections.abc import AsyncIterator, Callable, Coroutine, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Request, Response
+from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-from starlette.types import Receive
+from starlette.types import Receive, Scope, Send
 
 from actio.api import openai_format
 from actio.api.catalog import not_ready
@@ -56,6 +68,7 @@ from actio.api.dependencies import (
 from actio.api.openai_format import (
     ChatCompletion,
     ChatCompletionRequest,
+    CompletionUsage,
     OpenAIModel,
     OpenAIModelList,
 )
@@ -64,8 +77,8 @@ from actio.api.rate_limits import in_words
 from actio.api.usage import UNAVAILABLE
 from actio.catalog import Asked, ModelStatus, OfferedModel, Spent
 from actio.chat import answering, relay
-from actio.chat.answering import Asking, Halt
-from actio.chat.relay import Relayed
+from actio.chat.answering import Asking, Halt, Used
+from actio.chat.relay import Piece, Relayed
 from actio.chat.running import TurnRunner
 from actio.core.budget import Budgets, BudgetsUnavailableError
 from actio.identity.keys import KeyHolder
@@ -155,9 +168,19 @@ async def get_gateway_model(model: str, _: CurrentKey, catalog: Models) -> OpenA
     "/v1/chat/completions",
     response_model=ChatCompletion,
     responses={
+        200: {
+            "description": "The answer: whole, as a chat completion; or, asked with "
+            "`stream: true`, as it is written, in server-sent events, each a chunk of it on "
+            "a `data:` line, and `data: [DONE]` once it is whole and counted. A stream "
+            "begins with the model's first piece. What goes wrong after that is its last "
+            "event, OpenAI's error, with nothing after it.",
+            "content": {
+                openai_format.STREAM_MEDIA_TYPE: {"schema": {"$ref": openai_format.CHUNK_SCHEMA}}
+            },
+        },
         400: {
             "description": "The body isn't of the expected form, or holds a member that "
-            "isn't taken here, such as `stream: true`: `param` names where, as the "
+            "isn't taken here, such as `n` other than 1: `param` names where, as the "
             "request wrote it. Or reasoning is asked of a model that can't reason, or the "
             "model's server refused the request, or the messages are too long for the "
             "model, which `code` says as `context_length_exceeded`."
@@ -194,8 +217,9 @@ async def create_chat_completion(
     now: Now,
     new_id: NewId,
 ) -> ChatCompletion | Response:
-    """A whole answer to the request's messages, in the form OpenAI's API gives a chat
-    completion. Not streamed, and with no tools.
+    """An answer to the request's messages, in the form OpenAI's API gives a chat
+    completion: whole, or with `stream: true` as it is written, as OpenAI's API streams
+    one. With no tools.
 
     When the model can't answer before its first word, a model asked in its place does,
     as `GET /api/models` lists them (`then`): the answer's `model` names the model that
@@ -203,6 +227,11 @@ async def create_chat_completion(
     answers, and its credits are counted for the key's account, as the usage limits of
     its plan allow: `GET /api/usage` says how much is left. Its messages and its answer
     are kept nowhere.
+
+    A stream begins with the model's first piece: until then, a refusal or a model that
+    failed is answered with its status, as for a whole answer. With
+    `stream_options.include_usage`, one more chunk after the last says the tokens
+    counted.
 
     A program that closes the connection before the answer is whole stops the model:
     what it had written is counted all the same."""
@@ -280,6 +309,7 @@ async def create_chat_completion(
         for model, status in asked.models
     ]
     outcome: asyncio.Future[Relayed] = asyncio.get_running_loop().create_future()
+    pieces = _Pieces() if openai_format.streams(body) else None
     runner.start(
         request_id,
         _asked(
@@ -294,35 +324,195 @@ async def create_chat_completion(
             reserved=reserved,
             budgets=resources.budgets,
             tokens=tokens,
+            pieces=pieces,
         ),
         kind="request",
     )
-    gone = await _answered_or_gone(outcome, request.receive, runner, request_id)
+    gone = await _answered_or_gone(
+        outcome, request.receive, runner, request_id, begun=None if pieces is None else pieces.begun
+    )
+    if pieces is not None and pieces.begun.done() and not gone:
+        # From its first piece on, the answer is a stream, and whatever goes wrong is its
+        # last event: the walk moves on to a model in another's place only before then.
+        return _stream(pieces, outcome, runner, request_id, now, offered.name, body)
     relayed = _relayed(outcome)
     if gone:
         # Nobody reads this: the program has hung up, and the server sends nothing, nor
         # writes its access line, to a connection that is gone. Its model was stopped,
         # and what it had written is counted.
         return Response(status_code=GONE)
-    ending = relayed.ending
-    if ending.status == "failed":
-        raise _failed(ending.error)
-    if ending.status != "completed":
-        raise Problem(503, STOPPING)
-    counted = relayed.counted
+    ending = _answered(relayed).ending
+    if pieces is not None:
+        # An answer that completed without a piece is a stream all the same.
+        return _stream(pieces, outcome, runner, request_id, now, offered.name, body)
     return openai_format.completion(
         request_id,
         created=now,
         model=ending.answered_by or offered.name,
         parts=ending.parts,
         finish_reason=ending.finish_reason,
-        prompt_tokens=0 if counted is None else counted.input_tokens,
-        # As the ledger's row has it: no more read from the cache than was read.
-        cached_tokens=0
-        if counted is None
-        else min(counted.cached_input_tokens, counted.input_tokens),
-        completion_tokens=0 if counted is None else counted.output_tokens,
+        counted=_counted(relayed.counted),
     )
+
+
+def _counted(counted: Used | None) -> CompletionUsage:
+    """The tokens of a request's row of the ledger, as an answer says them: zeros when
+    nothing was counted, and no more read from the cache than was read, as the row has
+    it."""
+    if counted is None:
+        return openai_format.usage(prompt_tokens=0, cached_tokens=0, completion_tokens=0)
+    return openai_format.usage(
+        prompt_tokens=counted.input_tokens,
+        cached_tokens=min(counted.cached_input_tokens, counted.input_tokens),
+        completion_tokens=counted.output_tokens,
+    )
+
+
+class _Pieces:
+    """The pieces of a streamed answer, on their way from the relay to the response that
+    sends them: they wait in the process, in the order they came, without a bound but the
+    answer's longest. The relay hands each on as it comes and never waits (`hand_on`): a
+    program that reads slowly, or stops reading without hanging up, holds no model, no
+    place at a gate and no record."""
+
+    def __init__(self) -> None:
+        self._waiting: asyncio.Queue[Piece | None] = asyncio.Queue()
+        self.begun: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        """Done once the first piece is handed on."""
+
+    def hand_on(self, piece: Piece) -> None:
+        """One more piece, as the relay hands it on."""
+        self._waiting.put_nowait(piece)
+        if not self.begun.done():
+            self.begun.set_result(None)
+
+    def end(self) -> None:
+        """No piece comes after this one: the request is over, and its outcome is in."""
+        self._waiting.put_nowait(None)
+
+    async def next(self) -> Piece | None:
+        """The next piece, once it has come, or `None` once the request is over."""
+        return await self._waiting.get()
+
+
+def _stream(
+    pieces: _Pieces,
+    outcome: asyncio.Future[Relayed],
+    runner: TurnRunner,
+    request_id: uuid.UUID,
+    created: datetime,
+    asked: str,
+    body: ChatCompletionRequest,
+) -> StreamingResponse:
+    """The response that streams the request's answer, as its pieces come."""
+    return _Streaming(
+        _streamed(
+            pieces,
+            outcome,
+            request_id=request_id,
+            created=created,
+            asked=asked,
+            with_usage=openai_format.with_usage(body),
+        ),
+        runner=runner,
+        request_id=request_id,
+        outcome=outcome,
+    )
+
+
+class _Streaming(StreamingResponse):
+    """A response that streams a chat completion as its model writes it. Once it is
+    over, its model is stopped (`TurnRunner.stop`), which stops nothing once the request
+    has ended, and a mistake of Actio's own is said in the log, once: however it came to
+    be over, whether the stream was read to its end, its program hung up in the middle,
+    or the program was gone before anything could be sent, so that the stream was never
+    read at all.
+
+    That is done here and never by the stream: once its program has hung up, every wait
+    there is cut again."""
+
+    def __init__(
+        self,
+        content: AsyncIterator[bytes],
+        *,
+        runner: TurnRunner,
+        request_id: uuid.UUID,
+        outcome: asyncio.Future[Relayed],
+    ) -> None:
+        super().__init__(
+            content,
+            media_type=openai_format.STREAM_MEDIA_TYPE,
+            headers=openai_format.STREAM_HEADERS,
+        )
+        self._runner = runner
+        self._request_id = request_id
+        self._outcome = outcome
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            # Nobody else can read the answer: its model is stopped, and what it had
+            # written is counted. The request is recorded once this returns.
+            await self._runner.stop(self._request_id)
+            _said_if_a_mistake(self._outcome, self._request_id)
+
+
+def _said_if_a_mistake(outcome: asyncio.Future[Relayed], request_id: uuid.UUID) -> None:
+    """Say in the log, with its trace, a mistake of Actio's own that ended a streamed
+    request: its stream ended with an error event, which carries no trace. The route
+    raised none, and the runner says nothing of it."""
+    if not outcome.done() or outcome.cancelled():
+        return
+    error = outcome.exception()
+    if error is not None and not isinstance(error, relay.NotRecordedError):
+        logger.error(
+            "request %s: something went wrong while its answer was streamed",
+            request_id,
+            exc_info=error,
+        )
+
+
+async def _streamed(
+    pieces: _Pieces,
+    outcome: asyncio.Future[Relayed],
+    *,
+    request_id: uuid.UUID,
+    created: datetime,
+    asked: str,
+    with_usage: bool,
+) -> AsyncIterator[bytes]:
+    """The request's answer as OpenAI's API streams one: the first chunk with the first
+    piece, a chunk for each piece as it comes, then, once the request is recorded, the
+    last chunk, the tokens counted when they were asked for, and `[DONE]`; or, when it
+    didn't complete, the error its answer would have been given whole, and nothing
+    after it. The model is the one that writes the answer, or else `asked`."""
+    stream: openai_format.Stream | None = None
+    while (piece := await pieces.next()) is not None:
+        if stream is None:
+            stream = openai_format.Stream(request_id, created, piece.model, with_usage)
+            yield stream.begun()
+        yield stream.piece(piece.kind, piece.text)
+    # Every piece is in, and the request is recorded: how it ended can be said now, and
+    # never before.
+    try:
+        relayed = _answered(_relayed(outcome))
+    except Problem as problem:
+        yield openai_format.error_event(
+            problem.status, problem.detail, code=problem.code, param=problem.param
+        )
+        return
+    except Exception:  # noqa: BLE001 - said in the log once the response is over
+        yield openai_format.error_event(500, answering.EXPLANATIONS["internal_error"])
+        return
+    ending = relayed.ending
+    if stream is None:
+        stream = openai_format.Stream(request_id, created, ending.answered_by or asked, with_usage)
+        yield stream.begun()
+    yield stream.finished(ending.finish_reason)
+    if with_usage:
+        yield stream.counted(_counted(relayed.counted))
+    yield openai_format.DONE
 
 
 def _asked(
@@ -338,10 +528,13 @@ def _asked(
     reserved: Reserved,
     budgets: Budgets,
     tokens: int,
+    pieces: _Pieces | None = None,
 ) -> Callable[[Halt], Coroutine[Any, Any, None]]:
     """The work the runner runs for the request: its models asked through `relay`, and
     how that ended handed to `outcome`, a mistake of Actio's own too, which the route
-    raises, once. A cancellation from outside cancels `outcome`."""
+    raises, once, or says in a stream's last event. A cancellation from outside cancels
+    `outcome`. A streamed request's pieces are handed to `pieces` as they come, and their
+    end once the outcome is in."""
 
     async def work(halt: Halt) -> None:
         try:
@@ -357,6 +550,7 @@ def _asked(
                 budgets=budgets,
                 tokens=tokens,
                 halt=halt,
+                emit=None if pieces is None else pieces.hand_on,
             )
         except Exception as error:  # noqa: BLE001 - handed to the route, which raises it
             # Raised by the route, and logged there with its trace: not by the runner too.
@@ -366,21 +560,32 @@ def _asked(
         finally:
             if not outcome.done():
                 outcome.cancel()
+            if pieces is not None:
+                # After the outcome: a stream says how its request ended once it is in.
+                pieces.end()
 
     return work
 
 
 async def _answered_or_gone(
-    outcome: asyncio.Future[Relayed], receive: Receive, runner: TurnRunner, request_id: uuid.UUID
+    outcome: asyncio.Future[Relayed],
+    receive: Receive,
+    runner: TurnRunner,
+    request_id: uuid.UUID,
+    *,
+    begun: asyncio.Future[None] | None = None,
 ) -> bool:
-    """Wait for the first of two: the request's outcome, or its program's hang-up. After
-    a hang-up, its model is stopped, and the request recorded, before this returns. Says
-    whether the program hung up. Leaves no task behind, however it ends."""
+    """Wait for the first of these: the request's outcome, its first piece handed on
+    (`begun`), for a request that is streamed, or its program's hang-up. After a hang-up,
+    its model is stopped, and the request recorded, before this returns. Says whether the
+    program hung up. Leaves no task behind, however it ends."""
     watching = asyncio.create_task(_hang_up(receive), name=f"hang-up-{request_id}")
     either: set[asyncio.Future[Any]] = {outcome, watching}
+    if begun is not None:
+        either.add(begun)
     try:
         await asyncio.wait(either, return_when=asyncio.FIRST_COMPLETED)
-        if outcome.done():
+        if outcome.done() or (begun is not None and begun.done()):
             return False
         # Nobody else can read the answer: its model is stopped, and what it had written
         # is counted.
@@ -406,6 +611,17 @@ def _relayed(outcome: asyncio.Future[Relayed]) -> Relayed:
     if isinstance(outcome.exception(), relay.NotRecordedError):
         raise Problem(503, UNAVAILABLE)
     return outcome.result()
+
+
+def _answered(relayed: Relayed) -> Relayed:
+    """A request that completed, or the problem it is answered with: its model's
+    failure, or a shutdown."""
+    ending = relayed.ending
+    if ending.status == "failed":
+        raise _failed(ending.error)
+    if ending.status != "completed":
+        raise Problem(503, STOPPING)
+    return relayed
 
 
 def _failed(code: str | None) -> Problem:

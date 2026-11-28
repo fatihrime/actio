@@ -992,6 +992,11 @@ async def api(start_app: StartApp, settings: Settings, migrated: str) -> httpx.A
     return await start_app(settings)
 
 
+SERVED_REQUESTS_END_WITHIN_S = 10
+"""How long a served app's requests get to end once its test is over. With a working app
+they have ended by then."""
+
+
 class Serve(Protocol):
     def __call__(self, catalog: Catalog, *, plans: Plans | None = None) -> Awaitable[str]: ...
 
@@ -1020,7 +1025,18 @@ async def serve(
         app.dependency_overrides[get_clock] = lambda: lambda: clock.now
         app.dependency_overrides[get_new_id] = lambda: server_ids
         server = uvicorn.Server(
-            uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning", lifespan="on")
+            uvicorn.Config(
+                app,
+                host="127.0.0.1",
+                port=0,
+                log_level="warning",
+                lifespan="on",
+                # A request that a broken app never ends would keep the server from
+                # stopping, and a test that had failed from ending: the run would hang
+                # where it should say which test failed. So the server gives its requests
+                # this long, and then cuts them off.
+                timeout_graceful_shutdown=SERVED_REQUESTS_END_WITHIN_S,
+            )
         )
         task = asyncio.create_task(server.serve())
         running.append((server, task))

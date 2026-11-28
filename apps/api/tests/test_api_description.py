@@ -151,6 +151,35 @@ async def test_every_error_is_described_as_a_problem_document_or_on_the_gateway_
         assert response["description"], where
 
 
+async def test_a_chat_completion_is_described_whole_and_streamed(
+    description: dict[str, Any],
+) -> None:
+    """Its 200 is the whole answer as JSON, or with `stream: true` the server-sent events
+    of a stream, each a chunk: the chunk's schema is there, though no route answers with
+    one as its model, and every member of it, and of what it is made of, is described
+    (ADR 0036)."""
+    ok = operations(description)["POST /v1/chat/completions"]["responses"]["200"]
+    schemas = description["components"]["schemas"]
+
+    assert ok["content"] == {
+        "application/json": {"schema": {"$ref": "#/components/schemas/ChatCompletion"}},
+        "text/event-stream": {"schema": {"$ref": "#/components/schemas/ChatCompletionChunk"}},
+    }
+    assert "stream: true" in ok["description"]
+    for name in (
+        "ChatCompletionChunk",
+        "ChatCompletionChunkChoice",
+        "ChatCompletionChunkDelta",
+        "ChatCompletionStreamOptions",
+    ):
+        assert schemas[name]["description"], name
+        for member, about in schemas[name]["properties"].items():
+            assert about.get("description"), f"{name}.{member}"
+    asked = schemas["ChatCompletionRequest"]["properties"]
+    assert asked["stream_options"]["description"]
+    assert "Refused" not in asked["stream"]["description"]
+
+
 async def test_no_operation_of_the_gateway_claims_a_422(description: dict[str, Any]) -> None:
     """The framework describes one for a route with a path parameter, or a body. No
     route under `/v1/` answers one: a body that isn't of the expected form is a 400

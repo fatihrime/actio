@@ -1,5 +1,6 @@
 """Following a model's answer for a request that has no turn's row: a request of the
-developer gateway's, whose program waits for the whole answer (ADR 0035).
+developer gateway's, whose program waits for the whole answer, or reads it as it is
+written (ADR 0035, ADR 0036).
 
 `relay` asks the models of a chain as a turn asks them (`actio.chat.answering`): in
 order, each through the client that counts what it takes of its model's budget and
@@ -10,6 +11,11 @@ many answers it waits behind at a gate: the log says how long it waited, as a tu
 does. While it runs, the hold on its credits is renewed, every `RENEWED_EVERY` for
 `HELD_FOR`, as a turn's is with each beat: a process that dies stops renewing it, and
 the credits come back soon after.
+
+A request whose program reads the answer as it is written is given each piece of it as
+it comes, a thought's or the words', with the model that writes it (`Piece`), by a
+function that is called and never awaited: whoever reads them, and however slowly,
+holds neither the model's stream, nor the hold, nor the record.
 
 It ends as a turn does, by the same rules, each written once in `answering` and called
 from both (`Answer`, `code_for`, `reason_for`, `believed`, `used`):
@@ -57,7 +63,19 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from actio.catalog import Gate, asked_through
-from actio.chat.answering import Answer, Asking, Halt, Used, believed, code_for, reason_for, used
+from actio.chat.answering import (
+    Answer,
+    Asking,
+    Halt,
+    Kind,
+    Used,
+    Written,
+    Wrote,
+    believed,
+    code_for,
+    reason_for,
+    used,
+)
 from actio.chat.turns import Ending
 from actio.core.budget import Budgets
 from actio.usage.limits import Reserved, UsageLimits
@@ -95,6 +113,19 @@ class Relayed:
     """The tokens its row of the ledger counts. `None`: nothing was counted."""
 
 
+@dataclass(frozen=True, slots=True)
+class Piece:
+    """A piece of a request's answer, as it comes: never an empty one."""
+
+    kind: Kind
+    """`reasoning`, of what the model thinks, or `text`, of its words."""
+    text: str
+    """As it is stored: made storable (`Answer`)."""
+    model: str
+    """The name of the model that writes the answer: the one asked, or one that stood in
+    for it."""
+
+
 async def relay(
     chain: Sequence[Asking],
     *,
@@ -108,6 +139,7 @@ async def relay(
     budgets: Budgets,
     tokens: int,
     halt: Halt,
+    emit: Callable[[Piece], None] | None = None,
 ) -> Relayed:
     """Ask the models of `chain`, in order, until one answers, collect its answer, and
     record what the request cost once it is over.
@@ -122,7 +154,11 @@ async def relay(
     `halt` ends it early: `stopped`, when its program hung up, or `interrupted`, at a
     shutdown. Returns once what it cost is recorded. Raises `NotRecordedError` when that
     couldn't be, and a mistake of Actio's own as it came, once the request is recorded
-    as failed, which costs nothing."""
+    as failed, which costs nothing.
+
+    `emit`, for a request whose program reads the answer as it is written, is called
+    with each piece of it as it comes, in order, and once: what the answer's parts are
+    made of. It is never awaited, and may not raise. Left out, nothing is handed on."""
     collected = Answer()
     ending: Ending | None = None
     # Each model is asked only once the request has passed its gate, and gives its place
@@ -147,7 +183,11 @@ async def relay(
         with halt.scope:
             async with aclosing(walk.stream()) as events:
                 async for event in events:
-                    collected.take(event)
+                    steps = collected.take(event)
+                    if emit is not None:
+                        _hand_on(
+                            emit, steps, model if walk.answered is None else walk.answered.name
+                        )
         if collected.finish is not None:
             kept = believed(
                 collected.finish.usage, collected.parts, reserved, f"request {request_id}"
@@ -222,6 +262,14 @@ async def relay(
                     open_session, request_id, ending, finished, usage, reserved
                 )
     return Relayed(ending, finished, credits, counted)
+
+
+def _hand_on(emit: Callable[[Piece], None], steps: list[Written], writer: str) -> None:
+    """Hand on each piece an event added to the answer, as written by the model called
+    `writer`: a part's opening and closing are no pieces."""
+    for step in steps:
+        if isinstance(step, Wrote):
+            emit(Piece(step.kind, step.text, writer))
 
 
 @asynccontextmanager

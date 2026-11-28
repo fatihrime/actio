@@ -16,6 +16,26 @@ published specification requires (ADR 0035):
      "usage": {"prompt_tokens": 12, "completion_tokens": 5, "total_tokens": 17,
                "prompt_tokens_details": {"cached_tokens": 0}}}
 
+The same answer streamed, with `stream: true` (ADR 0036): server-sent events, each a chunk
+of it on one `data:` line, every chunk with the same `id`, `created` and `model`, and
+`data: [DONE]` last. The first says the role, then one comes for each piece the model
+writes, a thought as `reasoning` and words as `content`, and the last says why it
+stopped:
+
+    data: {"id":"chatcmpl-…","object":"chat.completion.chunk","created":1795867200,"model":"standard","choices":[{"index":0,"delta":{"role":"assistant","content":""},"logprobs":null,"finish_reason":null}]}
+
+    data: {"id":"chatcmpl-…",…,"choices":[{"index":0,"delta":{"content":"…"},"logprobs":null,"finish_reason":null}]}
+
+    data: {"id":"chatcmpl-…",…,"choices":[{"index":0,"delta":{},"logprobs":null,"finish_reason":"stop"}]}
+
+    data: [DONE]
+
+With `stream_options.include_usage`, every chunk has `usage`, `null`, and one more after
+the last, with no choice, has the tokens counted. What goes wrong once a stream has
+begun is its last event, OpenAI's error, and nothing follows it, `[DONE]` neither:
+
+    data: {"error":{"message":"…","type":"server_error","param":null,"code":null}}
+
 An error, with the four members of OpenAI's published `Error`, every one of them there
 each time, as its specification requires:
 
@@ -26,8 +46,8 @@ each time, as its specification requires:
   by, and never by its name on its provider's server (ADR 0013);
 - **a request's members are taken, refused by name, or passed over** (`ChatCompletionRequest`):
   a member is refused when the answer wouldn't hold what the program then reads, such
-  as a stream; one this installation has no use for, known to OpenAI's API or not, is
-  passed over, as the servers that speak OpenAI's API do;
+  as several answers; one this installation has no use for, known to OpenAI's API or
+  not, is passed over, as the servers that speak OpenAI's API do;
 - **an error's `type` goes by its status alone** (`error_type`). OpenAI's guide to its
   error codes names `invalid_request_error`, `rate_limit_error` and
   `service_unavailable_error`; `server_error`, for any other 5xx, is this installation's
@@ -42,11 +62,13 @@ each time, as its specification requires:
 
 The official SDKs choose the class of the exception they raise by the status alone, and
 read `message`, `type`, `param` and `code` from the `error` member: OpenAI's Python SDK in
-the API's tests, its JavaScript one end to end. Which responses get this form is
+the API's tests, its JavaScript one end to end. A stream's error has no status, and each
+raises its `APIError` for it, with the same four. Which responses get this form is
 `actio.api.problems`'s to say, from the request's path: whoever raises an error raises a
 `Problem`, under `/v1/` as anywhere (ADR 0034).
 """
 
+import json
 import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -59,6 +81,7 @@ from pydantic_core import PydanticCustomError
 
 from actio.api.body import Body
 from actio.api.described import Described
+from actio.chat.answering import Kind
 from actio.chat.parts import Part, ReasoningPart, TextPart
 from actio_llm import Assistant, Message, System, User
 
@@ -236,11 +259,21 @@ class ChatCompletionResponseFormat(Described):
 type ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 
 
+class ChatCompletionStreamOptions(Described):
+    """What a streamed answer says beside the answer. Any member beside this one is
+    passed over."""
+
+    include_usage: bool | None = None
+    """`true`: every chunk has `usage`, `null`, and one more chunk after the last, with
+    no choice, has the tokens counted for the request. `false`, or left out: no chunk
+    has `usage`."""
+
+
 class ChatCompletionRequest(Body):
-    """A request for a whole answer to some messages, in the form OpenAI's API takes
-    one. Any member beside these, known to OpenAI's API or not, such as `user`,
-    `metadata`, `store`, `service_tier`, the penalties or `logit_bias`, is passed over,
-    whatever it says."""
+    """A request for an answer to some messages, whole or streamed, in the form OpenAI's
+    API takes one. Any member beside these, known to OpenAI's API or not, such as
+    `user`, `metadata`, `store`, `service_tier`, the penalties or `logit_bias`, is
+    passed over, whatever it says."""
 
     model: str
     """The name of the model to ask, as `GET /v1/models` lists it, such as `standard`.
@@ -271,8 +304,14 @@ class ChatCompletionRequest(Body):
     and any other level for as the model reasons. The level itself isn't passed on: a
     model that can reason is told only whether to. Refused for a model that can't."""
     stream: bool | None = None
-    """`false`, or left out: the answer comes whole. Refused when `true`: answers aren't
-    streamed here yet."""
+    """`true`: the answer comes as it is written, as server-sent events, each a chunk of
+    it, and `data: [DONE]` once it is whole. The events begin with the model's first
+    piece: until then a refusal, or a model that failed, is answered with its status,
+    as for a whole answer, and after it what goes wrong is the last event, an `error`,
+    with no `[DONE]` after it. `false`, or left out: the answer comes whole."""
+    stream_options: ChatCompletionStreamOptions | None = None
+    """For a streamed answer, what it says beside the answer. What it says is passed over
+    when `stream` isn't `true`; its form is checked either way."""
     n: int | None = None
     """1, or left out: one answer. Any other number is refused."""
     tools: list[Any] | None = None
@@ -311,13 +350,9 @@ ROLES: dict[str, Callable[[str], Message]] = {
 def refused(request: ChatCompletionRequest) -> Refused | None:
     """The first member of `request` that is refused by name, the request's own before
     its messages', or `None`. A member is refused when the answer wouldn't hold what the
-    program then reads: a stream, several answers, a call of a tool, an answer in JSON's
-    form, the chance of each token, or audio; and a message that isn't text, or that
-    answers or makes a call of a tool."""
-    if request.stream:
-        return Refused(
-            "stream", "Answers aren't streamed here yet: leave `stream` out, or send false."
-        )
+    program then reads: several answers, a call of a tool, an answer in JSON's form, the
+    chance of each token, or audio; and a message that isn't text, or that answers or
+    makes a call of a tool."""
     if request.n is not None and request.n != 1:
         return Refused("n", "One answer is written for a request here: leave `n` out, or send 1.")
     if request.tools:
@@ -425,6 +460,19 @@ def stops(request: ChatCompletionRequest) -> tuple[str, ...]:
     return tuple(request.stop)
 
 
+def streams(request: ChatCompletionRequest) -> bool:
+    """Whether the request asks for its answer as it is written."""
+    return request.stream is True
+
+
+def with_usage(request: ChatCompletionRequest) -> bool:
+    """Whether a streamed answer is to say the tokens counted for it: only when its
+    request asks for them. Asked of a request that is streamed: a whole answer says them
+    always."""
+    options = request.stream_options
+    return options is not None and options.include_usage is True
+
+
 # --- A chat completion: the answer ----------------------------------------------------
 
 
@@ -505,6 +553,17 @@ class ChatCompletion(Described):
     usage: CompletionUsage
 
 
+def usage(*, prompt_tokens: int, cached_tokens: int, completion_tokens: int) -> CompletionUsage:
+    """The tokens counted for a request: read, of those read from the cache, and
+    written."""
+    return CompletionUsage(
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        total_tokens=prompt_tokens + completion_tokens,
+        prompt_tokens_details=PromptTokensDetails(cached_tokens=cached_tokens),
+    )
+
+
 def completion(
     request_id: uuid.UUID,
     *,
@@ -512,16 +571,13 @@ def completion(
     model: str,
     parts: Sequence[Part],
     finish_reason: str | None,
-    prompt_tokens: int,
-    cached_tokens: int,
-    completion_tokens: int,
+    counted: CompletionUsage,
 ) -> ChatCompletion:
     """The whole answer to the request called `request_id`, which came at `created`:
-    what the model called `model` wrote, `parts`, why it stopped, and the tokens counted
-    for it."""
+    what the model called `model` wrote, `parts`, why it stopped, and the tokens
+    `counted` for it."""
     words = "".join(part.text for part in parts if isinstance(part, TextPart))
     thought = "".join(part.text for part in parts if isinstance(part, ReasoningPart))
-    reason = FINISH_REASONS.get(finish_reason or "", "stop")
     return ChatCompletion(
         id=f"chatcmpl-{request_id}",
         object="chat.completion",
@@ -532,15 +588,33 @@ def completion(
                 index=0,
                 message=ChatCompletionMessage(role="assistant", content=words, reasoning=thought),
                 logprobs=None,
-                finish_reason=reason,
+                finish_reason=_finish_reason(finish_reason),
             )
         ],
-        usage=CompletionUsage(
-            prompt_tokens=prompt_tokens,
-            completion_tokens=completion_tokens,
-            total_tokens=prompt_tokens + completion_tokens,
-            prompt_tokens_details=PromptTokensDetails(cached_tokens=cached_tokens),
-        ),
+        usage=counted,
+    )
+
+
+def _finish_reason(recorded: str | None) -> CompletionFinishReason:
+    """Why the model stopped, in OpenAI's words, from the words its ending is recorded
+    with (`FINISH_REASONS`)."""
+    return FINISH_REASONS.get(recorded or "", "stop")
+
+
+def error_body(
+    status: int, message: str, *, code: str | None = None, param: str | None = None
+) -> OpenAIErrorResponse:
+    """An error of this status, in OpenAI's form: its `code`, or for a status that has
+    one when none is given, that status's (`CODES`), and the member of the request it is
+    about, `param`, when one is. The same for the body of a response and for the last
+    event of a stream."""
+    return OpenAIErrorResponse(
+        error=OpenAIError(
+            message=message,
+            type=error_type(status),
+            param=param,
+            code=code if code is not None else CODES.get(status),
+        )
     )
 
 
@@ -552,18 +626,163 @@ def error_response(
     param: str | None = None,
     headers: Mapping[str, str] | None = None,
 ) -> JSONResponse:
-    """An error of this status, in OpenAI's form, with these headers: its `code`, or for
-    a status that has one when none is given, that status's (`CODES`), and the member of
-    the request it is about, `param`, when one is."""
-    body = OpenAIErrorResponse(
-        error=OpenAIError(
-            message=message,
-            type=error_type(status),
-            param=param,
-            code=code if code is not None else CODES.get(status),
-        )
-    )
+    """An error of this status, in OpenAI's form, with these headers (`error_body`)."""
+    body = error_body(status, message, code=code, param=param)
     return JSONResponse(body.model_dump(), status_code=status, headers=headers)
+
+
+# --- A chat completion, streamed ------------------------------------------------------
+
+
+STREAM_MEDIA_TYPE = "text/event-stream"
+"""What a streamed answer is sent as: server-sent events, in UTF-8."""
+
+STREAM_HEADERS = {
+    "Cache-Control": "no-cache",
+    "X-Accel-Buffering": "no",  # asks a proxy in between to pass each event on at once
+}
+
+DONE = b"data: [DONE]\n\n"
+"""A stream's last event, once its answer is whole and recorded."""
+
+
+class ChatCompletionChunkDelta(Described):
+    """What a chunk adds to the answer. A member it doesn't add is left out: the first
+    chunk has `role` and an empty `content`, a piece of the answer `content` or
+    `reasoning`, and the last chunk nothing."""
+
+    role: Literal["assistant"] | None = None
+    """Always `assistant`, in the first chunk alone."""
+    content: str | None = None
+    """The next of the model's words."""
+    reasoning: str | None = None
+    """The next of what the model thinks before it answers, when it was asked to
+    reason, and does."""
+
+
+class ChatCompletionChunkChoice(Described):
+    """The one answer, as a chunk adds to it."""
+
+    index: int
+    """Always 0."""
+    delta: ChatCompletionChunkDelta
+    """What this chunk adds to the answer."""
+    logprobs: None
+    """Always `null`: the chance of each token isn't given here."""
+    finish_reason: CompletionFinishReason | None
+    """`null` in every chunk but the last, which says why the model stopped: `stop` when
+    it finished, `length` when the answer was cut, at its longest, at the end of the
+    model's window or at its server's time for a whole answer, and `content_filter`
+    when its provider's filter cut it."""
+
+
+class ChatCompletionChunk(Described):
+    """A chunk of a streamed answer, as OpenAI's API streams a chat completion: one
+    server-sent event of the stream, on a `data:` line. The stream ends with
+    `data: [DONE]` once the answer is whole; or, once it has begun, with an event that
+    is OpenAI's error, when something went wrong, and nothing after that."""
+
+    id: str
+    """The request's own id, after `chatcmpl-`, the same in every chunk. Its row of the
+    usage ledger is kept under it."""
+    object: Literal["chat.completion.chunk"]
+    """Always `chat.completion.chunk`."""
+    created: int
+    """When the request came, as a Unix time, in seconds: the same in every chunk."""
+    model: str
+    """The name of the model that writes the answer, as `GET /v1/models` lists it: the
+    one asked, or one asked in its place. The same in every chunk."""
+    choices: list[ChatCompletionChunkChoice]
+    """The one answer, as this chunk adds to it. Empty in the chunk that says the tokens
+    counted, after the last."""
+    usage: CompletionUsage | None = None
+    """Only when the request asked for it (`stream_options.include_usage`): `null` in
+    every chunk but one more after the last, which has the tokens counted for the
+    request. Left out otherwise."""
+
+
+CHUNK_SCHEMA = "#/components/schemas/ChatCompletionChunk"
+"""Where the API's description has a chunk's schema. No route answers with a chunk as its
+model, so the framework would leave it out: `actio.api.problems.describe` puts it there,
+beside OpenAI's error, which no route answers with either."""
+
+
+@dataclass(frozen=True, slots=True)
+class Stream:
+    """The events of one streamed answer, each a chunk with the request's own id, the
+    moment it came, and the name of the model that writes it."""
+
+    request_id: uuid.UUID
+    created: datetime
+    model: str
+    with_usage: bool
+    """Whether the request asked for the tokens counted (`with_usage`): then every chunk
+    says `usage`."""
+
+    def begun(self) -> bytes:
+        """The first chunk: the role, and no words yet."""
+        return self._chunk(ChatCompletionChunkDelta(role="assistant", content=""))
+
+    def piece(self, kind: Kind, text: str) -> bytes:
+        """The chunk of one piece of the answer: a thought's, or the words'."""
+        if kind == "reasoning":
+            return self._chunk(ChatCompletionChunkDelta(reasoning=text))
+        return self._chunk(ChatCompletionChunkDelta(content=text))
+
+    def finished(self, finish_reason: str | None) -> bytes:
+        """The last chunk: why the model stopped, from the words its ending is recorded
+        with, and nothing more of the answer."""
+        return self._chunk(ChatCompletionChunkDelta(), finish_reason=_finish_reason(finish_reason))
+
+    def counted(self, tokens: CompletionUsage) -> bytes:
+        """The chunk after the last, for a request that asked for it: no choice, and the
+        tokens counted."""
+        return event(self._made([], tokens))
+
+    def _chunk(
+        self,
+        delta: ChatCompletionChunkDelta,
+        *,
+        finish_reason: CompletionFinishReason | None = None,
+    ) -> bytes:
+        choice = ChatCompletionChunkChoice(
+            index=0, delta=delta, logprobs=None, finish_reason=finish_reason
+        )
+        return event(self._made([choice], None))
+
+    def _made(
+        self, choices: list[ChatCompletionChunkChoice], tokens: CompletionUsage | None
+    ) -> ChatCompletionChunk:
+        made = ChatCompletionChunk(
+            id=f"chatcmpl-{self.request_id}",
+            object="chat.completion.chunk",
+            created=int(self.created.timestamp()),
+            model=self.model,
+            choices=choices,
+        )
+        if self.with_usage:
+            # Set, and so said, `null` as well: a member that isn't set is left out.
+            made.usage = tokens
+        return made
+
+
+def event(chunk: ChatCompletionChunk | OpenAIErrorResponse) -> bytes:
+    """One chunk, or an error, as a server-sent event: one `data:` line of compact JSON,
+    its text as it is, and an empty line. A line break inside a text is escaped by JSON,
+    so a chunk is always one line. A member of a chunk that wasn't set is left out."""
+    sent = chunk.model_dump(mode="json", exclude_unset=True)
+    return (
+        b"data: " + json.dumps(sent, separators=(",", ":"), ensure_ascii=False).encode() + b"\n\n"
+    )
+
+
+def error_event(
+    status: int, message: str, *, code: str | None = None, param: str | None = None
+) -> bytes:
+    """What went wrong once a stream had begun, as its last event: the error the answer
+    would have been given whole, with this status (`error_body`), which the event
+    itself has no place for."""
+    return event(error_body(status, message, code=code, param=param))
 
 
 # --- A body that isn't of the expected form -------------------------------------------

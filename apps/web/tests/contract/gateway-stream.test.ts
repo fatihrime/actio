@@ -1,0 +1,172 @@
+// @vitest-environment node
+//
+// The developer gateway's chat completions, read by OpenAI's JavaScript SDK, which a
+// program written for OpenAI's API reads them with (ADR 0036).
+//
+// The files in apps/api/tests/fixtures/gateway/ are recorded from the API, and a Python
+// test fails when the gateway stops answering exactly them. Here the SDK reads the same
+// files, at a `fetch` that answers with one: through `create({ stream: true })`, which
+// hands on each chunk, and through its helper, whose `finalChatCompletion()` makes the
+// whole answer of them. So a stream the SDK would read otherwise fails here.
+//
+// In Node, as a program runs: in the simulated page the SDK refuses to run, taking it for
+// a browser.
+import OpenAI, { APIError } from "openai";
+import type { CompletionUsage } from "openai/resources/completions";
+import { describe, expect, it } from "vitest";
+
+import { answeredAtTheGateway } from "../recorded";
+
+const QUESTION = [{ role: "user" as const, content: "Name three bike parts." }];
+
+/** The SDK, answered with the recorded file `name` whatever it asks: no API, and no key
+ * of anyone's. */
+function replaying(name: string): OpenAI {
+  return new OpenAI({
+    apiKey: "nobody's",
+    baseURL: "http://actio.test/v1",
+    maxRetries: 0,
+    fetch: () => Promise.resolve(answeredAtTheGateway(name)),
+  });
+}
+
+/** What the SDK made of a recorded stream, chunk by chunk. */
+interface Read {
+  words: string;
+  thought: string;
+  reasons: string[];
+  models: string[];
+  usage: CompletionUsage | null;
+  withoutAChoice: number;
+  /** The error it raised, with no status, when it raised one. */
+  error: {
+    message: string;
+    type: string | undefined;
+    code: string | null | undefined;
+    status: number | undefined;
+  } | null;
+}
+
+async function read(name: string): Promise<Read> {
+  const found: Read = {
+    words: "",
+    thought: "",
+    reasons: [],
+    models: [],
+    usage: null,
+    withoutAChoice: 0,
+    error: null,
+  };
+  try {
+    const stream = await replaying(name).chat.completions.create({
+      model: "standard",
+      messages: QUESTION,
+      stream: true,
+    });
+    for await (const chunk of stream) {
+      if (!found.models.includes(chunk.model)) found.models.push(chunk.model);
+      if (chunk.usage) found.usage = chunk.usage;
+      const [choice] = chunk.choices;
+      if (choice === undefined) {
+        found.withoutAChoice += 1;
+        continue;
+      }
+      found.words += choice.delta.content ?? "";
+      // A member of the gateway's own, which the SDK hands on as it came.
+      const { reasoning } = choice.delta as { reasoning?: string };
+      found.thought += reasoning ?? "";
+      if (choice.finish_reason) found.reasons.push(choice.finish_reason);
+    }
+  } catch (raised) {
+    if (!(raised instanceof APIError)) throw raised;
+    found.error = {
+      message: raised.message,
+      type: raised.type,
+      code: raised.code,
+      // `instanceof` leaves its type parameter, the status's, as anything.
+      status: raised.status as number | undefined,
+    };
+  }
+  return found;
+}
+
+const WORDS = "A chain, a crank and a saddle.";
+const USAGE = {
+  prompt_tokens: 12,
+  completion_tokens: 5,
+  total_tokens: 17,
+  prompt_tokens_details: { cached_tokens: 0 },
+};
+
+/** What each recorded stream says, read whole. */
+const STREAMS: Record<string, Read> = {
+  "words.sse": answer(WORDS),
+  "usage.sse": { ...answer(WORDS), usage: USAGE, withoutAChoice: 1 },
+  "thought.sse": { ...answer("Four."), thought: "Two and two." },
+  "stood_in.sse": {
+    ...answer("From the model that stood in."),
+    models: ["second"],
+  },
+  "cut_off.sse": { ...answer("One, two, three"), reasons: ["length"] },
+  "nothing.sse": answer(""),
+  "broke_off.sse": brokeOff(
+    "The answer broke off: the connection to the model was lost.",
+    "server_error",
+  ),
+  "stopping.sse": brokeOff(
+    "This server is stopping, and the answer wasn't finished. Try again in a moment.",
+    "service_unavailable_error",
+  ),
+};
+
+function answer(words: string): Read {
+  return {
+    words,
+    thought: "",
+    reasons: ["stop"],
+    models: ["standard"],
+    usage: null,
+    withoutAChoice: 0,
+    error: null,
+  };
+}
+
+/** A stream that began with "Half an ", and then ended with an error of this type. */
+function brokeOff(message: string, type: string): Read {
+  return {
+    ...answer("Half an "),
+    reasons: [],
+    error: { message, type, code: null, status: undefined },
+  };
+}
+
+describe("a recorded stream of the gateway's", () => {
+  for (const [name, expected] of Object.entries(STREAMS)) {
+    it(`${name} is read chunk by chunk as it was meant`, async () => {
+      expect(await read(name)).toEqual(expected);
+    });
+  }
+});
+
+it("the helper makes of a stream with its usage what the same answer asked whole is", async () => {
+  const final = await replaying("usage.sse")
+    .chat.completions.stream({
+      model: "standard",
+      messages: QUESTION,
+      stream_options: { include_usage: true },
+    })
+    .finalChatCompletion();
+  const whole = await replaying("whole.json").chat.completions.create({
+    model: "standard",
+    messages: QUESTION,
+  });
+
+  for (const answered of [final, whole]) {
+    expect(answered.model).toBe("standard");
+    expect(answered.choices).toHaveLength(1);
+    expect(answered.choices[0]?.message.content).toBe(WORDS);
+    expect(answered.choices[0]?.finish_reason).toBe("stop");
+    expect(answered.usage).toEqual(USAGE);
+  }
+  expect(final.id).toBe(whole.id);
+});

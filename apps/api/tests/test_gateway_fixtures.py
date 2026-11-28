@@ -1,0 +1,221 @@
+"""Recorded chat completions of the developer gateway's: what it answers, kept as files,
+for OpenAI's own SDKs to read (ADR 0036).
+
+Each scenario asks the gateway for a chat completion of a scripted model, with known ids
+and a fixed clock, and compares what it answers, byte for byte, with a file in
+`fixtures/gateway/`: the events of a stream, and for `whole.json` the body of the same
+answer asked whole. OpenAI's SDKs read the same files, each at a transport that hands
+it a file's bytes: the Python one in `test_gateway_sdk.py`, and the JavaScript one in
+`apps/web/tests/contract/gateway-stream.test.ts`. So the gateway and what they read
+can't drift apart silently:
+
+- change what the gateway answers, and the comparison here fails;
+- record the files again, and an SDK's test fails if it reads them otherwise.
+
+To record them again, after a change to what the gateway answers that is meant:
+
+    ACTIO_RECORD_GATEWAY=1 uv run pytest apps/api/tests/test_gateway_fixtures.py
+    uv run pytest apps/api/tests/test_gateway_sdk.py
+    pnpm --dir apps/web run test tests/contract/gateway-stream.test.ts
+
+and review the difference in the files.
+"""
+
+import asyncio
+import json
+import os
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from actio.catalog import Catalog
+from actio.core.settings import Settings
+from actio.identity import accounts
+from actio_llm import (
+    Finish,
+    FinishReason,
+    ProviderUnavailableError,
+    ReasoningDelta,
+    StreamInterruptedError,
+    TextDelta,
+    Usage,
+)
+
+pytestmark = pytest.mark.anyio
+
+FIXTURES = Path(__file__).parent / "fixtures" / "gateway"
+RECORD = os.environ.get("ACTIO_RECORD_GATEWAY") == "1"
+PATIENCE_S = 5.0
+COMPLETIONS = "/v1/chat/completions"
+DONE = Finish(FinishReason.STOP, Usage(input_tokens=12, output_tokens=5))
+DEV = {"dev": {"title": "Developer", "api_keys": 2}}
+"""A plan beside the tests' two, `guest` and `member`, which allow no keys."""
+ACCOUNT = {"email": "deniz@example.com", "password": "a long password"}
+WORDS = (TextDelta("A chain, "), TextDelta("a crank "), TextDelta("and a saddle."), DONE)
+"""An answer in three pieces, with its provider's count."""
+
+# The key's id comes from the test's `server_ids`, 01900000-0000-7000-8000-000000000001,
+# and the request's after it, …002: every chunk's `id` says `chatcmpl-` and the second.
+
+
+def as_recorded(name: str, produced: str) -> None:
+    """Compare `produced` with the file `name`, or write the file when recording."""
+    path = FIXTURES / name
+    if RECORD:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(produced)
+        return
+    assert path.exists(), f"{path} is missing. Record it: see this file's first lines."
+    assert produced == path.read_text(), (
+        f"What the gateway answers no longer matches {path.name}. If the change is meant, "
+        "record the files again: see this file's first lines."
+    )
+
+
+def body(text: str = "Name three bike parts.", **more: Any) -> Any:
+    return {"model": "standard", "messages": [{"role": "user", "content": text}], **more}
+
+
+async def keyed(program: httpx.AsyncClient, db: AsyncSession) -> dict[str, str]:
+    """Sign up in `program`, put the account on `dev`, make a key there, and leave the
+    program without its cookie: the headers that carry the key."""
+    assert (await program.post("/api/account", json=ACCOUNT)).status_code == 201
+    await accounts.put_on_plan(db, email=ACCOUNT["email"], plan="dev")
+    await db.commit()
+    made = await program.post("/api/keys", json={"name": "Script"})
+    assert made.status_code == 201, made.text
+    program.cookies.clear()
+    return {"Authorization": f"Bearer {made.json()['key']}"}
+
+
+async def asked(
+    start_app: Any,
+    settings: Settings,
+    plans_with: Any,
+    db: AsyncSession,
+    catalog: Catalog,
+    sent: Any,
+) -> httpx.Response:
+    """What the gateway of an app that offers `catalog` answers `sent`."""
+    program: httpx.AsyncClient = await start_app(
+        settings, catalog=catalog, plans=plans_with(plans=DEV, models=[m.name for m in catalog])
+    )
+    headers = await keyed(program, db)
+    return await asyncio.wait_for(program.post(COMPLETIONS, json=sent, headers=headers), PATIENCE_S)
+
+
+@pytest.mark.parametrize(
+    ("name", "script", "more"),
+    [
+        ("words.sse", WORDS, {}),
+        ("usage.sse", WORDS, {"stream_options": {"include_usage": True}}),
+        (
+            "thought.sse",
+            (ReasoningDelta("Two "), ReasoningDelta("and two."), TextDelta("Four."), DONE),
+            {"reasoning_effort": "low"},
+        ),
+        (
+            "cut_off.sse",
+            (
+                TextDelta("One, two, "),
+                TextDelta("three"),
+                Finish(FinishReason.LENGTH, Usage(input_tokens=12, output_tokens=5)),
+            ),
+            {},
+        ),
+        ("nothing.sse", (Finish(FinishReason.STOP, Usage(input_tokens=12, output_tokens=0)),), {}),
+        ("broke_off.sse", (TextDelta("Half an "), StreamInterruptedError("cut")), {}),
+    ],
+)
+async def test_a_stream_is_what_was_recorded(
+    start_app: Any,
+    settings: Settings,
+    migrated: str,
+    plans_with: Any,
+    db: AsyncSession,
+    lineup: Any,
+    name: str,
+    script: tuple[Any, ...],
+    more: Any,
+) -> None:
+    """An answer in several pieces, with and without its usage; a thought in two pieces,
+    then words; an answer cut at its longest; one of no words; and one whose model's
+    stream broke off after some words, which ends with the error, and no `[DONE]`."""
+    assert migrated
+    lineup.add("standard", *script, thinking=True)
+
+    response = await asked(
+        start_app, settings, plans_with, db, lineup.catalog(), body(stream=True, **more)
+    )
+
+    assert response.status_code == 200, response.text
+    as_recorded(name, response.text)
+
+
+async def test_the_same_answer_asked_whole_is_what_was_recorded(
+    start_app: Any,
+    settings: Settings,
+    migrated: str,
+    plans_with: Any,
+    db: AsyncSession,
+    lineup: Any,
+) -> None:
+    """The body of the response, for an SDK to read as a whole chat completion beside the
+    streams of the same answer."""
+    assert migrated
+    lineup.add("standard", *WORDS)
+
+    response = await asked(start_app, settings, plans_with, db, lineup.catalog(), body())
+
+    assert response.status_code == 200, response.text
+    as_recorded("whole.json", json.dumps(response.json(), indent=2) + "\n")
+
+
+async def test_a_stream_by_a_model_that_stood_in_is_what_was_recorded(
+    start_app: Any,
+    settings: Settings,
+    migrated: str,
+    plans_with: Any,
+    db: AsyncSession,
+    lineup: Any,
+) -> None:
+    """The model asked failed before its first word, and the one it names to stand in
+    for it answered: every chunk names that one."""
+    assert migrated
+    lineup.add("standard", ProviderUnavailableError("busy"), then=["second"])
+    lineup.add("second", TextDelta("From the model "), TextDelta("that stood in."), DONE)
+
+    response = await asked(
+        start_app, settings, plans_with, db, lineup.catalog(), body("Who answers?", stream=True)
+    )
+
+    assert response.status_code == 200, response.text
+    as_recorded("stood_in.sse", response.text)
+
+
+async def test_a_stream_a_shutdown_ended_is_what_was_recorded(
+    open_app: Any, settings: Settings, migrated: str, plans_with: Any, db: AsyncSession, lineup: Any
+) -> None:
+    """The server was told to stop after some words, and the answer was halted at the
+    end of its grace, none here: the stream ends with the error, and no `[DONE]`."""
+    assert migrated
+    never = asyncio.Event()
+    model = lineup.add("standard", TextDelta("Half an "), never, DONE)
+    plans = plans_with(plans=DEV, models=lineup.names)
+    async with (
+        asyncio.timeout(PATIENCE_S),
+        open_app(settings, catalog=lineup.catalog(), plans=plans) as program,
+    ):
+        headers = await keyed(program, db)
+        asking = asyncio.create_task(
+            program.post(COMPLETIONS, json=body(stream=True), headers=headers)
+        )
+        await asyncio.wait_for(model.waiting.wait(), PATIENCE_S)
+        # Leaving the block is the shutdown.
+    response = await asyncio.wait_for(asking, PATIENCE_S)
+
+    assert response.status_code == 200, response.text
+    as_recorded("stopping.sse", response.text)

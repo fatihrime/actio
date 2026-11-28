@@ -1,0 +1,12 @@
+data: {"id":"chatcmpl-01900000-0000-7000-8000-000000000002","object":"chat.completion.chunk","created":1794312000,"model":"standard","choices":[{"index":0,"delta":{"role":"assistant","content":""},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-01900000-0000-7000-8000-000000000002","object":"chat.completion.chunk","created":1794312000,"model":"standard","choices":[{"index":0,"delta":{"reasoning":"Two "},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-01900000-0000-7000-8000-000000000002","object":"chat.completion.chunk","created":1794312000,"model":"standard","choices":[{"index":0,"delta":{"reasoning":"and two."},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-01900000-0000-7000-8000-000000000002","object":"chat.completion.chunk","created":1794312000,"model":"standard","choices":[{"index":0,"delta":{"content":"Four."},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-01900000-0000-7000-8000-000000000002","object":"chat.completion.chunk","created":1794312000,"model":"standard","choices":[{"index":0,"delta":{},"logprobs":null,"finish_reason":"stop"}]}
+
+data: [DONE]
+

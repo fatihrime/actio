@@ -1,15 +1,17 @@
-// The developer gateway through the whole stack (ADR 0034, ADR 0035): a key made in the
-// account's place on the page lists the models with OpenAI's own JavaScript SDK, pointed
-// at the stack's address with /v1 and trying nothing twice, and is given whole answers
-// by the fake model, which the account's usage counts; and the gateway's refusals are
-// OpenAI's errors, which the SDK reads, the proxy's refusal of a body too large among
-// them. What each route answers, member by member, is the API's tests'
-// (apps/api/tests/test_gateway_api.py).
+// The developer gateway through the whole stack (ADR 0034, ADR 0035, ADR 0036): a key made
+// in the account's place on the page lists the models with OpenAI's own JavaScript SDK,
+// pointed at the stack's address with /v1 and trying nothing twice, and is given answers
+// by the fake model, whole and streamed through the proxy as they are written, which the
+// account's usage counts; and the gateway's refusals are OpenAI's errors, which the SDK
+// reads, the proxy's refusal of a body too large among them. What each route answers,
+// member by member, is the API's tests' (apps/api/tests/test_gateway_api.py).
 import { randomInt } from "node:crypto";
 
+import type { Page } from "@playwright/test";
 import OpenAI, {
+  APIError,
   AuthenticationError,
-  BadRequestError,
+  InternalServerError,
   NotFoundError,
 } from "openai";
 
@@ -182,23 +184,149 @@ test("a model asked in another's place names itself, and the gateway refuses wha
   );
   expect(nobodyOffers).toBeInstanceOf(NotFoundError);
   expect(nobodyOffers).toMatchObject({ status: 404, code: "model_not_found" });
+});
 
-  const streamed = await refusal(
+/** What the account has used of its session, and has held, as the page's own read of
+ * its usage says it, with its session. */
+async function session(
+  page: Page,
+): Promise<{ used: number; reserved: number }> {
+  const usage = await page.request.get("/api/usage");
+  expect(usage.status()).toBe(200);
+  const { windows } = (await usage.json()) as {
+    windows: { name: string; used: number; reserved: number }[];
+  };
+  const found = windows.find((window) => window.name === "session");
+  if (found === undefined) throw new Error("The usage says no session.");
+  return { used: found.used, reserved: found.reserved };
+}
+
+test("a streamed answer arrives through the proxy as it is written, as an event stream, with its usage, which the account's usage counts", async ({
+  chat,
+  page,
+  baseURL,
+}) => {
+  const { keys } = await anAccountsKeys(chat, page);
+  const sdk = gateway(await make(keys, "SDK"), baseURL);
+
+  // The fake writes a piece every quarter of a second: five pieces of words.
+  const { data: stream, response } = await sdk.chat.completions
+    .create({
+      model: "standard",
+      messages: question("[[pace: 0.25]] Name three bike parts."),
+      stream: true,
+      stream_options: { include_usage: true },
+    })
+    .withResponse();
+  let words = "";
+  const arrived: number[] = [];
+  let counted: unknown = null;
+  for await (const chunk of stream) {
+    const content = chunk.choices[0]?.delta.content;
+    if (content) {
+      words += content;
+      arrived.push(Date.now());
+    }
+    if (chunk.usage) counted = chunk.usage;
+  }
+
+  expect(response.headers.get("content-type")).toBe(
+    "text/event-stream; charset=utf-8",
+  );
+  // Asked for gzip, as the SDK asks, and passed on as it is: each piece at once.
+  expect(response.headers.get("content-encoding")).toBeNull();
+  expect(words).toBe("Echo: Name three bike parts.");
+  expect(arrived).toHaveLength(5);
+  // The fake wrote its first piece and its last a second apart: an answer cut up once it
+  // was whole would have come all at once.
+  expect((arrived.at(-1) ?? 0) - (arrived[0] ?? 0)).toBeGreaterThan(500);
+  // The fake counts a word as a token, its directive's two among them: six read, five
+  // written.
+  expect(counted).toEqual({
+    prompt_tokens: 6,
+    completion_tokens: 5,
+    total_tokens: 11,
+    prompt_tokens_details: { cached_tokens: 0 },
+  });
+  expect(await session(page)).toEqual({ used: 11, reserved: 0 });
+});
+
+test("a streamed answer that breaks off is the SDK's error after its first words, and one whose model failed before its first is the status's error", async ({
+  chat,
+  page,
+  baseURL,
+}) => {
+  const { keys } = await anAccountsKeys(chat, page);
+  const sdk = gateway(await make(keys, "SDK"), baseURL);
+
+  // The fake streams two pieces, and its stream ends without finishing.
+  const stream = await sdk.chat.completions.create({
+    model: "standard",
+    messages: question("[[drop: 2]] Name three bike parts."),
+    stream: true,
+  });
+  let words = "";
+  const brokeOff = await refusal(
+    (async () => {
+      for await (const chunk of stream) {
+        words += chunk.choices[0]?.delta.content ?? "";
+      }
+    })(),
+  );
+  expect(words).toBe("Echo: Name ");
+  expect(brokeOff).toBeInstanceOf(APIError);
+  expect(brokeOff).toMatchObject({
+    status: undefined,
+    type: "server_error",
+    code: null,
+    message: "The answer broke off: the connection to the model was lost.",
+  });
+
+  const failed = await refusal(
     sdk.chat.completions.create({
       model: "standard",
-      messages: question("Who answers?"),
+      messages: question("[[fail: 503]] Name three bike parts."),
       stream: true,
     }),
   );
-  expect(streamed).toBeInstanceOf(BadRequestError);
-  expect(streamed).toMatchObject({
-    status: 400,
-    type: "invalid_request_error",
-    code: null,
-    param: "stream",
-    message:
-      "400 Answers aren't streamed here yet: leave `stream` out, or send false.",
+  expect(failed).toBeInstanceOf(InternalServerError);
+  expect(failed).toMatchObject({
+    status: 503,
+    type: "service_unavailable_error",
   });
+});
+
+test("a stream the program gives up in the middle stops its model, and what it wrote is counted", async ({
+  chat,
+  page,
+  baseURL,
+}) => {
+  const { keys } = await anAccountsKeys(chat, page);
+  const sdk = gateway(await make(keys, "SDK"), baseURL);
+
+  // A piece every second, ten of them: the program gives up after the first.
+  const stream = await sdk.chat.completions.create({
+    model: "standard",
+    messages: question(
+      "[[pace: 1]] One two three four five six seven eight nine.",
+    ),
+    stream: true,
+  });
+  for await (const chunk of stream) {
+    if (chunk.choices[0]?.delta.content) {
+      stream.controller.abort();
+      break;
+    }
+  }
+
+  // Counted, by guess, once its model was stopped, and nothing held any more: within
+  // the few seconds a poll waits, where its whole answer would take ten.
+  await expect
+    .poll(async () => {
+      const { used, reserved } = await session(page);
+      return reserved === 0 && used > 0;
+    })
+    .toBe(true);
 });
 
 test("a key no row has is the SDK's authentication error, and a body too large for the proxy is OpenAI's error", async ({

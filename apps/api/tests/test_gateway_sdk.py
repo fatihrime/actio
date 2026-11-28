@@ -1,10 +1,13 @@
 """OpenAI's official Python SDK reads the gateway's answers: proof that their form is
-OpenAI's (ADR 0034, ADR 0035). The SDK sends its requests straight to the app, in this
-process, and tries nothing twice, but where a test says otherwise.
+OpenAI's (ADR 0034, ADR 0035, ADR 0036). The SDK sends its requests straight to the app,
+in this process, and tries nothing twice, but where a test says otherwise. And it reads
+the recorded answers of `fixtures/gateway/` (`test_gateway_fixtures.py`), each at a
+transport that hands it a file's bytes.
 
 The SDK chooses its exception's class by the status alone, and reads `message`, `type`,
 `param` and `code` from the body's `error` member: so a refusal is one of its own kind,
-with what it says. What the gateway answers, member by member, is `test_gateway_api.py`'s.
+with what it says. A stream's error has no status: it is the SDK's `APIError`. What the
+gateway answers, member by member, is `test_gateway_api.py`'s.
 
 No key is written in this file: each is made when the test runs, through the routes,
 or drawn as a key is, for one that no row has."""
@@ -13,12 +16,14 @@ import secrets
 import string
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import httpx2
 import pytest
 from fastapi import FastAPI
 from openai import (
+    APIError,
     APIStatusError,
     AsyncOpenAI,
     AuthenticationError,
@@ -28,7 +33,7 @@ from openai import (
     PermissionDeniedError,
     RateLimitError,
 )
-from openai.types.chat import ChatCompletion
+from openai.types.chat import ChatCompletion, ChatCompletionChunk
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from actio.app import create_app
@@ -345,3 +350,212 @@ async def test_with_its_own_retries_the_sdk_sends_a_request_over_the_usage_limit
 
     assert raised.value.code == "insufficient_quota"
     assert gateway.sent == ["/v1/chat/completions"]
+
+
+# --- A chat completion, streamed ------------------------------------------------------
+
+
+async def test_the_sdk_reads_a_streamed_answer_chunk_by_chunk_with_and_without_its_usage(
+    gateway: Gateway,
+) -> None:
+    gateway.models["standard"].script = [TextDelta("Two and "), TextDelta("two."), DONE]
+
+    async with gateway.sdk(gateway.key) as sdk:
+        plain = [
+            chunk
+            async for chunk in await sdk.chat.completions.create(
+                model="standard", messages=question(), stream=True
+            )
+        ]
+        counted = [
+            chunk
+            async for chunk in await sdk.chat.completions.create(
+                model="standard",
+                messages=question(),
+                stream=True,
+                stream_options={"include_usage": True},
+            )
+        ]
+
+    for chunks in (plain, counted):
+        assert all(isinstance(chunk, ChatCompletionChunk) for chunk in chunks)
+        assert len({chunk.id for chunk in chunks}) == 1
+        assert {chunk.model for chunk in chunks} == {"standard"}
+        assert "".join(
+            chunk.choices[0].delta.content or "" for chunk in chunks if chunk.choices
+        ) == ("Two and two.")
+        assert [c.choices[0].finish_reason for c in chunks if c.choices][-1] == "stop"
+    assert all(chunk.choices and chunk.usage is None for chunk in plain)
+    *answer, last = counted
+    assert all(chunk.choices and chunk.usage is None for chunk in answer)
+    assert last.choices == []
+    assert last.usage is not None
+    assert (last.usage.prompt_tokens, last.usage.completion_tokens, last.usage.total_tokens) == (
+        12,
+        5,
+        17,
+    )
+
+
+async def test_a_streamed_answer_whose_model_failed_before_its_first_piece_is_the_status_error(
+    gateway: Gateway,
+) -> None:
+    """Raised as the status's class, as for a whole answer: the stream never began."""
+    gateway.models["standard"].script = [ProviderUnavailableError("busy")]
+
+    async with gateway.sdk(gateway.key) as sdk:
+        with pytest.raises(InternalServerError) as raised:
+            await sdk.chat.completions.create(model="standard", messages=question(), stream=True)
+
+    assert (raised.value.status_code, raised.value.type) == (503, "service_unavailable_error")
+
+
+async def test_a_streamed_request_the_gateway_refuses_is_the_sdks_bad_request(
+    gateway: Gateway,
+) -> None:
+    async with gateway.sdk(gateway.key) as sdk:
+        with pytest.raises(BadRequestError) as raised:
+            await sdk.chat.completions.create(
+                model="standard", messages=question(), stream=True, n=2
+            )
+
+    assert (raised.value.status_code, raised.value.param) == (400, "n")
+    assert gateway.models["standard"].requests == []
+
+
+# --- The recorded answers -------------------------------------------------------------
+
+RECORDED = Path(__file__).parent / "fixtures" / "gateway"
+"""Recorded by `test_gateway_fixtures.py`."""
+
+
+def replaying(name: str) -> AsyncOpenAI:
+    """The SDK, given the recorded file `name` for whatever it asks: no app, and no key
+    of anyone's."""
+    content = (RECORDED / name).read_bytes()
+    kind = "application/json" if name.endswith(".json") else "text/event-stream; charset=utf-8"
+
+    def answer(_: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, headers={"content-type": kind}, content=content)
+
+    return AsyncOpenAI(
+        api_key="nobody's",
+        base_url="http://actio.test/v1",
+        http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(answer)),
+        max_retries=0,
+    )
+
+
+@dataclass(frozen=True)
+class Read:
+    """What the SDK made of a recorded stream, chunk by chunk."""
+
+    words: str
+    thought: str
+    reasons: list[str]
+    models: set[str]
+    usage: tuple[int, int, int, int] | None
+    """Read, written, both, and read from the cache, in the last chunk that says them."""
+    without_a_choice: int
+    error: tuple[str, str | None, str | None, bool] | None
+    """Its message, type and code, when it raised an `APIError`, and whether that is one
+    that has a status."""
+
+
+USAGE = (12, 5, 17, 0)
+"""The tokens the recorded answers were counted by, where they are said."""
+WORDS = "A chain, a crank and a saddle."
+BROKE_OFF = (
+    "The answer broke off: the connection to the model was lost.",
+    "server_error",
+    None,
+    False,
+)
+STOPPING = (
+    "This server is stopping, and the answer wasn't finished. Try again in a moment.",
+    "service_unavailable_error",
+    None,
+    False,
+)
+
+RECORDED_STREAMS = {
+    "words.sse": Read(WORDS, "", ["stop"], {"standard"}, None, 0, None),
+    "usage.sse": Read(WORDS, "", ["stop"], {"standard"}, USAGE, 1, None),
+    "thought.sse": Read("Four.", "Two and two.", ["stop"], {"standard"}, None, 0, None),
+    "stood_in.sse": Read("From the model that stood in.", "", ["stop"], {"second"}, None, 0, None),
+    "cut_off.sse": Read("One, two, three", "", ["length"], {"standard"}, None, 0, None),
+    "nothing.sse": Read("", "", ["stop"], {"standard"}, None, 0, None),
+    "broke_off.sse": Read("Half an ", "", [], {"standard"}, None, 0, BROKE_OFF),
+    "stopping.sse": Read("Half an ", "", [], {"standard"}, None, 0, STOPPING),
+}
+
+
+@pytest.mark.parametrize(("name", "expected"), RECORDED_STREAMS.items())
+async def test_the_sdk_reads_each_recorded_stream_as_it_was_meant(
+    name: str, expected: Read
+) -> None:
+    """The words, the thought, why the model stopped, the model, the usage where there
+    is one, and how many chunks have no choice; and for a stream that broke off, the
+    words before it, and the error, with no status."""
+    words, thought, reasons, models = "", "", list[str](), set[str]()
+    usage, without_a_choice, error = None, 0, None
+    async with replaying(name) as sdk:
+        try:
+            async for chunk in await sdk.chat.completions.create(
+                model="standard", messages=question(), stream=True
+            ):
+                models.add(chunk.model)
+                if chunk.usage is not None:
+                    details = chunk.usage.prompt_tokens_details
+                    usage = (
+                        chunk.usage.prompt_tokens,
+                        chunk.usage.completion_tokens,
+                        chunk.usage.total_tokens,
+                        -1 if details is None else details.cached_tokens or 0,
+                    )
+                if not chunk.choices:
+                    without_a_choice += 1
+                    continue
+                [choice] = chunk.choices
+                words += choice.delta.content or ""
+                thought += str(choice.delta.to_dict().get("reasoning", ""))
+                if choice.finish_reason is not None:
+                    reasons.append(choice.finish_reason)
+        except APIError as raised:
+            # A status error is what the SDK raises for a status: a stream has none.
+            error = (raised.message, raised.type, raised.code, isinstance(raised, APIStatusError))
+
+    assert Read(words, thought, reasons, models, usage, without_a_choice, error) == expected
+
+
+async def test_the_sdks_helper_makes_the_whole_answer_of_a_stream_with_its_usage() -> None:
+    """`stream()`, from the recorded stream: the words, the reason, the model and the
+    usage that the same answer asked whole has, as the SDK reads that one."""
+    async with (
+        replaying("usage.sse") as sdk,
+        sdk.chat.completions.stream(
+            model="standard", messages=question(), stream_options={"include_usage": True}
+        ) as stream,
+    ):
+        async for _ in stream:
+            pass
+        final = await stream.get_final_completion()
+    async with replaying("whole.json") as sdk:
+        whole = await sdk.chat.completions.create(model="standard", messages=question())
+
+    assert isinstance(whole, ChatCompletion)
+    for read in (final, whole):
+        [choice] = read.choices
+        assert (choice.message.content, choice.finish_reason, read.model) == (
+            WORDS,
+            "stop",
+            "standard",
+        )
+        assert read.usage is not None
+        assert read.usage.to_dict() == {
+            "prompt_tokens": 12,
+            "completion_tokens": 5,
+            "total_tokens": 17,
+            "prompt_tokens_details": {"cached_tokens": 0},
+        }
+    assert final.id == whole.id

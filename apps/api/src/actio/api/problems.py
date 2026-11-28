@@ -144,16 +144,25 @@ def describe(document: dict[str, Any]) -> None:
       the gateway's paths it is taken out: there a body that isn't of the expected form
       is answered 400, which a route that takes one lists itself, and a path's text is
       never refused, so none answers 422.
+    - The gateway's two schemas that no route names as its model are among the schemas:
+      OpenAI's error, and a chunk of a streamed chat completion, which the route's 200
+      names for its stream (`openai_format.CHUNK_SCHEMA`).
     """
     schemas = document.setdefault("components", {}).setdefault("schemas", {})
     schemas["Problem"] = ProblemDocument.model_json_schema()
     content = {MEDIA_TYPE: {"schema": {"$ref": "#/components/schemas/Problem"}}}
     refs, defined = models_json_schema(
-        [(openai_format.OpenAIErrorResponse, "serialization")],
+        [
+            (openai_format.OpenAIErrorResponse, "serialization"),
+            (openai_format.ChatCompletionChunk, "serialization"),
+        ],
         ref_template="#/components/schemas/{model}",
     )
-    [gateway_schema] = refs.values()
-    schemas.update(defined["$defs"])
+    gateway_schema = refs[(openai_format.OpenAIErrorResponse, "serialization")]
+    for name, schema in defined["$defs"].items():
+        # A part a route's own model has too, such as a chunk's usage, is the
+        # framework's already, and stays as it wrote it.
+        schemas.setdefault(name, schema)
     gateway_content = {"application/json": {"schema": gateway_schema}}
     for path, operations in document.get("paths", {}).items():
         on_gateway = on_the_gateway(path)

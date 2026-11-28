@@ -1,6 +1,7 @@
 """Turns over a real connection: answers that arrive piece by piece, and readers who
 leave before the end, or come back. And a chat completion of the developer gateway's
-whose program hangs up before its answer is whole, which stops its model.
+whose program hangs up before its answer is whole, which stops its model, and one that
+is streamed, which arrives piece by piece too.
 
 The app runs under uvicorn on a port of this machine, and the test reads the response
 as it comes. The model is a `ScriptedModel`, which a test can hold half-way through
@@ -439,8 +440,9 @@ async def test_deleting_a_conversation_while_it_is_being_answered_is_not_an_erro
 
 # --- A program that hangs up on the developer gateway ---------------------------------
 #
-# A chat completion is answered whole, and nobody but its program can read it (ADR 0035):
-# a program that closes its connection before then stops its model.
+# A chat completion is answered whole, or streamed, and nobody but its program can read
+# it (ADR 0035, ADR 0036): a program that closes its connection before the answer is
+# whole stops its model.
 
 DEV = {
     "dev": {"title": "Developer", "api_keys": 2, "session_credits": 100_000, "week_credits": 10**6}
@@ -462,12 +464,17 @@ async def a_key_at(browser: httpx2.AsyncClient, address: str, db: AsyncSession) 
     return key
 
 
-async def hung_up_on(address: str, key: str, model: Any) -> None:
+async def hung_up_on(address: str, key: str, model: Any, *, stream: bool = False) -> None:
     """Ask for a chat completion over a connection of its own, as a program does, and
-    close it once the model waits at its hold, before the answer is whole."""
-    body = json.dumps(
-        {"model": "standard", "messages": [{"role": "user", "content": QUESTION}]}
-    ).encode()
+    close it once the model waits at its hold, before the answer is whole. `stream`: ask
+    for it streamed."""
+    asked: dict[str, Any] = {
+        "model": "standard",
+        "messages": [{"role": "user", "content": QUESTION}],
+    }
+    if stream:
+        asked["stream"] = True
+    body = json.dumps(asked).encode()
     url = urlsplit(address)
     _, writer = await asyncio.open_connection(url.hostname, url.port)
     writer.write(
@@ -539,3 +546,133 @@ async def test_a_program_that_hangs_up_stops_its_model_which_gives_its_place_bac
         )
     else:
         assert rows == []
+
+
+async def test_a_program_that_hangs_up_before_a_streams_first_piece_stops_its_model(
+    serve: Any,
+    browser: httpx2.AsyncClient,
+    db: AsyncSession,
+    lineup: Any,
+    plans_with: Any,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A streamed answer's response hasn't begun before its model's first piece, so
+    nothing of the response can hear the hang-up yet: the route's own listener does, as
+    for a whole answer. The model is stopped at once, and doesn't write on for nobody
+    until its first piece: its stream is closed, its place at its gate given back,
+    nothing counted, and the hold given back."""
+    gate, never = Gate(1), asyncio.Event()
+    model = lineup.add("standard", never, TextDelta("Too late."), DONE, gate=gate)
+    address = await serve(lineup.catalog(), plans=plans_with(plans=DEV, models=lineup.names))
+    key = await a_key_at(browser, address, db)
+
+    await hung_up_on(address, key, model, stream=True)
+    await asyncio.wait_for(model.closed.wait(), PATIENCE_S)
+
+    async with asyncio.timeout(PATIENCE_S):
+        while True:
+            if not gate.full and await held_now(browser, address) == 0:
+                break
+            await asyncio.sleep(0.01)
+    assert (gate.full, gate.waiting, gate.accounts) == (False, 0, 0)
+    assert (await db.scalars(select(UsageEntry))).all() == []
+    stopped = [
+        m for m in caplog.messages if m.endswith(": its program hung up, and its model was stopped")
+    ]
+    assert len(stopped) == 1
+
+
+def streaming(browser: httpx2.AsyncClient, address: str, key: str) -> Any:
+    """An open request for a streamed chat completion, as a program asks for one: use
+    it with `async with`."""
+    return browser.stream(
+        "POST",
+        f"{address}/v1/chat/completions",
+        json={
+            "model": "standard",
+            "messages": [{"role": "user", "content": QUESTION}],
+            "stream": True,
+        },
+        headers={"Authorization": f"Bearer {key}"},
+    )
+
+
+async def test_a_streamed_answer_arrives_while_its_model_is_still_writing(
+    serve: Any, browser: httpx2.AsyncClient, db: AsyncSession, lineup: Any, plans_with: Any
+) -> None:
+    """The first chunk, and the first piece, are read while the model is held before its
+    second: a stream that was the whole answer, cut up once it was over, would have
+    neither yet."""
+    hold = asyncio.Event()
+    model = lineup.add(
+        "standard", TextDelta("The first half, "), hold, TextDelta("then the rest."), DONE
+    )
+    address = await serve(lineup.catalog(), plans=plans_with(plans=DEV, models=lineup.names))
+    key = await a_key_at(browser, address, db)
+
+    async with streaming(browser, address, key) as response:
+        early = await read_until(response, '"content":"The first half, "')
+        still_writing = not model.closed.is_set()
+        hold.set()
+        rest = await read_until(response, "data: [DONE]")
+
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "text/event-stream; charset=utf-8"
+    assert still_writing
+    assert early.startswith('data: {"id":"chatcmpl-')
+    assert '"delta":{"role":"assistant","content":""}' in early
+    assert "then the rest." not in early
+    assert '"delta":{"content":"then the rest."}' in rest
+    assert '"finish_reason":"stop"' in rest
+
+
+async def test_a_program_that_hangs_up_on_a_stream_that_has_begun_stops_its_model(
+    serve: Any,
+    browser: httpx2.AsyncClient,
+    db: AsyncSession,
+    lineup: Any,
+    plans_with: Any,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Heard by the response itself, which then stops the model: its stream is closed,
+    its place at its gate given back, what it had written counted by guess, the hold
+    given back, and the log says so once."""
+    gate, never = Gate(1), asyncio.Event()
+    model = lineup.add(
+        "standard",
+        TextDelta("Half an "),
+        TextDelta("answer"),
+        never,
+        TextDelta("."),
+        DONE,
+        gate=gate,
+    )
+    address = await serve(lineup.catalog(), plans=plans_with(plans=DEV, models=lineup.names))
+    key = await a_key_at(browser, address, db)
+
+    async with streaming(browser, address, key) as response:
+        await read_until(response, '"content":"answer"')
+        # Leaving the block closes the connection, with the answer unfinished.
+    await asyncio.wait_for(model.closed.wait(), PATIENCE_S)
+
+    async with asyncio.timeout(PATIENCE_S):
+        while True:
+            rows = (await db.scalars(select(UsageEntry))).all()
+            await db.commit()
+            if rows and not gate.full and await held_now(browser, address) == 0:
+                break
+            await asyncio.sleep(0.01)
+    assert response.status_code == 200
+    assert (gate.full, gate.waiting, gate.accounts) == (False, 0, 0)
+    [entry] = rows
+    assert (entry.estimated, entry.input_tokens, entry.output_tokens) == (
+        True,
+        prompt_tokens([User(QUESTION)]),
+        tokens_in("Half an answer"),
+    )
+    stopped = [
+        m for m in caplog.messages if m.endswith(": its program hung up, and its model was stopped")
+    ]
+    assert stopped == [
+        f"request {entry.reservation_id}: its program hung up, and its model was stopped"
+    ]

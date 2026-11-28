@@ -1,9 +1,12 @@
 """The developer gateway over HTTP: the routes under `/v1`, which take an API key and
 answer in the form OpenAI's API has, and its errors, which are OpenAI's whoever raised
 them (ADR 0034); and a chat completion, a whole answer asked through the chain of
-models as a turn is, its credits held and counted for the key's account (ADR 0035).
-What OpenAI's own SDK makes of them is `test_gateway_sdk.py`'s, and a program that
-hangs up is `test_turns_live.py`'s: only a real connection closes.
+models as a turn is, its credits held and counted for the key's account (ADR 0035), or
+streamed from its first piece on (ADR 0036). What OpenAI's own SDK makes of them is
+`test_gateway_sdk.py`'s, a stream's recorded bytes `test_gateway_fixtures.py`'s, and a
+program that hangs up over a connection `test_turns_live.py`'s: only a real connection
+closes. Here, a program that hangs up as a stream begins, or reads slowly, is the app
+called as ASGI by hand.
 
 The models of a chat completion are scripted (`lineup`). The app reads the time from
 the test's `clock`, which only the test moves. Every wait has a time limit.
@@ -12,15 +15,17 @@ No key is written in this file: each is made when the test runs, through the rou
 or drawn as a key is, for one that no row has."""
 
 import asyncio
+import json
 import logging
 import math
 import secrets
 import string
 import uuid
-from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from functools import partial
 from typing import Any
 
 import anyio
@@ -38,16 +43,20 @@ import actio.app
 from actio.api import gateway as gateway_routes
 from actio.api import problems
 from actio.api.body import Body
+from actio.api.dependencies import get_clock, get_new_id
 from actio.api.problems import Problem
+from actio.app import create_app
 from actio.catalog import Budget, Catalog, Gate
 from actio.chat import relay, running
 from actio.chat.answering import Asking, Halt
+from actio.chat.relay import Piece
 from actio.chat.running import TurnRunner
 from actio.core.budget import Budgets
 from actio.core.ids import new_id
 from actio.core.resources import Resources, open_resources
 from actio.core.settings import Settings
 from actio.identity import accounts
+from actio.identity.passwords import Passwords
 from actio.usage.limits import Account, UsageLimits
 from actio.usage.models import Uncounted, UsageEntry
 from actio.usage.plans import Plans
@@ -80,6 +89,7 @@ pytestmark = pytest.mark.anyio
 
 JSON = "application/json"
 PROBLEM = "application/problem+json"
+STREAM = "text/event-stream; charset=utf-8"
 DENIZ = {"email": "deniz@example.com", "password": "a long password"}
 DEV = {"dev": {"title": "Developer", "api_keys": 2}}
 """A plan beside the tests' two, `guest` and `member`, which allow no keys: two at once."""
@@ -416,6 +426,81 @@ def completion(
     }
 
 
+def streamed(text: str = "Name a bike part.", **more: Any) -> Any:
+    """A request for a streamed chat completion of one question, with `more` members."""
+    return asked(text, stream=True, **more)
+
+
+WITH_USAGE: dict[str, Any] = {"stream_options": {"include_usage": True}}
+"""The member that asks a stream for the tokens counted."""
+
+
+def chunk(
+    request_id: uuid.UUID,
+    created: datetime,
+    delta: dict[str, Any] | None,
+    *,
+    finish_reason: str | None = None,
+    model: str = "standard",
+    **usage: Any,
+) -> dict[str, Any]:
+    """A chunk of a streamed answer, as a program reads it: of the one answer, adding
+    `delta`, or with `delta` `None` no choice at all; and `usage=…` when the request
+    asked for it."""
+    choices = (
+        []
+        if delta is None
+        else [{"index": 0, "delta": delta, "logprobs": None, "finish_reason": finish_reason}]
+    )
+    return {
+        "id": f"chatcmpl-{request_id}",
+        "object": "chat.completion.chunk",
+        "created": int(created.timestamp()),
+        "model": model,
+        "choices": choices,
+        **usage,
+    }
+
+
+def as_sent(*events: Any) -> str:
+    """What a stream of these events is, as sent: each on one `data:` line of compact
+    JSON, its text as it is, and an empty line after it, and `[DONE]` as it is."""
+    return "".join(
+        "data: "
+        + (
+            event
+            if isinstance(event, str)
+            else json.dumps(event, separators=(",", ":"), ensure_ascii=False)
+        )
+        + "\n\n"
+        for event in events
+    )
+
+
+def events_of(response: httpx.Response) -> list[Any]:
+    """The events of a streamed answer, in order: each as its JSON, and `[DONE]` as it
+    is. Each is one `data:` line, and an empty line after it."""
+    assert response.headers["content-type"] == STREAM, response.text
+    blocks = response.text.split("\n\n")
+    assert blocks[-1] == "", response.text
+    found: list[Any] = []
+    for block in blocks[:-1]:
+        assert block.startswith("data: "), block
+        assert "\n" not in block, block
+        data = block.removeprefix("data: ")
+        found.append(data if data == "[DONE]" else json.loads(data))
+    return found
+
+
+def joined(events: list[Any], member: str) -> str:
+    """What the chunks of a stream add to the answer's `content`, or its `reasoning`."""
+    return "".join(
+        event["choices"][0]["delta"].get(member, "")
+        for event in events
+        if isinstance(event, dict) and event.get("choices")
+    )
+
+
 async def ledger(db: AsyncSession) -> list[UsageEntry]:
     rows = await db.scalars(
         select(UsageEntry)
@@ -652,11 +737,6 @@ async def test_a_member_passed_over_changes_nothing(gateway: Gateway, lineup: An
 
 
 REFUSED_BY_NAME: list[tuple[str, dict[str, Any], str]] = [
-    (
-        "stream",
-        {"stream": True},
-        "Answers aren't streamed here yet: leave `stream` out, or send false.",
-    ),
     ("n", {"n": 2}, "One answer is written for a request here: leave `n` out, or send 1."),
     (
         "tools",
@@ -871,6 +951,20 @@ PREFIX = "The request doesn't have the expected form: "
             "reasoning_effort",
             "`reasoning_effort`: Input should be 'none', 'minimal', 'low', 'medium', 'high',"
             " 'xhigh' or 'max'.",
+        ),
+        # What `stream_options` says is passed over for a whole answer; its form is checked
+        # all the same, as every member's that the API knows.
+        (
+            {"json": asked(stream_options="MARKER")},
+            "stream_options",
+            "`stream_options`: Input should be a valid dictionary or object to extract fields"
+            " from.",
+        ),
+        (
+            {"json": streamed(stream_options={"include_usage": "MARKER"})},
+            "stream_options.include_usage",
+            "`stream_options.include_usage`: Input should be a valid boolean, unable to"
+            " interpret input.",
         ),
         (
             {"json": {"model": 7, "messages": "MARKER", "temperature": "MARKER"}},
@@ -1088,10 +1182,12 @@ async def test_the_log_says_who_is_passed_over_and_who_is_asked_last_by_the_requ
 # turn's is, and each try of a model is told to its breaker, and to its provider's wait.
 
 
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
 async def test_what_a_request_takes_of_its_models_budget_is_counted_as_a_turns_is(
-    gateway: Gateway, lineup: Any, clock: Any, budgets: Budgets
+    gateway: Gateway, lineup: Any, clock: Any, budgets: Budgets, stream: bool
 ) -> None:
-    """One request, and the tokens its provider counted, 12 read and 5 written."""
+    """One request, and the tokens its provider counted, 12 read and 5 written, whether
+    its answer comes whole or streamed."""
     lineup.add(
         "standard",
         TextDelta("Fine."),
@@ -1103,7 +1199,7 @@ async def test_what_a_request_takes_of_its_models_budget_is_counted_as_a_turns_i
     budget = budget_of(catalog, "standard")
     assert set((await taken(budgets, budget, clock.now)).values()) == {0}
 
-    response = await opened.ask(asked())
+    response = await opened.ask(streamed() if stream else asked())
 
     assert response.status_code == 200, response.text
     assert await taken(budgets, budget, clock.now) == {
@@ -1145,6 +1241,25 @@ async def test_a_model_that_keeps_failing_requests_is_said_to_by_its_breaker(
 
     for _ in range(AT_LEAST):
         assert (await opened.ask(asked())).status_code == 503
+
+    assert breaker.failing(clock.now) is not None
+
+
+async def test_a_model_that_keeps_breaking_off_streams_is_said_to_by_its_breaker(
+    gateway: Gateway, lineup: Any, clock: Any
+) -> None:
+    """Each try a streamed request makes is recorded too: here each broke off after its
+    first word, so that each was answered as a stream, which ends in an error."""
+    lineup.add("standard", TextDelta("Half an "), StreamInterruptedError("cut"))
+    catalog = lineup.catalog()
+    opened = await gateway.opened(catalog)
+    breaker = catalog.get("standard").breaker
+    assert breaker.failing(clock.now) is None
+
+    for _ in range(AT_LEAST):
+        response = await opened.ask(asked(stream=True))
+        assert response.status_code == 200
+        assert "error" in events_of(response)[-1]
 
     assert breaker.failing(clock.now) is not None
 
@@ -1310,60 +1425,66 @@ async def test_an_answer_of_nothing_with_no_count_costs_nothing_and_says_zeros(
     assert await opened.session() == (0, 0)
 
 
-@pytest.mark.parametrize(
-    ("error", "status", "kind", "said", "code", "param"),
-    [
-        (
-            ProviderUnavailableError("busy"),
-            503,
-            "service_unavailable_error",
-            "The model's server can't be reached, or is too busy. Try again in a moment.",
-            None,
-            None,
-        ),
-        (
-            ModelNotFoundError("scripted-standard"),
-            503,
-            "service_unavailable_error",
-            "The model isn't on its server.",
-            None,
-            None,
-        ),
-        (
-            TookTooLongError("slow"),
-            504,
-            "server_error",
-            "The model took too long, and wrote no answer.",
-            None,
-            None,
-        ),
-        (
-            StreamInterruptedError("cut"),
-            502,
-            "server_error",
-            "The answer broke off: the connection to the model was lost.",
-            None,
-            None,
-        ),
-        (ProviderError("broken"), 502, "server_error", "The model's server failed.", None, None),
-        (
-            RequestRejectedError("no"),
-            400,
-            "invalid_request_error",
-            "The model's server refused the request.",
-            None,
-            None,
-        ),
-        (
-            ContextOverflowError("too long"),
-            400,
-            "invalid_request_error",
-            "These messages are too long for the model. Send fewer, or shorter ones.",
-            "context_length_exceeded",
-            "messages",
-        ),
-    ],
-)
+FAILED: list[tuple[LLMError, int, str, str, str | None, str | None]] = [
+    (
+        ProviderUnavailableError("busy"),
+        503,
+        "service_unavailable_error",
+        "The model's server can't be reached, or is too busy. Try again in a moment.",
+        None,
+        None,
+    ),
+    (
+        ModelNotFoundError("scripted-standard"),
+        503,
+        "service_unavailable_error",
+        "The model isn't on its server.",
+        None,
+        None,
+    ),
+    (
+        TookTooLongError("slow"),
+        504,
+        "server_error",
+        "The model took too long, and wrote no answer.",
+        None,
+        None,
+    ),
+    (
+        StreamInterruptedError("cut"),
+        502,
+        "server_error",
+        "The answer broke off: the connection to the model was lost.",
+        None,
+        None,
+    ),
+    (ProviderError("broken"), 502, "server_error", "The model's server failed.", None, None),
+    (
+        RequestRejectedError("no"),
+        400,
+        "invalid_request_error",
+        "The model's server refused the request.",
+        None,
+        None,
+    ),
+    (
+        ContextOverflowError("too long"),
+        400,
+        "invalid_request_error",
+        "These messages are too long for the model. Send fewer, or shorter ones.",
+        "context_length_exceeded",
+        "messages",
+    ),
+]
+"""Each row of the failures' table (`gateway.FAILED`), by an error that a model's client
+raises for it: the status, the `type`, the words, the `code` and the `param` that a whole
+answer is given for it."""
+
+FAILURE = ("error", "status", "kind", "said", "code", "param")
+
+
+@pytest.mark.parametrize(FAILURE, FAILED)
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
 async def test_a_model_that_failed_is_answered_by_its_code_and_costs_nothing(
     gateway: Gateway,
     lineup: Any,
@@ -1376,16 +1497,19 @@ async def test_a_model_that_failed_is_answered_by_its_code_and_costs_nothing(
     said: str,
     code: str | None,
     param: str | None,
+    stream: bool,
 ) -> None:
-    """Before its first word: the hold is given back, and nothing counted. The log says
-    its kind and its code, never its text."""
+    """Before its first word, asked whole or streamed: the status and the JSON, never an
+    event stream, the hold given back, and nothing counted. The log says its kind and its
+    code, never its text."""
     lineup.add("standard", error)
     catalog = lineup.catalog()
     opened = await gateway.opened(catalog, plans=gateway.limited(catalog))
 
-    response = await opened.ask(asked())
+    response = await opened.ask(streamed() if stream else asked())
 
     assert response.status_code == status
+    assert response.headers["content-type"] == JSON
     assert response.json() == openais(said, kind=kind, code=code, param=param)
     assert await ledger(db) == []
     assert await opened.session() == (0, 0)
@@ -1676,6 +1800,33 @@ async def test_an_answer_whose_row_cant_be_written_is_not_given_and_its_hold_is_
     assert told(caplog, request_id) == [
         f"request {request_id}: what it used couldn't be recorded (OperationalError)"
     ]
+
+
+async def test_a_streamed_answer_of_no_piece_whose_row_cant_be_written_is_the_503_of_a_whole_one(
+    gateway: Gateway, lineup: Any, db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing of a stream was sent, so nothing has left: the status and the JSON of a
+    whole answer, never a stream that holds the error alone."""
+    lineup.add("standard", DONE)  # no piece, and tokens to count
+    catalog = lineup.catalog()
+    opened = await gateway.opened(catalog, plans=gateway.limited(catalog))
+
+    def cannot_write(*_args: Any, **_kwargs: Any) -> int:
+        raise OperationalError("INSERT INTO usage_ledger", None, OSError("connection lost"))
+
+    monkeypatch.setattr(UsageLimits, "record", cannot_write)
+
+    response = await opened.ask(streamed())
+
+    assert response.status_code == 503
+    assert response.headers["content-type"] == JSON
+    assert response.json() == openais(
+        "Usage can't be counted right now. Try again in a moment.",
+        kind="service_unavailable_error",
+        code=None,
+    )
+    assert await ledger(db) == []
+    assert await opened.session() == (0, 0)
 
 
 async def test_no_connection_to_the_database_is_held_while_the_model_writes(
@@ -2033,6 +2184,1014 @@ async def test_a_request_cancelled_from_outside_gives_its_hold_back_and_costs_no
     assert named("hold-") == []
 
 
+# --- A chat completion, streamed -----------------------------------------------------
+#
+# With `stream: true` the answer comes as OpenAI's API streams one, from its first piece
+# on (ADR 0036). In process a response comes back whole: a test looks at its bytes
+# afterwards, and what takes a connection that closes is `test_turns_live.py`'s. A test
+# that has to hold the program's side, its reading or its hang-up, calls the app as
+# ASGI, by hand (`bare`).
+
+
+async def test_a_streamed_answer_is_openais_chunks_one_for_each_piece_and_counted_as_ever(
+    gateway: Gateway, lineup: Any, clock: Any, server_ids: Any, db: AsyncSession
+) -> None:
+    """The bytes exactly: the same id, moment and model in every chunk, the role first,
+    each piece in a chunk of its own, the last chunk's reason, and `[DONE]`; as an event
+    stream that a proxy passes on as it comes. Its row of the ledger is the request's, by
+    the provider's count, and noted as counted."""
+    lineup.add(
+        "standard", TextDelta("A chain, "), TextDelta("a crank "), TextDelta("a bell."), DONE
+    )
+    catalog = lineup.catalog()
+    opened = await gateway.opened(catalog, plans=gateway.limited(catalog))
+
+    response = await opened.ask(streamed("Name three bike parts."))
+
+    request_id = server_ids.made[-1]
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"] == STREAM
+    assert (response.headers["cache-control"], response.headers["x-accel-buffering"]) == (
+        "no-cache",
+        "no",
+    )
+    assert "x-vercel-ai-ui-message-stream" not in response.headers
+    of = partial(chunk, request_id, clock.now)
+    assert response.text == as_sent(
+        of({"role": "assistant", "content": ""}),
+        of({"content": "A chain, "}),
+        of({"content": "a crank "}),
+        of({"content": "a bell."}),
+        of({}, finish_reason="stop"),
+        "[DONE]",
+    )
+    [entry] = await ledger(db)
+    assert (entry.reservation_id, entry.model, entry.credits, entry.estimated) == (
+        request_id,
+        "standard",
+        17,
+        False,
+    )
+    assert await count(db, Uncounted) == 0
+    assert await opened.session() == (17, 0)
+
+
+@pytest.mark.parametrize(
+    ("finish", "words", "counts"),
+    [
+        (DONE, "Fine.", (12, 0, 5)),
+        (
+            Finish(
+                FinishReason.STOP, Usage(input_tokens=12, output_tokens=5, cached_input_tokens=40)
+            ),
+            "Fine.",
+            (12, 12, 5),
+        ),
+        (
+            Finish(FinishReason.STOP, None),
+            "A spoke wrench.",
+            (prompt_tokens([User("Name a bike part.")]), 0, tokens_in("A spoke wrench.")),
+        ),
+    ],
+    ids=["its provider's count", "more from the cache than read", "a guess"],
+)
+async def test_the_usage_asked_for_is_in_every_chunk_and_after_the_last_the_ledgers_numbers(
+    gateway: Gateway,
+    lineup: Any,
+    clock: Any,
+    server_ids: Any,
+    db: AsyncSession,
+    finish: Finish,
+    words: str,
+    counts: tuple[int, int, int],
+) -> None:
+    """`null` in each chunk of the answer, and one more chunk after the last, with no
+    choice, says the tokens its row of the ledger counts."""
+    lineup.add("standard", TextDelta(words), finish)
+    catalog = lineup.catalog()
+    opened = await gateway.opened(catalog, plans=gateway.limited(catalog))
+
+    response = await opened.ask(streamed(**WITH_USAGE))
+
+    request_id = server_ids.made[-1]
+    read, cached, written = counts
+    of = partial(chunk, request_id, clock.now)
+    assert events_of(response) == [
+        of({"role": "assistant", "content": ""}, usage=None),
+        of({"content": words}, usage=None),
+        of({}, finish_reason="stop", usage=None),
+        of(
+            None,
+            usage={
+                "prompt_tokens": read,
+                "completion_tokens": written,
+                "total_tokens": read + written,
+                "prompt_tokens_details": {"cached_tokens": cached},
+            },
+        ),
+        "[DONE]",
+    ]
+    [entry] = await ledger(db)
+    assert (entry.input_tokens, entry.cached_input_tokens, entry.output_tokens) == counts
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {},
+        {"stream_options": {"include_usage": False}},
+        {"stream_options": {}},
+        {"stream_options": None},
+    ],
+    ids=["left out", "false", "empty", "null"],
+)
+async def test_a_stream_not_asked_for_its_usage_has_no_usage_and_a_choice_in_every_chunk(
+    gateway: Gateway, lineup: Any, options: Any
+) -> None:
+    lineup.add("standard", TextDelta("Fine."), DONE)
+    opened = await gateway.opened(lineup.catalog())
+
+    response = await opened.ask(streamed(**options))
+
+    chunks = events_of(response)[:-1]
+    assert len(chunks) == 3
+    for each in chunks:
+        assert "usage" not in each
+        assert len(each["choices"]) == 1
+
+
+@pytest.mark.parametrize(
+    "more",
+    [
+        {"stream_options": {"include_usage": True}},
+        {"stream": False, "stream_options": {"include_usage": True}},
+        {"stream": None, "stream_options": {"include_usage": True, "include_obfuscation": True}},
+        {"stream": False, "stream_options": None},
+    ],
+    ids=["stream left out", "stream false", "stream null, and a member of its own", "null"],
+)
+async def test_stream_options_change_nothing_of_a_whole_answer(
+    gateway: Gateway, lineup: Any, server_ids: Any, more: Any
+) -> None:
+    """Byte for byte, but for the request's own id."""
+    lineup.add("standard", TextDelta("Fine."), DONE)
+    opened = await gateway.opened(lineup.catalog())
+
+    plain = await opened.ask(asked())
+    plain_id = server_ids.made[-1]
+    with_options = await opened.ask(asked(**more))
+    options_id = server_ids.made[-1]
+
+    assert with_options.headers["content-type"] == JSON
+    assert with_options.text.replace(str(options_id), "ID") == plain.text.replace(
+        str(plain_id), "ID"
+    )
+
+
+async def test_a_thought_and_words_are_streamed_piece_by_piece_as_they_are_stored(
+    gateway: Gateway, lineup: Any, clock: Any, server_ids: Any
+) -> None:
+    """In the order written, a model that goes back and forth included, each piece in a
+    chunk of its own, its text as it can be stored, and none for an empty piece: joined,
+    they are what the whole answer says, for the same script."""
+    script = [
+        ReasoningDelta("Two "),
+        ReasoningDelta("and two."),
+        TextDelta(""),
+        TextDelta("Fo\x00ur"),
+        ReasoningDelta(" Or so."),
+        TextDelta(", I think."),
+        DONE,
+    ]
+    model = lineup.add("standard", *script, thinking=True)
+    opened = await gateway.opened(lineup.catalog())
+
+    response = await opened.ask(streamed("2+2?", reasoning_effort="low"))
+    request_id = server_ids.made[-1]
+    whole = await opened.ask(asked("2+2?", reasoning_effort="low"))
+
+    assert [request.thinking for request in model.requests] == [True, True]
+
+    of = partial(chunk, request_id, clock.now)
+    events = events_of(response)
+    assert events == [
+        of({"role": "assistant", "content": ""}),
+        of({"reasoning": "Two "}),
+        of({"reasoning": "and two."}),
+        of({"content": "Fo�ur"}),
+        of({"reasoning": " Or so."}),
+        of({"content": ", I think."}),
+        of({}, finish_reason="stop"),
+        "[DONE]",
+    ]
+    message = whole.json()["choices"][0]["message"]
+    assert (joined(events, "content"), joined(events, "reasoning")) == (
+        message["content"],
+        message["reasoning"],
+    )
+
+
+async def test_a_streamed_answer_by_a_stand_in_names_it_in_every_chunk_at_the_asked_models_price(
+    gateway: Gateway, lineup: Any, clock: Any, server_ids: Any, db: AsyncSession
+) -> None:
+    """The asked model failed before its first word: the one asked in its place is
+    streamed, and the ledger's row is the asked model's, at its price."""
+    lineup.add("deep", ProviderUnavailableError("busy"), then=["plain"])
+    lineup.add("plain", TextDelta("From the "), TextDelta("stand-in."), DONE)
+    catalog = lineup.catalog()
+    plans = gateway.limited(
+        catalog,
+        prices={
+            "deep": {"input": 2_000_000, "output": 2_000_000},
+            "plain": {"input": 0, "output": 0},
+        },
+    )
+    opened = await gateway.opened(catalog, plans=plans)
+
+    response = await opened.ask(streamed(model="deep"))
+
+    of = partial(chunk, server_ids.made[-1], clock.now, model="plain")
+    assert events_of(response) == [
+        of({"role": "assistant", "content": ""}),
+        of({"content": "From the "}),
+        of({"content": "stand-in."}),
+        of({}, finish_reason="stop"),
+        "[DONE]",
+    ]
+    [entry] = await ledger(db)
+    assert (entry.model, entry.credits) == ("deep", 34)
+
+
+async def test_a_stand_in_that_writes_nothing_is_named_in_the_stream_all_the_same(
+    gateway: Gateway, lineup: Any, clock: Any, server_ids: Any
+) -> None:
+    """No piece ever said who writes: the ending does, and both chunks name the model
+    that answered in the asked one's place."""
+    lineup.add("deep", ProviderUnavailableError("busy"), then=["plain"])
+    lineup.add("plain", Finish(FinishReason.STOP, Usage(input_tokens=12, output_tokens=0)))
+    opened = await gateway.opened(lineup.catalog())
+
+    response = await opened.ask(streamed(model="deep"))
+
+    of = partial(chunk, server_ids.made[-1], clock.now, model="plain")
+    assert events_of(response) == [
+        of({"role": "assistant", "content": ""}),
+        of({}, finish_reason="stop"),
+        "[DONE]",
+    ]
+
+
+async def test_a_streams_text_is_sent_as_it_is_never_escaped_to_ascii(
+    gateway: Gateway, lineup: Any
+) -> None:
+    """As a turn's stream writes it: the bytes are the text's own, in UTF-8."""
+    lineup.add("standard", TextDelta("Zürich, 北京 "), ReasoningDelta("naïve"), DONE)
+    opened = await gateway.opened(lineup.catalog())
+
+    response = await opened.ask(streamed())
+
+    assert '"content":"Zürich, 北京 "'.encode() in response.content
+    assert '"reasoning":"naïve"'.encode() in response.content
+    assert b"\\u" not in response.content
+
+
+@pytest.mark.parametrize(
+    ("more", "usage"),
+    [
+        ({}, {}),
+        (
+            WITH_USAGE,
+            {
+                "usage": {
+                    "prompt_tokens": 12,
+                    "completion_tokens": 0,
+                    "total_tokens": 12,
+                    "prompt_tokens_details": {"cached_tokens": 0},
+                }
+            },
+        ),
+    ],
+    ids=["without its usage", "with it"],
+)
+async def test_an_answer_of_no_words_is_a_stream_all_the_same(
+    gateway: Gateway, lineup: Any, clock: Any, server_ids: Any, more: Any, usage: Any
+) -> None:
+    """The model wrote nothing, and finished: no piece ever began the stream, and it is
+    one when the request is over: the first chunk, the last, the usage if asked for, and
+    `[DONE]`."""
+    lineup.add("standard", Finish(FinishReason.STOP, Usage(input_tokens=12, output_tokens=0)))
+    opened = await gateway.opened(lineup.catalog())
+
+    response = await opened.ask(streamed(**more))
+
+    of = partial(chunk, server_ids.made[-1], clock.now)
+    each: dict[str, Any] = {"usage": None} if usage else {}
+    assert events_of(response) == [
+        of({"role": "assistant", "content": ""}, **each),
+        of({}, finish_reason="stop", **each),
+        *([of(None, **usage)] if usage else []),
+        "[DONE]",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("script", "said", "estimated"),
+    [
+        ((TextDelta("Cut"), DONE), "stop", False),
+        ((TextDelta("Cut"), Finish(FinishReason.LENGTH, Usage(40, 5))), "length", False),
+        (
+            (TextDelta("Cut"), Finish(FinishReason.CONTENT_FILTER, Usage(40, 5))),
+            "content_filter",
+            False,
+        ),
+        ((TextDelta("Cut"), Finish(FinishReason.LENGTH, Usage(4_000, 96))), "length", False),
+        ((TextDelta("Half an answer"), TookTooLongError("over")), "length", True),
+    ],
+    ids=["stop", "at its longest", "its provider's filter", "the end of the window", "time"],
+)
+async def test_the_last_chunk_says_why_the_model_stopped_in_openais_words(
+    gateway: Gateway,
+    lineup: Any,
+    db: AsyncSession,
+    script: tuple[Any, ...],
+    said: str,
+    estimated: bool,
+) -> None:
+    """The answer cut at its server's time for a whole answer, with something written,
+    is counted by guess."""
+    lineup.add("standard", *script)
+    catalog = lineup.catalog()
+    opened = await gateway.opened(catalog, plans=gateway.limited(catalog))
+
+    response = await opened.ask(streamed())
+
+    *_, last, done = events_of(response)
+    assert done == "[DONE]"
+    assert last["choices"] == [{"index": 0, "delta": {}, "logprobs": None, "finish_reason": said}]
+    [entry] = await ledger(db)
+    assert entry.estimated is estimated
+
+
+def _refusal_case(lineup: Any, why: str) -> tuple[Any, dict[str, Any], dict[str, Any]]:
+    """The model a refusal is met with, the members a request is refused for, and what
+    the plans that refuse it say beside the gateway's own."""
+    model = lineup.add(
+        "standard",
+        TextDelta("Never."),
+        DONE,
+        state="unreachable" if why == "none ready" else "ready",
+        budget={"requests_a_minute": 10},
+    )
+    members: dict[str, dict[str, Any]] = {
+        "a member refused by name": {"n": 2},
+        "a body of the wrong form": {"temperature": 9},
+        "a model nobody offers": {"model": "zeppelin"},
+        "reasoning of a model that can't": {"reasoning_effort": "low"},
+    }
+    return model, members.get(why, {}), {"session": 10} if why == "a usage limit" else {}
+
+
+@pytest.mark.parametrize(
+    "why",
+    [
+        "a member refused by name",
+        "a body of the wrong form",
+        "a model nobody offers",
+        "none ready",
+        "reasoning of a model that can't",
+        "refused for now",
+        "a usage limit",
+    ],
+)
+async def test_a_refusal_before_a_model_is_asked_is_the_same_streamed_and_leaves_nothing(
+    gateway: Gateway, lineup: Any, clock: Any, budgets: Budgets, db: AsyncSession, why: str
+) -> None:
+    """The status, the JSON and the headers a whole answer is refused with, never an
+    event stream: nothing held, counted, or taken from the model's budget."""
+    model, more, limits = _refusal_case(lineup, why)
+    catalog = lineup.catalog()
+    opened = await gateway.opened(catalog, plans=gateway.limited(catalog, **limits))
+    budget = budget_of(catalog, "standard")
+    if why == "refused for now":
+        await spend(budgets, budget, clock.now)
+    before = await taken(budgets, budget, clock.now)
+
+    whole = await opened.ask(asked(**more))
+    stream = await opened.ask(streamed(**more, **WITH_USAGE))
+
+    assert whole.status_code in (400, 404, 429, 503), whole.text
+    assert (stream.status_code, stream.headers["content-type"]) == (whole.status_code, JSON)
+    assert stream.json() == whole.json()
+    for header in ("retry-after", "x-should-retry"):
+        assert stream.headers.get(header) == whole.headers.get(header), header
+    assert model.requests == []
+    assert await ledger(db) == []
+    assert await opened.session() == (0, 0)
+    assert await taken(budgets, budget, clock.now) == before
+
+
+@pytest.mark.parametrize(
+    ("error", "kind", "said", "code", "param"),
+    [
+        (error, kind, said, code, param)
+        for error, _, kind, said, code, param in FAILED
+        # Still writing at its server's time, an answer with words is one cut there.
+        if not isinstance(error, TookTooLongError)
+    ],
+)
+async def test_a_model_that_fails_after_a_piece_ends_its_stream_with_the_error_alone(
+    gateway: Gateway,
+    lineup: Any,
+    clock: Any,
+    server_ids: Any,
+    db: AsyncSession,
+    error: LLMError,
+    kind: str,
+    said: str,
+    code: str | None,
+    param: str | None,
+) -> None:
+    """200, the pieces, then the one error a whole answer would have been given, its
+    status's type with its words, code and param, as the last event: no last chunk, no
+    usage, though asked for, and no `[DONE]`. Nothing is counted, and the hold is given
+    back."""
+    lineup.add("standard", TextDelta("Half an "), error)
+    catalog = lineup.catalog()
+    opened = await gateway.opened(catalog, plans=gateway.limited(catalog))
+
+    response = await opened.ask(streamed(**WITH_USAGE))
+
+    of = partial(chunk, server_ids.made[-1], clock.now, usage=None)
+    assert response.status_code == 200
+    assert events_of(response) == [
+        of({"role": "assistant", "content": ""}),
+        of({"content": "Half an "}),
+        openais(said, kind=kind, code=code, param=param),
+    ]
+    assert await ledger(db) == []
+    assert await opened.session() == (0, 0)
+    assert [named(prefix) for prefix in ("request-", "hang-up-", "hold-")] == [[], [], []]
+
+
+async def test_a_request_that_handed_a_piece_on_is_a_stream_however_late_the_route_looks(
+    gateway: Gateway,
+    lineup: Any,
+    clock: Any,
+    server_ids: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Whether a request is answered as a stream goes by whether a piece was handed on,
+    never by how far the request had come when the route looked. Here it is over by then,
+    its model having failed after a piece: it is the stream it would have been, the error
+    its last event, and not that error's status, which a request is given only while no
+    piece was handed on."""
+    lineup.add("standard", TextDelta("Half an "), StreamInterruptedError("cut"))
+    opened = await gateway.opened(lineup.catalog())
+    waited = gateway_routes._answered_or_gone
+
+    async def late(outcome: Any, *more: Any, **named_more: Any) -> bool:
+        gone = await waited(outcome, *more, **named_more)
+        await asyncio.wait({outcome})  # the route looks only once the request is over
+        return gone
+
+    monkeypatch.setattr(gateway_routes, "_answered_or_gone", late)
+
+    response = await asyncio.wait_for(opened.ask(streamed()), PATIENCE_S)
+
+    of = partial(chunk, server_ids.made[-1], clock.now)
+    assert response.status_code == 200
+    assert events_of(response) == [
+        of({"role": "assistant", "content": ""}),
+        of({"content": "Half an "}),
+        openais(
+            "The answer broke off: the connection to the model was lost.",
+            kind="server_error",
+            code=None,
+        ),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("script", "written"), [(("Half an ",), True), ((), False)], ids=["after a piece", "before"]
+)
+async def test_a_shutdown_ends_a_streamed_answer_with_its_error_or_before_a_piece_its_503(
+    open_app: Any,
+    settings: Settings,
+    migrated: str,
+    lineup: Any,
+    plans_with: Any,
+    clock: Any,
+    server_ids: Any,
+    db: AsyncSession,
+    script: tuple[str, ...],
+    written: bool,
+) -> None:
+    """After the runner's grace, none here: with a piece streamed, the stream's last
+    event; before one, the 503 a whole answer gets. Either costs nothing, and leaves no
+    task behind."""
+    assert migrated
+    never = asyncio.Event()
+    model = lineup.add("standard", *(TextDelta(text) for text in script), never, DONE)
+    plans = plans_with(plans=DEV, models=lineup.names)
+    async with (
+        asyncio.timeout(PATIENCE_S),
+        open_app(settings, catalog=lineup.catalog(), plans=plans) as program,
+    ):
+        key = await keyed(program, db)
+        asking = asyncio.create_task(
+            program.post(COMPLETIONS, json=streamed(), headers=bearer(key))
+        )
+        await held(model)
+        # Leaving the block is the shutdown.
+    response = await ended(asking)
+
+    stopping = openais(
+        "This server is stopping, and the answer wasn't finished. Try again in a moment.",
+        kind="service_unavailable_error",
+        code=None,
+    )
+    if written:
+        of = partial(chunk, server_ids.made[-1], clock.now)
+        assert response.status_code == 200
+        assert events_of(response) == [
+            of({"role": "assistant", "content": ""}),
+            of({"content": "Half an "}),
+            stopping,
+        ]
+    else:
+        assert (response.status_code, response.headers["content-type"]) == (503, JSON)
+        assert response.json() == stopping
+    assert model.closed.is_set()
+    assert await ledger(db) == []
+    assert [named(prefix) for prefix in ("request-", "hang-up-", "hold-")] == [[], [], []]
+
+
+async def test_a_streamed_answer_whose_row_cant_be_written_ends_with_the_error_after_its_pieces(
+    gateway: Gateway,
+    lineup: Any,
+    clock: Any,
+    server_ids: Any,
+    db: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The model finished, and its last chunk would have been said: the row isn't there,
+    so the stream's last event is the error a whole answer is given for it, and no last
+    chunk. Its pieces had left already. The hold is given back."""
+    lineup.add("standard", TextDelta("Fine."), DONE)
+    catalog = lineup.catalog()
+    opened = await gateway.opened(catalog, plans=gateway.limited(catalog))
+
+    def cannot_write(*_args: Any, **_kwargs: Any) -> int:
+        raise OperationalError("INSERT INTO usage_ledger", None, OSError("connection lost"))
+
+    monkeypatch.setattr(UsageLimits, "record", cannot_write)
+
+    response = await opened.ask(streamed(**WITH_USAGE))
+
+    request_id = server_ids.made[-1]
+    of = partial(chunk, request_id, clock.now, usage=None)
+    assert events_of(response) == [
+        of({"role": "assistant", "content": ""}),
+        of({"content": "Fine."}),
+        openais(
+            "Usage can't be counted right now. Try again in a moment.",
+            kind="service_unavailable_error",
+            code=None,
+        ),
+    ]
+    assert await ledger(db) == []
+    assert await opened.session() == (0, 0)
+    assert told(caplog, request_id) == [
+        f"request {request_id}: what it used couldn't be recorded (OperationalError)"
+    ]
+
+
+@pytest.mark.parametrize("script", [("Half an ",), ()], ids=["after a piece", "before"])
+async def test_a_mistake_of_actios_own_in_a_stream_is_its_error_and_one_trace_or_raised_once(
+    gateway: Gateway,
+    lineup: Any,
+    clock: Any,
+    server_ids: Any,
+    db: AsyncSession,
+    caplog: pytest.LogCaptureFixture,
+    script: tuple[str, ...],
+) -> None:
+    """After a piece: the stream's last event, in a failed answer's words, and one line
+    of the log with its trace, by the request's id. Before one: raised by the route, as
+    for a whole answer. Never a line of the runner's, and nothing counted."""
+    lineup.add(
+        "standard", *(TextDelta(text) for text in script), RuntimeError("something of Actio's own")
+    )
+    catalog = lineup.catalog()
+    opened = await gateway.opened(catalog, plans=gateway.limited(catalog))
+
+    if not script:
+        with pytest.raises(RuntimeError, match="something of Actio's own"):
+            await opened.ask(streamed())
+    else:
+        response = await opened.ask(streamed())
+        request_id = server_ids.made[-1]
+        of = partial(chunk, request_id, clock.now)
+        assert events_of(response) == [
+            of({"role": "assistant", "content": ""}),
+            of({"content": "Half an "}),
+            openais(
+                "Something went wrong while the answer was being written.",
+                kind="server_error",
+                code=None,
+            ),
+        ]
+        traced = [record for record in caplog.records if record.exc_info is not None]
+        assert [record.getMessage() for record in traced] == [
+            f"request {request_id}: something went wrong while its answer was streamed"
+        ]
+        exc_info = traced[0].exc_info
+        assert exc_info is not None
+        assert isinstance(exc_info[1], RuntimeError)
+        assert exc_info[2] is not None
+    assert "it ended with an error" not in caplog.text
+    assert await ledger(db) == []
+    assert await opened.session() == (0, 0)
+    assert named("request-") == []
+
+
+async def test_a_stream_runs_under_its_requests_names_holding_no_connection_and_leaves_none(
+    gateway: Gateway, lineup: Any, server_ids: Any, resources_opened: list[Resources]
+) -> None:
+    """While its model writes, once the stream has begun: the runner's task and the one
+    that renews its hold, and no database connection checked out. The route's own
+    listener for a hang-up is gone by then: the response listens. None of them once the
+    stream is over."""
+    hold = asyncio.Event()
+    model = lineup.add("standard", TextDelta("Half "), hold, TextDelta("and the rest."), DONE)
+    opened = await gateway.opened(lineup.catalog())
+    pools: list[QueuePool] = []
+    for resources in resources_opened:
+        pool = resources.engine.pool
+        assert isinstance(pool, QueuePool)
+        pools.append(pool)
+    kinds = ("request-", "hang-up-", "hold-")
+
+    asking = opened.asking(streamed())
+    try:
+        await held(model)
+        await until(lambda: named("hang-up-") == [])
+        request_id = server_ids.made[-1]
+        meanwhile = [[task.get_name() for task in named(kind)] for kind in kinds]
+        held_meanwhile = [pool.checkedout() for pool in pools]
+    finally:
+        hold.set()
+    response = await ended(asking)
+
+    assert meanwhile == [[f"request-{request_id}"], [], [f"hold-{request_id}"]]
+    assert held_meanwhile == [0, 0]
+    assert joined(events_of(response), "content") == "Half and the rest."
+    assert [named(kind) for kind in kinds] == [[], [], []]
+
+
+async def test_the_models_are_asked_the_same_whether_the_answer_is_streamed_or_whole(
+    gateway: Gateway, lineup: Any
+) -> None:
+    model = lineup.add("standard", TextDelta("Fine."), DONE, thinking=True)
+    opened = await gateway.opened(lineup.catalog())
+    body = asked(
+        temperature=0.5,
+        top_p=0.9,
+        seed=7,
+        stop=["END"],
+        max_completion_tokens=100,
+        reasoning_effort="low",
+    )
+
+    whole = await opened.ask(body)
+    stream = await opened.ask({**body, "stream": True, **WITH_USAGE})
+
+    assert (whole.status_code, stream.status_code) == (200, 200)
+    first, second = model.requests
+    assert second == first
+
+
+# --- A stream, and the program that reads it -------------------------------------------
+
+
+@dataclass(frozen=True)
+class Bare:
+    """An app called as ASGI by hand, as a web server calls it, on this test's database,
+    clock and ids, and an account on `dev` that has made `key` in `browser`, which keeps
+    its session."""
+
+    app: FastAPI
+    browser: httpx.AsyncClient
+    key: str
+
+    async def session(self) -> tuple[int, int]:
+        """What the account has used of its session, and has held."""
+        response = await self.browser.get("/api/usage")
+        [window] = [w for w in response.json()["windows"] if w["name"] == "session"]
+        return window["used"], window["reserved"]
+
+    def scope(self) -> dict[str, Any]:
+        """A chat completion's request, as uvicorn hands one on: ASGI 2.3, so that a
+        streamed response listens for its program's hang-up itself."""
+        return {
+            "type": "http",
+            "asgi": {"version": "3.0", "spec_version": "2.3"},
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": COMPLETIONS,
+            "raw_path": COMPLETIONS.encode(),
+            "query_string": b"",
+            "root_path": "",
+            "headers": [
+                (b"host", b"localhost:8080"),
+                (b"content-type", b"application/json"),
+                (b"authorization", f"Bearer {self.key}".encode()),
+            ],
+            "server": ("localhost", 8080),
+            "client": ("127.0.0.1", 50_000),
+        }
+
+
+@pytest.fixture
+async def bare(
+    settings: Settings,
+    migrated: str,
+    clock: Any,
+    server_ids: Any,
+    passwords: Passwords,
+    db: AsyncSession,
+) -> AsyncIterator[Callable[[Catalog, Plans], Awaitable[Bare]]]:
+    """Call with a catalog and plans for a `Bare` app, started until the test is over."""
+    assert migrated == settings.database_url.get_secret_value()
+    async with AsyncExitStack() as stack:
+
+        async def start(catalog: Catalog, plans: Plans) -> Bare:
+            app = create_app(settings, passwords=passwords, catalog=catalog, plans=plans)
+            app.dependency_overrides[get_clock] = lambda: lambda: clock.now
+            app.dependency_overrides[get_new_id] = lambda: server_ids
+            await stack.enter_async_context(app.router.lifespan_context(app))
+            browser = await stack.enter_async_context(
+                httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=app), base_url=settings.public_url
+                )
+            )
+            assert (await browser.post("/api/account", json=DENIZ)).status_code == 201
+            await accounts.put_on_plan(db, email=DENIZ["email"], plan="dev")
+            await db.commit()
+            made = await browser.post("/api/keys", json={"name": "Script"})
+            assert made.status_code == 201, made.text
+            return Bare(app, browser, made.json()["key"])
+
+        yield start
+
+
+def receiving(body: Any, then: Callable[[], Awaitable[Any]]) -> Any:
+    """A program's `receive`, as a web server hands it on: the body, and after it what
+    `then` says once it has waited, to every task but the route's own listener for a
+    hang-up, to which it says nothing: a hang-up before the first piece is another
+    test's."""
+    read = False
+
+    async def receive() -> Any:
+        nonlocal read
+        if not read:
+            read = True
+            return {"type": "http.request", "body": json.dumps(body).encode(), "more_body": False}
+        task = asyncio.current_task()
+        if task is not None and task.get_name().startswith("hang-up-"):
+            await asyncio.Event().wait()
+        return await then()
+
+    return receive
+
+
+async def gone() -> Any:
+    return {"type": "http.disconnect"}
+
+
+def bodies(sent: list[Any]) -> str:
+    """What a response sent of its body, so far."""
+    return b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body").decode()
+
+
+async def eventually(check: Callable[[], Awaitable[bool]]) -> None:
+    """Wait until `check` says so: the app gets there in a moment."""
+    async with asyncio.timeout(PATIENCE_S):
+        while True:
+            if await check():
+                return
+            await asyncio.sleep(0.005)
+
+
+async def test_the_relay_never_waits_for_a_program_that_reads_slowly(
+    bare: Any, gateway: Gateway, lineup: Any, db: AsyncSession
+) -> None:
+    """A program that has taken the first piece, and then nothing, while its model
+    writes to its end: the request is recorded, and its place at the gate given back,
+    while the program still reads nothing. Then it reads the rest, all of it."""
+    gate = Gate(1)
+    lineup.add("standard", TextDelta("A chain, "), TextDelta("a crank."), DONE, gate=gate)
+    catalog = lineup.catalog()
+    served: Bare = await bare(catalog, gateway.limited(catalog))
+    sent: list[Any] = []
+    reads_on, took_the_first = asyncio.Event(), asyncio.Event()
+
+    async def send(message: Any) -> None:
+        if took_the_first.is_set():
+            await reads_on.wait()
+        sent.append(message)
+        if "A chain, " in bodies(sent):
+            took_the_first.set()
+
+    asking = asyncio.create_task(
+        served.app(served.scope(), receiving(streamed(), asyncio.Event().wait), send)
+    )
+    try:
+        await asyncio.wait_for(took_the_first.wait(), PATIENCE_S)
+        # The request's task ends once it is recorded, and the counters told.
+        await until(lambda: named("request-") == [])
+        meanwhile = (
+            len(await ledger(db)),
+            gate.full,
+            gate.waiting,
+            await served.session(),
+            asking.done(),
+        )
+    finally:
+        reads_on.set()
+    await asyncio.wait_for(asking, PATIENCE_S)
+
+    assert meanwhile == (1, False, 0, (17, 0), False)
+    assert '"content":"a crank."' in bodies(sent)
+    assert bodies(sent).endswith("data: [DONE]\n\n")
+
+
+async def test_a_program_gone_before_its_stream_was_read_has_its_model_stopped(
+    bare: Any,
+    gateway: Gateway,
+    lineup: Any,
+    db: AsyncSession,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Gone as the response begins: the response's own listener hears it at once, and
+    nothing of the stream is taken, so nothing of the stream runs. The model is stopped
+    all the same, what it had written counted by guess, and the hold given back."""
+    never = asyncio.Event()
+    model = lineup.add("standard", TextDelta("Half an "), never, DONE)
+    catalog = lineup.catalog()
+    served: Bare = await bare(catalog, gateway.limited(catalog))
+    sent: list[Any] = []
+
+    async def send(message: Any) -> None:
+        sent.append(message)
+        if message["type"] == "http.response.start":
+            await asyncio.Event().wait()  # taken by nobody
+
+    await asyncio.wait_for(
+        served.app(served.scope(), receiving(streamed(), gone), send), PATIENCE_S
+    )
+    await asyncio.wait_for(model.closed.wait(), PATIENCE_S)
+
+    assert bodies(sent) == ""
+    [entry] = await ledger(db)
+    assert (entry.estimated, entry.output_tokens) == (True, tokens_in("Half an "))
+    assert await served.session() == (entry.credits, 0)
+    stopped = [
+        m for m in caplog.messages if m.endswith(": its program hung up, and its model was stopped")
+    ]
+    assert stopped == [
+        f"request {entry.reservation_id}: its program hung up, and its model was stopped"
+    ]
+    assert [named(prefix) for prefix in ("request-", "hang-up-", "hold-")] == [[], [], []]
+
+
+async def test_a_program_that_hangs_up_once_its_model_has_ended_stops_nothing(
+    bare: Any,
+    gateway: Gateway,
+    lineup: Any,
+    db: AsyncSession,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """With pieces it never read: the request is recorded as it ended, completed and
+    counted in full, by its provider's count, and its model wasn't stopped."""
+    lineup.add("standard", TextDelta("A chain, "), TextDelta("a crank."), DONE)
+    catalog = lineup.catalog()
+    served: Bare = await bare(catalog, gateway.limited(catalog))
+    sent: list[Any] = []
+    took_the_first, hangs_up = asyncio.Event(), asyncio.Event()
+
+    async def send(message: Any) -> None:
+        if took_the_first.is_set():
+            await asyncio.Event().wait()  # reads nothing more
+        sent.append(message)
+        if "A chain, " in bodies(sent):
+            took_the_first.set()
+
+    async def hung_up() -> Any:
+        await hangs_up.wait()
+        return {"type": "http.disconnect"}
+
+    asking = asyncio.create_task(served.app(served.scope(), receiving(streamed(), hung_up), send))
+    await asyncio.wait_for(took_the_first.wait(), PATIENCE_S)
+
+    async def recorded() -> bool:
+        return len(await ledger(db)) == 1
+
+    await eventually(recorded)
+    await until(lambda: named("request-") == [])
+    hangs_up.set()
+    await asyncio.wait_for(asking, PATIENCE_S)
+
+    [entry] = await ledger(db)
+    assert (entry.input_tokens, entry.output_tokens, entry.estimated) == (12, 5, False)
+    assert "a crank." not in bodies(sent)
+    assert not any("hung up" in m for m in caplog.messages)
+
+
+# --- The relay by itself -----------------------------------------------------------------
+
+
+async def test_the_relay_hands_each_piece_on_once_in_order_with_the_model_that_writes(
+    gateway: Gateway,
+    lineup: Any,
+    clock: Any,
+    resources_opened: list[Resources],
+    db: AsyncSession,
+) -> None:
+    """As each comes, nothing for an empty piece, and each with the model that stood in;
+    and without anything to hand them to, it relays the same answer, as before."""
+    script = [
+        ReasoningDelta("Let me "),
+        ReasoningDelta(""),
+        ReasoningDelta("think."),
+        TextDelta(""),
+        TextDelta("Four"),
+        TextDelta("."),
+        DONE,
+    ]
+    deep = lineup.add("deep", ProviderUnavailableError("busy"), then=["plain"])
+    plain = lineup.add("plain", *script)
+    catalog = lineup.catalog()
+    plans = gateway.limited(catalog)
+    opened = await gateway.opened(catalog, plans=plans)
+    resources = resources_opened[-1]
+    usage = UsageLimits(resources.quota, plans)
+    me = uuid.UUID((await opened.browser.get("/api/me")).json()["id"])
+    asking = [
+        Asking(catalog.get(name), ChatRequest(model=f"scripted-{name}", messages=[User("2+2?")]))
+        for name in ("deep", "plain")
+    ]
+
+    async def relayed(emit: Callable[[Piece], None] | None) -> Any:
+        request_id = new_id()
+        reserved = await usage.reserve(
+            db,
+            Account(me, is_guest=False, own_plan="dev"),
+            request_id,
+            model="deep",
+            prompt_tokens=10,
+            max_output_tokens=LONGEST,
+            hold_for=relay.HELD_FOR,
+            now=clock.now,
+        )
+        await db.commit()
+        more = {} if emit is None else {"emit": emit}
+        return await asyncio.wait_for(
+            relay.relay(
+                asking,
+                model="deep",
+                account=me,
+                request_id=request_id,
+                open_session=resources.database,
+                clock=lambda: clock.now,
+                usage=usage,
+                reserved=reserved,
+                budgets=resources.budgets,
+                tokens=10,
+                halt=Halt(),
+                **more,
+            ),
+            PATIENCE_S,
+        )
+
+    handed: list[Piece] = []
+    with_emit = await relayed(handed.append)
+    without = await relayed(None)
+
+    assert handed == [
+        Piece("reasoning", "Let me ", "plain"),
+        Piece("reasoning", "think.", "plain"),
+        Piece("text", "Four", "plain"),
+        Piece("text", ".", "plain"),
+    ]
+    assert without.ending == with_emit.ending
+    assert [part.text for part in with_emit.ending.parts] == ["Let me think.", "Four."]
+    assert with_emit.ending.answered_by == "plain"
+    assert (len(deep.requests), len(plain.requests)) == (2, 2)
+
+
 # --- The log --------------------------------------------------------------------------
 
 
@@ -2055,14 +3214,23 @@ async def test_no_line_of_the_log_holds_a_word_of_the_messages_or_of_the_answer(
     question = asked("QUESTIONMARK")
 
     answered = await opened.ask(question)
+    streamed_whole = await opened.ask(
+        asked("QUESTIONMARK", stream=True, stream_options={"include_usage": True})
+    )
     model.script = [TextDelta("ANSWERMARK"), StreamInterruptedError("ANSWERMARK QUESTIONMARK")]
     failed = await opened.ask(question)
-    refused = await opened.ask(asked("QUESTIONMARK", stream=True))
+    streamed_broke_off = await opened.ask(asked("QUESTIONMARK", stream=True))
+    refused = await opened.ask(asked("QUESTIONMARK", n=2))
     malformed = await opened.ask(asked("QUESTIONMARK", temperature="QUESTIONMARK"))
 
-    assert [r.status_code for r in (answered, failed, refused, malformed)] == [200, 502, 400, 400]
-    assert any("counts that can't be right" in m for m in caplog.messages)
-    assert any("the model failed (StreamInterruptedError)" in m for m in caplog.messages)
+    assert [
+        r.status_code
+        for r in (answered, streamed_whole, failed, streamed_broke_off, refused, malformed)
+    ] == [200, 200, 502, 200, 400, 400]
+    assert events_of(streamed_whole)[-1] == "[DONE]"
+    assert "error" in events_of(streamed_broke_off)[-1]
+    assert sum("counts that can't be right" in m for m in caplog.messages) == 2
+    assert sum("the model failed (StreamInterruptedError)" in m for m in caplog.messages) == 2
     for record in caplog.records:
         written = " ".join([record.getMessage(), str(record.args), record.exc_text or ""])
         assert "MARK" not in written, record.getMessage()
