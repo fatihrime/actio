@@ -5,6 +5,7 @@
 ## Claude Code specifics
 
 - Before changing a subsystem, read its ADRs in `docs/adr/`.
+- The conventions of the API and of the web app are in `apps/api/AGENTS.md` and `apps/web/AGENTS.md`. Each is loaded when a file in its folder is first read, through the `CLAUDE.md` beside it. Before planning or briefing a step in one of the two, read its file if its text is not in front of you yet.
 - Prefer `make` targets over ad-hoc commands, so every step stays reproducible.
 
 ## Agent team workflow
@@ -29,7 +30,7 @@ Rules for the supervisor:
     - you make the small changes yourself: what takes a few edits from what you already know. A finding of the review, wording, a comment, an assertion of a test, a number in a decision record, the account of what you measured. Then run the tests of what you touched;
     - a larger change that comes up later in the step goes back to the coder that built it. Continue that agent, which keeps what it has read, instead of starting a new one. Only within the step: a new step starts a new coder and a new reviewer. One continued from an earlier step sends that step again with every request, and a reviewer that read the last step is no longer one that hasn't seen how the code was written.
 - Start an agent by its name, and pass no model and no effort. Its file sets both, and a value passed at the start would replace the file's.
-- An agent starts with a fresh context, and without this session's memory. So every brief is self-contained: the goal, the relevant files and decision records, the requirements and acceptance criteria, the constraints, and what to report back.
+- An agent starts with a fresh context, and without this session's memory. So every brief is self-contained: the goal, the relevant files and decision records, which conventions file the step falls under (`apps/api/AGENTS.md`, `apps/web/AGENTS.md`, or both), the requirements and acceptance criteria, the constraints, and what to report back.
 - One writer at a time. While the coder is running, change no file and run nothing that changes one: `make lint` fixes files. Work that only reads may run beside it. A timing measurement is not such work: it doesn't run beside the coder's tests or the test suites, since each bends the other's figures.
 - One plan step per go-ahead. For each step, in order:
 

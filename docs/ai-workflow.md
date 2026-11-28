@@ -10,7 +10,7 @@ Actio is built with the help of an AI coding assistant, [Claude Code](https://cl
 
 Since the middle of Phase 1 the assistant's part is shared between sessions of it, three today. One plans the step, runs every check and verifies the result. A second writes the step's first version from a written brief. A third reviews that change without having seen how it was written, and can do nothing but read.
 
-The rules the assistant works under live in the repository: [`AGENTS.md`](https://github.com/fatihrime/actio/blob/main/AGENTS.md) and [`CLAUDE.md`](https://github.com/fatihrime/actio/blob/main/CLAUDE.md), which also says how the three work together.
+The rules the assistant works under live in the repository: [`AGENTS.md`](https://github.com/fatihrime/actio/blob/main/AGENTS.md) and [`CLAUDE.md`](https://github.com/fatihrime/actio/blob/main/CLAUDE.md), which also says how the three work together. The conventions of the API and of the web app are in a file beside each, [`apps/api/AGENTS.md`](https://github.com/fatihrime/actio/blob/main/apps/api/AGENTS.md) and [`apps/web/AGENTS.md`](https://github.com/fatihrime/actio/blob/main/apps/web/AGENTS.md), so that a session reads only those of the part it works in.
 
 ## How a step goes
 

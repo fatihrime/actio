@@ -6,6 +6,12 @@
 @source "../node_modules/@streamdown/math/dist/*.js";
 @source "../node_modules/@streamdown/mermaid/dist/*.js";
 
+/* And not in the web app's conventions, which name classes in their words: Tailwind reads
+   every file beside the code, a Markdown file too, and wrote a rule for one that file
+   spells whole and no component uses bare. What the page's styles hold is the code's
+   to say, never a document's. */
+@source not "../AGENTS.md";
+
 /* `list-away:…`: while this browser has put the list of conversations away. The page's
    root element says so from before the first paint (lib/frame.ts), so the list's place
    is decided before any of the app's scripts run. The root element's selector makes

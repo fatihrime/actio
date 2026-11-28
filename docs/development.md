@@ -144,7 +144,7 @@ Each push to `main` also publishes this site to GitHub Pages.
 
 - **Commits** follow [Conventional Commits](https://www.conventionalcommits.org/): `feat:`, `fix:`, `docs:` and so on.
 - **Decisions** that would be hard to reverse get an [ADR](adr/index.md).
-- **AI coding agents** follow [`AGENTS.md`](https://github.com/fatihrime/actio/blob/main/AGENTS.md). Among other rules, they never commit or push. See [How AI is used](ai-workflow.md).
+- **AI coding agents** follow [`AGENTS.md`](https://github.com/fatihrime/actio/blob/main/AGENTS.md), and in the API and the web app the conventions beside each (`apps/api/AGENTS.md`, `apps/web/AGENTS.md`). Among other rules, they never commit or push. See [How AI is used](ai-workflow.md).
 
 ## This site
 

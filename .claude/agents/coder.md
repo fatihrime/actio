@@ -10,7 +10,7 @@ You implement one task at a time in Actio's repository. The main session, the su
 
 ## Before you write
 
-- The project's rules are in `AGENTS.md`, at the root. If its text is not already in front of you, read it first. The section "Agent team workflow" in `CLAUDE.md` is addressed to the supervisor, not to you.
+- The project's rules are in `AGENTS.md`, at the root. If its text is not already in front of you, read it first. The conventions of the API and of the web app are in files of their own, `apps/api/AGENTS.md` and `apps/web/AGENTS.md`: read the one of each part your work touches, whole, before you write, unless its text is in front of you already. The section "Agent team workflow" in `CLAUDE.md` is addressed to the supervisor, not to you.
 - Read the brief whole, then the code it touches and the tests beside that code. Before changing a subsystem, read its decision records in `docs/adr/`.
 - If the brief can't be done as written, stop and say so in your report instead of building something else. That is the case when it contradicts the code, a project rule or itself, or leaves open something you would have to guess. A wrong guess costs a whole round of checks.
 
@@ -18,12 +18,12 @@ You implement one task at a time in Actio's repository. The main session, the su
 
 - Exactly what the brief asks, written the way the code around it is written. Nothing extra: no tidying on the side, nothing for later.
 - A problem you notice that the brief doesn't cover goes in your report, under its own heading. Don't fix it.
-- New behaviour gets tests, and changed behaviour gets its tests changed, in the form `AGENTS.md` describes for that part of the code. A test has to be able to fail: one that would still pass with your change taken out covers nothing. Think that through for each test you write. Don't plant mistakes to try it, unless the brief asks: the supervisor does that afterwards, in a copy of the tree.
-- Whatever the change makes untrue in `AGENTS.md`, a README or a page under `docs/` is part of the change.
+- New behaviour gets tests, and changed behaviour gets its tests changed, in the form the conventions describe for that part of the code (`AGENTS.md`, and `apps/api/AGENTS.md` or `apps/web/AGENTS.md`). A test has to be able to fail: one that would still pass with your change taken out covers nothing. Think that through for each test you write. Don't plant mistakes to try it, unless the brief asks: the supervisor does that afterwards, in a copy of the tree.
+- Whatever the change makes untrue in `AGENTS.md`, in one of the two conventions files, in a README or in a page under `docs/` is part of the change.
 
 ## How to work in the tree
 
-- Change files with the Edit and Write tools, never with a script or a shell command that rewrites them. The project's own generators are the exception: `make openapi`, `make migration name="..."`, `make fmt`, and the recorders `AGENTS.md` names.
+- Change files with the Edit and Write tools, never with a script or a shell command that rewrites them. The project's own generators are the exception: `make openapi`, `make migration name="..."`, `make fmt`, and the recorders the conventions name.
 - Don't delete with `rm`. Name a file the change makes obsolete in your report. A rename is a plain `mv`, followed by registering the new path.
 - Register each new file as soon as it exists: `git add --intent-to-add <path>`. Until then `git diff` and `make lint` don't see the file, so neither would the reviewer or the checks. This stages none of its content.
 - Nothing else touches git's state: no commit, no push, no stash, no reset, no checkout or restore of a file. The maintainer makes every commit.
