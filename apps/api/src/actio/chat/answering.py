@@ -420,7 +420,7 @@ async def answer(
                         with anyio.CancelScope(shield=True):
                             await emit(step)
         if collected.finish is not None:
-            kept = _believed(collected.finish.usage, collected.parts, reserved, turn_id)
+            kept = believed(collected.finish.usage, collected.parts, reserved, f"turn {turn_id}")
             # The window of the request that was answered: a stand-in's is its own.
             answered = walk.answered
             ending = Ending(
@@ -707,8 +707,9 @@ def _costs_nothing(ending: Ending) -> bool:
 
 
 @dataclass(frozen=True, slots=True)
-class _Used:
-    """The tokens to count for a turn."""
+class Used:
+    """The tokens to count for a turn, or for a request of the developer gateway's
+    (`actio.chat.relay`): what goes into its row of the usage ledger."""
 
     input_tokens: int
     cached_input_tokens: int
@@ -717,12 +718,13 @@ class _Used:
     """Whether they are Actio's guess, because the provider reported none."""
 
 
-def _believed(
-    reported: Usage | None, written: list[Part], reserved: Reserved, turn_id: uuid.UUID
+def believed(
+    reported: Usage | None, written: list[Part], reserved: Reserved, whose: str
 ) -> Usage | None:
-    """What the model's server counted for a turn, unless that can't be right. Then
-    nothing, as if the server had counted nothing: the turn keeps no count, and is
-    counted by guess (`_used`). The log says what the server reported.
+    """What the model's server counted for a turn, or for a gateway's request, unless
+    that can't be right. Then nothing, as if the server had counted nothing: it keeps
+    no count, and is counted by guess (`used`). The log says what the server reported,
+    in the line of `whose`: `turn <id>`, or `request <id>`.
 
     A count can't be right when it can't be recorded at all, as a negative one can't,
     or one beyond what a row holds (`can_be_recorded`); or when it says that nothing was
@@ -745,9 +747,9 @@ def _believed(
     if possible and (reported.output_tokens > 0 or not has_words):
         return reported
     logger.warning(
-        "turn %s: its model's server reported counts that can't be right (read %d, %d of "
+        "%s: its model's server reported counts that can't be right (read %d, %d of "
         "that from its cache, wrote %d); it is counted by guess",
-        turn_id,
+        whose,
         reported.input_tokens,
         reported.cached_input_tokens,
         reported.output_tokens,
@@ -779,13 +781,14 @@ def _kept(reported: Timings | None, turn_id: uuid.UUID) -> Timings | None:
     return None
 
 
-def _used(ending: Ending, reserved: Reserved) -> _Used | None:
-    """What to count for a turn that ended this way. `None`: nothing.
+def used(ending: Ending, reserved: Reserved) -> Used | None:
+    """What to count for a turn that ended this way, or a gateway's request. `None`:
+    nothing.
 
     - **A failed turn costs nothing,** and neither does one that a shutdown
       interrupted. The fault was the model's, or Actio's own.
     - **A provider's count is taken as it is.** One that couldn't be right was dropped
-      when the turn ended (`_believed`), and never gets here.
+      when the turn ended (`believed`), and never gets here.
     - **Without one, what was written is counted by guess,** with the guess at the
       prompt that was made before the turn started. That is every stopped turn: a
       stream that is closed never sends its count. So stopping an answer at its last
@@ -797,13 +800,11 @@ def _used(ending: Ending, reserved: Reserved) -> _Used | None:
         return None
     if ending.usage is not None:
         counted = ending.usage
-        return _Used(
-            counted.input_tokens, counted.cached_input_tokens, counted.output_tokens, False
-        )
+        return Used(counted.input_tokens, counted.cached_input_tokens, counted.output_tokens, False)
     written = sum(tokens_in(part.text) for part in ending.parts)
     if written == 0:
         return None
-    return _Used(reserved.prompt_tokens, 0, written, estimated=True)
+    return Used(reserved.prompt_tokens, 0, written, estimated=True)
 
 
 async def _record(
@@ -828,18 +829,18 @@ async def _record(
     ledger: what they have counted must be in the ledger already. What they weren't
     told, the worker tells them later: the ledger's row is still noted as not counted.
     """
-    used = _used(ending, reserved)
+    counts = used(ending, reserved)
     credits = None
     try:
         async with open_session() as db:
-            if used is not None:
+            if counts is not None:
                 credits = usage.record(
                     db,
                     reserved,
-                    input_tokens=used.input_tokens,
-                    cached_input_tokens=used.cached_input_tokens,
-                    output_tokens=used.output_tokens,
-                    estimated=used.estimated,
+                    input_tokens=counts.input_tokens,
+                    cached_input_tokens=counts.cached_input_tokens,
+                    output_tokens=counts.output_tokens,
+                    estimated=counts.estimated,
                     now=now,
                 )
             recorded = await turns.finish(

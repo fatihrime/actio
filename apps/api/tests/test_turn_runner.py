@@ -254,6 +254,31 @@ async def test_a_turn_that_fails_is_logged_and_takes_nothing_else_down(
     assert other.ended == ["completed"]
 
 
+async def test_a_request_of_the_gateways_says_so_in_its_tasks_name_and_its_line_of_the_log(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """And is stopped and halted as a turn is: by its id."""
+    runner, work, request, broken = TurnRunner(), Work(), new_id(), new_id()
+
+    async def fails(_halt: Halt) -> None:
+        raise RuntimeError("something of Actio's own")
+
+    runner.start(request, work, kind="request")
+    await work.started.wait()
+    names = {task.get_name() for task in asyncio.all_tasks()}
+    with caplog.at_level(logging.ERROR, logger="actio.chat.running"):
+        runner.start(broken, fails, kind="request")
+        await soon(lambda: not runner.runs(broken))
+    stopped = await runner.stop(request)
+
+    assert f"request-{request}" in names
+    assert f"turn-{request}" not in names
+    assert f"request {broken}: it ended with an error" in caplog.text
+    assert "turn " not in caplog.text
+    assert stopped is True
+    assert work.ended == ["stopped"]
+
+
 async def test_a_turn_that_cannot_be_recorded_does_not_hold_a_shutdown_up_for_ever(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

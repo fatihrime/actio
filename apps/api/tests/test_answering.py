@@ -189,7 +189,7 @@ def test_a_turn_says_which_limit_its_answer_reached(
 
 
 def test_which_limit_is_told_by_the_counts_the_turn_keeps() -> None:
-    """A count that can't be right isn't kept (`_believed`): nor does it name a limit."""
+    """A count that can't be right isn't kept (`believed`): nor does it name a limit."""
     reported = Usage(input_tokens=4_000, output_tokens=96)
 
     kept = answering.reason_for(Finish(FinishReason.LENGTH, reported), None, context_window=4_096)

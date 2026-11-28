@@ -1,9 +1,14 @@
-"""The turns this process is writing, each in a task of its own.
+"""The turns this process is writing, each in a task of its own, and the developer
+gateway's requests too, which a shutdown ends as it ends a turn.
 
 A turn doesn't live inside the request that started it. The request starts it here and
 returns; the turn goes on whether or not anyone is reading, and tells its readers what
 it writes through `actio.chat.events`. So closing a page, or losing the connection,
 ends nothing.
+
+A gateway's request (`actio.chat.relay`) runs here too, as a `request` of its own, and
+its HTTP request waits for it: there a program that hangs up stops it (`stop`), since
+nobody else can read its answer.
 
 Two things end a turn before its model has finished, and both go through its `Halt`
 (`actio.chat.answering`):
@@ -57,8 +62,16 @@ class TurnRunner:
         self._timer: asyncio.TimerHandle | None = None
         self._halted = False
 
-    def start(self, turn_id: uuid.UUID, work: Callable[[Halt], Coroutine[Any, Any, None]]) -> None:
-        """Run a turn: `work`, given the `Halt` that ends it early.
+    def start(
+        self,
+        turn_id: uuid.UUID,
+        work: Callable[[Halt], Coroutine[Any, Any, None]],
+        *,
+        kind: str = "turn",
+    ) -> None:
+        """Run a turn: `work`, given the `Halt` that ends it early. `kind` says what it
+        is, `turn` or `request`, in its task's name, `<kind>-<its id>`, and in the line
+        the log says when it raises.
 
         Returns at once. `work` must record the turn however it ends; what it raises
         is logged, and goes nowhere else.
@@ -66,7 +79,7 @@ class TurnRunner:
         halt = Halt()
         if self._halted:
             halt("interrupted")  # too late to start anything: it ends as soon as it begins
-        task = asyncio.create_task(self._run(turn_id, work(halt)), name=f"turn-{turn_id}")
+        task = asyncio.create_task(self._run(turn_id, work(halt), kind), name=f"{kind}-{turn_id}")
         self._turns[turn_id] = _Running(task, halt)
 
     def runs(self, turn_id: uuid.UUID) -> bool:
@@ -131,10 +144,10 @@ class TurnRunner:
         for running in self._turns.values():
             running.halt("interrupted")
 
-    async def _run(self, turn_id: uuid.UUID, work: Coroutine[Any, Any, None]) -> None:
+    async def _run(self, turn_id: uuid.UUID, work: Coroutine[Any, Any, None], kind: str) -> None:
         try:
             await work
         except Exception:
-            logger.exception("turn %s: it ended with an error", turn_id)
+            logger.exception("%s %s: it ended with an error", kind, turn_id)
         finally:
             self._turns.pop(turn_id, None)
