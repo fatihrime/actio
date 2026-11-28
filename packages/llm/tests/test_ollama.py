@@ -25,6 +25,7 @@ from actio_llm import (
     FinishReason,
     LoadsAhead,
     ModelNotFoundError,
+    MustCall,
     Ollama,
     OpenAICompatible,
     ProviderError,
@@ -394,6 +395,28 @@ async def test_a_request_becomes_ollamas_json(serve: Serve) -> None:
             "think": "low",
         }
     ]
+
+
+@pytest.mark.parametrize("must_call", [MustCall(), MustCall("get_weather")])
+async def test_a_call_required_is_never_written_its_api_has_no_member_for_it(
+    serve: Serve, must_call: MustCall
+) -> None:
+    """Measured on Ollama 0.40.16: `tool_choice` isn't read at all. The body is the one
+    a request that requires no call sends, word for word."""
+    sent: list[dict[str, Any]] = []
+
+    def chat(request: httpx2.Request) -> httpx2.Response:
+        sent.append(json.loads(request.content))
+        return httpx2.Response(200, content=ndjson(DONE))
+
+    ollama = serve(chat)
+    await collect(ollama.stream(ask("Weather in Izmir?", tools=[WEATHER], must_call=must_call)))
+    await collect(ollama.stream(ask("Weather in Izmir?", tools=[WEATHER])))
+
+    required, free = sent
+    assert required == free
+    assert "tools" in required
+    assert not {"tool_choice", "must_call"} & set(required)
 
 
 async def test_a_plain_request_sets_only_the_safety_settings(serve: Serve) -> None:

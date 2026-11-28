@@ -387,6 +387,9 @@ def _body(request: ChatRequest, keep_alive: str | int) -> dict[str, Any]:
             }
             for tool in request.tools
         ]
+    # A call required of the model (`request.must_call`) isn't written: this API has no
+    # member for it. Measured on Ollama 0.40.16, `tool_choice` isn't read at all, and a
+    # model with tools calls one, or answers in words, as it chooses (ADR 0037).
     if request.thinking is not None:
         body["think"] = request.thinking
     return body

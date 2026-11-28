@@ -4,10 +4,20 @@ from collections.abc import Callable
 
 import pytest
 
-from actio_llm import ChatRequest, Finish, FinishReason, Timings, ToolSpec, Usage, User
+from actio_llm import (
+    ChatRequest,
+    Finish,
+    FinishReason,
+    MustCall,
+    Timings,
+    ToolSpec,
+    Usage,
+    User,
+)
 
 HELLO = [User("hello")]
 TOOL = ToolSpec("lookup", "Look something up.", {"type": "object"})
+OTHER = ToolSpec("required", "A tool may be called so.", {"type": "object"})
 
 
 @pytest.mark.parametrize(
@@ -18,11 +28,30 @@ TOOL = ToolSpec("lookup", "Look something up.", {"type": "object"})
         (lambda: ChatRequest(model="m", messages=HELLO, max_output_tokens=0), "max_output_tokens"),
         (lambda: ChatRequest(model="m", messages=HELLO, context_window=-1), "context_window"),
         (lambda: ChatRequest(model="m", messages=HELLO, tools=[TOOL, TOOL]), "unique"),
+        (
+            lambda: ChatRequest(model="m", messages=HELLO, must_call=MustCall()),
+            "only of a request that offers tools",
+        ),
+        (
+            lambda: ChatRequest(model="m", messages=HELLO, tools=[TOOL], must_call=MustCall("x")),
+            "isn't one of the request's",
+        ),
     ],
 )
 def test_rejects_requests_that_make_no_sense(make: Callable[[], ChatRequest], error: str) -> None:
     with pytest.raises(ValueError, match=error):
         make()
+
+
+@pytest.mark.parametrize("must_call", [None, MustCall(), MustCall("lookup"), MustCall("required")])
+def test_a_call_may_be_required_of_any_tool_offered_or_of_one_by_its_name(
+    must_call: MustCall | None,
+) -> None:
+    """A tool may be called `required` itself: the one named is a member of its own, apart
+    from whether any is."""
+    request = ChatRequest(model="m", messages=HELLO, tools=[TOOL, OTHER], must_call=must_call)
+
+    assert request.must_call == must_call
 
 
 def test_speed_is_output_tokens_over_generation_time() -> None:

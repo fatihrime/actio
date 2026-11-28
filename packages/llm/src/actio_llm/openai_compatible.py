@@ -15,6 +15,11 @@ differ, it reads leniently and sends explicitly:
   JSON text, each with the call's `index`. They are joined and parsed, and the call is
   yielded whole. A fragment without an `index`, as the Gemini API sends a whole call,
   starts a new call when it carries an id of its own.
+- **A call required** of the model (`ChatRequest.must_call`) is sent as `tool_choice`:
+  `"required"`, or the tool by its name. A request that requires none sends nothing,
+  and the model decides. Groq's layer refuses an answer that didn't call as asked. In a
+  stream, which is how this client asks, it sends the model's thought and its words and
+  then an error event (`tool_use_failed`), which is `StreamInterruptedError`.
 - **Token counts** are asked for with `stream_options.include_usage`. A server that
   ignores the option gets `Finish.usage = None`, never zeros. A `completion_tokens`
   that leaves the reasoning out, as the Gemini API's does, is made whole from
@@ -86,6 +91,7 @@ OWN_MEMBERS = frozenset(
         "stream",
         "stream_options",
         "tools",
+        "tool_choice",
         "temperature",
         "top_p",
         "seed",
@@ -219,6 +225,13 @@ class OpenAICompatible:
                 }
                 for tool in request.tools
             ]
+        # A call required: of any tool, or of the one named. Nothing otherwise, and the
+        # server's default is the model's own choice.
+        if request.must_call is not None:
+            named = request.must_call.tool
+            body["tool_choice"] = (
+                "required" if named is None else {"type": "function", "function": {"name": named}}
+            )
         # A copy for each request: nothing nested is shared between two bodies.
         if request.thinking is False:
             body.update(copy.deepcopy(self._thinking_off))

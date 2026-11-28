@@ -60,6 +60,8 @@ async def ask() -> None:
 
 A stream is any number of `TextDelta`, `ReasoningDelta` and `ToolCall` events, then exactly one `Finish`. Leaving the `aclosing` block early closes the connection, and Ollama stops generating: that is how an answer is stopped.
 
+A request may offer the model tools (`tools`, each a `ToolSpec`), and require a call of one of them (`must_call`): `MustCall()` of any of them, `MustCall("get_weather")` of that one. A request that requires a call offers tools, and names one of its own, or it is refused with a `ValueError`. Whether the model is told is its adapter's to say (below): a server that can't be told may answer in words all the same, so a caller that needs the call checks the answer itself.
+
 ## Loading a model ahead
 
 Ollama loads a model at the first request for it, and lets it go five minutes after the last one (`keep_alive`). Until it is loaded again, the next question waits for the load: seconds, for a model of a few gigabytes. `load` has it loaded before anything is asked:
@@ -91,6 +93,7 @@ On both engines:
 - **Every answer has a token limit:** the request's `max_output_tokens`, never more than its `context_window`, and 4,096 when it names neither. Measured without one: a small reasoning model thought for 7,297 tokens, three minutes, to say hello.
 - **A server older than 0.40 is refused** with `UnsupportedServerError` before any prompt is sent, because it may ignore the flags that stop the default engine from cutting prompts.
 - **A model that asks for a tool** finishes with the reason `tool_calls`. Ollama itself says `stop`.
+- **A call required** (`must_call`) is never written: Ollama's API has no member for it. Measured on 0.40.16, it reads no `tool_choice`, and a model offered tools calls one, or answers in words, as it chooses.
 
 It also reports what the usage limits and the interface need:
 
@@ -119,6 +122,7 @@ The client carries the address and the credentials; the adapter never sees a key
 | The Gemini API's `completion_tokens` leaves the reasoning out, which its `total_tokens` holds | The output is `total_tokens - prompt_tokens` when that is more |
 | Groq says where the time went, in seconds | `Finish.timings`, as from Ollama, with no time to load |
 | Some finish a tool call with the reason `stop` | The finish reason is `tool_calls` whenever a tool was called |
+| A call can be required of the model, of any tool or of one by its name | `must_call` is sent as `tool_choice`, `"required"` or `{"type": "function", "function": {"name": …}}`, and nothing when the request requires none. Groq refuses an answer that didn't call as asked: in a stream, after the model's words, with an error event, a `StreamInterruptedError` |
 | The output limit is `max_completion_tokens`; older servers only know `max_tokens` | Sends the first; `output_limit_field="max_tokens"` switches |
 | Groq's models and `gemini-3.5-flash-lite` refuse to be told `reasoning_effort: "none"`, and the Gemini API sends a model's thoughts only when asked to | `thinking_off` and `thinking_on` say, for each model, what goes into a request that asks for no reasoning and for some. Left out: `{"reasoning_effort": "none"}`, and nothing. An empty mapping is nothing |
 | A refusal is `{"error": {...}}`, or a list of one (the Gemini API). A 429 says how long to wait in `Retry-After`, or in its body (the Gemini API) | Reads both |
@@ -233,6 +237,8 @@ prompt_tokens(prompt)  # 31, with what a chat template writes around the two mes
 ```
 
 - **Three rules:** a digit is a token, a punctuation mark is a token, and everything else is four bytes to a token. White space is free.
+- **Any text is counted:** half of a surrogate pair, which a server sends when it cuts an emoji in two and which no UTF-8 holds, counts as the three bytes it would take. A guess never raises.
+- **A tool and a call are counted as the model reads them:** `prompt_tokens(messages, tools)` and `call_tokens(call)` count their JSON's text with its characters as they are, never by its escapes, six characters of JSON for one `ş`. Counted by the escapes, a tool described in Turkish came to 102 tokens for 86, and one in Japanese to 157 for 82.
 - **Measured against two models' own counts,** for whole prompts, as guess ÷ count:
 
     | | English | Turkish | Python | Japanese | JSON full of numbers |

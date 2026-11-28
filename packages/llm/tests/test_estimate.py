@@ -9,7 +9,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from actio_llm import Assistant, Message, System, ToolCall, ToolResult, ToolSpec, User
-from actio_llm.estimate import PER_MESSAGE, PER_PROMPT, prompt_tokens, tokens_in
+from actio_llm.estimate import PER_MESSAGE, PER_PROMPT, call_tokens, prompt_tokens, tokens_in
 
 
 @pytest.mark.parametrize(
@@ -25,10 +25,22 @@ from actio_llm.estimate import PER_MESSAGE, PER_PROMPT, prompt_tokens, tokens_in
         ('{"id": 42}', 2 + 5 + 1),  # two digits, five marks, and `id`
         ("çay", 1),  # four bytes: `ç` takes two
         ("自転車", 3),  # nine bytes
+        ("\ud83d", 1),  # half a surrogate pair: the three bytes it would take
+        ("a\ud800b", 2),  # five bytes
     ],
 )
 def test_a_text_is_counted_by_three_rules(text: str, tokens: int) -> None:
     assert tokens_in(text) == tokens
+
+
+@given(st.text(st.characters(exclude_categories=[])), st.text(st.characters(exclude_categories=[])))
+def test_a_text_that_no_utf8_holds_is_counted_all_the_same(first: str, second: str) -> None:
+    """Any text at all, half a surrogate pair too, which a model's server can send when
+    it cuts an emoji in two: the guess is asked to count what a model wrote before
+    anything made it storable, and an error here would fail the answer."""
+    assert 0 <= tokens_in(first) <= tokens_in(first + second)
+    # An emoji whose halves came in two pieces counts no less than the halves joined.
+    assert tokens_in("\ud83d") + tokens_in("\ude00") >= tokens_in("😀") > 0
 
 
 def test_numbers_are_not_counted_like_words() -> None:
@@ -80,6 +92,17 @@ def test_a_prompt_counts_what_a_tool_loop_sends_back() -> None:
     )
 
 
+def test_a_call_a_model_writes_counts_as_one_sent_back_in_a_prompt() -> None:
+    """Its name and its arguments' text: so an answer that is a call alone is never
+    counted as nothing, and the same call costs the same written and read again."""
+    call = ToolCall("call-1", "lookup", {"sku": "VC42"})
+    with_call: list[Message] = [Assistant(tool_calls=(call,))]
+
+    assert call_tokens(call) == tokens_in("lookup") + tokens_in('{"sku": "VC42"}')
+    assert call_tokens(ToolCall("c", "x", {})) > 0
+    assert prompt_tokens(with_call) - prompt_tokens([Assistant()]) == call_tokens(call)
+
+
 def test_a_prompt_counts_the_tools_offered_with_it() -> None:
     messages = [User("Is it in stock?")]
     tool = ToolSpec("lookup", "Look a part up by its number.", {"type": "object"})
@@ -88,3 +111,21 @@ def test_a_prompt_counts_the_tools_offered_with_it() -> None:
 
     assert with_tool > prompt_tokens(messages) + tokens_in("Look a part up by its number.")
     assert prompt_tokens(messages, [tool, tool]) - with_tool == with_tool - prompt_tokens(messages)
+
+
+def test_a_tool_and_a_call_are_counted_with_their_characters_as_they_are() -> None:
+    """Never by JSON's escapes of them, `\\u015f` for `ş`: counted so, a tool described
+    in Turkish came to 102 tokens for 86, and one in Japanese to 157 for 82, where the
+    same tool in English is 84 either way."""
+    messages = [User("Hava nasıl?")]
+    tool = ToolSpec("hava", "Bir şehirdeki hava durumu, şu anda.", {"type": "object"})
+    as_it_is = (
+        '{"name": "hava", "description": "Bir şehirdeki hava durumu, şu anda.",'
+        ' "parameters": {"type": "object"}}'
+    )
+    call = ToolCall("call-1", "hava", {"şehir": "İzmir", "都市": "東京"})
+
+    assert prompt_tokens(messages, [tool]) - prompt_tokens(messages) == tokens_in(as_it_is)
+    assert call_tokens(call) == tokens_in("hava") + tokens_in('{"şehir": "İzmir", "都市": "東京"}')
+    # Half a pair in a call's name or its arguments, as a model's server may send one.
+    assert call_tokens(ToolCall("c", "look\ud800up", {"q": "\udfff"})) > 0

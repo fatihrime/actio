@@ -28,6 +28,7 @@ from actio_llm import (
     FinishReason,
     LLMError,
     ModelNotFoundError,
+    MustCall,
     ProviderError,
     ProviderUnavailableError,
     RateLimitedError,
@@ -383,6 +384,36 @@ async def test_a_request_becomes_openais_json(serve: Serve) -> None:
 
 
 @pytest.mark.parametrize(
+    ("must_call", "sent"),
+    [
+        (MustCall(), "required"),
+        (MustCall("get_weather"), {"type": "function", "function": {"name": "get_weather"}}),
+    ],
+)
+async def test_a_call_required_becomes_tool_choice(
+    serve: Serve, must_call: MustCall, sent: Any
+) -> None:
+    """Of any tool, or of the one named; and a request that requires none, with tools or
+    without, has no `tool_choice`, as every request recorded before it has none."""
+    bodies: list[dict[str, Any]] = []
+
+    def chat(request: httpx2.Request) -> httpx2.Response:
+        bodies.append(json.loads(request.content))
+        return httpx2.Response(200, content=sse(STOP))
+
+    adapter = serve(chat)
+    await collect(adapter.stream(ask("hi", tools=[WEATHER], must_call=must_call)))
+    await collect(adapter.stream(ask("hi", tools=[WEATHER])))
+    await collect(adapter.stream(ask("hi")))
+
+    required, offered, plain = bodies
+    assert required["tool_choice"] == sent
+    assert required["tools"] == offered["tools"]
+    assert "tool_choice" not in offered
+    assert "tool_choice" not in plain
+
+
+@pytest.mark.parametrize(
     ("thinking", "sent"), [(None, None), (True, None), (False, "none"), ("low", "low")]
 )
 async def test_thinking_becomes_reasoning_effort(
@@ -481,6 +512,7 @@ async def test_every_member_the_client_writes_is_one_of_its_own(
     request = ask(
         "hi",
         tools=[WEATHER],
+        must_call=MustCall(),
         max_output_tokens=512,
         temperature=0.2,
         top_p=0.9,

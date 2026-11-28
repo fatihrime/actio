@@ -78,6 +78,14 @@ class ToolSpec:
 
 
 @dataclass(frozen=True, slots=True)
+class MustCall:
+    """The model has to call a tool of the request's: the one called `tool`, or with
+    `None` any of them, as it chooses."""
+
+    tool: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class ChatRequest:
     model: str
     """The model's name at the provider, such as `qwen3.5:4b`."""
@@ -103,6 +111,11 @@ class ChatRequest:
     seed: int | None = None
     stop: Sequence[str] = field(default=(), hash=False)
     """Strings that end the answer when the model writes them."""
+    must_call: MustCall | None = None
+    """That the model has to call one of `tools`, or the one it names. `None`: the
+    model decides whether to call one. What a provider makes of it is its adapter's to
+    say: a server whose API has no way to say it is told nothing, and its model may
+    answer in words all the same."""
 
     def __post_init__(self) -> None:
         if not self.model:
@@ -113,9 +126,16 @@ class ChatRequest:
             value = getattr(self, name)
             if value is not None and value < 1:
                 raise ValueError(f"{name} must be at least 1, got {value}")
+        # Never the names themselves: they are a program's own, and an error's text ends
+        # up in a log.
         names = [tool.name for tool in self.tools]
         if len(set(names)) != len(names):
-            raise ValueError(f"tool names must be unique, got {names}")
+            raise ValueError(f"tool names must be unique, and {len(names)} tools have fewer")
+        if self.must_call is not None:
+            if not self.tools:
+                raise ValueError("a call can be required only of a request that offers tools")
+            if self.must_call.tool is not None and self.must_call.tool not in names:
+                raise ValueError("the tool to call isn't one of the request's")
 
 
 # --- Stream events -------------------------------------------------------------------

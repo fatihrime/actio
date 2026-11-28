@@ -30,7 +30,7 @@ import math
 import string
 from collections.abc import Sequence
 
-from actio_llm.chat import Assistant, Message, ToolSpec
+from actio_llm.chat import Assistant, Message, ToolCall, ToolSpec
 
 BYTES_PER_TOKEN = 4
 """For text that is neither digits nor punctuation."""
@@ -48,7 +48,9 @@ _ONE_EACH = frozenset(string.digits + string.punctuation)
 
 
 def tokens_in(text: str) -> int:
-    """About how many tokens `text` is."""
+    """About how many tokens `text` is: any text, as a model's server sent it too. Half
+    of a surrogate pair, which no UTF-8 holds, counts as the three bytes it would take:
+    a guess never fails on what it is asked to count."""
     one_each = 0
     spaces = 0  # in bytes: a space outside ASCII takes more than one
     for character in text:
@@ -56,8 +58,16 @@ def tokens_in(text: str) -> int:
             one_each += 1
         elif character.isspace():
             spaces += len(character.encode())
-    other = len(text.encode()) - one_each - spaces
+    other = len(text.encode(errors="surrogatepass")) - one_each - spaces
     return one_each + math.ceil(other / BYTES_PER_TOKEN)
+
+
+def call_tokens(call: ToolCall) -> int:
+    """About how many tokens a call of a tool is, as a model writes it, or is sent it
+    back in an earlier answer: its name, and its arguments' JSON text, with its
+    characters as they are. A model reads and writes the characters, never JSON's
+    escapes of them, which would count a letter outside ASCII several times over."""
+    return tokens_in(call.name) + tokens_in(json.dumps(call.arguments, ensure_ascii=False))
 
 
 def prompt_tokens(messages: Sequence[Message], tools: Sequence[ToolSpec] = ()) -> int:
@@ -69,12 +79,13 @@ def prompt_tokens(messages: Sequence[Message], tools: Sequence[ToolSpec] = ()) -
         if isinstance(message, Assistant):
             total += tokens_in(message.reasoning)
             for call in message.tool_calls:
-                total += tokens_in(call.name) + tokens_in(json.dumps(call.arguments))
+                total += call_tokens(call)
     for tool in tools:
         described = {
             "name": tool.name,
             "description": tool.description,
             "parameters": tool.parameters,
         }
-        total += tokens_in(json.dumps(described))
+        # Its characters as they are, as a call's arguments are counted (`call_tokens`).
+        total += tokens_in(json.dumps(described, ensure_ascii=False))
     return total
