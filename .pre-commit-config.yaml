@@ -26,12 +26,12 @@ repos:
       # The recorded streams are kept byte for byte as the API sent them. A stream ends
       # with an empty line, which these two hooks would tidy away.
       - id: end-of-file-fixer
-        exclude: ^apps/api/tests/fixtures/turns/.*\.sse$
+        exclude: ^apps/api/tests/fixtures/(turns|gateway)/.*\.sse$
       - id: mixed-line-ending
         args: [--fix=lf]
       - id: trailing-whitespace
         args: [--markdown-linebreak-ext=md]
-        exclude: ^apps/api/tests/fixtures/turns/.*\.sse$
+        exclude: ^apps/api/tests/fixtures/(turns|gateway)/.*\.sse$
 
   # Python, with the tool versions locked in uv.lock.
   - repo: local
