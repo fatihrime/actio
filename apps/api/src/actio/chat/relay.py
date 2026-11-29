@@ -59,11 +59,14 @@ from both (`Answer`, `code_for`, `reason_for`, `believed`, `used`):
 
 Then it records what the request cost, under a shield, as a turn's record does it: its
 row of the usage ledger in a transaction of its own, under the request's own id, which
-is its reservation's; then the counters are told (`settle`); then, once they were, the
+is its reservation's, naming the API key that asked, and in the same transaction the
+same credits added to what that key has spent (`keys.spent`, ADR 0041), so that both are
+committed or neither; then the counters are told (`settle`); then, once they were, the
 note that they weren't is taken away, in a transaction of its own that fails nothing.
-A request that used nothing is released instead. Nothing else of it is stored: neither
-its messages nor its answer. A row that can't be written is `NotRecordedError`, once
-the hold is given back: an answer never leaves uncounted.
+A request that used nothing is released instead, and adds nothing to its key. Nothing
+else of it is stored: neither its messages nor its answer. A row, or a key's sums, that
+can't be written is `NotRecordedError`, once the hold is given back: an answer never
+leaves uncounted.
 
 The log says what a turn's says, in a request's line, `request <id>`: a model asked once
 more, failed and passed over, answered in another's place, still writing at its
@@ -107,6 +110,7 @@ from actio.chat.turns import Ending
 from actio.core.at_once import AtOnce, AtOnceUnavailableError, Place
 from actio.core.budget import Budgets
 from actio.core.text import storable, storable_json
+from actio.identity import keys
 from actio.usage.limits import Reserved, UsageLimits
 from actio_llm import (
     Link,
@@ -631,9 +635,10 @@ async def _record(
     reserved: Reserved,
     calls: list[ToolCall],
 ) -> tuple[int | None, Used | None]:
-    """Write what the request used to the usage ledger, in a transaction of its own; then
-    tell the counters, and once they were told, note that they were, in a transaction of
-    its own. A request that used nothing is released instead. Returns what it cost, and
+    """Write what the request used to the usage ledger, and add what it cost to what its
+    key has spent, in one transaction of its own; then tell the counters, and once they
+    were told, note that they were, in a transaction of its own. A request that used
+    nothing is released instead, and adds nothing to its key. Returns what it cost, and
     the tokens counted: by guess, its answer's `calls` too.
 
     In that order, because the counters can be lost and are then rebuilt from the ledger,
@@ -654,6 +659,10 @@ async def _record(
                 estimated=counts.estimated,
                 now=now,
             )
+            if reserved.key_id is not None:
+                # With the row that names the key, in its transaction: both are
+                # committed, or neither, and the key's sums are its rows'.
+                await keys.spent(db, key_id=reserved.key_id, credits=credits)
             await db.commit()
     except (SQLAlchemyError, OSError) as error:
         logger.error(

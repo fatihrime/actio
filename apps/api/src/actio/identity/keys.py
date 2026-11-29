@@ -1,4 +1,5 @@
-"""API keys: making one, an account's keys, revoking one, recognizing one.
+"""API keys: making one, an account's keys, revoking one, recognizing one, and what one
+has spent.
 
 A key is `act_`, eight characters, `_`, and 43 more, 56 in all: digits and ASCII
 letters, drawn with `secrets`. The 43 are a little over 256 bits. With no other sign in
@@ -12,6 +13,10 @@ Revoking a key deletes its row: from the next request it is answered as a key th
 never was. How many keys an account may have is its plan's to say, which the caller
 asks: nothing here reads the plans.
 
+A key's row says what the requests asked with it have cost, and how many there were:
+the sums of its rows of the usage ledger, each added in the transaction that writes the
+row (`spent`, ADR 0041).
+
 Like `sessions`, these functions change rows but never commit, and take the time as
 `now`.
 """
@@ -24,7 +29,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from actio.identity.models import ApiKey, User
@@ -72,6 +77,11 @@ class KeyHolder:
     created_at: datetime
     last_used_at: datetime | None
     """As it is after this use: written at most once every `USED_RESOLUTION`."""
+    spent_credits: int
+    """What the key's requests have cost, in credits, as its row said when it was read
+    with this use: what this request costs comes after."""
+    spent_requests: int
+    """How many of the key's requests are in the usage ledger, as its row said then."""
     user_id: uuid.UUID
     email: str
     """The account's address. An account has one: a guest has none, and holds no key."""
@@ -122,6 +132,10 @@ async def make(
         key_hash=hash_key(text),
         created_at=now,
         last_used_at=None,
+        # Set here, though the columns have defaults: the new object says them from the
+        # start, whether or not its flush reads back what the database filled in.
+        spent_credits=0,
+        spent_requests=0,
     )
     db.add(key)
     await db.flush()
@@ -174,9 +188,32 @@ async def recognize(db: AsyncSession, text: str, *, now: datetime) -> KeyHolder 
         prefix=key.prefix,
         created_at=key.created_at,
         last_used_at=key.last_used_at,
+        spent_credits=key.spent_credits,
+        spent_requests=key.spent_requests,
         user_id=user.id,
         email=user.email,
         own_plan=user.plan,
+    )
+
+
+async def spent(db: AsyncSession, *, key_id: uuid.UUID, credits: int) -> None:
+    """Add what one request asked with the key `key_id` cost, `credits`, to what the key
+    has spent, and the request to those counted: in the transaction that writes the
+    request's row of the usage ledger, so that the two are committed together or not at
+    all. Nothing else adds to them.
+
+    Added in the database, by one statement that adds to the columns themselves, never
+    by a row read here and written back: two requests of the key recorded at once each
+    add theirs, the second once the first is committed, to what it left. A key whose row
+    is gone, revoked while its request was under way, changes nothing, and nothing is
+    raised: its request's row of the ledger names it all the same."""
+    await db.execute(
+        update(ApiKey)
+        .where(ApiKey.id == key_id)
+        .values(
+            spent_credits=ApiKey.spent_credits + credits,
+            spent_requests=ApiKey.spent_requests + 1,
+        )
     )
 
 

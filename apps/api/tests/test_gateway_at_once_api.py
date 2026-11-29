@@ -792,6 +792,7 @@ async def test_a_request_cancelled_from_outside_gives_its_place_back(
             db,
             Account(me, is_guest=False, own_plan="dev"),
             request_id,
+            key_id=uuid.UUID(opened.key.id),
             model="standard",
             prompt_tokens=10,
             max_output_tokens=512,

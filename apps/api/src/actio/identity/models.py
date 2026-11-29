@@ -3,7 +3,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import CheckConstraint, ForeignKey, LargeBinary
+from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, LargeBinary, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from actio.core.database import Base
@@ -85,3 +85,11 @@ class ApiKey(Base):
     last_used_at: Mapped[datetime | None]
     """When a request last carried it, written at most once a minute, so that using a
     key isn't a write each time. Empty until a request has."""
+    spent_credits: Mapped[int] = mapped_column(BigInteger, server_default=text("0"))
+    """What the requests asked with the key have cost, in credits: the credits of the
+    rows of the usage ledger that name it, added up as each is written, in the same
+    transaction (`keys.spent`). A key made before migration 0017 counts from then on."""
+    spent_requests: Mapped[int] = mapped_column(server_default=text("0"))
+    """How many requests asked with the key are in the usage ledger: those its model
+    answered for nothing among them, and none that was refused or whose model failed,
+    which cost nothing and have no row."""

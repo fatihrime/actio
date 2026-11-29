@@ -1,7 +1,8 @@
 """API keys below the API, against a real Postgres: making one, an account's keys,
-revoking one and recognizing one. No key is written in this file: each is made when the
-test runs."""
+revoking one, recognizing one, and what one has spent. No key is written in this file:
+each is made when the test runs."""
 
+import asyncio
 import hashlib
 import re
 import secrets
@@ -23,6 +24,9 @@ pytestmark = pytest.mark.anyio
 
 NOON = datetime(2026, 11, 10, 12, 0, tzinfo=UTC)
 NOWHERE_DATABASE = "postgresql://actio:unused@127.0.0.1:1/actio"  # nothing listens on port 1
+PATIENCE_S = 5.0
+"""How long a test waits for the database to get somewhere. It takes milliseconds; this
+only keeps a broken rule from hanging the test run."""
 
 FORM = re.compile(r"act_[0-9A-Za-z]{8}_[0-9A-Za-z]{43}")
 """A key's form, as ADR 0033 states it: written here apart from the module's own."""
@@ -100,6 +104,8 @@ async def test_a_key_is_recognized_with_its_account(db: AsyncSession) -> None:
         prefix=key[:12],
         created_at=NOON,
         last_used_at=NOON + timedelta(hours=1),
+        spent_credits=0,
+        spent_requests=0,
         user_id=user_id,
         email="deniz@example.com",
         own_plan=None,
@@ -286,3 +292,128 @@ async def test_deleting_an_account_deletes_its_keys(db: AsyncSession) -> None:
 
     assert await keys.recognize(db, key, now=NOON) is None
     assert await count(db) == 0
+
+
+# --- What a key has spent ---------------------------------------------------------------
+
+
+async def sums(db: AsyncSession) -> dict[uuid.UUID, tuple[int, int]]:
+    """What each key has spent, in credits and in requests, as the database has it now:
+    read from the table, never from the session's objects."""
+    rows = await db.execute(select(ApiKey.id, ApiKey.spent_credits, ApiKey.spent_requests))
+    found = {key_id: (credits, requests) for key_id, credits, requests in rows}
+    await db.commit()  # the next look starts from what the database has then
+    return found
+
+
+async def test_what_a_request_cost_is_added_to_its_key_alone(db: AsyncSession) -> None:
+    """Credits and one request each time, to the key named: never to another key of the
+    account, nor to another account's."""
+    deniz = await an_account(db)
+    ece = await an_account(db, "ece@example.com")
+    _, first = await made(db, deniz)
+    _, second = await made(db, deniz)
+    _, others = await made(db, ece)
+    await db.commit()
+
+    await keys.spent(db, key_id=first.id, credits=40)
+    await keys.spent(db, key_id=first.id, credits=3)
+    await keys.spent(db, key_id=first.id, credits=0)  # a model that answered for nothing
+    await db.commit()
+
+    assert await sums(db) == {first.id: (43, 3), second.id: (0, 0), others.id: (0, 0)}
+
+
+async def test_what_a_key_spent_is_kept_by_its_callers_transaction(db: AsyncSession) -> None:
+    """It commits nothing itself: rolled back with the ledger's row, it was never added."""
+    user_id = await an_account(db)
+    _, row = await made(db, user_id)
+    key_id = row.id  # the rollback leaves the row's object to be read again
+    await db.commit()
+
+    await keys.spent(db, key_id=key_id, credits=40)
+    await db.rollback()
+
+    assert await sums(db) == {key_id: (0, 0)}
+
+
+async def test_a_key_whose_row_is_gone_has_nothing_added_and_nothing_is_raised(
+    db: AsyncSession,
+) -> None:
+    """Revoked while its request was under way: no row is left, and none is made."""
+    user_id = await an_account(db)
+    _, row = await made(db, user_id)
+    await db.commit()
+    assert await keys.revoke(db, key_id=row.id, user_id=user_id)
+    await db.commit()
+
+    await keys.spent(db, key_id=row.id, credits=40)
+    await db.commit()
+
+    assert await sums(db) == {}
+
+
+async def until_one_waits_for_a_lock(db: AsyncSession) -> None:
+    """Until a transaction on this test's database waits for a lock another holds, as
+    Postgres says. With a time limit: the test fails if none ever does."""
+    async with asyncio.timeout(PATIENCE_S):
+        while True:
+            waiting = await db.scalar(
+                text(
+                    "SELECT count(DISTINCT pid) FROM pg_locks WHERE NOT granted AND pid IN"
+                    " (SELECT pid FROM pg_stat_activity WHERE datname = current_database())"
+                )
+            )
+            await db.commit()  # the next look starts from what the database has then
+            if waiting == 1:
+                return
+            await asyncio.sleep(0.01)
+
+
+async def test_two_requests_of_a_key_recorded_at_once_each_add_theirs(
+    db: AsyncSession, migrated: str
+) -> None:
+    """The first has added and not yet committed, and holds the key's row; the second's
+    add waits for it, and once the first is committed adds to what it left. A sum read
+    here and written back would have the second write over the first."""
+    user_id = await an_account(db)
+    _, row = await made(db, user_id)
+    await db.commit()
+    engine = create_engine(migrated)
+    try:
+        open_session = create_session_factory(engine)
+        async with open_session() as first, open_session() as second:
+            await keys.spent(first, key_id=row.id, credits=40)
+            adding = asyncio.create_task(keys.spent(second, key_id=row.id, credits=2))
+            try:
+                await until_one_waits_for_a_lock(db)
+                waited = not adding.done()
+                await first.commit()
+                async with asyncio.timeout(PATIENCE_S):
+                    await adding
+                await second.commit()
+            finally:
+                adding.cancel()  # whatever happened: nothing is left waiting
+                await first.rollback()
+                await second.rollback()
+    finally:
+        await engine.dispose()
+
+    assert waited
+    assert await sums(db) == {row.id: (42, 2)}
+
+
+async def test_a_key_is_recognized_with_what_it_has_spent(db: AsyncSession) -> None:
+    """As its row has the sums, read in the statement that finds the key."""
+    user_id = await an_account(db)
+    key, row = await made(db, user_id)
+    await db.commit()
+    await keys.spent(db, key_id=row.id, credits=40)
+    await keys.spent(db, key_id=row.id, credits=7)
+    await db.commit()
+    db.expunge_all()  # so that the key is read from its row, and not from this session
+
+    holder = await keys.recognize(db, key, now=NOON)
+
+    assert holder is not None
+    assert (holder.spent_credits, holder.spent_requests) == (47, 2)

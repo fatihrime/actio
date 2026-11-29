@@ -28,9 +28,11 @@ taken is back before the refusal leaves, and a request that runs gives its place
 once it is recorded, before its answer's end leaves. It runs in the app's `TurnRunner`,
 as a `request`, so that a shutdown ends it as it ends a turn, and the route waits for
 it: a program that hangs up stops its model, since nobody else can read the answer.
-Nothing of it is stored but what it cost, its row of the usage ledger
-(`actio.chat.relay`). Not passed, on purpose: the chat's rate limit, a person's pace,
-and the plan's answers at once, counted from turns' rows.
+Nothing of it is stored but what it cost: its row of the usage ledger, which names its
+key, and the same added to what its key has spent (`actio.chat.relay`, ADR 0041). The
+log says which key asked, once the request is past its key's own limits. Not passed, on
+purpose: the chat's rate limit, a person's pace, and the plan's answers at once, counted
+from turns' rows.
 
 A streamed answer's response begins with the model's first piece (ADR 0036). Until
 then everything is as for a whole answer: a model that failed, a shutdown, a row of the
@@ -308,6 +310,17 @@ async def create_chat_completion(
     # Right after the pace, so that a request refused for its pace asks nothing of the
     # count, and before anything that costs more than the refusal.
     under_way = await _take_a_place(resources.at_once, key, request_id, now)
+    # Which key asked, once it is past its key's own limits, whose refusals say nothing:
+    # so every later line of the request's has one before it that names its key, also
+    # when it fails and leaves no row. Ids and the model's name alone, never the key's
+    # name or prefix, which a person wrote or which is part of the key.
+    logger.info(
+        "request %s: asked with the API key %s, of account %s, for model %s",
+        request_id,
+        key.holder.key_id,
+        key.holder.user_id,
+        offered.name,
+    )
     # From here until the runner has the work, whatever leaves the route gives the place
     # back before its response leaves: from then on the relay gives it back.
     try:
@@ -818,7 +831,8 @@ async def _reserve(
     it can't run: for `offered`, the model the request asks, at its price, for a prompt
     of about `prompt` tokens and an answer of no more than its longest, nor than the
     request asked for. The hold lasts as long as a turn's, and is renewed while the
-    request runs (`relay.HELD_FOR`)."""
+    request runs (`relay.HELD_FOR`). The reservation names the key, which the request's
+    row of the ledger names, and whose sums its cost is added to (ADR 0041)."""
     longest = offered.max_output_tokens
     try:
         return await usage.reserve(
@@ -826,6 +840,7 @@ async def _reserve(
             # Never a guest's: a key on a guest's row is nobody's (`keys.recognize`).
             Account(holder.user_id, is_guest=False, own_plan=holder.own_plan),
             request_id,
+            key_id=holder.key_id,
             model=offered.name,
             prompt_tokens=prompt,
             max_output_tokens=longest if asked_at_most is None else min(longest, asked_at_most),

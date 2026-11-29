@@ -1,13 +1,14 @@
 // The developer gateway through the whole stack (ADR 0034, ADR 0035, ADR 0036, ADR 0037,
-// ADR 0039, ADR 0040): a key made in the account's place on the page lists the models
-// with OpenAI's own JavaScript SDK, pointed at the stack's address with /v1 and trying
-// nothing twice, and is given answers by the fake model, whole and streamed through the
-// proxy as they are written, which the account's usage counts, and the fake's calls of
-// the program's own tools, as often as its pace allows and as many at once as it may
-// have under way; and the gateway's refusals are OpenAI's errors, which the SDK reads,
-// the proxy's refusal of a body too large among them. What each route answers, member
-// by member, is the API's tests' (apps/api/tests/test_gateway_api.py,
-// apps/api/tests/test_gateway_pace_api.py, apps/api/tests/test_gateway_at_once_api.py).
+// ADR 0039, ADR 0040, ADR 0041): a key made in the account's place on the page lists the
+// models with OpenAI's own JavaScript SDK, pointed at the stack's address with /v1 and
+// trying nothing twice, and is given answers by the fake model, whole and streamed
+// through the proxy as they are written, which the account's usage counts, and so does
+// the key itself, and the fake's calls of the program's own tools, as often as its pace
+// allows and as many at once as it may have under way; and the gateway's refusals are
+// OpenAI's errors, which the SDK reads, the proxy's refusal of a body too large among
+// them. What each route answers, member by member, is the API's tests'
+// (apps/api/tests/test_gateway_api.py, apps/api/tests/test_gateway_pace_api.py,
+// apps/api/tests/test_gateway_at_once_api.py).
 import { randomInt } from "node:crypto";
 
 import type { Page } from "@playwright/test";
@@ -204,6 +205,50 @@ async function session(
   if (found === undefined) throw new Error("The usage says no session.");
   return { used: found.used, reserved: found.reserved };
 }
+
+test("each key says what its chat completions spent, in the account's list and at GET /api/key, and the account's usage counts them", async ({
+  chat,
+  page,
+  baseURL,
+  request,
+}) => {
+  const { keys } = await anAccountsKeys(chat, page);
+  const first = await make(keys, "First");
+  await keys.getByRole("button", { name: "Done" }).click();
+  await make(keys, "Second");
+  const sdk = gateway(first, baseURL);
+
+  // The fake counts a word as a token: four read and five written. A credit a word
+  // here for "standard", and nothing for "local", which is counted all the same.
+  for (const model of ["standard", "local"]) {
+    const answered = await sdk.chat.completions.create({
+      model,
+      messages: question("Name a bike part."),
+    });
+    expect(answered.usage?.total_tokens, model).toBe(9);
+  }
+
+  // What the page reads, with its session.
+  const listed = await page.request.get("/api/keys");
+  expect(listed.status()).toBe(200);
+  const { keys: spent } = (await listed.json()) as {
+    keys: { name: string; spent: unknown }[];
+  };
+  expect(spent.map((key) => ({ name: key.name, spent: key.spent }))).toEqual([
+    { name: "First", spent: { credits: 9, requests: 2 } },
+    { name: "Second", spent: { credits: 0, requests: 0 } },
+  ]);
+  expect(await session(page)).toEqual({ used: 9, reserved: 0 });
+  // A request of the test's own, with the first key and no cookie.
+  const asked = await request.get("/api/key", {
+    headers: { Authorization: `Bearer ${first}` },
+  });
+  expect(asked.status()).toBe(200);
+  expect(((await asked.json()) as { spent: unknown }).spent).toEqual({
+    credits: 9,
+    requests: 2,
+  });
+});
 
 test("a streamed answer arrives through the proxy as it is written, as an event stream, with its usage, which the account's usage counts", async ({
   chat,

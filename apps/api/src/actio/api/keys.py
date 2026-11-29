@@ -8,7 +8,9 @@
 The first three take a session, never a key: a key can't make, list or revoke keys. The
 fourth takes a key, and ignores a session's cookie (`CurrentKey`). How many keys an
 account may have is its plan's to say, asked when a key is made and at every use of
-one: a guest has none, whatever its plan says (ADR 0033).
+one: a guest has none, whatever its plan says (ADR 0033). Each key says what the
+requests asked with it have cost, and how many were counted, as its row has them
+(ADR 0041).
 """
 
 import uuid
@@ -43,6 +45,21 @@ NAME_MAX = 64
 """The longest name a key may have, in characters."""
 
 
+class KeySpent(Described):
+    """What the requests asked with a key have cost, added up as each was counted. The sum
+    begins with the key's first request, or, for a key made before these sums were kept,
+    where they began."""
+
+    credits: int
+    """In credits, as the usage limits count them: what each of those requests cost,
+    added up. It never starts over, as a session's and a week's usage do: `GET /api/usage`
+    says what the account has used of each of those, by its own chats and all of its keys
+    together."""
+    requests: int
+    """How many requests are in that sum. One that was refused, or whose model failed,
+    cost nothing and isn't among them; one that a model answered for nothing is."""
+
+
 class KeyOut(Described):
     """An API key, as its account sees it in a list: never the key itself."""
 
@@ -58,6 +75,8 @@ class KeyOut(Described):
     """When a request last carried the key, written at most once a minute: used again
     within the minute, it keeps the time of the use before. Empty until a request
     has carried it."""
+    spent: KeySpent
+    """What the key's requests have cost so far, and how many were counted."""
 
     @classmethod
     def of(cls, key: ApiKey) -> "KeyOut":
@@ -67,6 +86,7 @@ class KeyOut(Described):
             prefix=key.prefix,
             created_at=key.created_at,
             last_used_at=key.last_used_at,
+            spent=KeySpent(credits=key.spent_credits, requests=key.spent_requests),
         )
 
 
@@ -191,6 +211,7 @@ async def get_key(used: CurrentKey) -> KeyInUse:
         prefix=holder.prefix,
         created_at=holder.created_at,
         last_used_at=holder.last_used_at,
+        spent=KeySpent(credits=holder.spent_credits, requests=holder.spent_requests),
         account=KeyAccount(id=holder.user_id, email=holder.email),
         plan=PlanOut(id=used.plan.name, title=used.plan.title),
     )

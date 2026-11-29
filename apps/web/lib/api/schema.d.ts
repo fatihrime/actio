@@ -1285,6 +1285,8 @@ export interface components {
              *     has carried it.
              */
             last_used_at: string | null;
+            /** @description What the key's requests have cost so far, and how many were counted. */
+            spent: components["schemas"]["KeySpent"];
             account: components["schemas"]["KeyAccount"];
             /** @description The plan of the key's account, as `GET /api/usage` names it. */
             plan: components["schemas"]["PlanOut"];
@@ -1338,6 +1340,30 @@ export interface components {
              *     has carried it.
              */
             last_used_at: string | null;
+            /** @description What the key's requests have cost so far, and how many were counted. */
+            spent: components["schemas"]["KeySpent"];
+        };
+        /**
+         * KeySpent
+         * @description What the requests asked with a key have cost, added up as each was counted. The sum
+         *     begins with the key's first request, or, for a key made before these sums were kept,
+         *     where they began.
+         */
+        KeySpent: {
+            /**
+             * Credits
+             * @description In credits, as the usage limits count them: what each of those requests cost,
+             *     added up. It never starts over, as a session's and a week's usage do: `GET /api/usage`
+             *     says what the account has used of each of those, by its own chats and all of its keys
+             *     together.
+             */
+            credits: number;
+            /**
+             * Requests
+             * @description How many requests are in that sum. One that was refused, or whose model failed,
+             *     cost nothing and isn't among them; one that a model answered for nothing is.
+             */
+            requests: number;
         };
         /** LogIn */
         LogIn: {
@@ -1564,6 +1590,8 @@ export interface components {
              *     has carried it.
              */
             last_used_at: string | null;
+            /** @description What the key's requests have cost so far, and how many were counted. */
+            spent: components["schemas"]["KeySpent"];
             /**
              * Key
              * @description The whole key, to send as `Authorization: Bearer …` or in `x-api-key`. This

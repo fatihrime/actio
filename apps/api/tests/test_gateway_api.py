@@ -3,7 +3,8 @@ answer in the form OpenAI's API has, and its errors, which are OpenAI's whoever 
 them (ADR 0034); and a chat completion, a whole answer asked through the chain of
 models as a turn is, its credits held and counted for the key's account (ADR 0035), or
 streamed from its first piece on (ADR 0036), and whose model may call the program's own
-tools (ADR 0037). What OpenAI's own SDK makes of them is
+tools (ADR 0037); and what it cost, in its row of the ledger, which names the key that
+asked, and added to that key's sums (ADR 0041). What OpenAI's own SDK makes of them is
 `test_gateway_sdk.py`'s, a stream's recorded bytes `test_gateway_fixtures.py`'s, and a
 program that hangs up over a connection `test_turns_live.py`'s: only a real connection
 closes. Here, a program that hangs up as a stream begins, or reads slowly, is the app
@@ -57,7 +58,8 @@ from actio.core.ids import new_id
 from actio.core.resources import Resources, open_resources
 from actio.core.settings import Settings
 from actio.core.text import NESTED_AT_MOST
-from actio.identity import accounts
+from actio.identity import accounts, keys
+from actio.identity.models import ApiKey
 from actio.identity.passwords import Passwords
 from actio.usage.limits import Account, UsageLimits, held_for_prompt
 from actio.usage.models import Uncounted, UsageEntry
@@ -525,6 +527,35 @@ async def count(db: AsyncSession, table: type) -> int:
     counted = await db.scalar(select(func.count()).select_from(table)) or 0
     await db.commit()
     return counted
+
+
+async def sums(db: AsyncSession) -> dict[uuid.UUID, tuple[int, int]]:
+    """What each key has spent, in credits and in requests, as the database has it now:
+    read from the table, never from a session's objects."""
+    rows = await db.execute(select(ApiKey.id, ApiKey.spent_credits, ApiKey.spent_requests))
+    found = {key_id: (credits, requests) for key_id, credits, requests in rows}
+    await db.commit()  # the next look starts from what the database has then
+    return found
+
+
+def of_the_ledger(entries: list[UsageEntry]) -> dict[uuid.UUID | None, tuple[int, int]]:
+    """What the ledger's rows say each key spent: the credits of the rows that name it,
+    added up, and how many they are. A turn's rows under `None`."""
+    found: dict[uuid.UUID | None, tuple[int, int]] = {}
+    for entry in entries:
+        credits, requests = found.get(entry.key_id, (0, 0))
+        found[entry.key_id] = (credits + entry.credits, requests + 1)
+    return found
+
+
+async def keys_listed(
+    browser: httpx.AsyncClient,
+) -> dict[str, tuple[uuid.UUID, dict[str, int]]]:
+    """The account's keys, by their names, each with its id and what it has spent, as
+    `GET /api/keys` says them to the account's browser."""
+    response = await browser.get("/api/keys")
+    assert response.status_code == 200, response.text
+    return {key["name"]: (uuid.UUID(key["id"]), key["spent"]) for key in response.json()["keys"]}
 
 
 async def until(condition: Callable[[], bool]) -> None:
@@ -1914,7 +1945,8 @@ async def test_an_answer_whose_row_cant_be_written_is_not_given_and_its_hold_is_
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """An answer never leaves uncounted."""
+    """An answer never leaves uncounted. Nor is it added to its key's sums, which are
+    written with the row (ADR 0041)."""
     lineup.add("standard", TextDelta("Fine."), DONE)
     catalog = lineup.catalog()
     opened = await gateway.opened(catalog, plans=gateway.limited(catalog))
@@ -1935,6 +1967,7 @@ async def test_an_answer_whose_row_cant_be_written_is_not_given_and_its_hold_is_
     )
     assert "Fine." not in response.text
     assert await ledger(db) == []
+    assert list((await sums(db)).values()) == [(0, 0)]
     assert await opened.session() == (0, 0)
     assert told(caplog, request_id) == [
         f"request {request_id}: what it used couldn't be recorded (OperationalError)"
@@ -2109,7 +2142,8 @@ async def test_a_shutdown_ends_a_request_that_is_being_answered_as_a_503_that_co
     plans_with: Any,
     db: AsyncSession,
 ) -> None:
-    """After the runner's grace, none here. The app leaves no task of it behind."""
+    """After the runner's grace, none here. The app leaves no task of it behind, and adds
+    nothing to the key's sums."""
     assert migrated
     never = asyncio.Event()
     model = lineup.add("standard", TextDelta("Half an "), never, DONE)
@@ -2132,6 +2166,7 @@ async def test_a_shutdown_ends_a_request_that_is_being_answered_as_a_503_that_co
     )
     assert model.closed.is_set()
     assert await ledger(db) == []
+    assert list((await sums(db)).values()) == [(0, 0)]
     assert [named(prefix) for prefix in ("request-", "hang-up-", "hold-")] == [[], [], []]
 
 
@@ -2278,6 +2313,7 @@ async def test_a_request_cancelled_from_outside_gives_its_hold_back_and_costs_no
         db,
         Account(me, is_guest=False, own_plan="dev"),
         request_id,
+        key_id=None,
         model="standard",
         prompt_tokens=10,
         max_output_tokens=LONGEST,
@@ -5372,6 +5408,7 @@ async def test_the_relay_hands_each_piece_on_once_in_order_with_the_model_that_w
             db,
             Account(me, is_guest=False, own_plan="dev"),
             request_id,
+            key_id=None,
             model="deep",
             prompt_tokens=10,
             max_output_tokens=LONGEST,
@@ -5443,6 +5480,7 @@ async def test_the_relay_hands_each_call_on_whole_among_the_pieces_and_returns_t
             db,
             Account(me, is_guest=False, own_plan="dev"),
             request_id,
+            key_id=None,
             model="standard",
             prompt_tokens=10,
             max_output_tokens=LONGEST,
@@ -5501,6 +5539,373 @@ def test_a_call_is_taken_with_its_signature_made_storable(signature: str, taken:
     assert call == ToolCall("call_�", "get_�weather", {"city": "İzmir"}, taken)
 
 
+# --- Which key asked, and what each key spent -----------------------------------------
+#
+# A chat completion's row of the ledger names the key that asked, and what it cost is
+# added to that key's own sums in the transaction that writes the row (ADR 0041): so a
+# key's `spent_credits` is the credits of the rows that name it, added up, and its
+# `spent_requests` their number. The rule itself, two at once among it, is
+# `test_keys.py`'s.
+
+PRICED = {"input": 3_000_000, "output": 7_000_000, "cached_input": 1_000_000}
+"""Three credits a token read, seven a token written, and one a token read from the
+cache: prices under which a count of tokens, or of requests, never passes for one of
+credits."""
+
+
+async def test_each_row_of_a_chat_completion_names_the_key_that_asked_it(
+    gateway: Gateway, lineup: Any, server_ids: Any, db: AsyncSession
+) -> None:
+    """Of two keys of one account, one asks for a whole answer and the other for a
+    streamed one: each row names its own key, and each key has its own request."""
+    lineup.add("standard", TextDelta("Fine."), DONE)
+    catalog = lineup.catalog()
+    opened = await gateway.opened(catalog, plans=gateway.limited(catalog))
+    made = await opened.browser.post("/api/keys", json={"name": "Nightly export"})
+    assert made.status_code == 201, made.text
+    second = made.json()["key"]
+    ids = {name: key_id for name, (key_id, _) in (await keys_listed(opened.browser)).items()}
+
+    whole = await opened.ask(asked())
+    whole_id = server_ids.made[-1]
+    in_pieces = await asyncio.wait_for(
+        opened.program.post(COMPLETIONS, json=streamed(), headers=bearer(second)), PATIENCE_S
+    )
+    streamed_id = server_ids.made[-1]
+
+    assert (whole.status_code, in_pieces.status_code) == (200, 200)
+    assert events_of(in_pieces)[-1] == "[DONE]"
+    assert {entry.reservation_id: entry.key_id for entry in await ledger(db)} == {
+        whole_id: ids["Script"],
+        streamed_id: ids["Nightly export"],
+    }
+    assert await sums(db) == {ids["Script"]: (17, 1), ids["Nightly export"]: (17, 1)}
+
+
+async def test_what_a_key_spent_is_the_credits_of_its_rows_added_up_and_their_number(
+    bare: Any, gateway: Gateway, lineup: Any, db: AsyncSession
+) -> None:
+    """By a provider's count, twice; with some of it read from the cache, at the cache's
+    price; and by guess, for a program that hung up after the first words. Read from the
+    database, and through `GET /api/keys`."""
+    never = asyncio.Event()
+    lineup.add("standard", TextDelta("A chain, "), TextDelta("a crank."), DONE)
+    lineup.add(
+        "cached",
+        TextDelta("A chain."),
+        Finish(FinishReason.STOP, Usage(input_tokens=12, output_tokens=5, cached_input_tokens=4)),
+    )
+    slow = lineup.add("slow", TextDelta("Half an "), never, DONE)
+    catalog = lineup.catalog()
+    priced = dict.fromkeys(lineup.names, PRICED)
+    served: Bare = await bare(catalog, gateway.limited(catalog, prices=priced))
+
+    answered = [
+        await asyncio.wait_for(
+            served.browser.post(COMPLETIONS, json=body, headers=bearer(served.key)), PATIENCE_S
+        )
+        for body in (asked(), asked(model="cached"), asked())
+    ]
+
+    async def send(message: Any) -> None:
+        if message["type"] == "http.response.start":
+            await asyncio.Event().wait()  # taken by nobody
+
+    await asyncio.wait_for(
+        served.app(served.scope(), receiving(streamed(model="slow"), gone), send), PATIENCE_S
+    )
+    await asyncio.wait_for(slow.closed.wait(), PATIENCE_S)
+
+    assert [response.status_code for response in answered] == [200, 200, 200]
+    entries = await ledger(db)
+    [(key_id, said)] = (await keys_listed(served.browser)).values()
+    assert {entry.key_id for entry in entries} == {key_id}
+    guessed = 3 * prompt_tokens([User("Name a bike part.")]) + 7 * tokens_in("Half an ")
+    assert sorted((entry.model, entry.estimated, entry.credits) for entry in entries) == [
+        ("cached", False, 3 * 8 + 1 * 4 + 7 * 5),
+        ("slow", True, guessed),
+        ("standard", False, 3 * 12 + 7 * 5),
+        ("standard", False, 3 * 12 + 7 * 5),
+    ]
+    total = sum(entry.credits for entry in entries)
+    assert await sums(db) == {key_id: (total, 4)}
+    assert said == {"credits": total, "requests": 4}
+
+
+async def test_a_keys_requests_add_to_it_alone_and_its_accounts_turn_to_no_key(
+    gateway: Gateway, lineup: Any, db: AsyncSession
+) -> None:
+    """Another key of the account, and a key of another account, keep their zeros, and
+    the account's own turn in the chat, whose row names no key, adds to none."""
+    lineup.add("standard", TextDelta("Fine."), DONE)
+    catalog = lineup.catalog()
+    plans = gateway.limited(catalog)
+    opened = await gateway.opened(catalog, plans=plans)
+    assert (await opened.browser.post("/api/keys", json={"name": "Second"})).status_code == 201
+    ece = await gateway.start_app(gateway.settings, catalog=catalog, plans=plans)
+    ece_signs_up = {"email": "ece@example.com", "password": "another long password"}
+    assert (await ece.post("/api/account", json=ece_signs_up)).status_code == 201
+    await accounts.put_on_plan(db, email="ece@example.com", plan="dev")
+    await db.commit()
+    assert (await ece.post("/api/keys", json={"name": "Ece's"})).status_code == 201
+
+    asked_with_the_key = [await opened.ask(asked()) for _ in range(2)]
+    turn = await opened.browser.post(
+        f"/api/conversations/{new_id()}/turns",
+        json={
+            "message": {"id": str(new_id()), "parts": [{"type": "text", "text": "Hello."}]},
+            "parent_id": None,
+        },
+    )
+
+    assert [response.status_code for response in asked_with_the_key] == [200, 200]
+    assert turn.status_code == 200, turn.text
+    deniz, others = await keys_listed(opened.browser), await keys_listed(ece)
+    assert {name: said for name, (_, said) in deniz.items()} == {
+        "Script": {"credits": 34, "requests": 2},
+        "Second": {"credits": 0, "requests": 0},
+    }
+    assert {name: said for name, (_, said) in others.items()} == {
+        "Ece's": {"credits": 0, "requests": 0}
+    }
+    assert of_the_ledger(await ledger(db)) == {deniz["Script"][0]: (34, 2), None: (17, 1)}
+    assert await sums(db) == {
+        deniz["Script"][0]: (34, 2),
+        deniz["Second"][0]: (0, 0),
+        others["Ece's"][0]: (0, 0),
+    }
+
+
+async def test_a_model_that_answers_for_nothing_is_one_request_more_and_no_credit(
+    gateway: Gateway, lineup: Any, db: AsyncSession
+) -> None:
+    """It is counted, at its price of nothing: a row of no credits, and one more request
+    on its key."""
+    lineup.add("standard", TextDelta("Fine."), DONE)
+    lineup.add("local", TextDelta("Free."), DONE)
+    catalog = lineup.catalog()
+    plans = gateway.limited(catalog, prices={"local": {"input": 0, "output": 0}})
+    opened = await gateway.opened(catalog, plans=plans)
+
+    answered = [await opened.ask(asked(model=model)) for model in ("local", "standard", "local")]
+
+    assert [response.status_code for response in answered] == [200, 200, 200]
+    [(key_id, said)] = (await keys_listed(opened.browser)).values()
+    entries = await ledger(db)
+    assert sorted((entry.model, entry.credits) for entry in entries) == [
+        ("local", 0),
+        ("local", 0),
+        ("standard", 17),
+    ]
+    assert await sums(db) == {key_id: (17, 3)}
+    assert said == {"credits": 17, "requests": 3}
+
+
+COST_NOTHING = [
+    "a model that failed",
+    "an answer without the call it required",
+    "the body's form",
+    "a model nobody offers",
+    "the pace",
+    "the number under way",
+    "none ready",
+    "no budget",
+    "a usage limit reached",
+]
+"""What a request of a key's can meet that costs nothing, and leaves no row of the ledger:
+its model's failure, a call required and not made, and each refusal on the way, in the
+order the route asks them. A shutdown is `test_a_shutdown_ends_a_request_…`'s."""
+
+
+@pytest.mark.parametrize("why", COST_NOTHING)
+async def test_what_cost_nothing_adds_nothing_to_its_key_and_writes_no_row(
+    gateway: Gateway, lineup: Any, clock: Any, budgets: Budgets, db: AsyncSession, why: str
+) -> None:
+    """After a request of the key that was answered: its row stays the ledger's only one,
+    and its sums the key's. With one more under way, for the number, whose row and sums
+    come once it is answered."""
+    hold = asyncio.Event()
+    lineup.add("standard", TextDelta("Fine."), DONE, budget={"requests_a_minute": 10})
+    lineup.add("broken", ProviderError("broken"))
+    slow = lineup.add("slow", TextDelta("Half "), hold, DONE)
+    lineup.add("away", state="unreachable")
+    catalog = lineup.catalog()
+    dev = DEV["dev"] | {"session_credits": 100_000, "week_credits": 1_000_000}
+    body = asked()
+    match why:
+        case "a model that failed":
+            body, status = asked(model="broken"), 502
+        case "an answer without the call it required":
+            body, status = asked(tools=[WEATHER], tool_choice="required"), 502
+        case "the body's form":
+            body, status = {"model": "standard"}, 400
+        case "a model nobody offers":
+            body, status = asked(model="zeppelin"), 404
+        case "the pace":
+            dev, status = dev | {"key_requests_a_minute": 1}, 429
+        case "the number under way":
+            dev, status = dev | {"key_answers_at_once": 1}, 429
+        case "none ready":
+            body, status = asked(model="away"), 503
+        case "no budget":
+            status = 429
+        case _:
+            # Room for the first request's hold, and not for the next one's after it.
+            dev, status = dev | {"session_credits": 55, "week_credits": 550}, 429
+    opened = await gateway.opened(
+        catalog, plans=gateway.plans_with(plans={"dev": dev}, models=lineup.names)
+    )
+    first = await opened.ask(asked())
+    assert first.status_code == 200, first.text
+    if why == "no budget":
+        await spend(budgets, budget_of(catalog, "standard"), clock.now)
+    under_way = opened.asking(asked(model="slow")) if why == "the number under way" else None
+    try:
+        if under_way is not None:
+            await held(slow)
+        before = ([entry.reservation_id for entry in await ledger(db)], await sums(db))
+        response = await opened.ask(body)
+        after = ([entry.reservation_id for entry in await ledger(db)], await sums(db))
+    finally:
+        hold.set()
+    if under_way is not None:
+        assert (await ended(under_way)).status_code == 200
+
+    assert response.status_code == status, response.text
+    [key_id] = before[1]
+    assert before == ([before[0][0]], {key_id: (17, 1)})
+    assert after == before
+    entries = await ledger(db)
+    assert await sums(db) == of_the_ledger(entries)
+    assert len(entries) == (2 if under_way is not None else 1)
+
+
+async def test_a_keys_sums_that_cant_be_written_leave_no_row_and_the_answer_is_not_given(
+    gateway: Gateway,
+    lineup: Any,
+    db: AsyncSession,
+    server_ids: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Written with the ledger's row, in its transaction: neither is committed, the hold
+    is given back, and the answer is the 503 of usage that can't be counted, as for a row
+    that can't be written."""
+    lineup.add("standard", TextDelta("Fine."), DONE)
+    catalog = lineup.catalog()
+    opened = await gateway.opened(catalog, plans=gateway.limited(catalog))
+
+    async def cannot_add(*_args: Any, **_kwargs: Any) -> None:
+        raise OperationalError("UPDATE api_keys", None, OSError("connection lost"))
+
+    monkeypatch.setattr(keys, "spent", cannot_add)
+
+    response = await opened.ask(asked())
+
+    request_id = server_ids.made[-1]
+    assert response.status_code == 503
+    assert response.json() == openais(
+        "Usage can't be counted right now. Try again in a moment.",
+        kind="service_unavailable_error",
+        code=None,
+    )
+    assert "Fine." not in response.text
+    assert await ledger(db) == []
+    assert await count(db, Uncounted) == 0
+    assert list((await sums(db)).values()) == [(0, 0)]
+    assert await opened.session() == (0, 0)
+    assert told(caplog, request_id) == [
+        f"request {request_id}: what it used couldn't be recorded (OperationalError)"
+    ]
+
+
+async def test_a_row_the_database_refuses_takes_what_was_added_to_its_key_back_with_it(
+    gateway: Gateway,
+    lineup: Any,
+    clock: Any,
+    db: AsyncSession,
+    server_ids: Any,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The ledger has a row under the request's own id already, as if the request were
+    recorded a second time: the database refuses the row, and the key's sums, written in
+    the row's transaction, stay as they were. Added in a transaction of their own, they
+    would have moved, with no row to show for it."""
+    lineup.add("standard", TextDelta("Fine."), DONE)
+    catalog = lineup.catalog()
+    opened = await gateway.opened(catalog, plans=gateway.limited(catalog))
+    [(key_id, _)] = (await keys_listed(opened.browser)).values()
+    me = uuid.UUID((await opened.browser.get("/api/me")).json()["id"])
+    request_id = server_ids.number(len(server_ids.made) + 1)  # the next id the app makes
+    db.add(
+        UsageEntry(
+            reservation_id=request_id,
+            user_id=me,
+            key_id=None,
+            model="standard",
+            credits=1,
+            input_tokens=1,
+            cached_input_tokens=0,
+            output_tokens=0,
+            estimated=False,
+            windows={},
+            occurred_at=clock.now,
+        )
+    )
+    await db.commit()
+
+    response = await opened.ask(asked())
+
+    assert server_ids.made[-1] == request_id  # the request was given the id of that row
+    assert response.status_code == 503
+    assert response.json() == openais(
+        "Usage can't be counted right now. Try again in a moment.",
+        kind="service_unavailable_error",
+        code=None,
+    )
+    assert "Fine." not in response.text
+    [entry] = await ledger(db)
+    assert (entry.credits, entry.key_id) == (1, None)  # the row that was there, alone
+    assert await sums(db) == {key_id: (0, 0)}
+    assert await opened.session() == (0, 0)
+    assert told(caplog, request_id) == [
+        f"request {request_id}: what it used couldn't be recorded (IntegrityError)"
+    ]
+
+
+async def test_a_key_revoked_while_its_request_is_under_way_is_named_by_its_row_all_the_same(
+    gateway: Gateway,
+    lineup: Any,
+    server_ids: Any,
+    db: AsyncSession,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The answer is given and counted, and its row names the key, which no row of keys
+    has any more: nothing is added to a key, none is made, and nothing is said."""
+    hold = asyncio.Event()
+    model = lineup.add("standard", TextDelta("Half "), hold, TextDelta("and the rest."), DONE)
+    catalog = lineup.catalog()
+    opened = await gateway.opened(catalog, plans=gateway.limited(catalog))
+    [(key_id, _)] = (await keys_listed(opened.browser)).values()
+
+    asking = opened.asking(asked())
+    try:
+        await held(model)
+        request_id = server_ids.made[-1]
+        revoked = await opened.browser.delete(f"/api/keys/{key_id}")
+    finally:
+        hold.set()
+    response = await ended(asking)
+
+    assert revoked.status_code == 204
+    assert response.status_code == 200, response.text
+    assert response.json()["choices"][0]["message"]["content"] == "Half and the rest."
+    [entry] = await ledger(db)
+    assert (entry.reservation_id, entry.key_id, entry.credits) == (request_id, key_id, 17)
+    assert await count(db, ApiKey) == 0
+    assert told(caplog, request_id) == []
+
+
 # --- The log --------------------------------------------------------------------------
 
 
@@ -5543,6 +5948,59 @@ async def test_no_line_of_the_log_holds_a_word_of_the_messages_or_of_the_answer(
     for record in caplog.records:
         written = " ".join([record.getMessage(), str(record.args), record.exc_text or ""])
         assert "MARK" not in written, record.getMessage()
+
+
+async def test_the_log_says_which_key_asked_first_of_all_a_request_says(
+    gateway: Gateway, lineup: Any, server_ids: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """One line at `info`, by the request's id, with the key's id, its account's and the
+    model's name, as soon as the request has its place among its key's under way: of a
+    request that is answered, of one whose model failed, which leaves no row, and of one
+    refused after that, no model being ready, which says nothing else. Never the key's
+    name, its prefix or the key. A request refused for its key's pace, or for its number
+    under way, says nothing at all: the pace's and the number's tests hold that
+    (`test_gateway_pace_api.py`, `test_gateway_at_once_api.py`). That the API's process
+    writes a line at `info` is the command line's test (`test_cli.py`)."""
+    lineup.add("standard", TextDelta("Fine."), DONE)
+    lineup.add("broken", ProviderError("broken"))
+    lineup.add("away", state="unreachable")
+    catalog = lineup.catalog()
+    opened = await gateway.opened(catalog, plans=gateway.limited(catalog))
+    made = await opened.browser.post("/api/keys", json={"name": "Nightly export"})
+    assert made.status_code == 201, made.text
+    key, key_id = made.json()["key"], made.json()["id"]
+    me = (await opened.browser.get("/api/me")).json()["id"]
+    caplog.set_level(logging.DEBUG, logger="actio")
+    asked_for: dict[str, tuple[uuid.UUID, int]] = {}
+
+    for model in ("standard", "broken", "away"):
+        response = await asyncio.wait_for(
+            opened.program.post(COMPLETIONS, json=asked(model=model), headers=bearer(key)),
+            PATIENCE_S,
+        )
+        asked_for[model] = (server_ids.made[-1], response.status_code)
+
+    assert {model: status for model, (_, status) in asked_for.items()} == {
+        "standard": 200,
+        "broken": 502,
+        "away": 503,
+    }
+    for model, (request_id, _) in asked_for.items():
+        said = [
+            (record.levelno, record.name, record.getMessage())
+            for record in caplog.records
+            if record.getMessage().startswith(f"request {request_id}: ")
+        ]
+        line = (
+            f"request {request_id}: asked with the API key {key_id}, of account {me}, for model"
+            f" {model}"
+        )
+        assert said[0] == (logging.INFO, "actio.api.gateway", line), model
+        assert [message for *_, message in said].count(line) == 1, model
+    assert len(told(caplog, asked_for["broken"][0])) == 1  # and the model's failure after it
+    assert told(caplog, asked_for["away"][0]) == []  # refused, and nothing more is said
+    for written in ("Nightly export", key[:12], key[12:]):
+        assert written not in caplog.text
 
 
 # --- Errors on the gateway, and beside it ---------------------------------------------

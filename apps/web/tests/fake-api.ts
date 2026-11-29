@@ -568,8 +568,9 @@ function drawn(count: number): string {
   ).join("");
 }
 
-/** An API key as the account's list has it, made at the fake API's moment and never
- * used. `changes` says how it differs: its id, its name, when it was last used. */
+/** An API key as the account's list has it, made at the fake API's moment, never used,
+ * and so having spent nothing. `changes` says how it differs: its id, its name, when it
+ * was last used, what it has spent. */
 export function listedKey(changes: Partial<ApiKey> = {}): ApiKey {
   return {
     id: "01900000-0000-7000-8000-0000000000a1",
@@ -577,6 +578,7 @@ export function listedKey(changes: Partial<ApiKey> = {}): ApiKey {
     prefix: `act_${drawn(8)}`,
     created_at: MOMENT,
     last_used_at: null,
+    spent: { credits: 0, requests: 0 },
     ...changes,
   };
 }
@@ -607,5 +609,6 @@ export function asListed(made: NewKey): ApiKey {
     prefix: made.prefix,
     created_at: made.created_at,
     last_used_at: made.last_used_at,
+    spent: made.spent,
   };
 }

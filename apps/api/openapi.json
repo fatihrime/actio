@@ -2725,6 +2725,10 @@
             "title": "Last Used At",
             "description": "When a request last carried the key, written at most once a minute: used again\nwithin the minute, it keeps the time of the use before. Empty until a request\nhas carried it."
           },
+          "spent": {
+            "$ref": "#/components/schemas/KeySpent",
+            "description": "What the key's requests have cost so far, and how many were counted."
+          },
           "account": {
             "$ref": "#/components/schemas/KeyAccount"
           },
@@ -2740,6 +2744,7 @@
           "prefix",
           "created_at",
           "last_used_at",
+          "spent",
           "account",
           "plan"
         ],
@@ -2804,6 +2809,10 @@
             ],
             "title": "Last Used At",
             "description": "When a request last carried the key, written at most once a minute: used again\nwithin the minute, it keeps the time of the use before. Empty until a request\nhas carried it."
+          },
+          "spent": {
+            "$ref": "#/components/schemas/KeySpent",
+            "description": "What the key's requests have cost so far, and how many were counted."
           }
         },
         "type": "object",
@@ -2812,10 +2821,32 @@
           "name",
           "prefix",
           "created_at",
-          "last_used_at"
+          "last_used_at",
+          "spent"
         ],
         "title": "KeyOut",
         "description": "An API key, as its account sees it in a list: never the key itself."
+      },
+      "KeySpent": {
+        "properties": {
+          "credits": {
+            "type": "integer",
+            "title": "Credits",
+            "description": "In credits, as the usage limits count them: what each of those requests cost,\nadded up. It never starts over, as a session's and a week's usage do: `GET /api/usage`\nsays what the account has used of each of those, by its own chats and all of its keys\ntogether."
+          },
+          "requests": {
+            "type": "integer",
+            "title": "Requests",
+            "description": "How many requests are in that sum. One that was refused, or whose model failed,\ncost nothing and isn't among them; one that a model answered for nothing is."
+          }
+        },
+        "type": "object",
+        "required": [
+          "credits",
+          "requests"
+        ],
+        "title": "KeySpent",
+        "description": "What the requests asked with a key have cost, added up as each was counted. The sum\nbegins with the key's first request, or, for a key made before these sums were kept,\nwhere they began."
       },
       "LogIn": {
         "properties": {
@@ -3164,6 +3195,10 @@
             "title": "Last Used At",
             "description": "When a request last carried the key, written at most once a minute: used again\nwithin the minute, it keeps the time of the use before. Empty until a request\nhas carried it."
           },
+          "spent": {
+            "$ref": "#/components/schemas/KeySpent",
+            "description": "What the key's requests have cost so far, and how many were counted."
+          },
           "key": {
             "type": "string",
             "title": "Key",
@@ -3177,6 +3212,7 @@
           "prefix",
           "created_at",
           "last_used_at",
+          "spent",
           "key"
         ],
         "title": "NewKey",

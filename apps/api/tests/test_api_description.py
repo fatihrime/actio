@@ -278,6 +278,42 @@ async def test_a_calls_thought_signature_is_described_where_it_is_given_and_sent
     assert given["required"] == ["thought_signature"]
 
 
+async def test_what_a_key_spent_is_in_every_answer_that_says_a_key(
+    description: dict[str, Any],
+) -> None:
+    """A key in a list, one just made and the one a request carries each say it, always,
+    and both of its members are described (ADR 0041)."""
+    schemas = description["components"]["schemas"]
+    ops = operations(description)
+    answered_with = {
+        name: ops[name]["responses"][status]["content"]["application/json"]["schema"]["$ref"]
+        for name, status in (
+            ("GET /api/keys", "200"),
+            ("POST /api/keys", "201"),
+            ("GET /api/key", "200"),
+        )
+    }
+
+    assert answered_with == {
+        "GET /api/keys": "#/components/schemas/KeyList",
+        "POST /api/keys": "#/components/schemas/NewKey",
+        "GET /api/key": "#/components/schemas/KeyInUse",
+    }
+    assert schemas["KeyList"]["properties"]["keys"]["items"] == {
+        "$ref": "#/components/schemas/KeyOut"
+    }
+    for name in ("KeyOut", "NewKey", "KeyInUse"):
+        spent = schemas[name]["properties"]["spent"]
+        assert spent["$ref"] == "#/components/schemas/KeySpent", name
+        assert spent["description"], name
+        assert "spent" in schemas[name]["required"], name
+    members = schemas["KeySpent"]["properties"]
+    assert set(members) == set(schemas["KeySpent"]["required"]) == {"credits", "requests"}
+    for member, about in members.items():
+        assert about["type"] == "integer", member
+        assert about["description"], member
+
+
 async def test_no_operation_of_the_gateway_claims_a_422(description: dict[str, Any]) -> None:
     """The framework describes one for a route with a path parameter, or a body. No
     route under `/v1/` answers one: a body that isn't of the expected form is a 400

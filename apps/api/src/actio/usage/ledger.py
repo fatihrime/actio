@@ -24,6 +24,7 @@ def add(
     *,
     reservation_id: uuid.UUID,
     user_id: uuid.UUID,
+    key_id: uuid.UUID | None,
     model: str,
     credits: int,
     tokens: Usage,
@@ -32,10 +33,12 @@ def add(
     now: datetime,
 ) -> UsageEntry:
     """Write what one request used, and that the counters haven't been told of it yet.
-    The caller's transaction decides when it counts."""
+    The caller's transaction decides when it counts. `key_id` is the API key that asked,
+    and `None` for a turn, which a session asked."""
     entry = UsageEntry(
         reservation_id=reservation_id,
         user_id=user_id,
+        key_id=key_id,
         model=model,
         credits=credits,
         input_tokens=tokens.input_tokens,

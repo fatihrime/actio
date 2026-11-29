@@ -184,6 +184,7 @@ async def test_what_a_turn_cost_is_on_the_turn_in_the_usage_and_in_the_ledger(
     assert stored == turn  # read back, it says the same
     [entry] = await ledger(db)
     assert str(entry.reservation_id) == turn["id"]  # a turn is paid for under its own id
+    assert entry.key_id is None  # a session asked: a turn names no API key
     assert (entry.model, entry.credits, entry.estimated) == ("standard", 43, False)
     assert (entry.input_tokens, entry.cached_input_tokens, entry.output_tokens) == (40, 0, 3)
     assert set(entry.windows) == {"session", "week"}

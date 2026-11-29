@@ -20,7 +20,9 @@ class UsageEntry(Base):
     the database refuses both (see migration `0007`).
 
     `user_id` is not a foreign key. A guest's account is deleted a day after it was
-    created, and its rows here stay: they then name an id that belongs to nobody.
+    created, and its rows here stay: they then name an id that belongs to nobody. Nor is
+    `key_id`, for the same reason: revoking an API key deletes its row, and the rows here
+    that name it stay.
     """
 
     __tablename__ = "usage_ledger"
@@ -35,6 +37,11 @@ class UsageEntry(Base):
     request of the developer gateway's, the id made for it (ADR 0035). Being the key,
     it also keeps a request from being written twice."""
     user_id: Mapped[uuid.UUID]
+    key_id: Mapped[uuid.UUID | None]
+    """The API key that asked, by its id alone, for a request of the developer gateway's
+    (ADR 0041). Empty for a turn, which a session asked, and for every row written before
+    migration 0017. Never the key's name or prefix: rows here are never deleted, and hold
+    no word a person wrote."""
     model: Mapped[str]
     """The model's name in the catalog, such as `standard`."""
     credits: Mapped[int] = mapped_column(BigInteger)

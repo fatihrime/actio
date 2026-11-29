@@ -153,6 +153,7 @@ async def test_a_key_is_made_and_shown_whole_this_once(
             "prefix": key[:12],
             "created_at": "2026-11-10T12:00:00Z",
             "last_used_at": None,
+            "spent": {"credits": 0, "requests": 0},
         }
     )
     assert clock.now.isoformat() == "2026-11-10T12:00:00+00:00"
@@ -241,8 +242,38 @@ async def test_a_key_says_what_it_is_whose_and_on_which_plan(lot: Keys, clock: A
         "prefix": made["key"][:12],
         "created_at": "2026-11-10T12:00:00Z",
         "last_used_at": "2026-11-10T13:00:00Z",  # this very use
+        "spent": {"credits": 0, "requests": 0},
         "account": {"id": me["id"], "email": "deniz@example.com"},
         "plan": {"id": "dev", "title": "Developer"},
+    }
+
+
+async def test_each_key_says_what_it_has_spent_as_its_row_has_it(lot: Keys) -> None:
+    """In the account's list, and at `GET /api/key`, where a key says its own sums and
+    never another's: here added to its row as the gateway adds them, by the rule."""
+    deniz = await lot.account(DENIZ)
+    ece = await lot.account(ECE)
+    first, second = await lot.made(deniz, "First"), await lot.made(deniz, "Second")
+    others = await lot.made(ece, "Ece's")
+    for credits in (40, 3):
+        await keys.spent(lot.db, key_id=uuid.UUID(first["id"]), credits=credits)
+    await keys.spent(lot.db, key_id=uuid.UUID(others["id"]), credits=500)
+    await lot.db.commit()
+
+    listed = await lot.listed(deniz)
+    asked_with = {
+        made["name"]: (await lot.use(made["key"])).json()["spent"]
+        for made in (first, second, others)
+    }
+
+    assert [(key["name"], key["spent"]) for key in listed["keys"]] == [
+        ("First", {"credits": 43, "requests": 2}),
+        ("Second", {"credits": 0, "requests": 0}),
+    ]
+    assert asked_with == {
+        "First": {"credits": 43, "requests": 2},
+        "Second": {"credits": 0, "requests": 0},
+        "Ece's": {"credits": 500, "requests": 1},
     }
 
 
@@ -697,3 +728,12 @@ async def test_the_routes_are_in_the_api_description(client: httpx.AsyncClient) 
         "the only one that ever holds it"
         in (description["components"]["schemas"]["NewKey"]["properties"]["key"]["description"])
     )
+    spent = description["components"]["schemas"]["KeySpent"]["properties"]
+    # A key's sum never starts over, and the account's usage does, by window: the one is
+    # no part of the other, and a key older than the sums has more requests than it says.
+    kept = description["components"]["schemas"]["KeySpent"]["description"]
+    assert "for a key made before these sums were kept" in kept
+    assert "It never starts over" in spent["credits"]["description"]
+    assert "part of what" not in spent["credits"]["description"]
+    assert "One that was refused, or whose model" in spent["requests"]["description"]
+    assert "since the key was made" not in kept + str(spent)

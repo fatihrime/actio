@@ -199,7 +199,7 @@ curl --silent --cookie "$jar" http://localhost:8080/api/keys
 curl --silent --cookie "$jar" --request DELETE "http://localhost:8080/api/keys/$id"
 ```
 
-From then on the key is answered 401, as a key that never was.
+Each key in the list says what it has spent, `spent`: its chat completions' cost, in credits as the usage limits count them, and how many of them were counted. A request that was refused, or whose model failed, cost nothing and isn't among them. `GET /api/key` says the same of the key it is asked with ([ADR 0041](adr/0041-what-a-key-spent-is-kept-on-its-row-and-the-ledger-names-the-key-that-asked.md)). The API's log says which key a chat completion was asked with, by the key's `id`, for each one that got past its key's own limits, also one that then failed and cost nothing: under `make up`, `docker compose logs api | grep "asked with the API key"`. Once the key is revoked, it is answered 401, as a key that never was.
 
 In a browser that is logged in to Actio, <http://localhost:8080/api/docs> does the same. **POST /api/keys**, under *keys*, then *Try it out* and *Execute*, makes a key with the browser's session, and shows it this once. **Authorize**, at the top of the page, takes the key in either of its two boxes, and **GET /api/key** then sends it.
 

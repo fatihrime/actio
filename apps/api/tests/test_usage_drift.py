@@ -10,6 +10,7 @@ answer here reads 100 tokens.
 """
 
 import asyncio
+import itertools
 import logging
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
@@ -43,6 +44,10 @@ NOON = datetime(2026, 11, 10, 12, 0, tzinfo=UTC)  # a Tuesday
 MONDAY = datetime(2026, 11, 9, 0, 0, tzinfo=UTC)  # when that week opened
 HOLD = timedelta(minutes=10)
 DAY_MS = 24 * 3_600_000
+ASKED_WITH = itertools.cycle([None, uuid.UUID("01900000-0000-7000-8000-00000000beef")])
+"""Who asked each answer of these tests, in turn: a session, as a turn's row of the ledger
+says by naming no key, and an API key, as a chat completion's row names one (ADR 0041).
+Neither job reads it: both take a row that names a key as any other."""
 
 
 @dataclass
@@ -106,6 +111,7 @@ async def held(
         db,
         account,
         new_id(),
+        key_id=next(ASKED_WITH),
         model="standard",
         prompt_tokens=80,
         max_output_tokens=100,

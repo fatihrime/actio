@@ -601,6 +601,7 @@ async def _reserve(
             db,
             Account(principal.user_id, is_guest=principal.is_guest, own_plan=principal.own_plan),
             begun.turn.id,
+            key_id=None,  # a session asked: a turn names no API key
             model=offered.name,
             prompt_tokens=prompt,
             max_output_tokens=offered.max_output_tokens,

@@ -170,6 +170,71 @@ def test_going_back_before_a_plan_of_its_own_keeps_the_account_without_it(
         connection.rollback()
 
 
+SPENT_AND_ASKED_WITH = (
+    "SELECT table_name, column_name FROM information_schema.columns"
+    " WHERE (table_name = 'api_keys' AND column_name IN ('spent_credits', 'spent_requests'))"
+    " OR (table_name = 'usage_ledger' AND column_name = 'key_id')"
+)
+"""The three columns of migration 0017, as the database lists them."""
+
+
+def test_the_keys_there_were_have_spent_nothing_and_the_rows_there_were_name_no_key(
+    database_url: str,
+) -> None:
+    """Migration 0017 gave a key what it has spent, and the ledger's row the key that
+    asked. A key that was there has spent nothing, and a row that was there names no key,
+    which nothing can fill in: the ledger still refuses to change or delete a row. Going
+    back drops the three columns, and keeps the key and the row; going forward again
+    gives them back."""
+    schema.upgrade(database_url)
+    schema.downgrade(database_url, "0016")
+    with psycopg.connect(database_url) as connection:
+        connection.execute(
+            "INSERT INTO users (id, is_guest, created_at, email, password_hash)"
+            " VALUES ('01900000-0000-7000-8000-000000000001', false, now(),"
+            " 'deniz@example.com', 'a hash')"
+        )
+        connection.execute(
+            "INSERT INTO api_keys (id, user_id, name, prefix, key_hash, created_at)"
+            " VALUES ('01900000-0000-7000-8000-000000000002',"
+            " '01900000-0000-7000-8000-000000000001', 'Script', 'act_abcdefgh',"
+            " decode(repeat('ab', 32), 'hex'), now())"
+        )
+        connection.execute(
+            "INSERT INTO usage_ledger (reservation_id, user_id, model, credits, input_tokens,"
+            " cached_input_tokens, output_tokens, estimated, windows, occurred_at)"
+            " VALUES ('01900000-0000-7000-8000-000000000003',"
+            " '01900000-0000-7000-8000-000000000001', 'standard', 17, 12, 0, 5, false, '{}',"
+            " now())"
+        )
+
+    schema.upgrade(database_url)
+
+    with psycopg.connect(database_url) as connection:
+        spent = connection.execute("SELECT name, spent_credits, spent_requests FROM api_keys")
+        assert spent.fetchall() == [("Script", 0, 0)]
+        asked_with = connection.execute("SELECT credits, key_id FROM usage_ledger")
+        assert asked_with.fetchall() == [(17, None)]
+        for refused in (
+            "UPDATE usage_ledger SET key_id = '01900000-0000-7000-8000-000000000002'",
+            "DELETE FROM usage_ledger",
+        ):
+            with pytest.raises(psycopg.errors.RestrictViolation, match="only takes new rows"):
+                connection.execute(refused)
+            connection.rollback()
+        assert len(connection.execute(SPENT_AND_ASKED_WITH).fetchall()) == 3
+    schema.downgrade(database_url, "0016")
+    with psycopg.connect(database_url) as connection:
+        assert connection.execute(SPENT_AND_ASKED_WITH).fetchall() == []
+        assert connection.execute("SELECT name FROM api_keys").fetchall() == [("Script",)]
+        assert connection.execute("SELECT credits FROM usage_ledger").fetchall() == [(17,)]
+    assert schema.upgrade(database_url) == schema.head()
+    with psycopg.connect(database_url) as connection:
+        spent = connection.execute("SELECT spent_credits, spent_requests FROM api_keys")
+        assert spent.fetchall() == [(0, 0)]
+        assert connection.execute("SELECT key_id FROM usage_ledger").fetchall() == [(None,)]
+
+
 def test_the_models_and_the_migrations_agree(database_url: str) -> None:
     """Fails when a table model changes and no migration was written for it. The job
     queue's tables are in the database too, and no model describes them: the

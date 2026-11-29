@@ -141,6 +141,9 @@ class Reserved:
 
     id: uuid.UUID
     user_id: uuid.UUID
+    key_id: uuid.UUID | None
+    """The API key that asked, which the request's row of the ledger names, and its sums
+    are added to: `None` for a turn, which a session asked."""
     model: str
     price: Rates
     prompt_tokens: int
@@ -187,6 +190,7 @@ class UsageLimits:
         account: Account,
         reservation_id: uuid.UUID,
         *,
+        key_id: uuid.UUID | None,
         model: str,
         prompt_tokens: int,
         max_output_tokens: int,
@@ -194,6 +198,10 @@ class UsageLimits:
         now: datetime,
     ) -> Reserved:
         """Hold the credits a request may cost, or refuse it.
+
+        `key_id` is the API key that asked, which the request's row of the ledger will
+        name, and `None` for a turn, which a session asked: said by every caller, so that
+        none leaves it out.
 
         `prompt_tokens` is a guess at the prompt's size. The answer gets the most
         tokens that still fit, up to `max_output_tokens` and down to the plan file's
@@ -243,6 +251,7 @@ class UsageLimits:
         return Reserved(
             id=reservation_id,
             user_id=account.user_id,
+            key_id=key_id,
             model=model,
             price=price,
             prompt_tokens=prompt_tokens,
@@ -266,7 +275,8 @@ class UsageLimits:
 
         The row is added to `db`'s transaction, which the caller commits together with
         the request's own outcome, and so is the note that the counters haven't been
-        told of it yet. Then, and only then, `settle` the same credits.
+        told of it yet. The row names the API key the request was reserved for, if any.
+        Then, and only then, `settle` the same credits.
         """
         # A provider's counts are someone else's numbers: more cached than read at all
         # would be nonsense, and must not stop a request from being recorded.
@@ -276,6 +286,7 @@ class UsageLimits:
             db,
             reservation_id=reserved.id,
             user_id=reserved.user_id,
+            key_id=reserved.key_id,
             model=reserved.model,
             credits=credits,
             tokens=tokens,
