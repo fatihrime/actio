@@ -148,3 +148,9 @@ On 2026-11-28, from 21:30 to 22:30 UTC, before the step was built. Every request
     - **with a call required of a named tool,** a first call of another tool that is dropped takes its signature with it, and the call kept goes back with the stand-in;
     - **a signature is the model's server's own:** nothing here can tell a real one from a made-up one, or one model's from another's.
 - **How to reverse it:** take out `ToolCall.signature`, the client's reading of it and `thought_signatures` with `SIGNATURE_STAND_IN`, the models file's key in `ModelEntry` and `chat_of`, the signature in `relay._taken`, the answer's and the request's models of `extra_content` in `actio.api.openai_format` with `_extra_of` and `_signature_of`, the key in the two models files, the request's tidying in `packages/llm/tests/conftest.py` with the check's part for it, the three cassettes of the Gemini API's that it added, the two recorded transcripts and the tests named above; then `make openapi`.
+
+## Revisions
+
+### 2026-11-29: Groq's refusal at a stream's end is no longer an answer that broke off
+
+"Groq's `tool_use_failed` at a stream's end still reads as an answer that broke off", under "What it leaves", no longer holds, and decision 10 no longer leaves it: the model client reads that event by its code, as a kind of its own (`ToolUseFailedError`), and a request that required a call, of which none was kept, is answered `tool_not_called`, as this installation's own check answers one ([ADR 0037](0037-a-chat-completions-model-may-call-its-programs-tools.md), revision "a provider's refusal of an answer for its use of tools is read where it comes"). Nothing else of this decision changes.
