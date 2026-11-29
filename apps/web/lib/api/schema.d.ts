@@ -557,7 +557,11 @@ export interface paths {
          *
          *     One key may ask for N chat completions a minute and no more, when the plan of its
          *     account says N: N at once, and then one more every 60/N seconds. A request past them
-         *     is refused, with `Retry-After`, and asks nothing of a model.
+         *     is refused, with `Retry-After`, and asks nothing of a model. And one key may have M
+         *     chat completions under way at once and no more, when the plan says M: one more is
+         *     refused, without `Retry-After`, since nobody knows when an answer ends, and asks
+         *     nothing of a model. A request's place is given back once it is answered, before its
+         *     answer, or its stream's last chunk, is sent.
          *
          *     A stream begins with the model's first piece: until then, a refusal or a model that
          *     failed is answered with its status, as for a whole answer. With
@@ -3430,7 +3434,7 @@ export interface operations {
                     "application/json": components["schemas"]["OpenAIErrorResponse"];
                 };
             };
-            /** @description This key asks faster than the plan of its account allows, in chat completions a minute: `code` says `rate_limit_exceeded`, and `Retry-After` how long to wait, a minute at most. Or the usage limit of the key's account is reached: `code` says `insufficient_quota`, `x-should-retry` says `false`, and `Retry-After` how long until it starts over, unless the request alone needs more than the plan allows. Or no model that could answer can take the request right now, the installation having reached the limits of its models' providers: `code` says `rate_limit_exceeded`, and `Retry-After` how long to wait. */
+            /** @description This key asks faster than the plan of its account allows, in chat completions a minute: `code` says `rate_limit_exceeded`, and `Retry-After` how long to wait, a minute at most. Or this key has as many chat completions under way as the plan of its account allows at once: `code` says `rate_limit_exceeded`, and there is no `Retry-After`, since nobody knows when an answer ends: one more can be asked once one is answered. Or the usage limit of the key's account is reached: `code` says `insufficient_quota`, `x-should-retry` says `false`, and `Retry-After` how long until it starts over, unless the request alone needs more than the plan allows. Or no model that could answer can take the request right now, the installation having reached the limits of its models' providers: `code` says `rate_limit_exceeded`, and `Retry-After` how long to wait. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -3448,7 +3452,7 @@ export interface operations {
                     "application/json": components["schemas"]["OpenAIErrorResponse"];
                 };
             };
-            /** @description The model can't answer right now, nor can any model asked in its place. Or the key's pace or the account's usage can't be counted right now, or this server is stopping, and the answer wasn't finished. */
+            /** @description The model can't answer right now, nor can any model asked in its place. Or the key's pace, its chat completions under way or the account's usage can't be counted right now, or this server is stopping, and the answer wasn't finished. */
             503: {
                 headers: {
                     [name: string]: unknown;

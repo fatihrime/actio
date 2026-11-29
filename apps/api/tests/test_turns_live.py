@@ -1,7 +1,7 @@
 """Turns over a real connection: answers that arrive piece by piece, and readers who
 leave before the end, or come back. And a chat completion of the developer gateway's
-whose program hangs up before its answer is whole, which stops its model, and one that
-is streamed, which arrives piece by piece too.
+whose program hangs up before its answer is whole, which stops its model and gives its
+place among its key's back, and one that is streamed, which arrives piece by piece too.
 
 The app runs under uvicorn on a port of this machine, and the test reads the response
 as it comes. The model is a `ScriptedModel`, which a test can hold half-way through
@@ -13,11 +13,12 @@ a server. Here is what only a connection that closes can show.
 """
 
 import asyncio
+import hashlib
 import json
 import os
 import signal
 import uuid
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from datetime import timedelta
@@ -28,11 +29,13 @@ import httpx2
 import pytest
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from valkey.asyncio import Valkey
 
 from actio.catalog import Gate
 from actio.chat import readers, running
 from actio.chat.models import Conversation, Message, Turn
 from actio.core.ids import new_id
+from actio.core.settings import Settings
 from actio.identity import accounts
 from actio.usage.models import UsageEntry
 from actio_llm import (
@@ -464,10 +467,17 @@ async def a_key_at(browser: httpx2.AsyncClient, address: str, db: AsyncSession) 
     return key
 
 
-async def hung_up_on(address: str, key: str, model: Any, *, stream: bool = False) -> None:
+async def hung_up_on(
+    address: str,
+    key: str,
+    model: Any,
+    *,
+    stream: bool = False,
+    meanwhile: Callable[[], Awaitable[None]] | None = None,
+) -> None:
     """Ask for a chat completion over a connection of its own, as a program does, and
     close it once the model waits at its hold, before the answer is whole. `stream`: ask
-    for it streamed."""
+    for it streamed. `meanwhile` is awaited just before the connection is closed."""
     asked: dict[str, Any] = {
         "model": "standard",
         "messages": [{"role": "user", "content": QUESTION}],
@@ -485,6 +495,8 @@ async def hung_up_on(address: str, key: str, model: Any, *, stream: bool = False
     )
     await writer.drain()
     await asyncio.wait_for(model.waiting.wait(), PATIENCE_S)
+    if meanwhile is not None:
+        await meanwhile()
     writer.close()  # the program hangs up
     await writer.wait_closed()
 
@@ -580,6 +592,53 @@ async def test_a_program_that_hangs_up_before_a_streams_first_piece_stops_its_mo
         m for m in caplog.messages if m.endswith(": its program hung up, and its model was stopped")
     ]
     assert len(stopped) == 1
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
+async def test_a_program_that_hangs_up_gives_its_place_among_its_keys_back(
+    serve: Any,
+    browser: httpx2.AsyncClient,
+    db: AsyncSession,
+    lineup: Any,
+    plans_with: Any,
+    settings: Settings,
+    stream: bool,
+) -> None:
+    """One chat completion under way at once (ADR 0040): once the hang-up has stopped the
+    model, nothing of the request is left in Valkey's set of the key's, and the key's
+    next request is answered."""
+    never = asyncio.Event()
+    model = lineup.add("standard", never, TextDelta("Fine."), DONE)
+    plans = plans_with(plans={"dev": DEV["dev"] | {"key_answers_at_once": 1}}, models=lineup.names)
+    address = await serve(lineup.catalog(), plans=plans)
+    key = await a_key_at(browser, address, db)
+    with_the_key = {"Authorization": f"Bearer {key}"}
+    key_id = (await browser.get(f"{address}/api/key", headers=with_the_key)).json()["id"]
+    hashed = hashlib.sha256(key_id.encode()).hexdigest()[:32]
+    under_way = f"{settings.valkey_prefix}:ao:completions-key:{hashed}"
+
+    async with Valkey.from_url(settings.valkey_url.get_secret_value()) as valkey:
+        held: list[int] = []
+
+        async def look() -> None:
+            held.append(await valkey.zcard(under_way))
+
+        await hung_up_on(address, key, model, stream=stream, meanwhile=look)
+        await asyncio.wait_for(model.closed.wait(), PATIENCE_S)
+        async with asyncio.timeout(PATIENCE_S):
+            while True:
+                if not await valkey.exists(under_way):
+                    break
+                await asyncio.sleep(0.01)
+        never.set()
+        after = await browser.post(
+            f"{address}/v1/chat/completions",
+            json={"model": "standard", "messages": [{"role": "user", "content": QUESTION}]},
+            headers=with_the_key,
+        )
+
+    assert held == [1]
+    assert after.status_code == 200, after.text
 
 
 def streaming(browser: httpx2.AsyncClient, address: str, key: str) -> Any:

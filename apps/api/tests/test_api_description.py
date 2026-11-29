@@ -232,6 +232,21 @@ async def test_a_chat_completions_429_says_a_keys_pace_beside_the_other_two(
     assert "limits of its models' providers" in said
 
 
+async def test_a_chat_completions_429_says_a_keys_answers_at_once_beside_the_other_three(
+    description: dict[str, Any],
+) -> None:
+    """The fourth refusal for how much or how often, and the one with no wait said
+    (ADR 0040), after the pace, as the route asks them."""
+    responses = operations(description)["POST /v1/chat/completions"]["responses"]
+    said = responses["429"]["description"]
+
+    under_way = said.index("as many chat completions under way as the plan of its account")
+    assert said.index("asks faster than the plan of its account allows") < under_way
+    assert under_way < said.index("`insufficient_quota`")
+    assert "there is no `Retry-After`, since nobody knows when an answer ends" in said
+    assert "chat completions under way" in responses["503"]["description"]
+
+
 async def test_a_calls_thought_signature_is_described_where_it_is_given_and_sent_back(
     description: dict[str, Any],
 ) -> None:

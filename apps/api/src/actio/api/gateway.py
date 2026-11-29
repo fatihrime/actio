@@ -14,20 +14,23 @@ can answer right now is `GET /api/models`'s to say. Every error here is OpenAI's
 from the `Problem` raised, wherever it was raised (`actio.api.problems`). The two lists
 count against no rate limit: a route that refuses whoever has no key that works is not
 one that anyone can call (ADR 0033). A chat completion counts against its key's own
-pace, when the plan of the key's account says one (ADR 0039).
+pace, when the plan of the key's account says one (ADR 0039), and against what its key
+has under way at once, when the plan says how many it may (ADR 0040).
 
 A chat completion is asked as a turn is (`actio.api.turns.start_turn`), in its order,
-before a model is asked: the key's pace, where a turn's start asks the chat's, then the
-model's chain by what is known of it, the room, the providers' budgets, a provider's own
-wait and the breakers, by the one rule (`Chain.asked_with`); then the credits, held for
-the key's account at the asked model's price, whoever answers. A refusal on the way
-leaves nothing behind but the token of the key's pace, which every request takes once
-its model is found. It runs in the app's `TurnRunner`, as a `request`, so that a
-shutdown ends it as it ends a turn, and the route waits for it: a program that hangs up
-stops its model, since nobody else can read the answer. Nothing of it is stored but
-what it cost, its row of the usage ledger (`actio.chat.relay`). Not passed, on purpose:
-the chat's rate limit, a person's pace, and the plan's answers at once, counted from
-turns' rows.
+before a model is asked: the key's pace, where a turn's start asks the chat's, and the
+place it takes among what its key has under way; then the model's chain by what is
+known of it, the room, the providers' budgets, a provider's own wait and the breakers,
+by the one rule (`Chain.asked_with`); then the credits, held for the key's account at
+the asked model's price, whoever answers. A refusal on the way leaves nothing behind but
+the token of the key's pace, which every request takes once its model is found: a place
+taken is back before the refusal leaves, and a request that runs gives its place back
+once it is recorded, before its answer's end leaves. It runs in the app's `TurnRunner`,
+as a `request`, so that a shutdown ends it as it ends a turn, and the route waits for
+it: a program that hangs up stops its model, since nobody else can read the answer.
+Nothing of it is stored but what it cost, its row of the usage ledger
+(`actio.chat.relay`). Not passed, on purpose: the chat's rate limit, a person's pace,
+and the plan's answers at once, counted from turns' rows.
 
 A streamed answer's response begins with the model's first piece (ADR 0036). Until
 then everything is as for a whole answer: a model that failed, a shutdown, a row of the
@@ -71,6 +74,7 @@ from actio.api.dependencies import (
     Clock,
     CurrentKey,
     Database,
+    KeyUse,
     Models,
     NewId,
     Now,
@@ -90,8 +94,9 @@ from actio.api.usage import UNAVAILABLE
 from actio.catalog import Asked, ModelStatus, OfferedModel, Spent
 from actio.chat import answering, relay
 from actio.chat.answering import Asking, Halt, Used
-from actio.chat.relay import Called, Handed, Relayed
+from actio.chat.relay import Called, Handed, Relayed, UnderWay
 from actio.chat.running import TurnRunner
+from actio.core.at_once import AtOnce, AtOnceUnavailableError, Place
 from actio.core.budget import Budgets, BudgetsUnavailableError
 from actio.identity.keys import KeyHolder
 from actio.usage.limits import (
@@ -216,12 +221,15 @@ async def get_gateway_model(model: str, _: CurrentKey, catalog: Models) -> OpenA
         429: {
             "description": "This key asks faster than the plan of its account allows, in "
             "chat completions a minute: `code` says `rate_limit_exceeded`, and "
-            "`Retry-After` how long to wait, a minute at most. Or the usage limit of the "
-            "key's account is reached: `code` says `insufficient_quota`, `x-should-retry` "
-            "says `false`, and `Retry-After` how long until it starts over, unless the "
-            "request alone needs more than the plan allows. Or no model that could answer "
-            "can take the request right now, the installation having reached the limits "
-            "of its models' providers: `code` says `rate_limit_exceeded`, and "
+            "`Retry-After` how long to wait, a minute at most. Or this key has as many chat "
+            "completions under way as the plan of its account allows at once: `code` says "
+            "`rate_limit_exceeded`, and there is no `Retry-After`, since nobody knows when "
+            "an answer ends: one more can be asked once one is answered. Or the usage limit "
+            "of the key's account is reached: `code` says `insufficient_quota`, "
+            "`x-should-retry` says `false`, and `Retry-After` how long until it starts over, "
+            "unless the request alone needs more than the plan allows. Or no model that "
+            "could answer can take the request right now, the installation having reached "
+            "the limits of its models' providers: `code` says `rate_limit_exceeded`, and "
             "`Retry-After` how long to wait."
         },
         502: {
@@ -231,8 +239,9 @@ async def get_gateway_model(model: str, _: CurrentKey, catalog: Models) -> OpenA
         },
         503: {
             "description": "The model can't answer right now, nor can any model asked in "
-            "its place. Or the key's pace or the account's usage can't be counted right "
-            "now, or this server is stopping, and the answer wasn't finished."
+            "its place. Or the key's pace, its chat completions under way or the account's "
+            "usage can't be counted right now, or this server is stopping, and the answer "
+            "wasn't finished."
         },
         504: {"description": "The model took too long, and wrote no answer."},
     },
@@ -270,7 +279,11 @@ async def create_chat_completion(
 
     One key may ask for N chat completions a minute and no more, when the plan of its
     account says N: N at once, and then one more every 60/N seconds. A request past them
-    is refused, with `Retry-After`, and asks nothing of a model.
+    is refused, with `Retry-After`, and asks nothing of a model. And one key may have M
+    chat completions under way at once and no more, when the plan says M: one more is
+    refused, without `Retry-After`, since nobody knows when an answer ends, and asks
+    nothing of a model. A request's place is given back once it is answered, before its
+    answer, or its stream's last chunk, is sent.
 
     A stream begins with the model's first piece: until then, a refusal or a model that
     failed is answered with its status, as for a whole answer. With
@@ -289,105 +302,126 @@ async def create_chat_completion(
     # to refuse, and before anything that costs more than the refusal. From here on the
     # request has taken its token, however it ends.
     await limits.chat_completion(key)
-    # The model, and those that stand in for it, by what is known, as a turn's start:
-    # a program waits for this too, and the walk moves on when an old `ready` was wrong.
-    chain = await catalog.chain_as_known(offered.name, now=now)
-    if not chain.ready:
-        raise not_ready(offered.name, chain.status.state)
-    # Whether reasoning can be asked for is the first ready one's to say, as for a turn.
-    thinking = openai_format.thinks(body)
-    if thinking and not chain.ready[0][1].thinking:
-        raise Problem(400, CANT_REASON, param="reasoning_effort")
-    # The tools the models are shown: none when `tool_choice` says "none". One that
-    # can't call them, among others that can, is asked as any: its server refuses, and
-    # the walk moves on.
-    tools = openai_format.tools_of(body)
-    if tools and not any(status.tools for _, status in chain.ready):
-        raise Problem(400, CANT_CALL, param="tools")
-    messages = openai_format.messages_of(body)
-    # Actio's guess at the prompt, made once: what the credits are held by, each model's
-    # room is held against, and a request is first counted as in a model's budget. The
-    # tools shown to the model are read with the messages.
-    tokens = prompt_tokens(messages, tools)
+    # Made here, since the request takes its place among what its key has under way by
+    # its id: one refused for that has used an id, and nothing else.
     request_id = new_id()
-    # As a turn's start does, in its order: the look, a provider's own wait, the
-    # breakers, and the one rule.
+    # Right after the pace, so that a request refused for its pace asks nothing of the
+    # count, and before anything that costs more than the refusal.
+    under_way = await _take_a_place(resources.at_once, key, request_id, now)
+    # From here until the runner has the work, whatever leaves the route gives the place
+    # back before its response leaves: from then on the relay gives it back.
     try:
-        spent = await chain.look(resources.budgets, tokens, now=now)
-        unread = None
-    except BudgetsUnavailableError as error:
-        spent, unread = {}, type(error.__cause__).__name__
-    spent = chain.with_own_waits(spent, now)
-    failing = chain.failing(now)
-    asked = chain.asked_with(tokens, spent, failing)
-    if asked.refused is not None:
-        # Before the credits are touched: nothing of the request is left behind.
-        logger.warning(
-            "request %s: no model has budget left for the request, which is refused for"
-            " about %d s: %s",
+        # The model, and those that stand in for it, by what is known, as a turn's start:
+        # a program waits for this too, and the walk moves on when an old `ready` was wrong.
+        chain = await catalog.chain_as_known(offered.name, now=now)
+        if not chain.ready:
+            raise not_ready(offered.name, chain.status.state)
+        # Whether reasoning can be asked for is the first ready one's to say, as for a turn.
+        thinking = openai_format.thinks(body)
+        if thinking and not chain.ready[0][1].thinking:
+            raise Problem(400, CANT_REASON, param="reasoning_effort")
+        # The tools the models are shown: none when `tool_choice` says "none". One that
+        # can't call them, among others that can, is asked as any: its server refuses, and
+        # the walk moves on.
+        tools = openai_format.tools_of(body)
+        if tools and not any(status.tools for _, status in chain.ready):
+            raise Problem(400, CANT_CALL, param="tools")
+        messages = openai_format.messages_of(body)
+        # Actio's guess at the prompt, made once: what the credits are held by, each model's
+        # room is held against, and a request is first counted as in a model's budget. The
+        # tools shown to the model are read with the messages.
+        tokens = prompt_tokens(messages, tools)
+        # As a turn's start does, in its order: the look, a provider's own wait, the
+        # breakers, and the one rule.
+        try:
+            spent = await chain.look(resources.budgets, tokens, now=now)
+            unread = None
+        except BudgetsUnavailableError as error:
+            spent, unread = {}, type(error.__cause__).__name__
+        spent = chain.with_own_waits(spent, now)
+        failing = chain.failing(now)
+        asked = chain.asked_with(tokens, spent, failing)
+        if asked.refused is not None:
+            # Before the credits are touched: nothing of the request is left behind.
+            logger.warning(
+                "request %s: no model has budget left for the request, which is refused for"
+                " about %d s: %s",
+                request_id,
+                asked.refused.seconds,
+                _waits(asked),
+            )
+            raise _no_budget(asked.refused)
+        # The credits are held for the asked model, at its price, whoever answers, and for no
+        # longer an answer than the request asks for.
+        reserved = await _reserve(
+            usage,
+            db,
+            key.holder,
             request_id,
-            asked.refused.seconds,
-            _waits(asked),
+            offered,
+            tokens,
+            openai_format.most_written(body),
+            now,
         )
-        raise _no_budget(asked.refused)
-    # The credits are held for the asked model, at its price, whoever answers, and for no
-    # longer an answer than the request asks for.
-    reserved = await _reserve(
-        usage, db, key.holder, request_id, offered, tokens, openai_format.most_written(body), now
-    )
-    # Nothing was written, and the connection goes back: none is held while the model
-    # writes.
-    try:
-        await db.commit()
-    except Exception:
-        await usage.release(reserved, now=now)  # the request never started
-        raise
-    _say_how_asked(request_id, chain.passed_over, asked, tokens, unread)
-    stop = openai_format.stops(body)
-    # Of any tool, or of the one named: passed on, and the answer held to it either way.
-    must_call = openai_format.must_call(body) if tools else None
-    asking = [
-        Asking(
-            model,
-            ChatRequest(
-                model=model.model,
-                messages=messages,
-                tools=tools,
-                must_call=must_call,
-                # No more than was held for the asked model, whoever answers.
-                max_output_tokens=min(model.max_output_tokens, reserved.max_output_tokens),
-                context_window=model.context_window,
-                # Each by its own status: one that can't reason must not be told anything.
-                thinking=thinking if status.thinking else None,
-                temperature=body.temperature,
-                top_p=body.top_p,
-                seed=body.seed,
-                stop=stop,
+        # Nothing was written, and the connection goes back: none is held while the model
+        # writes.
+        try:
+            await db.commit()
+        except Exception:
+            await usage.release(reserved, now=now)  # the request never started
+            raise
+        _say_how_asked(request_id, chain.passed_over, asked, tokens, unread)
+        stop = openai_format.stops(body)
+        # Of any tool, or of the one named: passed on, and the answer held to it either way.
+        must_call = openai_format.must_call(body) if tools else None
+        asking = [
+            Asking(
+                model,
+                ChatRequest(
+                    model=model.model,
+                    messages=messages,
+                    tools=tools,
+                    must_call=must_call,
+                    # No more than was held for the asked model, whoever answers.
+                    max_output_tokens=min(model.max_output_tokens, reserved.max_output_tokens),
+                    context_window=model.context_window,
+                    # Each by its own status: one that can't reason must not be told anything.
+                    thinking=thinking if status.thinking else None,
+                    temperature=body.temperature,
+                    top_p=body.top_p,
+                    seed=body.seed,
+                    stop=stop,
+                ),
+            )
+            for model, status in asked.models
+        ]
+        outcome: asyncio.Future[Relayed] = asyncio.get_running_loop().create_future()
+        pieces = _Pieces() if openai_format.streams(body) else None
+        runner.start(
+            request_id,
+            _asked(
+                outcome,
+                asking,
+                model=offered.name,
+                account=key.holder.user_id,
+                request_id=request_id,
+                open_session=resources.database,
+                clock=clock,
+                usage=usage,
+                reserved=reserved,
+                budgets=resources.budgets,
+                tokens=tokens,
+                pieces=pieces,
+                one_call=openai_format.one_call(body),
+                under_way=under_way,
             ),
+            kind="request",
         )
-        for model, status in asked.models
-    ]
-    outcome: asyncio.Future[Relayed] = asyncio.get_running_loop().create_future()
-    pieces = _Pieces() if openai_format.streams(body) else None
-    runner.start(
-        request_id,
-        _asked(
-            outcome,
-            asking,
-            model=offered.name,
-            account=key.holder.user_id,
-            request_id=request_id,
-            open_session=resources.database,
-            clock=clock,
-            usage=usage,
-            reserved=reserved,
-            budgets=resources.budgets,
-            tokens=tokens,
-            pieces=pieces,
-            one_call=openai_format.one_call(body),
-        ),
-        kind="request",
-    )
+    except BaseException:
+        # Refused, or anything else, before the runner had the work.
+        if under_way is not None:
+            await relay.give_back(under_way, request_id)
+        raise
     gone = await _answered_or_gone(
         outcome, request.receive, runner, request_id, begun=None if pieces is None else pieces.begun
     )
@@ -598,13 +632,15 @@ def _asked(
     tokens: int,
     pieces: _Pieces | None = None,
     one_call: bool = False,
+    under_way: UnderWay | None = None,
 ) -> Callable[[Halt], Coroutine[Any, Any, None]]:
     """The work the runner runs for the request: its models asked through `relay`, and
     how that ended handed to `outcome`, a mistake of Actio's own too, which the route
     raises, once, or says in a stream's last event. A cancellation from outside cancels
     `outcome`. A streamed request's pieces, and calls, are handed to `pieces` as they
     come, and their end once the outcome is in. `one_call`: the answer holds one call of
-    a tool at most."""
+    a tool at most. `under_way`, the request's place among what its key has under way,
+    is the relay's to renew, and to give back before the outcome is handed on."""
 
     async def work(halt: Halt) -> None:
         try:
@@ -622,6 +658,7 @@ def _asked(
                 halt=halt,
                 emit=None if pieces is None else pieces.hand_on,
                 one_call=one_call,
+                under_way=under_way,
             )
         except Exception as error:  # noqa: BLE001 - handed to the route, which raises it
             # Raised by the route, and logged there with its trace: not by the runner too.
@@ -700,6 +737,49 @@ def _failed(code: str | None) -> Problem:
     failed = FAILED.get(code or "", FAILED["model_error"])
     said = failed.said or answering.EXPLANATIONS[code or "model_error"]
     return Problem(failed.status, said, code=failed.code, param=failed.param)
+
+
+async def _take_a_place(
+    at_once: AtOnce, key: KeyUse, request_id: uuid.UUID, now: datetime
+) -> UnderWay | None:
+    """Take the request's place among the chat completions its key has under way, by the
+    request's id, when the plan of the key's account says how many it may have at once,
+    or say as a problem why it can't run: one too many, or Valkey away. By the key's id,
+    never its account, its name or its prefix: each key of an account has the whole
+    number. A plan that says none asks nothing of Valkey, and the request has no place.
+
+    The lease lasts as long as the hold on the credits, and is renewed with it
+    (`relay.HELD_FOR`): a process that dies leaves the place to run out."""
+    at_most = key.plan.key_answers_at_once
+    if at_most is None:
+        return None
+    place = Place("completions-key", str(key.holder.key_id), str(request_id))
+    try:
+        taken = await at_once.take(place, at_most=at_most, held_for=relay.HELD_FOR, now=now)
+    except AtOnceUnavailableError as error:
+        # Its kind, and no key: an outage is not the moment the number is off.
+        logger.warning(
+            "answers at once: Valkey is unreachable (%s)", type(error.__cause__).__name__
+        )
+        # In the rate limiter's words, as for the key's pace.
+        raise Problem(503, "This can't be done right now. Try again in a moment.") from None
+    if not taken:
+        # Nothing in the log: a program can bring it about at will.
+        raise _too_many_at_once(key.plan.title, at_most)
+    return UnderWay(at_once, place)
+
+
+def _too_many_at_once(title: str, at_most: int) -> Problem:
+    """The 429 for a request one too many among those its key has under way: `code` the
+    status's, `rate_limit_exceeded`, and neither `Retry-After` nor `x-should-retry`.
+    Nobody knows when an answer ends, as a turn's refusal at its plan's answers at once
+    says no wait either: an SDK tries again after its own pause."""
+    wait = "Wait for it to finish." if at_most == 1 else "Wait for one to finish."
+    return Problem(
+        429,
+        "This key asks for more chat completions at once than the plan of its account,"
+        f' "{title}", allows: {at_most}. {wait}',
+    )
 
 
 def _no_budget(refused: Spent) -> Problem:

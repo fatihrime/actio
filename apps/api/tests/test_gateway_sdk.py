@@ -1,7 +1,8 @@
 """OpenAI's official Python SDK reads the gateway's answers: proof that their form is
 OpenAI's (ADR 0034, ADR 0035, ADR 0036), the calls of a program's tools among them, and
-that what it sends back of them is taken (ADR 0037), and a key's pace (ADR 0039). The SDK sends its requests straight
-to the app, in this process, and tries nothing twice, but where a test says otherwise.
+that what it sends back of them is taken (ADR 0037), and a key's pace (ADR 0039) and what
+it has under way (ADR 0040). The SDK sends its requests straight to the app, in this
+process, and tries nothing twice, but where a test says otherwise.
 And it reads the recorded answers of `fixtures/gateway/` (`test_gateway_fixtures.py`),
 each at a transport that hands it a file's bytes.
 
@@ -13,6 +14,7 @@ gateway answers, member by member, is `test_gateway_api.py`'s.
 No key is written in this file: each is made when the test runs, through the routes,
 or drawn as a key is, for one that no row has."""
 
+import asyncio
 import json
 import secrets
 import string
@@ -70,6 +72,8 @@ DEV = {
 and a thousand credits a session, a credit a token."""
 PACED = {"paced": {"title": "Paced", "api_keys": 2, "key_requests_a_minute": 1}}
 """One more, whose keys may each ask for one chat completion a minute (ADR 0039)."""
+ONE_AT_A_TIME = {"one": {"title": "One at a time", "api_keys": 2, "key_answers_at_once": 1}}
+"""And one whose keys may each have one chat completion under way (ADR 0040)."""
 OFFERED = ["standard", "local", "away", "rationed"]
 DONE = Finish(FinishReason.STOP, Usage(input_tokens=12, output_tokens=5))
 TOO_LONG = "pedal " * 2_000
@@ -142,7 +146,7 @@ async def gateway(
         settings,
         passwords=passwords,
         catalog=lineup.catalog(),
-        plans=plans_with(plans=DEV | PACED, models=lineup.names),
+        plans=plans_with(plans=DEV | PACED | ONE_AT_A_TIME, models=lineup.names),
     )
     async with (
         app.router.lifespan_context(app),
@@ -358,6 +362,49 @@ async def test_a_key_that_asks_faster_than_its_pace_is_the_sdks_rate_limit_error
     )
     assert "x-should-retry" not in raised.value.response.headers
     assert len(gateway.models["standard"].requests) == 1
+
+
+async def test_a_key_with_as_many_under_way_as_its_plan_allows_is_the_sdks_rate_limit_error(
+    gateway: Gateway,
+) -> None:
+    """Its words, the status's code, and neither `retry-after` nor `x-should-retry`
+    among the response's headers: nobody knows when an answer ends, and the SDK, which
+    tries nothing twice here, would try again after its own pause."""
+    await accounts.put_on_plan(gateway.db, email=DENIZ["email"], plan="one")
+    await gateway.db.commit()
+    hold = asyncio.Event()
+    model = gateway.models["standard"]
+    model.script = [hold, TextDelta("Fine."), DONE]
+
+    async with gateway.sdk(gateway.key) as sdk:
+        first = asyncio.create_task(
+            sdk.chat.completions.create(model="standard", messages=question())
+        )
+        try:
+            await asyncio.wait_for(model.waiting.wait(), 5)
+            with pytest.raises(RateLimitError) as raised:
+                # With a time limit: one that isn't refused waits for the held model.
+                await asyncio.wait_for(
+                    sdk.chat.completions.create(model="standard", messages=question()), 5
+                )
+        finally:
+            hold.set()
+        answered = await asyncio.wait_for(first, 5)
+
+    assert (raised.value.status_code, raised.value.type, raised.value.code) == (
+        429,
+        "rate_limit_error",
+        "rate_limit_exceeded",
+    )
+    assert raised.value.param is None
+    assert raised.value.message == (
+        "Error code: 429 - This key asks for more chat completions at once than the plan of"
+        ' its account, "One at a time", allows: 1. Wait for it to finish.'
+    )
+    assert "retry-after" not in raised.value.response.headers
+    assert "x-should-retry" not in raised.value.response.headers
+    assert answered.choices[0].message.content == "Fine."
+    assert len(model.requests) == 1
 
 
 @pytest.mark.parametrize(

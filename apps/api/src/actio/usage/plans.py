@@ -5,8 +5,8 @@ Both are read from a TOML file, `config/plans.toml`:
 - a **price** for each model on offer, in credits per million tokens;
 - **plans:** how many credits a session and a week allow, how many answers may be
   written at once, how many API keys an account may have, and how many chat completions
-  one of its keys may ask for in a minute. Guests get one plan, and accounts another,
-  unless an account is on one of the others of its own.
+  one of its keys may ask for in a minute and have under way at once. Guests get one
+  plan, and accounts another, unless an account is on one of the others of its own.
 
 `load` reads and checks the file. A mistake raises `PlansError`, which says where the
 file is and what is wrong in it. `Plans` is what the rest of Actio asks: which plan an
@@ -97,7 +97,7 @@ class PriceEntry(BaseModel):
 class PlanEntry(BaseModel):
     """One `[plans.<name>]` table: how many credits each window allows, how many
     answers may be written at once, how many API keys an account may have, and how many
-    chat completions one of them may ask for in a minute."""
+    chat completions one of them may ask for in a minute and have under way at once."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -116,6 +116,10 @@ class PlanEntry(BaseModel):
     """How many chat completions one API key of an account on the plan may ask the
     developer gateway for in a minute: that many at once, and then one more every 60/N
     seconds. Each key has its own. Left out: as many as it asks for."""
+    key_answers_at_once: int | None = Field(default=None, ge=1)
+    """How many chat completions one API key of an account on the plan may have under
+    way at the same time, of the developer gateway's. Each key has its own. Left out: as
+    many as it asks for."""
 
     @model_validator(mode="after")
     def _lets_a_session_reach_its_limit(self) -> Self:
@@ -205,6 +209,9 @@ class Plan:
     key_requests_a_minute: int | None
     """How many chat completions one API key of an account on it may ask for in a
     minute. `None`: no limit."""
+    key_answers_at_once: int | None
+    """How many chat completions one API key of an account on it may have under way at
+    once. `None`: no limit."""
 
 
 class Plans:
@@ -220,6 +227,7 @@ class Plans:
                 entry.answers_at_once,
                 entry.api_keys,
                 entry.key_requests_a_minute,
+                entry.key_answers_at_once,
             )
             for name, entry in file.plans.items()
         }

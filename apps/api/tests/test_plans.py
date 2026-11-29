@@ -123,6 +123,19 @@ def test_the_end_to_end_stack_lets_a_key_ask_for_twenty_chat_completions_a_minut
     assert loaded.plan_for(is_guest=True, own_plan=None).key_requests_a_minute is None
 
 
+def test_the_end_to_end_stack_lets_a_key_have_ten_chat_completions_under_way_at_once() -> None:
+    """What its tests of the number count on (apps/web/e2e/gateway.spec.ts): a key asks
+    for 12 at once, and 10 are answered; and of the 22 the test of the pace asks at once,
+    the twenty past the pace are answered or one more than those ten."""
+    folder = ROOT / "deploy/e2e/config"
+    offered = catalog.read_file(folder / "models.toml").models
+
+    loaded = plans.load(folder / "plans.toml", models=offered)
+
+    assert loaded.plan_for(is_guest=False, own_plan=None).key_answers_at_once == 10
+    assert loaded.plan_for(is_guest=True, own_plan=None).key_answers_at_once is None
+
+
 def test_the_end_to_end_stack_names_conversations_with_a_model_that_isnt_free() -> None:
     """Its tests see a title arrive (apps/web/e2e/sidebar.spec.ts), from the fake's model
     that says only what a question tells it to (test_catalog.py). A model that cost
@@ -183,6 +196,12 @@ def test_the_shipped_files_have_a_plan_for_developers_that_no_account_has_by_its
         for plan in map(loaded.named, loaded.names())
         if plan
     ] == [("guest", None), ("free", None), ("dev", 60)]
+    # And whose keys may each have four chat completions under way (ADR 0040), as many as
+    # its account may have answers being written in the chat.
+    assert [
+        (plan.name, plan.key_answers_at_once) for plan in map(loaded.named, loaded.names()) if plan
+    ] == [("guest", None), ("free", None), ("dev", 4)]
+    assert dev.key_answers_at_once == dev.answers_at_once
     limits = [
         (dev.session_credits, accounts.session_credits),
         (dev.week_credits, accounts.week_credits),
@@ -212,6 +231,10 @@ def test_a_file_says_what_models_cost_and_what_each_plan_allows(tmp_path: Path) 
     assert [entry.key_requests_a_minute for entry in file.plans.values()] == [None, None, None]
     paces = [plan.key_requests_a_minute for plan in map(Plans(file).named, file.plans) if plan]
     assert paces == [None, None, None]
+    # And so for what a key may have under way at once.
+    assert [entry.key_answers_at_once for entry in file.plans.values()] == [None, None, None]
+    numbers = [plan.key_answers_at_once for plan in map(Plans(file).named, file.plans) if plan]
+    assert numbers == [None, None, None]
 
 
 @pytest.mark.parametrize("keys", [0, 1, 100])
@@ -242,6 +265,33 @@ def test_a_plan_says_how_many_chat_completions_a_key_may_ask_for_in_a_minute(
 
     assert staff is not None
     assert (staff.api_keys, staff.key_requests_a_minute) == (0, pace)
+
+
+@pytest.mark.parametrize("number", [1, 4, 10_000])
+def test_a_plan_says_how_many_chat_completions_a_key_may_have_under_way_at_once(
+    tmp_path: Path, number: int
+) -> None:
+    """From 1, with no upper bound, as `answers_at_once` has none. A plan that allows no
+    keys may say it too, and one larger than a pace could ever let in at once: it is
+    taken as it is."""
+    file = read_file(
+        written(
+            tmp_path,
+            GOOD.replace(
+                'title = "Staff"',
+                f'title = "Staff"\nkey_requests_a_minute = 1\nkey_answers_at_once = {number}',
+            ),
+        )
+    )
+
+    staff = Plans(file).named("staff")
+
+    assert staff is not None
+    assert (staff.api_keys, staff.key_requests_a_minute, staff.key_answers_at_once) == (
+        0,
+        1,
+        number,
+    )
 
 
 def test_a_missing_file_says_where_it_looked_and_how_to_point_elsewhere(tmp_path: Path) -> None:
@@ -365,6 +415,26 @@ MISTAKES = {
         'title = "Staff"',
         'title = "Staff"\nkey_requests_a_minute = "sixty"',
         "plans.staff.key_requests_a_minute",
+    ),
+    "a key's none at once": (
+        'title = "Staff"',
+        'title = "Staff"\nkey_answers_at_once = 0',
+        "plans.staff.key_answers_at_once",
+    ),
+    "fewer at once for a key than none": (
+        'title = "Staff"',
+        'title = "Staff"\nkey_answers_at_once = -4',
+        "plans.staff.key_answers_at_once",
+    ),
+    "a key's number at once in fractions": (
+        'title = "Staff"',
+        'title = "Staff"\nkey_answers_at_once = 2.5',
+        "plans.staff.key_answers_at_once",
+    ),
+    "a key's number at once written as a word": (
+        'title = "Staff"',
+        'title = "Staff"\nkey_answers_at_once = "four"',
+        "plans.staff.key_answers_at_once",
     ),
     "the same plan twice": ("[plans.staff]", "[plans.free]", "valid TOML"),
     "a line that stops half-way": ("session_hours = 5", "session_hours = ", "valid TOML"),

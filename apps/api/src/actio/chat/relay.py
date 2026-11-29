@@ -10,7 +10,10 @@ before it failed before anything was handed on (`actio_llm.Walk`). Nobody is tol
 many answers it waits behind at a gate: the log says how long it waited, as a turn's
 does. While it runs, the hold on its credits is renewed, every `RENEWED_EVERY` for
 `HELD_FOR`, as a turn's is with each beat: a process that dies stops renewing it, and
-the credits come back soon after.
+the credits come back soon after. So is the place it holds among the chat completions
+its key has under way at once, when the plan of the key's account says how many
+(`UnderWay`, ADR 0040), by the same task: and the place is given back once the request
+is recorded, however it ended, after the renewing is over, and before this returns.
 
 A request whose program reads the answer as it is written is given each piece of it as
 it comes, a thought's or the words', with the model that writes it (`Piece`), and each
@@ -101,6 +104,7 @@ from actio.chat.answering import (
     used,
 )
 from actio.chat.turns import Ending
+from actio.core.at_once import AtOnce, AtOnceUnavailableError, Place
 from actio.core.budget import Budgets
 from actio.core.text import storable, storable_json
 from actio.usage.limits import Reserved, UsageLimits
@@ -187,6 +191,15 @@ type Handed = Piece | Called
 """What a request whose program reads its answer as it is written is handed, in order."""
 
 
+@dataclass(frozen=True, slots=True)
+class UnderWay:
+    """The place a request holds among the chat completions its key has under way at
+    once (ADR 0040), taken before it was started, and where it is counted."""
+
+    at_once: AtOnce
+    place: Place
+
+
 async def relay(
     chain: Sequence[Asking],
     *,
@@ -202,6 +215,7 @@ async def relay(
     halt: Halt,
     emit: Callable[[Handed], None] | None = None,
     one_call: bool = False,
+    under_way: UnderWay | None = None,
 ) -> Relayed:
     """Ask the models of `chain`, in order, until one answers, collect its answer, and
     record what the request cost once it is over.
@@ -233,7 +247,14 @@ async def relay(
     with each piece of it, in order, and once: what the answer's parts are made of; and
     with each call kept, among them (`Called`), each as it comes, or once the call
     required has. It is never awaited, and may not raise. Left out, nothing is handed
-    on."""
+    on.
+
+    `under_way`, the place the request has taken among the chat completions its key has
+    under way, is renewed with the hold, at the same moments, and given back once the
+    request is recorded, or couldn't be, however it ended, and only once the renewing is
+    over: before this returns or raises. Neither ever raises: Valkey away, a place that
+    can't be renewed or given back runs out by itself, with a warning. Left out, nothing
+    is renewed or given back but the hold."""
     collected = Answer()
     calls: list[ToolCall] = []
     dropped = 0  # calls after the first, of a request that takes one at most
@@ -256,7 +277,9 @@ async def relay(
         on_failed=partial(_passed_over, request_id, several=len(chain) > 1),
         on_again=partial(_asked_again, request_id),
     )
-    holding = asyncio.create_task(_hold(usage, reserved, clock), name=f"hold-{request_id}")
+    holding = asyncio.create_task(
+        _hold(usage, reserved, clock, under_way, request_id), name=f"hold-{request_id}"
+    )
     try:
         # Only waiting, for a gate or for a model, can be halted.
         with halt.scope:
@@ -400,9 +423,15 @@ async def relay(
             # cancelled with it, and what was written would go uncounted.
             with anyio.CancelScope(shield=True):
                 await asyncio.wait({holding})  # so that no hold is renewed after the record
-                credits, counted = await _record(
-                    open_session, request_id, ending, finished, usage, reserved, calls
-                )
+                try:
+                    credits, counted = await _record(
+                        open_session, request_id, ending, finished, usage, reserved, calls
+                    )
+                finally:
+                    # Once nothing renews it, and before the answer leaves: a program
+                    # that asks again the moment it has its answer has its place back.
+                    if under_way is not None:
+                        await give_back(under_way, request_id)
     return Relayed(ending, finished, credits, counted, tuple(calls))
 
 
@@ -489,12 +518,56 @@ async def _through(
             _waited(request_id, came, clock, ", and didn't get its turn")
 
 
-async def _hold(usage: UsageLimits, reserved: Reserved, clock: Callable[[], datetime]) -> None:
+async def _hold(
+    usage: UsageLimits,
+    reserved: Reserved,
+    clock: Callable[[], datetime],
+    under_way: UnderWay | None,
+    request_id: uuid.UUID,
+) -> None:
     """Renew the hold on the request's credits every `RENEWED_EVERY`, for `HELD_FOR`, for
-    as long as it runs. A renewal that fails runs out by itself (`UsageLimits.extend`)."""
+    as long as it runs, and its place among what its key has under way, if it holds one,
+    at the same moment. A renewal that fails runs out by itself (`UsageLimits.extend`),
+    and so does a place that can't be renewed, until the next renewal that gets through
+    adds it again: neither keeps the other from being renewed."""
     while True:
         await asyncio.sleep(RENEWED_EVERY.total_seconds())
-        await usage.extend(reserved, hold_for=HELD_FOR, now=clock())
+        now = clock()
+        await usage.extend(reserved, hold_for=HELD_FOR, now=now)
+        if under_way is not None:
+            await _kept(under_way, request_id, now)
+
+
+async def _kept(under_way: UnderWay, request_id: uuid.UUID, now: datetime) -> None:
+    """Renew the request's place among what its key has under way, for `HELD_FOR` from
+    `now`, adding it again if Valkey lost it. Doesn't raise: Valkey away, the log says
+    so, by the error's kind."""
+    try:
+        await under_way.at_once.keep(under_way.place, held_for=HELD_FOR, now=now)
+    except AtOnceUnavailableError as error:
+        logger.warning(
+            "request %s: its place among its key's chat completions under way couldn't be"
+            " renewed (%s)",
+            request_id,
+            type(error.__cause__).__name__,
+        )
+
+
+async def give_back(under_way: UnderWay, request_id: uuid.UUID) -> None:
+    """Give back the request's place among what its key has under way, under a shield,
+    so that a cancellation waits for it. Doesn't raise: a place that can't be given back,
+    Valkey away, runs out by itself, `HELD_FOR` after it was last renewed, and the log
+    says so, by the error's kind."""
+    with anyio.CancelScope(shield=True):
+        try:
+            await under_way.at_once.give_back(under_way.place)
+        except AtOnceUnavailableError as error:
+            logger.warning(
+                "request %s: its place among its key's chat completions under way couldn't"
+                " be given back (%s), and runs out by itself",
+                request_id,
+                type(error.__cause__).__name__,
+            )
 
 
 def _passed_over(
