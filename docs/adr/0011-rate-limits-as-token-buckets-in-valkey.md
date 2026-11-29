@@ -150,3 +150,7 @@ Separately, a guest expires after a day ([ADR 0009](0009-sessions-in-the-databas
 ### 2026-11-29: a key's pace at the developer gateway
 
 "Limits per API key, which come with the gateway", under "Not done yet", is done for a key's pace ([ADR 0039](0039-a-key-asks-the-gateway-only-so-often-as-its-plan-says.md)). `POST /v1/chat/completions` takes a token of a bucket of each key's own, the limit `completions-key`, its subject the key's id, hashed as every subject is. Its rate is the one that isn't a setting: the plan of the key's account says it, `key_requests_a_minute` in the plans file, and a plan that says none has nothing asked of Valkey. The limiter and its script are as they were. Answers at once for a key are no rate, and are still to come.
+
+### 2026-11-29: what a key has under way, counted beside the limiter
+
+"Answers at once for a key are no rate, and are still to come", in the revision above, has come: how many chat completions one key has under way at once is counted as leases in Valkey that run out, by a module of its own beside the limiter, `actio.core.at_once`, with a script of its own, `at_once.lua`, under `{valkey_prefix}:ao` ([ADR 0040](0040-a-key-has-only-so-many-chat-completions-under-way-at-once.md)). A token bucket counts attempts in time, and knows nothing of what has ended. Its set is named as the limiter names a bucket, by the limit's name, `completions-key`, and a hash of its subject, the key's id; Valkey that doesn't answer is a 503 in the limiter's words. The limiter and its script are as they were.

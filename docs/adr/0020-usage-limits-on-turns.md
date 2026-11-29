@@ -551,3 +551,7 @@ A chat completion of the developer gateway's ([ADR 0035](0035-a-chat-completion-
 ### 2026-11-29: a plan says a key's pace
 
 A plan of the file gains `key_requests_a_minute`: how many chat completions one API key of an account on it may ask the developer gateway for in a minute, a whole number from 1 to 600, and left out none, as the plan's three limits are ([ADR 0039](0039-a-key-asks-the-gateway-only-so-often-as-its-plan-says.md)). It is counted by the rate limiter, by the key, and not by the usage limits' engine, which counts credits; which plan's it is, `Plans.plan_for` says, as for the rest. The shipped file and the example's give `dev` 60, and the end-to-end stack's `free` 20.
+
+### 2026-11-29: a plan says what a key may have under way at once
+
+A plan of the file gains `key_answers_at_once`: how many chat completions one API key of an account on it may have under way at once, a whole number of 1 or more, with no upper bound, and left out none, as `answers_at_once` ([ADR 0040](0040-a-key-has-only-so-many-chat-completions-under-way-at-once.md)). It is counted in Valkey, as leases that run out, by `actio.core.at_once`, by the key, and not by the usage limits' engine, whose holds are the account's: the lease is renewed with the request's hold, by the same task, and lasts as long. The shipped file and the example's give `dev` 4, the number of answers its account may have being written in the chat, and the end-to-end stack's `free` 10.

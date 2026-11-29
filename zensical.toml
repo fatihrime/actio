@@ -63,6 +63,7 @@ nav = [
     { "0037. A chat completion's model may call its program's tools" = "adr/0037-a-chat-completions-model-may-call-its-programs-tools.md" },
     { "0038. A thought's signature travels with its call" = "adr/0038-a-thoughts-signature-travels-with-its-call.md" },
     { "0039. A key asks the gateway only so often" = "adr/0039-a-key-asks-the-gateway-only-so-often-as-its-plan-says.md" },
+    { "0040. A key has only so many chat completions under way" = "adr/0040-a-key-has-only-so-many-chat-completions-under-way-at-once.md" },
     { "Template" = "adr/0000-template.md" },
   ] },
 ]

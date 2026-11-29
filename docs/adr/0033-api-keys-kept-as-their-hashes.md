@@ -266,3 +266,7 @@ After the build, the same day, with the same Playwright and its three engines.
 ### 2026-11-29: a key has a pace of its own at the gateway
 
 "No limit of its own for a key", under "What it leaves", no longer holds for how often a key asks for a chat completion: the plan of its account may say how many one key may ask for in a minute, `key_requests_a_minute`, and each key has a bucket of its own, by its id ([ADR 0039](0039-a-key-asks-the-gateway-only-so-often-as-its-plan-says.md)). The rest of it stands: nothing counts how often keys are made or tried, and a key that doesn't work is refused before anything is counted.
+
+### 2026-11-29: a key has a number under way of its own at the gateway
+
+"No limit of its own for a key", under "What it leaves", no longer holds for how many chat completions a key has under way at once either: the plan of its account may say how many one key may, `key_answers_at_once`, and each key has a set of its own in Valkey, by its id ([ADR 0040](0040-a-key-has-only-so-many-chat-completions-under-way-at-once.md)). Two keys of one account, of the same name too, each have the whole number. The rest of it stands, as in the revision above.
