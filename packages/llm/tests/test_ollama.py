@@ -11,6 +11,7 @@ import time
 import zlib
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from contextlib import aclosing
+from dataclasses import replace
 from typing import Any
 
 import httpx2
@@ -417,6 +418,38 @@ async def test_a_call_required_is_never_written_its_api_has_no_member_for_it(
     assert required == free
     assert "tools" in required
     assert not {"tool_choice", "must_call"} & set(required)
+
+
+async def test_a_calls_signature_is_never_written_its_api_has_no_place_for_one(
+    serve: Serve,
+) -> None:
+    """A call another server signed, sent back to a model on Ollama: the body is the one
+    of the same call without a signature, word for word."""
+    sent: list[dict[str, Any]] = []
+
+    def chat(request: httpx2.Request) -> httpx2.Response:
+        sent.append(json.loads(request.content))
+        return httpx2.Response(200, content=ndjson(DONE))
+
+    def looped(call: ToolCall) -> ChatRequest:
+        return ChatRequest(
+            model="qwen3.5:4b",
+            messages=[
+                User("Weather in Izmir?"),
+                Assistant(tool_calls=(call,)),
+                ToolResult(call.id, call.name, "18 degrees"),
+            ],
+            tools=[WEATHER],
+        )
+
+    call = ToolCall("call_1", "get_weather", {"city": "Izmir"})
+    ollama = serve(chat)
+    await collect(ollama.stream(looped(replace(call, signature="c2lnbmF0dXJl"))))
+    await collect(ollama.stream(looped(call)))
+
+    signed, unsigned = sent
+    assert signed == unsigned
+    assert "c2lnbmF0dXJl" not in json.dumps(signed)
 
 
 async def test_a_plain_request_sets_only_the_safety_settings(serve: Serve) -> None:

@@ -15,6 +15,13 @@ differ, it reads leniently and sends explicitly:
   JSON text, each with the call's `index`. They are joined and parsed, and the call is
   yielded whole. A fragment without an `index`, as the Gemini API sends a whole call,
   starts a new call when it carries an id of its own.
+- **A thought's signature** may come with a call, on its fragment, as
+  `extra_content.google.thought_signature`: the Gemini API's models give one with the
+  first call of an answer, and refuse the call sent back without it. It is read always,
+  from whichever server, and kept with the call (`ToolCall.signature`). It is sent back
+  only to a model that is said to want it (`thought_signatures`): each earlier call with
+  its own, and the first call of an answer that has none with Google's stand-in
+  (`SIGNATURE_STAND_IN`). Another server is sent nothing of it.
 - **A call required** of the model (`ChatRequest.must_call`) is sent as `tool_choice`:
   `"required"`, or the tool by its name. A request that requires none sends nothing,
   and the model decides. Groq's layer refuses an answer that didn't call as asked. In a
@@ -103,6 +110,14 @@ OWN_MEMBERS = frozenset(
 """The members of a request's body that the client writes itself. What a model is told
 about reasoning, `thinking_off` and `thinking_on`, may hold none of them."""
 
+SIGNATURE_STAND_IN = "skip_thought_signature_validator"
+"""What the first call of an earlier answer is sent back with in place of a thought's
+signature, when it has none, to a model that wants one (`thought_signatures`): a call
+another server's model made, or one a program wrote itself. Google's documentation of
+thought signatures (https://aistudio.google.com/docs/thought-signatures) names it as
+one of two strings a client may put there for a call that has none, the other being
+`context_engineering_is_the_way_to_go`; the Gemini API took either."""
+
 
 class OpenAICompatible:
     """Chat with the models of one OpenAI-compatible server.
@@ -118,6 +133,12 @@ class OpenAICompatible:
     it asks for some (`thinking=True`). Left out, off is `{"reasoning_effort": "none"}`
     and on is nothing, the model's default; an empty mapping is nothing, also for off.
     They may hold none of `OWN_MEMBERS`: a `ValueError` names the one that is there.
+
+    `thought_signatures`: the model wants each earlier call of a tool sent back with the
+    signature its server gave with it, as the Gemini API's models do. Then each call
+    that has one is written with it, as `extra_content.google.thought_signature`, the
+    first call of an answer that has none with `SIGNATURE_STAND_IN` there, and a later
+    one without it as it is. Left out, no call is written with it, whatever it holds.
     """
 
     def __init__(
@@ -129,6 +150,7 @@ class OpenAICompatible:
         output_limit_field: str = "max_completion_tokens",
         thinking_off: Mapping[str, Any] | None = None,
         thinking_on: Mapping[str, Any] | None = None,
+        thought_signatures: bool = False,
     ) -> None:
         for option, members in (("thinking_off", thinking_off), ("thinking_on", thinking_on)):
             for member in members or {}:
@@ -143,6 +165,7 @@ class OpenAICompatible:
             dict(thinking_off) if thinking_off is not None else {"reasoning_effort": "none"}
         )
         self._thinking_on = copy.deepcopy(dict(thinking_on or {}))
+        self._thought_signatures = thought_signatures
 
     @property
     def timeouts(self) -> Timeouts:
@@ -199,7 +222,9 @@ class OpenAICompatible:
     def _body(self, request: ChatRequest) -> dict[str, Any]:
         body: dict[str, Any] = {
             "model": request.model,
-            "messages": [_message(message) for message in request.messages],
+            "messages": [
+                _message(message, signed=self._thought_signatures) for message in request.messages
+            ],
             "stream": True,
             "stream_options": {"include_usage": True},
         }
@@ -287,6 +312,7 @@ class _PartialCall:
     id: str = ""
     name: str = ""
     arguments: list[str] = field(default_factory=list)
+    signature: str = ""
 
 
 class _Parser:
@@ -387,7 +413,8 @@ class _Parser:
     def _collect(self, part: Any) -> None:
         """Add one fragment to the tool call it belongs to: by its `index`, or, without
         one, to the call collected last, unless it carries an id other than that call's
-        or there is none yet. Then it starts a new call."""
+        or there is none yet. Then it starts a new call. The call's signature is the
+        first one its fragments carry."""
         if not isinstance(part, dict):
             raise ProviderError(f"{self._provider} sent a tool call that can't be read: {part!r}")
         index = part.get("index")
@@ -404,6 +431,7 @@ class _Parser:
         function = part.get("function") or {}
         call.id = call.id or str(part.get("id") or "")
         call.name = call.name or str(function.get("name") or "")
+        call.signature = call.signature or _signature_of(part)
         if isinstance(fragment := function.get("arguments"), str):
             call.arguments.append(fragment)
 
@@ -420,7 +448,9 @@ class _Parser:
                     f"{self._provider} sent a tool call that can't be read "
                     f"(was the answer cut off?): {call.name or '(no name)'}({text[:200]})"
                 )
-            calls.append(ToolCall(call.id or f"call_{number}", call.name, arguments))
+            calls.append(
+                ToolCall(call.id or f"call_{number}", call.name, arguments, call.signature)
+            )
         self._partial.clear()
         self._last = None
         self._called = self._called or bool(calls)
@@ -434,7 +464,19 @@ def _is_thought(delta: Mapping[str, Any]) -> bool:
     return isinstance(google, dict) and google.get("thought") is True
 
 
-def _message(message: Message) -> dict[str, Any]:
+def _signature_of(part: Mapping[str, Any]) -> str:
+    """The thought's signature a fragment of a call carries, as the Gemini API gives it:
+    `extra_content.google.thought_signature`, a string that isn't empty. Anything else
+    there is none, and no error."""
+    extra = part.get("extra_content")
+    google = extra.get("google") if isinstance(extra, dict) else None
+    signature = google.get("thought_signature") if isinstance(google, dict) else None
+    return signature if isinstance(signature, str) else ""
+
+
+def _message(message: Message, *, signed: bool) -> dict[str, Any]:
+    """A message as the body writes it. `signed`: each earlier call is written with its
+    thought's signature, and the first of an answer that has none with the stand-in."""
     match message:
         case System(content=content):
             return {"role": "system", "content": content}
@@ -444,21 +486,22 @@ def _message(message: Message) -> dict[str, Any]:
             # Earlier reasoning isn't sent back: this format has no agreed field for it.
             if not message.tool_calls:
                 return {"role": "assistant", "content": message.content}
-            return {
-                "role": "assistant",
-                "content": message.content or None,
-                "tool_calls": [
-                    {
-                        "id": call.id,
-                        "type": "function",
-                        "function": {
-                            "name": call.name,
-                            "arguments": json.dumps(dict(call.arguments)),
-                        },
-                    }
-                    for call in message.tool_calls
-                ],
-            }
+            calls: list[dict[str, Any]] = []
+            for number, call in enumerate(message.tool_calls):
+                written: dict[str, Any] = {
+                    "id": call.id,
+                    "type": "function",
+                    "function": {
+                        "name": call.name,
+                        "arguments": json.dumps(dict(call.arguments)),
+                    },
+                }
+                # Google's own rule: only the first call of an answer carries one.
+                signature = call.signature or (SIGNATURE_STAND_IN if number == 0 else "")
+                if signed and signature:
+                    written["extra_content"] = {"google": {"thought_signature": signature}}
+                calls.append(written)
+            return {"role": "assistant", "content": message.content or None, "tool_calls": calls}
         case ToolResult():
             return {"role": "tool", "tool_call_id": message.call_id, "content": message.content}
 

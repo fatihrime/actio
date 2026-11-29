@@ -10,6 +10,7 @@ from actio_llm import (
     FinishReason,
     MustCall,
     Timings,
+    ToolCall,
     ToolSpec,
     Usage,
     User,
@@ -52,6 +53,19 @@ def test_a_call_may_be_required_of_any_tool_offered_or_of_one_by_its_name(
     request = ChatRequest(model="m", messages=HELLO, tools=[TOOL, OTHER], must_call=must_call)
 
     assert request.must_call == must_call
+
+
+def test_a_call_has_no_signature_unless_its_server_gave_one_and_is_told_apart_by_it() -> None:
+    """A call made as before has none; one that differs from another in its signature
+    alone is another call, so that what a server gave is never taken for nothing."""
+    call = ToolCall("call_1", "lookup", {"sku": "VC42"})
+    signed = ToolCall("call_1", "lookup", {"sku": "VC42"}, "c2lnbmF0dXJl")
+
+    assert call.signature == ""
+    assert signed.signature == "c2lnbmF0dXJl"
+    assert call != signed
+    assert signed == ToolCall("call_1", "lookup", {"sku": "VC42"}, signature="c2lnbmF0dXJl")
+    assert signed != ToolCall("call_1", "lookup", {"sku": "VC42"}, "c2ln")
 
 
 def test_speed_is_output_tokens_over_generation_time() -> None:

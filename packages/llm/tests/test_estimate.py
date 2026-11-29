@@ -103,6 +103,18 @@ def test_a_call_a_model_writes_counts_as_one_sent_back_in_a_prompt() -> None:
     assert prompt_tokens(with_call) - prompt_tokens([Assistant()]) == call_tokens(call)
 
 
+def test_a_calls_signature_adds_nothing_to_the_guess() -> None:
+    """What a model's server gave with a call goes back with it, and is counted by
+    nobody here: written or sent back, a call counts as its name and arguments alone."""
+    call = ToolCall("call-1", "lookup", {"sku": "VC42"})
+    signed = ToolCall("call-1", "lookup", {"sku": "VC42"}, "Q2lj" * 176)
+    looped: list[Message] = [User("Is it in stock?"), Assistant(tool_calls=(call,))]
+    looped_signed: list[Message] = [User("Is it in stock?"), Assistant(tool_calls=(signed,))]
+
+    assert call_tokens(signed) == call_tokens(call)
+    assert prompt_tokens(looped_signed) == prompt_tokens(looped)
+
+
 def test_a_prompt_counts_the_tools_offered_with_it() -> None:
     messages = [User("Is it in stock?")]
     tool = ToolSpec("lookup", "Look a part up by its number.", {"type": "object"})

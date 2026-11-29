@@ -27,6 +27,10 @@ class ToolCall:
     name: str
     arguments: Mapping[str, Any] = field(hash=False)
     """The arguments as a parsed JSON object."""
+    signature: str = ""
+    """What the model's server gave with the call, to be sent back with it as it came,
+    such as the Gemini API's thought signature: nothing here reads or changes it. Empty
+    when the server gave none."""
 
 
 @dataclass(frozen=True, slots=True)

@@ -13,6 +13,7 @@ import copy
 import json
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from contextlib import aclosing
+from dataclasses import replace
 from typing import Any
 
 import httpx2
@@ -50,6 +51,7 @@ from actio_llm import (
 from actio_llm.openai_compatible import (
     _STRAY_LINES,
     OWN_MEMBERS,
+    SIGNATURE_STAND_IN,
     OpenAICompatible,
     _error_parts,
     _Parser,
@@ -411,6 +413,159 @@ async def test_a_call_required_becomes_tool_choice(
     assert required["tools"] == offered["tools"]
     assert "tool_choice" not in offered
     assert "tool_choice" not in plain
+
+
+PARIS = ToolCall("call_1", "get_weather", {"city": "Paris"})
+ROME = ToolCall("call_2", "get_weather", {"city": "Rome"})
+
+
+def calls_sent(*answers: tuple[ToolCall, ...]) -> ChatRequest:
+    """A request whose earlier answers made these calls, each with its results after it."""
+    messages: list[Any] = [User("Weather in Paris and Rome?")]
+    for calls in answers:
+        messages.append(Assistant(tool_calls=calls))
+        messages += [ToolResult(call.id, call.name, "Sunny.") for call in calls]
+    return ChatRequest(model="some-model", messages=messages, tools=[WEATHER])
+
+
+def with_signature(signature: str) -> dict[str, Any]:
+    return {"extra_content": {"google": {"thought_signature": signature}}}
+
+
+async def bodies_of(serve: Serve, request: ChatRequest, **options: Any) -> list[dict[str, Any]]:
+    """The bodies a client with `options` sends for `request`, once."""
+    bodies: list[dict[str, Any]] = []
+
+    def chat(sent: httpx2.Request) -> httpx2.Response:
+        bodies.append(json.loads(sent.content))
+        return httpx2.Response(200, content=sse(STOP))
+
+    await collect(serve(chat, **options).stream(request))
+    return bodies
+
+
+def written_calls(body: dict[str, Any]) -> list[list[dict[str, Any]]]:
+    """Each earlier answer's calls, as the body writes them."""
+    return [message["tool_calls"] for message in body["messages"] if "tool_calls" in message]
+
+
+@pytest.mark.parametrize(
+    ("answers", "beside"),
+    [
+        # A call its server signed goes back with its own.
+        (((replace(PARIS, signature="Q2lj"),),), [[with_signature("Q2lj")]]),
+        # One that has none, as another server's model made it, with Google's stand-in.
+        (((PARIS,),), [[with_signature(SIGNATURE_STAND_IN)]]),
+        # Of two that have none, the first alone, as the Gemini API signs only the first.
+        (((PARIS, ROME),), [[with_signature(SIGNATURE_STAND_IN), {}]]),
+        # A signed first and an unsigned second, as the Gemini API gives two: the second
+        # gets nothing.
+        (((replace(PARIS, signature="Q2lj"), ROME),), [[with_signature("Q2lj"), {}]]),
+        # Each with its own, the stand-in never in a signature's place.
+        (
+            ((replace(PARIS, signature="Q2lj"), replace(ROME, signature="Um9t")),),
+            [[with_signature("Q2lj"), with_signature("Um9t")]],
+        ),
+        (
+            ((PARIS, replace(ROME, signature="Um9t")),),
+            [[with_signature(SIGNATURE_STAND_IN), with_signature("Um9t")]],
+        ),
+        # Every answer's first call, in a loop of several steps.
+        (
+            ((PARIS, ROME), (replace(PARIS, id="call_3"),), (replace(ROME, signature="Um9t"),)),
+            [
+                [with_signature(SIGNATURE_STAND_IN), {}],
+                [with_signature(SIGNATURE_STAND_IN)],
+                [with_signature("Um9t")],
+            ],
+        ),
+    ],
+    ids=[
+        "a signed call",
+        "an unsigned call",
+        "two unsigned calls",
+        "a signed first and an unsigned second",
+        "two signed calls",
+        "an unsigned first and a signed second",
+        "three earlier answers",
+    ],
+)
+async def test_a_model_that_wants_signatures_is_sent_each_calls_and_the_stand_in_for_a_first(
+    serve: Serve, answers: tuple[tuple[ToolCall, ...], ...], beside: list[list[dict[str, Any]]]
+) -> None:
+    """Told, each call is written as before, with its signature beside it where it has
+    one, and the first call of an answer that has none with Google's stand-in. Nothing
+    else of the body changes."""
+    request = calls_sent(*answers)
+
+    [told] = await bodies_of(serve, request, thought_signatures=True)
+    [not_told] = await bodies_of(serve, request)
+
+    assert written_calls(told) == [
+        [call | more for call, more in zip(calls, mores, strict=True)]
+        for calls, mores in zip(written_calls(not_told), beside, strict=True)
+    ]
+    assert [m for m in told["messages"] if "tool_calls" not in m] == [
+        m for m in not_told["messages"] if "tool_calls" not in m
+    ]
+    assert {name: value for name, value in told.items() if name != "messages"} == {
+        name: value for name, value in not_told.items() if name != "messages"
+    }
+
+
+async def test_a_model_that_wants_signatures_is_sent_an_answer_without_calls_as_ever(
+    serve: Serve,
+) -> None:
+    request = ChatRequest(
+        model="some-model", messages=[User("Hi."), Assistant("Hello."), User("Weather?")]
+    )
+
+    assert await bodies_of(serve, request, thought_signatures=True) == await bodies_of(
+        serve, request
+    )
+
+
+@pytest.mark.parametrize("options", [{}, {"thought_signatures": False}], ids=["left out", "false"])
+async def test_a_model_not_told_is_sent_no_signature_whatever_its_calls_hold(
+    serve: Serve, options: dict[str, Any]
+) -> None:
+    """The default: every request is written as it was before signatures were read, with
+    a signature in a call or without, so that Groq's, fakellm's and every recorded body
+    stays as it is."""
+    signed_calls = calls_sent(
+        (replace(PARIS, signature="Q2lj"), replace(ROME, signature="Um9t")),
+        (replace(PARIS, id="call_3", signature="Q2lj"),),
+    )
+    unsigned = calls_sent((PARIS, ROME), (replace(PARIS, id="call_3"),))
+
+    [body] = await bodies_of(serve, signed_calls, **options)
+
+    assert [body] == await bodies_of(serve, unsigned)
+    assert "extra_content" not in json.dumps(body)
+    assert "Q2lj" not in json.dumps(body)
+
+
+async def test_the_stand_in_is_googles_own_and_never_read_into_a_call(serve: Serve) -> None:
+    """The string Google documents for a call that has none. A model's call that comes
+    without a signature has none, also from a client that sends one back: the stand-in
+    is written into a request, and never comes out of the client."""
+    answered = sse(delta(tool_calls=[whole_call("call_1", "Paris")]), STOP)
+    bodies: list[dict[str, Any]] = []
+
+    def chat(sent: httpx2.Request) -> httpx2.Response:
+        bodies.append(json.loads(sent.content))
+        return httpx2.Response(200, content=answered)
+
+    adapter = serve(chat, thought_signatures=True)
+    [call, _] = await collect(adapter.stream(ask("Weather in Paris?", tools=[WEATHER])))
+    assert isinstance(call, ToolCall)
+    await collect(adapter.stream(calls_sent((call,))))
+
+    assert SIGNATURE_STAND_IN == "skip_thought_signature_validator"
+    assert call == ToolCall("call_1", "get_weather", {"city": "Paris"})
+    assert call.signature == ""
+    [[sent_back]] = written_calls(bodies[1])
+    assert sent_back["extra_content"] == {"google": {"thought_signature": SIGNATURE_STAND_IN}}
 
 
 @pytest.mark.parametrize(
@@ -798,6 +953,112 @@ async def test_a_fragment_without_an_index_or_a_new_id_belongs_to_the_last_call(
         ToolCall("call_a", "get_time", {"tz": "UTC"}),
         ToolCall("call_b", "get_weather", {"city": "Rome"}),
     ]
+
+
+def signed(signature: Any) -> dict[str, Any]:
+    """What the Gemini API writes beside a call, on its fragment, for its signature."""
+    return {"extra_content": {"google": {"thought_signature": signature}}}
+
+
+async def test_a_calls_signature_is_read_from_its_fragment_and_only_the_first_call_has_one(
+    serve: Serve,
+) -> None:
+    """As the Gemini API sends two calls at once: each whole, without an `index`, the
+    first with its signature and the second without."""
+    parts = [
+        delta(tool_calls=[whole_call("call_1512", "Paris") | signed("Q2lj")]),
+        delta(tool_calls=[whole_call("call_1513", "Rome")]),
+        STOP,
+    ]
+    events = await collect(serve(sse(*parts)).stream(ask("hi", tools=[WEATHER])))
+
+    assert events == [
+        ToolCall("call_1512", "get_weather", {"city": "Paris"}, "Q2lj"),
+        ToolCall("call_1513", "get_weather", {"city": "Rome"}),
+        Finish(FinishReason.TOOL_CALLS, None),
+    ]
+
+
+@pytest.mark.parametrize("on", [0, 1, 2], ids=["the first fragment", "the second", "the last"])
+async def test_a_call_in_fragments_keeps_the_signature_whichever_fragment_carried_it(
+    serve: Serve, on: int
+) -> None:
+    """By its `index`, as OpenAI's format sends a call: the signature is the call's,
+    wherever among its fragments it came."""
+    fragments = [
+        {"index": 0, "id": "call_a", "function": {"name": "get_time", "arguments": '{"tz":'}},
+        {"index": 0, "function": {"arguments": ' "UT'}},
+        {"index": 0, "function": {"arguments": 'C"}'}},
+    ]
+    fragments[on] |= signed("Q2lj")
+    parts = [delta(tool_calls=[fragment]) for fragment in fragments]
+    events = await collect(serve(sse(*parts, STOP)).stream(ask("hi", tools=[WEATHER])))
+
+    assert events[0] == ToolCall("call_a", "get_time", {"tz": "UTC"}, "Q2lj")
+
+
+async def test_of_two_signatures_on_a_calls_fragments_the_first_is_kept(serve: Serve) -> None:
+    parts = [
+        delta(tool_calls=[{"index": 0, "id": "c", "function": {"name": "f"}} | signed("Zmlyc3Q")]),
+        delta(tool_calls=[{"index": 0, "function": {"arguments": "{}"}} | signed("c2Vjb25k")]),
+        STOP,
+    ]
+    events = await collect(serve(sse(*parts)).stream(ask("hi", tools=[WEATHER])))
+
+    assert events[0] == ToolCall("c", "f", {}, "Zmlyc3Q")
+
+
+@pytest.mark.parametrize(
+    "beside",
+    [
+        {"extra_content": "c2lnbmF0dXJl"},
+        {"extra_content": 7},
+        {"extra_content": ["c2lnbmF0dXJl"]},
+        {"extra_content": None},
+        {"extra_content": {"google": "c2lnbmF0dXJl"}},
+        {"extra_content": {"google": 7}},
+        {"extra_content": {"google": None}},
+        {"extra_content": {"google": ["c2lnbmF0dXJl"]}},
+        {"extra_content": {"thought_signature": "c2lnbmF0dXJl"}},
+        signed(7),
+        signed(""),
+        signed(None),
+        signed(True),
+        signed({"value": "c2lnbmF0dXJl"}),
+        signed(["c2lnbmF0dXJl"]),
+        {"thought_signature": "c2lnbmF0dXJl"},
+    ],
+)
+async def test_what_is_no_signature_beside_a_call_is_none_and_no_error(
+    serve: Serve, beside: dict[str, Any]
+) -> None:
+    """A shape is read wherever it comes from: what isn't a string that says something,
+    at the place the Gemini API puts one, is passed over, and the call is read as ever."""
+    parts = [delta(tool_calls=[whole_call("call_1", "Paris") | beside]), STOP]
+    events = await collect(serve(sse(*parts)).stream(ask("hi", tools=[WEATHER])))
+
+    assert events == [
+        ToolCall("call_1", "get_weather", {"city": "Paris"}),
+        Finish(FinishReason.TOOL_CALLS, None),
+    ]
+
+
+async def test_a_signature_on_a_delta_that_is_no_calls_changes_no_event(serve: Serve) -> None:
+    """The Gemini API gives an answer in words one too, on its last chunk: nothing asks
+    for it back. Nor is one on the delta beside a call's fragment that call's."""
+    words = [delta(content="Paris."), STOP]
+    beside = [delta(content="Paris.", **signed("Q2lj")), SIGNED]
+    call = [delta(tool_calls=[whole_call("call_1", "Paris")]), STOP]
+    call_beside = [delta(tool_calls=[whole_call("call_1", "Paris")], **signed("Q2lj")), SIGNED]
+
+    plain_words = await collect(serve(sse(*words)).stream(ask("hi")))
+    signed_words = await collect(serve(sse(*beside)).stream(ask("hi")))
+    plain_call = await collect(serve(sse(*call)).stream(ask("hi", tools=[WEATHER])))
+    signed_call = await collect(serve(sse(*call_beside)).stream(ask("hi", tools=[WEATHER])))
+
+    assert signed_words == plain_words == [TextDelta("Paris."), Finish(FinishReason.STOP, None)]
+    assert signed_call == plain_call
+    assert plain_call[0] == ToolCall("call_1", "get_weather", {"city": "Paris"})
 
 
 def finished(reason: str) -> dict[str, Any]:

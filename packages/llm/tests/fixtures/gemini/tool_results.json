@@ -1,0 +1,79 @@
+{
+  "method": "POST",
+  "path": "/v1beta/openai/chat/completions",
+  "request": {
+    "model": "gemini-3.5-flash-lite",
+    "messages": [
+      {
+        "role": "user",
+        "content": "What is the weather in Paris and in Rome right now? Call the tool once for each city, both calls at once."
+      },
+      {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_5976380122239176239",
+            "type": "function",
+            "function": {
+              "name": "get_weather",
+              "arguments": "{\"city\": \"Paris\"}"
+            },
+            "extra_content": {
+              "google": {
+                "thought_signature": "c2lnbmF0dXJl"
+              }
+            }
+          },
+          {
+            "id": "call_5976380122239175704",
+            "type": "function",
+            "function": {
+              "name": "get_weather",
+              "arguments": "{\"city\": \"Rome\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "call_5976380122239176239",
+        "content": "Sunny, 18 degrees in Paris."
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "call_5976380122239175704",
+        "content": "Sunny, 18 degrees in Rome."
+      }
+    ],
+    "stream": true,
+    "stream_options": {
+      "include_usage": true
+    },
+    "max_completion_tokens": 512,
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "get_weather",
+          "description": "The weather in a city, right now.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "city": {
+                "type": "string",
+                "description": "The city's name"
+              }
+            },
+            "required": [
+              "city"
+            ]
+          }
+        }
+      }
+    ]
+  },
+  "status": 200,
+  "content_type": "text/event-stream",
+  "body": "data: {\"choices\":[{\"delta\":{\"content\":\"The weather\",\"role\":\"assistant\"},\"index\":0}],\"created\":1795902944,\"id\":\"300La87lK4SzkdUPuci90QU\",\"model\":\"gemini-3.5-flash-lite\",\"object\":\"chat.completion.chunk\",\"usage\":{\"completion_tokens\":2,\"prompt_tokens\":157,\"total_tokens\":159}}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\" right now in Paris is sunny and 18 degrees, and in Rome, it is also\",\"role\":\"assistant\"},\"index\":0}],\"created\":1795902944,\"id\":\"300La87lK4SzkdUPuci90QU\",\"model\":\"gemini-3.5-flash-lite\",\"object\":\"chat.completion.chunk\",\"usage\":{\"completion_tokens\":21,\"prompt_tokens\":157,\"total_tokens\":178}}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\" sunny and 18 degrees.\",\"role\":\"assistant\"},\"index\":0}],\"created\":1795902944,\"id\":\"300La87lK4SzkdUPuci90QU\",\"model\":\"gemini-3.5-flash-lite\",\"object\":\"chat.completion.chunk\",\"usage\":{\"completion_tokens\":28,\"prompt_tokens\":157,\"total_tokens\":185}}\n\ndata: {\"choices\":[{\"delta\":{\"extra_content\":{\"google\":{\"thought_signature\":\"c2lnbmF0dXJl\"}},\"role\":\"assistant\"},\"finish_reason\":\"stop\",\"index\":0}],\"created\":1795902944,\"id\":\"300La87lK4SzkdUPuci90QU\",\"model\":\"gemini-3.5-flash-lite\",\"object\":\"chat.completion.chunk\",\"usage\":{\"completion_tokens\":28,\"prompt_tokens\":157,\"total_tokens\":185}}\n\ndata: [DONE]\n\n"
+}

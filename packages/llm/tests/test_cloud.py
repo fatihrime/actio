@@ -4,17 +4,19 @@ Each test replays a cassette: one real exchange with the provider's OpenAI-compa
 layer, made with a free key (see conftest.py). What the adapter yields is compared with
 the cassette's answer, read here apart from the adapter, so that a test holds for the
 recorded answer and for a fresh one alike. `make test-cloud` asks the real servers
-instead, with your keys: about fifteen short requests, which count against your
+instead, with your keys: about nineteen short requests, which count against your
 accounts' limits. Two of them go to `gemini-3.6-flash`, of which a free account had 20
 a day on 2026-11-25: everything else of the Gemini API's is asked of
 `gemini-3.5-flash-lite`, which had 500. Five exchanges depend on the state of the
 account or of the provider, such as a limit that was reached or a model too busy:
 written from real answers, they are never asked live.
 
-What each provider was seen to do, and why the adapter reads it as it does: ADR 0027.
+What each provider was seen to do, and why the adapter reads it as it does: ADR 0027,
+and for a thought's signature, which goes back with its call, ADR 0038.
 """
 
 import asyncio
+import copy
 import json
 import re
 from collections.abc import AsyncGenerator, Iterator
@@ -22,9 +24,11 @@ from contextlib import aclosing
 from pathlib import Path
 from typing import Any
 
+import httpx2
 import pytest
 
 from actio_llm import (
+    Assistant,
     ChatRequest,
     ContextOverflowError,
     Finish,
@@ -43,10 +47,12 @@ from actio_llm import (
     TextDelta,
     Timings,
     ToolCall,
+    ToolResult,
     ToolSpec,
     Usage,
     User,
 )
+from actio_llm.openai_compatible import SIGNATURE_STAND_IN
 
 pytestmark = pytest.mark.anyio
 
@@ -152,9 +158,14 @@ def fragments_of(tape: Any) -> list[dict[str, Any]]:
 
 def calls_in(tape: Any) -> list[ToolCall]:
     """The tool calls of an answer: each whole in one fragment, as both providers were
-    seen to send them."""
+    seen to send them, with the thought's signature the Gemini API gives beside one."""
     return [
-        ToolCall(part["id"], part["function"]["name"], json.loads(part["function"]["arguments"]))
+        ToolCall(
+            part["id"],
+            part["function"]["name"],
+            json.loads(part["function"]["arguments"]),
+            ((part.get("extra_content") or {}).get("google") or {}).get("thought_signature", ""),
+        )
         for part in fragments_of(tape)
     ]
 
@@ -397,6 +408,8 @@ async def test_gemini_breaks_off_a_stream_with_an_error_that_is_no_event(cloud_w
 
 
 async def test_gemini_calls_two_tools_at_once_without_an_index(cloud_with: Any) -> None:
+    """The first call with its thought's signature, beside it, and the second without:
+    only the first call of an answer carries one."""
     gemini, tape = cloud_with("gemini", "tool_calls")
     events = await collect(gemini.stream(ask(LITE, BOTH_CITIES, briefly=False, tools=[WEATHER])))
 
@@ -405,9 +418,102 @@ async def test_gemini_calls_two_tools_at_once_without_an_index(cloud_with: Any) 
     assert len(calls) == 2
     assert len({call.id for call in calls}) == 2
     assert calls == calls_in(tape)
+    first, second = calls_in(tape)
+    assert first.signature
+    assert second.signature == ""
     finish = events[-1]
     assert isinstance(finish, Finish)
     assert finish.reason is FinishReason.TOOL_CALLS  # whatever it says: "stop"
+
+
+PARIS_NOW = "What is the weather in Paris right now? Call the tool for it."
+GROQS = ToolCall("fc_e6b4fe63-1f17-4abc-9a61-80ed4c1877fb", "get_weather", {"city": "Paris"})
+"""A call as Groq's model makes one, with Groq's id and no signature: one the Gemini API
+didn't make, which a model asked in another's place is sent back."""
+
+
+def results_of(calls: list[ToolCall]) -> list[ToolResult]:
+    return [
+        ToolResult(call.id, call.name, f"Sunny, 18 degrees in {call.arguments.get('city')}.")
+        for call in calls
+    ]
+
+
+def sent_back(prompt: str, calls: list[ToolCall]) -> ChatRequest:
+    """The loop's next request: the question, the answer that made `calls`, and a result
+    for each."""
+    messages: list[Message] = [User(prompt), Assistant(tool_calls=tuple(calls))]
+    messages += results_of(calls)
+    return ChatRequest(LITE, messages, tools=[WEATHER], max_output_tokens=512)
+
+
+def beside_calls(tape: Any) -> list[Any]:
+    """What the request a tape saved holds beside each call of its earlier answer: its
+    `extra_content`, or `None`."""
+    [answer] = [m for m in tape.saved["request"]["messages"] if m.get("tool_calls")]
+    return [call.get("extra_content") for call in answer["tool_calls"]]
+
+
+def in_words(events: list[StreamEvent], tape: Any) -> None:
+    """That an answer is words, and no call."""
+    assert written(tape)
+    assert text_of(events) == written(tape)
+    assert not any(isinstance(event, ToolCall) for event in events)
+    finish = events[-1]
+    assert isinstance(finish, Finish)
+    assert finish.reason is FinishReason.STOP
+
+
+async def test_gemini_answers_its_calls_sent_back_with_their_signature_in_a_loop(
+    cloud_with: Any,
+) -> None:
+    """The loop through a model that wants signatures: its two calls, and a result for
+    each, sent back, the first call with the signature it came with, as it came, and the
+    second without one. Answered in words. Recorded together: the second request holds
+    what the first answer gave."""
+    gemini, called = cloud_with("gemini", "tool_calls", thought_signatures=True)
+    events = await collect(gemini.stream(ask(LITE, BOTH_CITIES, briefly=False, tools=[WEATHER])))
+    calls = [event for event in events if isinstance(event, ToolCall)]
+    assert calls == calls_in(called)
+    assert len(calls) == 2
+    assert calls[0].signature
+
+    again, answered = cloud_with("gemini", "tool_results", thought_signatures=True)
+    events = await collect(again.stream(sent_back(BOTH_CITIES, calls)))
+
+    in_words(events, answered)
+    # The signature as the cassettes hold one, live as well: what was sent was the real.
+    assert beside_calls(answered) == [{"google": {"thought_signature": SIGNATURE}}, None]
+
+
+async def test_gemini_answers_a_call_it_didnt_make_sent_back_with_googles_stand_in(
+    cloud_with: Any,
+) -> None:
+    """A call with an id as Groq writes one and no signature, as a model that stood in
+    for a Gemini model made it: sent back by a client told to send signatures, it holds
+    Google's stand-in, and is answered in words."""
+    gemini, tape = cloud_with("gemini", "stand_in_signature", thought_signatures=True)
+    events = await collect(gemini.stream(sent_back(PARIS_NOW, [GROQS])))
+
+    in_words(events, tape)
+    assert beside_calls(tape) == [{"google": {"thought_signature": SIGNATURE_STAND_IN}}]
+
+
+async def test_gemini_refuses_a_call_sent_back_without_a_signature(cloud_with: Any) -> None:
+    """The same call and result, from a client that isn't told: nothing beside the call,
+    and the request refused, as every loop through it was before."""
+    gemini, tape = cloud_with("gemini", "signature_missing")
+
+    with pytest.raises(RequestRejectedError) as caught:
+        await collect(gemini.stream(sent_back(PARIS_NOW, [GROQS])))
+
+    [refusal] = tape.body  # a list of one
+    message = refusal["error"]["message"]
+    assert type(caught.value) is RequestRejectedError
+    assert str(caught.value) == f"gemini answered HTTP 400: {message}"
+    assert refusal["error"]["status"] == "INVALID_ARGUMENT"
+    assert "thought_signature" in message
+    assert beside_calls(tape) == [None]
 
 
 async def test_gemini_says_that_it_has_no_such_model(cloud_with: Any) -> None:
@@ -591,22 +697,151 @@ def names_in(value: Any) -> Iterator[str]:
             yield from names_in(inner)
 
 
+def signatures_in(value: Any) -> Iterator[str]:
+    """Every thought signature a request holds, as a member of that name, at any depth."""
+    if isinstance(value, dict):
+        for key, inner in value.items():
+            if key == "thought_signature" and isinstance(inner, str):
+                yield inner
+            else:
+                yield from signatures_in(inner)
+    elif isinstance(value, list):
+        for inner in value:
+            yield from signatures_in(inner)
+
+
+def faults_in(name: str, recorded: Any) -> list[str]:
+    """What a cassette holds that it mustn't: an organization's id other than the stand-in,
+    a thought signature longer than the stand-in in its answer, or in its request but for
+    Google's own stand-in, which the adapter writes, and a header named `authorization`."""
+    text = "\n".join(strings_in(recorded))
+    faults = [f"{name}: {org}" for org in re.findall(r"org_\w*", text) if org != ORGANIZATION]
+    faults += [
+        f"{name}: a thought signature of {len(signature)} characters"
+        for signature in re.findall(r'"thought_signature"\s*:\s*"([^"]*)"', text)
+        if len(signature) > len(SIGNATURE)
+    ]
+    faults += [
+        f"{name}: a thought signature of {len(signature)} characters in its request"
+        for signature in signatures_in(recorded.get("request"))
+        if len(signature) > len(SIGNATURE) and signature != SIGNATURE_STAND_IN
+    ]
+    headers = list(names_in(recorded))
+    faults += [f"{name}: a header {each}" for each in headers if each.lower() == "authorization"]
+    return faults
+
+
 def test_no_cassette_names_the_account_or_holds_a_key() -> None:
     """The cassettes are public. Each is tidied as it is written; this is the check."""
     faults = []
     for cassette in sorted(FIXTURES.glob("*/*.json")):
         recorded = json.loads(cassette.read_text())
-        text = "\n".join(strings_in(recorded))
-        name = f"{cassette.parent.name}/{cassette.name}"
-        faults += [f"{name}: {org}" for org in re.findall(r"org_\w*", text) if org != ORGANIZATION]
-        faults += [
-            f"{name}: a thought signature of {len(signature)} characters"
-            for signature in re.findall(r'"thought_signature"\s*:\s*"([^"]*)"', text)
-            if len(signature) > len(SIGNATURE)
-        ]
-        headers = list(names_in(recorded))
-        faults += [
-            f"{name}: a header {each}" for each in headers if each.lower() == "authorization"
-        ]
+        faults += faults_in(f"{cassette.parent.name}/{cassette.name}", recorded)
 
     assert faults == []
+
+
+def a_request_signed(signature: str) -> Any:
+    """A cassette whose request sends back an earlier call with `signature`."""
+    call = {"id": "call_1", "extra_content": {"google": {"thought_signature": signature}}}
+    messages = [{"role": "assistant", "content": None, "tool_calls": [call]}]
+    return {"request": {"model": LITE, "messages": messages}, "body": "data: [DONE]\n\n"}
+
+
+def test_the_check_finds_a_signature_in_a_request_but_the_stand_ins() -> None:
+    """A request's signatures are members of a parsed body, which the answer's text
+    doesn't spell: they are looked for apart."""
+    real = "Q2lj" * 51  # as long as one the Gemini API gives, made up here
+
+    assert faults_in("gemini/x.json", a_request_signed(real)) == [
+        "gemini/x.json: a thought signature of 204 characters in its request"
+    ]
+    assert faults_in("gemini/x.json", a_request_signed(SIGNATURE)) == []
+    assert faults_in("gemini/x.json", a_request_signed(SIGNATURE_STAND_IN)) == []
+
+
+def test_what_is_saved_of_a_request_holds_no_signature_but_googles_stand_in(
+    tidied_request: Any,
+) -> None:
+    """Each signature at any depth becomes the cassettes' stand-in, and Google's stays as
+    the adapter wrote it. The request itself, which is what was sent, is left as it was."""
+    real = "Q2lj" * 51
+    sent = {
+        "model": LITE,
+        "messages": [
+            {"role": "user", "content": f'"thought_signature": "{real}"'},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {"id": "call_1", "extra_content": {"google": {"thought_signature": real}}},
+                    {"id": "call_2"},
+                ],
+            },
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "call_3",
+                        "extra_content": {"google": {"thought_signature": SIGNATURE_STAND_IN}},
+                    }
+                ],
+            },
+        ],
+    }
+    as_sent = copy.deepcopy(sent)
+
+    saved = tidied_request(sent)
+
+    assert sent == as_sent
+    assert list(signatures_in(saved)) == [SIGNATURE, SIGNATURE_STAND_IN]
+    # A text that only spells one is what the request said, and stays.
+    assert saved["messages"][0] == sent["messages"][0]
+    assert saved["messages"][1]["tool_calls"][1] == {"id": "call_2"}
+
+
+async def test_live_a_request_goes_as_written_its_answer_comes_as_sent_and_both_are_saved_tidied(
+    recording: Any, tmp_path: Path
+) -> None:
+    """The server is sent the signature the adapter wrote, and the adapter given the one
+    the server sent: a loop's next request sends back what the answer before it gave.
+    What is written down holds the cassettes' stand-in in each place."""
+    real, given = "Q2lj" * 51, "R2l2" * 51
+    seen: list[Any] = []
+    fragment = {
+        "function": {"arguments": '{"city": "Rome"}', "name": "get_weather"},
+        "id": "call_2",
+        "type": "function",
+        "extra_content": {"google": {"thought_signature": given}},
+    }
+    chunks = [
+        {"choices": [{"index": 0, "delta": {"role": "assistant", "tool_calls": [fragment]}}]},
+        {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+    ]
+    answer = "".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks) + "data: [DONE]\n\n"
+
+    def server(request: httpx2.Request) -> httpx2.Response:
+        seen.append(json.loads(request.content))
+        return httpx2.Response(
+            200, headers={"content-type": "text/event-stream"}, content=answer.encode()
+        )
+
+    gemini, tape = recording("gemini", server, thought_signatures=True)
+    paris = ToolCall("call_1", "get_weather", {"city": "Paris"}, real)
+    events = await collect(gemini.stream(sent_back(PARIS_NOW, [paris])))
+
+    [request] = seen
+    assert request["messages"][1]["tool_calls"][0]["extra_content"] == {
+        "google": {"thought_signature": real}
+    }
+    assert events[0] == ToolCall("call_2", "get_weather", {"city": "Rome"}, given)
+    assert calls_in(tape) == [events[0]]
+    written_down = (tmp_path / "exchange.json").read_text()
+    assert real not in written_down
+    assert given not in written_down
+    saved = json.loads(written_down)
+    assert list(signatures_in(saved["request"])) == [SIGNATURE]
+    assert SIGNATURE in saved["body"]
+    assert saved == tape.saved
+    assert faults_in("gemini/exchange.json", saved) == []

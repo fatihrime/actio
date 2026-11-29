@@ -99,7 +99,7 @@ test-live: ## Run the model-client tests against a real Ollama server, with gran
 
 # Not part of `make check`: it sends the requests of the cassettes in
 # packages/llm/tests/fixtures/groq and gemini to the real servers, with your own keys:
-# about fifteen short requests, which count against your accounts' limits. Two of them
+# about nineteen short requests, which count against your accounts' limits. Two of them
 # go to gemini-3.6-flash, of which a free account had 20 a day on 2026-11-25. A provider
 # without a key has its tests skipped. The keys are read as `make preflight` reads them:
 # the shell's, or else .env's. Arguments for pytest go in `args`: args="-k thoughts"

@@ -1,0 +1,66 @@
+{
+  "method": "POST",
+  "path": "/v1beta/openai/chat/completions",
+  "request": {
+    "model": "gemini-3.5-flash-lite",
+    "messages": [
+      {
+        "role": "user",
+        "content": "What is the weather in Paris right now? Call the tool for it."
+      },
+      {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "fc_e6b4fe63-1f17-4abc-9a61-80ed4c1877fb",
+            "type": "function",
+            "function": {
+              "name": "get_weather",
+              "arguments": "{\"city\": \"Paris\"}"
+            },
+            "extra_content": {
+              "google": {
+                "thought_signature": "skip_thought_signature_validator"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "fc_e6b4fe63-1f17-4abc-9a61-80ed4c1877fb",
+        "content": "Sunny, 18 degrees in Paris."
+      }
+    ],
+    "stream": true,
+    "stream_options": {
+      "include_usage": true
+    },
+    "max_completion_tokens": 512,
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "get_weather",
+          "description": "The weather in a city, right now.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "city": {
+                "type": "string",
+                "description": "The city's name"
+              }
+            },
+            "required": [
+              "city"
+            ]
+          }
+        }
+      }
+    ]
+  },
+  "status": 200,
+  "content_type": "text/event-stream",
+  "body": "data: {\"choices\":[{\"delta\":{\"content\":\"The weather\",\"role\":\"assistant\"},\"index\":0}],\"created\":1795902944,\"id\":\"4E0La5bdHcL6xs0P5r60sA4\",\"model\":\"gemini-3.5-flash-lite\",\"object\":\"chat.completion.chunk\",\"usage\":{\"completion_tokens\":2,\"prompt_tokens\":110,\"total_tokens\":112}}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\" in Paris right now is sunny and 18 degrees.\",\"role\":\"assistant\"},\"index\":0}],\"created\":1795902944,\"id\":\"4E0La5bdHcL6xs0P5r60sA4\",\"model\":\"gemini-3.5-flash-lite\",\"object\":\"chat.completion.chunk\",\"usage\":{\"completion_tokens\":14,\"prompt_tokens\":110,\"total_tokens\":124}}\n\ndata: {\"choices\":[{\"delta\":{\"extra_content\":{\"google\":{\"thought_signature\":\"c2lnbmF0dXJl\"}},\"role\":\"assistant\"},\"finish_reason\":\"stop\",\"index\":0}],\"created\":1795902944,\"id\":\"4E0La5bdHcL6xs0P5r60sA4\",\"model\":\"gemini-3.5-flash-lite\",\"object\":\"chat.completion.chunk\",\"usage\":{\"completion_tokens\":14,\"prompt_tokens\":110,\"total_tokens\":124}}\n\ndata: [DONE]\n\n"
+}

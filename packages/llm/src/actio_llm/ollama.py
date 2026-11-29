@@ -406,6 +406,8 @@ def _message(message: Message) -> dict[str, Any]:
             if message.reasoning:
                 out["thinking"] = message.reasoning
             if message.tool_calls:
+                # A call's signature (`ToolCall.signature`) isn't written: this API has
+                # no place for one, and Ollama gives none.
                 out["tool_calls"] = [
                     {
                         "type": "function",

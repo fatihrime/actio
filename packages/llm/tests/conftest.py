@@ -12,7 +12,12 @@ exactly the recorded request. They have three homes in `fixtures/`:
   `ACTIO_TEST_CLOUD=1` sends the same requests to the real servers instead, with the
   keys in `GROQ_API_KEY` and `GEMINI_API_KEY` (`make test-cloud`): a provider without a
   key has its tests skipped. With `ACTIO_RECORD_CLOUD=1` as well, the servers' answers
-  become the new cassettes, tidied as they are written (`tidy_cloud`).
+  become the new cassettes, tidied as they are written, the answer (`tidy_cloud`) and
+  the request (`tidy_cloud_request`). Live, the request goes to the server as the
+  adapter wrote it, and the adapter reads the answer as the server sent it: only what
+  is written down is tidied, so that a loop's next request can send back what a real
+  answer gave, such as a thought's signature, which the server would refuse a stand-in
+  for.
 """
 
 import json
@@ -27,6 +32,7 @@ import httpx2
 import pytest
 
 from actio_llm import Ollama, OpenAICompatible, Timeouts
+from actio_llm.openai_compatible import SIGNATURE_STAND_IN
 
 LIVE_URL = os.environ.get("ACTIO_TEST_OLLAMA_URL")
 RECORD = os.environ.get("ACTIO_RECORD_OLLAMA") == "1"
@@ -99,17 +105,53 @@ def tidy_cloud(path: str, status: int, body: str) -> str:
     return SIGNED.sub(rf'\1"{SIGNATURE}"', body)
 
 
-class Tape(httpx2.AsyncBaseTransport):
-    """Answers one request from a cassette, or passes it to a real server."""
+def tidy_cloud_request(sent: Any) -> Any:
+    """What is saved of a request to a cloud provider: as the adapter sent it, with each
+    thought signature in it, at any depth, replaced by the cassettes' stand-in, but for
+    Google's own stand-in, which stays as the adapter wrote it. A copy: what is sent is
+    never changed."""
+    if isinstance(sent, dict):
+        return {
+            name: SIGNATURE
+            if name == "thought_signature"
+            and isinstance(value, str)
+            and value != SIGNATURE_STAND_IN
+            else tidy_cloud_request(value)
+            for name, value in sent.items()
+        }
+    if isinstance(sent, list):
+        return [tidy_cloud_request(value) for value in sent]
+    return sent
 
-    def __init__(self, name: str, home: Home = "ollama") -> None:
+
+class Tape(httpx2.AsyncBaseTransport):
+    """Answers one request from a cassette, or passes it to a real server.
+
+    `server` and `folder`, for a test of the tape itself: it asks `server` as it asks a
+    real one live, and records its exchange in `folder`."""
+
+    def __init__(
+        self,
+        name: str,
+        home: Home = "ollama",
+        *,
+        server: httpx2.AsyncBaseTransport | None = None,
+        folder: Path | None = None,
+    ) -> None:
         self.name = name
         self._home = home
-        self._path = FIXTURES / home / f"{name}.json"
+        self._path = (folder or FIXTURES / home) / f"{name}.json"
         live = bool(LIVE_URL) if home == "ollama" else CLOUD
         self._record = RECORD if home == "ollama" else RECORD_CLOUD
-        self._server = httpx2.AsyncHTTPTransport() if live else None
+        self._server: httpx2.AsyncBaseTransport | None = (
+            httpx2.AsyncHTTPTransport() if live else None
+        )
+        if server is not None:
+            self._server, self._record = server, True
         self._exchange: dict[str, Any] | None = None
+        self._given: str | None = None
+        """The body the adapter was given: the cassette's, or live what the server sent,
+        which for a cloud provider isn't what is saved."""
 
     async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
         path = request.url.path
@@ -128,14 +170,16 @@ class Tape(httpx2.AsyncBaseTransport):
             self._exchange = {
                 "method": request.method,
                 "path": path,
-                "request": sent,
+                "request": sent if self._home == "ollama" else tidy_cloud_request(sent),
                 "status": response.status_code,
                 "content_type": response.headers.get("content-type", ""),
             }
             if self._home == "ollama":
                 self._exchange["body"] = tidy(path, body) if response.status_code == 200 else body
+                self._given = self._exchange["body"]
             else:
                 self._exchange["body"] = tidy_cloud(path, response.status_code, body)
+                self._given = body
                 if kept := {
                     name: response.headers[name]
                     for name in KEPT_HEADERS
@@ -147,6 +191,7 @@ class Tape(httpx2.AsyncBaseTransport):
                 self._path.write_text(text + "\n")
         else:
             self._exchange = json.loads(self._path.read_text())
+            self._given = self._exchange["body"]
             assert (request.method, path) == (self._exchange["method"], self._exchange["path"])
             assert sent == self._exchange["request"], (
                 f"the adapter no longer sends the request recorded in {self._path.name}"
@@ -155,7 +200,7 @@ class Tape(httpx2.AsyncBaseTransport):
             self._exchange["status"],
             headers={"content-type": self._exchange["content_type"]}
             | self._exchange.get("headers", {}),
-            content=self._exchange["body"].encode(),
+            content=self._given.encode(),
         )
 
     async def aclose(self) -> None:
@@ -163,17 +208,22 @@ class Tape(httpx2.AsyncBaseTransport):
             await self._server.aclose()
 
     @property
+    def given(self) -> str:
+        """The answer the adapter was given, as it was: the cassette's, or live what the
+        server sent. Each reading below is of it."""
+        assert self._given is not None, "nothing was requested yet"
+        return self._given
+
+    @property
     def chunks(self) -> list[dict[str, Any]]:
         """The answer's lines as JSON, parsed here independently of the adapter."""
-        assert self._exchange is not None, "nothing was requested yet"
-        return [json.loads(line) for line in self._exchange["body"].splitlines() if line]
+        return [json.loads(line) for line in self.given.splitlines() if line]
 
     @property
     def events(self) -> list[dict[str, Any]]:
         """The data of a streamed answer's events as JSON, parsed here independently of
         the adapter: every `data:` line but the `[DONE]` that ends them."""
-        assert self._exchange is not None, "nothing was requested yet"
-        lines = self._exchange["body"].splitlines()
+        lines = self.given.splitlines()
         data = [line.removeprefix("data:").strip() for line in lines if line.startswith("data:")]
         return [json.loads(each) for each in data if each != "[DONE]"]
 
@@ -181,15 +231,20 @@ class Tape(httpx2.AsyncBaseTransport):
     def rest(self) -> str:
         """What a streamed answer holds besides its events: its lines that aren't
         empty and aren't `data:` lines, joined again."""
-        assert self._exchange is not None, "nothing was requested yet"
-        lines = self._exchange["body"].splitlines()
+        lines = self.given.splitlines()
         return "\n".join(line for line in lines if line and not line.startswith("data:"))
 
     @property
     def body(self) -> Any:
         """The whole answer as JSON, such as a refusal or a list of models."""
+        return json.loads(self.given)
+
+    @property
+    def saved(self) -> dict[str, Any]:
+        """The exchange as the cassette holds it: replayed, as it was recorded, and live,
+        as it is written, its request and its answer tidied."""
         assert self._exchange is not None, "nothing was requested yet"
-        return json.loads(self._exchange["body"])
+        return self._exchange
 
 
 type Start = Callable[..., tuple[Ollama, Tape]]
@@ -265,6 +320,35 @@ async def cloud_with() -> AsyncIterator[StartCloud]:
 def tidied() -> Callable[[str, int, str], str]:
     """`tidy_cloud`, for a test of its own: a test module can't import this file."""
     return tidy_cloud
+
+
+@pytest.fixture
+def tidied_request() -> Callable[[Any], Any]:
+    """`tidy_cloud_request`, for a test of its own."""
+    return tidy_cloud_request
+
+
+type Recording = Callable[..., tuple[OpenAICompatible, Tape]]
+
+
+@pytest.fixture
+async def recording(tmp_path: Path) -> AsyncIterator[Recording]:
+    """Call with a provider's home and a handler that plays its server, to get an adapter
+    whose tape asks that server as a real one is asked live, and records the exchange in
+    a folder of the test's own; and the tape. Options go to the adapter."""
+    clients: list[httpx2.AsyncClient] = []
+
+    def start(
+        home: Home, server: Callable[[httpx2.Request], httpx2.Response], **options: Any
+    ) -> tuple[OpenAICompatible, Tape]:
+        tape = Tape("exchange", home, server=httpx2.MockTransport(server), folder=tmp_path)
+        client = httpx2.AsyncClient(base_url=CLOUDS[home].url, transport=tape)
+        clients.append(client)
+        return OpenAICompatible(client, provider=home, **options), tape
+
+    yield start
+    for client in clients:
+        await client.aclose()
 
 
 @pytest.fixture
