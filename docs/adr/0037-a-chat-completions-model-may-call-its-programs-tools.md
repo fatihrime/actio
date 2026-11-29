@@ -196,3 +196,14 @@ On 2026-11-28, before the step was built:
     - **no JSON's form:** `response_format` of any type but `text` is still refused;
     - **no tools in the chat:** a turn offers none.
 - **How to reverse it:** refuse `tools`, the role `tool` and an earlier answer's `tool_calls` by name again in `openai_format.refused`, with `tool_choice` and `parallel_tool_calls` passed over, and take out the request's and the answer's tool models, `tools_of`, `must_call`, `one_call`, `Stream.called` and `completion`'s calls; in `actio.chat.relay`, `Called`, `Relayed.calls`, `one_call`, `TOOL_NOT_CALLED`, the pieces that wait for a call required and the calls of other tools it drops, with its row of `gateway.FAILED` and `CANT_CALL` in `actio.api.gateway`; `ModelStatus.tools`; the calls in `believed`, `used` and `_Counted._more`; `ChatRequest.must_call`, `MustCall` and the client's `tool_choice`; `storable_json`, `NESTED_AT_MOST` and `TooDeepError`; the three recorded files and the tests named above; then `make openapi`.
+
+## Revisions
+
+### 2026-11-29: a call's thought signature goes back with it, and a call may have a sixth member
+
+"The Gemini API's thought signature", under "What it leaves", no longer holds: a loop through it no longer ends at its second request ([ADR 0038](0038-a-thoughts-signature-travels-with-its-call.md)). The model client reads the signature a model's server gives with a call, the relay keeps it on the call, made storable as its id is, and the client sends it back to a model the models file says wants it (`thought_signatures`), a call that has none, on the first call of each answer, with the stand-in Google documents. What changes of this decision:
+
+- **Decision 5:** an earlier answer's call may hold `extra_content`, `{"google": {"thought_signature": …}}`, which goes back to the model with the call as it came. Its form is checked, as every member's that the API knows; left out, `null` or empty, it is none.
+- **Decision 6:** a call in a whole answer's `message.tool_calls`, and a call's chunk in a stream, may have a sixth member, `extra_content`, after `function`, with the signature its model's server gave with it. It is left out when the call has none, so a call's chunk otherwise has its five members as before, and every transcript recorded before is as it was, byte for byte.
+
+**Tests:** those named in ADR 0038, and two more recorded transcripts, `called_signed.sse` and `called_signed.json`.

@@ -155,3 +155,11 @@ A turn whose model fails leaves one warning in the log. It now reads `turn …: 
 - **Why only now:** the review of the load ahead read a sentence that said every such line names the kind alone, and found the one that didn't.
 - **The cost:** the log no longer says what a model's server answered: the status of a refusal, or the sizes in "the prompt is longer than the window". The turn's record has the code, and the reader is told in words. Whoever needs the server's own words reads the server's own log. For a model on Ollama, the model client's command line asks it again and prints the error: `uv run actio-llm chat <the model's name on the server> "<prompt>" --context <its context window>`.
 - **Held by a test** whose model fails with an error that quotes a line: the log has the kind and the code, and not the line.
+
+### 2026-11-29: a request goes deeper than four levels
+
+"Where no request goes deeper than four", in the decision of 2026-11-20, no longer holds. Since a chat completion takes its program's tools ([ADR 0037](0037-a-chat-completions-model-may-call-its-programs-tools.md)), the name of the function an earlier answer called is six objects and lists down, and since a call's signature goes back with it ([ADR 0038](0038-a-thoughts-signature-travels-with-its-call.md)), that signature is seven.
+
+- **The sixteen levels still hold every string the API reads as text,** with room to spare, and nothing of the code changed.
+- **JSON passed on as it came,** a tool's schema and an earlier call's arguments, may go deeper than sixteen: it is made storable by a rule of its own, a hundred levels down (`storable_json`, ADR 0037).
+- **Why only now:** the review of ADR 0038 counted where a call's signature sits, and found the sentence.

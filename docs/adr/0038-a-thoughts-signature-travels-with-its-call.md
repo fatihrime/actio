@@ -1,0 +1,150 @@
+# 0038. A thought's signature travels with its call, and a call without one is sent back with a stand-in
+
+- **Status:** accepted
+- **Date:** 2026-11-29
+
+## Context
+
+A program runs a tool loop through `POST /v1/chat/completions` ([ADR 0037](0037-a-chat-completions-model-may-call-its-programs-tools.md)): the model calls a tool, the program runs it, and sends the call back with its result in its next request. Through the Gemini API that second request failed. Its models give a **thought signature** with a call, and refuse the call sent back without it: HTTP 400, "Function call is missing a thought_signature in functionCall parts", which the gateway answered as a request its model's server refused (`model_refused`). The model client neither read the signature nor sent it, the neutral `ToolCall` had no place for it, and the gateway passed over any member of an earlier call beside `id`, `type` and `function`. ADR 0037 left it, under "What it leaves", and [ADR 0027](0027-cloud-models-through-their-openai-compatible-layers.md) before it, under "Known, and left".
+
+What the choice had to fit:
+
+- **A program written for OpenAI's API,** with an SDK of OpenAI's or one like them: it reads an answer's call, hands the answer's message back with the results, and knows nothing of the Gemini API.
+- **A chain whose models answer in each other's place** ([ADR 0028](0028-a-model-names-those-that-stand-in-for-it.md)): a call sent back to a Gemini model was often made by another, by Groq's model or the local one, which gives no signature, in an earlier step of the loop.
+- **Every other server's requests unchanged,** byte for byte: Ollama's, Groq's, fakellm's, and every request and transcript recorded before.
+- **One person maintains it:** no new dependency, no setting beside the models file's key, no migration, and no state kept between two requests.
+
+## Options considered
+
+**Where the signature is kept between two requests** (decisions 1, 5, 6 and 7):
+
+1. **Nowhere: the stand-in for every call.**
+    - Pro: no change to the gateway, nor to the neutral format.
+    - Con: Google "strongly discourages" it, and its own refusal says a missing signature "may lead to degraded model performance". With reasoning, the signature holds the thought the next step goes on from: 85 tokens of it, measured.
+2. **With the call, in the member Google's own layer uses, and the stand-in where a call has none.** Chosen.
+    - Pro: both of OpenAI's SDKs hand it back untouched, by the message object of a whole answer and by the final message of their `stream()` helpers ("Measured"); a program written for Google's layer finds it where it expects it; and a program that drops it still gets its loop, with the stand-in.
+    - Con: a call has a sixth member in OpenAI's form, which OpenAI's own API never writes.
+3. **Inside the call's id,** as some proxies do.
+    - Pro: every program hands an id back.
+    - Con: an id of hundreds or thousands of characters is no id; it is sent twice, as the call's and as its result's `tool_call_id`; and a program that logs ids logs it.
+4. **Remembered by the gateway,** by the call's id.
+    - Pro: it works for every program, also one that sends back only what it knows of.
+    - Con: it is state between requests, in a gateway that keeps none, with an expiry of its own and a failure of its own.
+
+**Who is sent it** (decisions 3 and 4):
+
+1. **Every server.**
+    - Con: the member means nothing to another server, and the stand-in would be written into every request that sends a call back.
+2. **A flag by the provider's name, in the client's code.**
+    - Con: ADR 0027 decided against a client that knows providers by name.
+3. **A key on the provider, in the models file.**
+    - Pro: one line.
+    - Con: Google's documentation says the requirement is its models' own, by their series: its 3 and 4 series require it, and for its 2.5 models it is optional ("Measured").
+4. **A key on the model.** Chosen.
+    - Pro: as `thinking_off` is, and for ADR 0027's reason: what a model needs is a fact of the model.
+
+**Which call gets the stand-in** (decision 3):
+
+1. **Every call without a signature.**
+    - Con: a shape the Gemini API never sends: of its two calls at once, the second has none.
+2. **The first of each earlier answer.** Chosen.
+    - Pro: its documented rule, that only the first call of a step carries a signature, and measured: two calls sent back with the stand-in on the first alone were taken.
+
+## Decision
+
+**What the model's server gives with a call goes back with that call, as it came: the client reads it into the call, the gateway hands it on with the call and takes it back with it, and the client sends it back to a model that is said to want it. A call that has none goes to such a model with the stand-in Google documents, on the first call of each answer. No request to any other server changes by a byte.**
+
+**1. The neutral format.** `actio_llm.chat.ToolCall` gains a last field, `signature: str = ""`: what the model's server gave with the call, to be sent back with it as it came, which nothing here reads or changes; empty when it gave none. It takes part in equality as the other fields do, and every `ToolCall(id, name, arguments)` written before is as it was.
+
+**2. The OpenAI-compatible client reads it, always,** leniently, as ADR 0027 reads every shape, wherever it comes from: from a call's fragment, `extra_content.google.thought_signature`, a string that isn't empty. Of a call in several fragments, the first signature seen is kept. Anything else in that place, no object, a number, an empty string, `null`, is no signature and never an error. A signature on a delta that is no call's, as the Gemini API gives an answer in words one on its last chunk, is passed over, as before.
+
+**3. The client writes it only when it is told to:** `OpenAICompatible(..., thought_signatures=True)`. Then, for each earlier answer with calls:
+
+- a call that has a signature is written with `"extra_content": {"google": {"thought_signature": …}}`;
+- **the answer's first call, when it has none,** is written with the stand-in there: `skip_thought_signature_validator` (`openai_compatible.SIGNATURE_STAND_IN`), one of the two strings Google documents for it, the other being `context_engineering_is_the_way_to_go`;
+- any later call without a signature gets nothing beside it.
+
+Not told, the default, no call is written with the member, whatever its `signature` holds: every request recorded so far is written as it was, Groq's, fakellm's and the catalog's tests'. The Ollama client writes nothing for it, its API having no place for one. `extra_content` is no member of a request's body, so `OWN_MEMBERS` is as it was.
+
+**4. The models file says which models want it:** `thought_signatures = true`, on a model (`ModelEntry` in `actio.catalog`), `true` or `false` alone, a string or a number a mistake, false when left out. Per model, as `thinking_off` is, and not tied to `thinking`: flash-lite signs a call without reasoning. On a model of an Ollama server it stops the API and the worker from starting, with a line that names the model and the key, as `thinking_off` does there. `catalog.build` passes it to the model's own client. `config/models.toml`'s head documents it beside `thinking_on`, and `config/examples/free-cloud/models.toml` sets it on both of the Gemini API's models, with a comment that says why and what a call that has none is sent with. The end-to-end stack's files are as they were.
+
+**5. The relay** (`actio.chat.relay._taken`): a call's signature is made storable where the call comes in, as its id and its name are, and kept on the call it hands on and returns, `relay.Called` and `Relayed.calls`.
+
+**6. The answer's form** (`actio.api.openai_format`): a call gains `extra_content`, `{"google": {"thought_signature": "…"}}`, after `function`, in a whole answer's `message.tool_calls[i]` and in a stream's call chunk. **It is left out when the call has no signature** (`exclude_if`, as `reasoning` and `tool_calls` are), so every file recorded before is as it was, byte for byte. Its models, `ChatCompletionToolCallExtraContent` and `ChatCompletionToolCallGoogle`, are `Described`, each member described for a reader of the API.
+
+**7. The request's form:** an earlier answer's call (`ChatCompletionRequestToolCall`) takes `extra_content`, an object or `null`, whose `google` is an object or `null`, whose `thought_signature` is a string or `null`; any other member of either is passed over. Left out or `null` at any of the three is no signature, and so is `{}` for either object and `""` for the signature itself. Another form, a string for `extra_content`, a number for `google`, an object for `thought_signature` and the like, is the form's 400 with its `param`, such as `messages[1].tool_calls[0].extra_content.google.thought_signature`, in any message, as every member's that the API knows; in a message that isn't an earlier answer, what it says is passed over with the calls. `messages_of` gives the neutral call its signature. Nothing looks into it, or asks which model made it: a made-up one is its model's server's refusal. `Body` has made it storable already, seven objects and lists down, well within its sixteen levels, and it isn't made so twice.
+
+**8. Nothing counts it.** `call_tokens`, `prompt_tokens`, `used`, `believed` and `_Counted._more` are as they were: a signature adds nothing to a guess. Measured, the provider counts nothing for one without reasoning, and the thought's tokens with it ("What it leaves").
+
+**9. Nothing logs it,** and no error raised by this decision's code says it in its text. The model client's errors keep what they kept before: what a model's server said in a refusal, which for the Gemini API's refusal of a call without a signature names the tool, and the first 200 characters of an event that isn't JSON, which could hold the start of a signature. That is why a model's error is logged and answered by its kind, never by its text ([ADR 0008](0008-postgres-through-sqlalchemy-and-psycopg.md), revisions of 2026-11-20 and 2026-11-23), which this decision doesn't change.
+
+**10. Not in this decision** (each under "What it leaves"): Groq's `tool_use_failed` at a stream's end; the signature of an answer in words; the thought a signature holds in the guess at a prompt; `make preflight` checking the key; and an end-to-end test, the fake model making no signature.
+
+**Tests:**
+
+- **the model clients** (`packages/llm/tests`): the field's default, and two calls that differ in it alone told apart; the OpenAI-compatible client's reading, of a whole call with a signature, of two calls the first signed, of a call in fragments with it on the first fragment, a later one or two of them, of each form that is none, and of a delta that is no call's; its writing, told, of a signed call, an unsigned first call, two unsigned calls, a signed first and an unsigned second, an unsigned first and a signed second, three earlier answers and an answer without calls, and not told, or by default, of signed calls written as unsigned ones are; the stand-in's own string, never read into a call; the Ollama client's body the same with a signature as without; and the guess the same;
+- **the real servers' recordings** (`test_cloud.py`): the two calls at once, the first with the cassette's signature and the second without, by the test's own reading of the tape; the loop, those two calls and their results sent back by a client that is told, answered in words, its two exchanges recorded together; a call with an id as Groq writes one and no signature, sent with its result by a client that is told, which holds Google's stand-in and is answered in words; the same from a client that isn't, refused, a `RequestRejectedError`; what is saved of a request, each signature in it the cassettes' stand-in but Google's, the request sent as it was written and the answer read as it came, live; and the check of the cassettes, which fails at a request's signature longer than the stand-in that isn't Google's;
+- **the catalog** (`test_catalog.py`): the key read, and left out false; refused on an Ollama model, said true or false, by its line; a value that is no boolean, a word or a number, refused; the client `build` makes for a model with the key sending the stand-in for an unsigned call and a call's own signature, and for a model without it nothing; and the example's two Gemini models with it, and its others without;
+- **the route** (`test_gateway_api.py`): a model's signed call and an unsigned one, whole and streamed, exactly, the member after `function`; the round trip in process, the answer's message sent back as it came and the model's next request with the signature unchanged; each wrong form at each of the three levels, in an earlier answer and in a user's message, the form's 400 with its `param`, leaving nothing behind, each empty form no signature, and members beside passed over; a model's signature with U+0000 and half a pair, whole and streamed, and a program's, made storable; with `parallel_tool_calls: false` and with a tool named, the call kept with its own signature and never a dropped call's; a signature in a user's message changing nothing; the guess at a prompt, the credits held and the ledger's count, the same with a signature as without; no line of the log, and no error's text, with a signature; and `relay._taken` by itself;
+- **the recorded transcripts and OpenAI's SDKs** (`test_gateway_fixtures.py`, `test_gateway_sdk.py`, `apps/web/tests/contract/gateway-stream.test.ts`): a stream of one signed call without its usage (`called_signed.sse`) and the same asked whole (`called_signed.json`), read chunk by chunk, by the `stream()` helpers, whose final message's call has the member, and whole; and in process, the Python SDK's own message of a signed call handed back with its result, the model's next request holding the signature;
+- **the description** (`test_api_description.py`): every new model and member described, the member last and never required where it is given.
+
+## Measured
+
+On 2026-11-28, from 22:36 UTC, once it was built:
+
+- **On the stack as `make up` runs it, with the cloud example's pair of files,** through the proxy, as an account put on `dev` for the look, with one tool offered (`get_weather`, a city): 21 requests of the Gemini API's `gemini-3.5-flash-lite`, 2 of Groq's `openai/gpt-oss-20b` and 2 of the local model.
+    - **flash-lite, the loop whole:** the call after 0.69 s, with its `extra_content`, a signature of 204 characters; the call and its result sent back as they came, answered in words after 0.59 s, 104 tokens read. The same call sent back without its `extra_content`, as a program that drops it sends it: answered in words after 0.75 s, 104 tokens read;
+    - **a made-up signature in its place:** 400 after 0.29 s, "The model's server refused the request." (`model_refused`), the Gemini API's own refusal, and no row in the ledger. The example gives that model no stand-in;
+    - **a wrong form,** a number, an object and a list for the signature, and a string for `extra_content`: each a 400 within 0.04 s, with its `param`;
+    - **streamed:** five events, the call's chunk after 0.68 s, with its six members; sent back as the chunk gave it, the answer streamed in five events, the first piece after 0.73 s;
+    - **two calls at once:** the first with a signature and the second without, and both sent back as they came, answered in words after 0.65 s. With `parallel_tool_calls: false`, the one call kept had its signature, and sent back it was answered, with a call for the other city;
+    - **with reasoning** (`reasoning_effort: "high"`): a signature of 380 characters, and 42 tokens written where the same call without reasoning was 17. Sent back, 129 tokens were read where the request without reasoning read 104: the thought's 25, counted again;
+    - **a call Groq's model made,** with Groq's id and no `extra_content`, sent on to flash-lite with its result: answered in words after 0.64 s. Groq's own loop and the local model's were answered as before, their calls without the member;
+    - **OpenAI's Python SDK and its JavaScript SDK, with their retries as they ship them:** each ran the loop through flash-lite twice, by `create()` with the answer's message handed back, and by the `stream()` helper with its final message handed back. The call had its `extra_content` each time, and each second request was answered in words, after 0.6 to 1.0 s;
+    - **the ledger:** 24 rows for the 24 answers, and none for the five 400s;
+    - **the log:** two warnings in those minutes, the refusal by its kind (`RequestRejectedError`, answered as `model_refused`) and the one call dropped for `parallel_tool_calls: false`. No line of the API's or the worker's held any of the six signatures seen, the tool's name, the city or the result.
+- **The recordings:** one run recorded the three new exchanges and the two calls at once again, four requests of flash-lite, and its three tests passed on their first answers. The loop's second request counted 157 tokens read, and the request with the stand-in 110.
+- **The client's tests asked live,** all of them, once, without recording (`make test-cloud`): 23 passed, and 6 were skipped as never asked live. One failed: `gemini-3.6-flash` didn't answer the question that asks it to reason within the test's 60 s, in an hour in which its first piece took 30 to 40 s. Asked again alone, it passed in 1.8 s.
+- **Mistakes were planted,** one at a time, in a scratch copy of the tree: 55 in the model client's reading and writing, the neutral format, the Ollama client, the guess, the cassettes' harness and their check, the catalog's key, the example file, the relay, the answer's and the request's form, the description, and the two new transcripts against Python's readings of them; and 3 in those transcripts against the JavaScript SDK's reading. All 58 failed a test, on the tree as it was first built and again on the final tree.
+- **On the final tree:** `make lint`, 25 checks; `make test`, 3,147 Python tests, 8 skipped, and 941 of the web app's; `make build`; `make e2e`, 105.
+- **Not measured:** a model of the Gemini API's 2.5 series, or one there that isn't a Gemini model; the stand-in on a call that isn't the first of its answer; `gemini-3.6-flash` through the stack, which was asked directly alone; a loop in which a model answered in another's place by the walk, the look having asked each model by its own name; and a signature of more than 704 characters.
+
+On 2026-11-28, from 21:30 to 22:30 UTC, before the step was built. Every request streamed, with the body the client wrote then (`OpenAICompatible._body`) and the signature put into it by hand, to `gemini-3.5-flash-lite` unless said: 19 requests of it, 4 of `gemini-3.6-flash` and one of Groq's model.
+
+- **Where it sits:** on the call's own fragment, `choices[0].delta.tool_calls[i].extra_content.google.thought_signature`, a string: 204 characters with no reasoning, 704 with flash-lite told to think hard, 216 from `gemini-3.6-flash`. The call comes whole in one fragment, without an `index` (as `packages/llm/tests/fixtures/gemini/tool_calls.json` has it, with a stand-in for the signature).
+- **Two calls at once:** only the first carries one.
+- **An answer in words** carries one too, on its last chunk, `delta.extra_content.google.thought_signature` (no call). Nothing requires it back. It was passed over, and stays so.
+- **The call and its result sent back,** as the client wrote them, without the member: HTTP 400, `INVALID_ARGUMENT`, "Function call is missing a thought_signature in functionCall parts. …", after 0.2 s. `gemini-3.6-flash` refused the same in the same words, after 0.3 s.
+- **With its own signature** at `messages[i].tool_calls[0].extra_content.google.thought_signature`: 200, words. Also 200 with the call's arguments changed, and with only the first of two calls sent back.
+- **With either stand-in Google documents** in that place, `skip_thought_signature_validator` or `context_engineering_is_the_way_to_go`: 200. Also for two steps of one loop, each answer's call with the stand-in; for an earlier turn's call; for a history that mixes a stand-in and a real signature; for call ids as Groq writes them (`fc_…`); and on `gemini-3.6-flash`.
+- **Two calls sent back, the stand-in on the first alone:** 200. (With the first call's own signature alone: 200.)
+- **A made-up signature** (random bytes, base64, same length): 400, "Corrupted thought signature." Text that is no base64: 400, the "missing" message.
+- **One model's signature sent to the other** (flash-lite's to `gemini-3.6-flash`, and back): 200.
+- **Tokens:** the second request counted 102 prompt tokens with the 204-character signature and with the 32-character stand-in alike. With the 704-character one (reasoning), 187: the 85 tokens of the thought it holds.
+- **Groq** (`openai/gpt-oss-20b`), sent an earlier call with that member, the stand-in in it: HTTP 200, an answer in words.
+- **How long the answers took:** flash-lite's first piece came after 0.4 to 1.5 s; `gemini-3.6-flash`'s after 30.7, 40.0 and 40.2 s, in its three requests that were answered.
+- **OpenAI's SDKs** (Python 3.46.0, JavaScript 7.65.0, at a transport that replays an answer): a call's `extra_content` is kept and sent back when the program hands back the message object of `create()`, its `model_dump()` or `to_dict()`, or the final message of the `stream()` helper; a chunk's call holds it too. A call's chunk with a sixth member is read by both.
+- **Google's documentation,** as read that day (`aistudio.google.com/docs/thought-signatures`), names the two stand-in strings for "function call blocks" a client injects, which it "strongly discourages"; says only the first call of a step carries a signature; says its Gemini 3 and 4 series must be sent a call's signature back, and that for its 2.5 series it is optional; and gives no example for the OpenAI-compatible layer: the placement above is from the measurements. No model of the 2.5 series was asked.
+
+## Consequences
+
+- **Easier:**
+    - a program's tool loop runs through the Gemini API's models, with nothing more of the program than handing the answer's message back, as OpenAI's SDKs do;
+    - a step of a loop answered by another model of the chain, Groq's or the local one, goes on through a Gemini model all the same, its call sent with the stand-in;
+    - a program written for Google's own OpenAI-compatible layer finds the signature where that layer puts it.
+- **Harder:**
+    - **a call has a sixth member,** which OpenAI's own API never writes: a program that checks an answer's form against OpenAI's published one finds a member it doesn't know, where there is a signature;
+    - **the cassettes' requests are tidied too,** as their answers were, and the check of the cassettes reads a request's members apart from its answer's text; and a recording reads the server's own answer live, so that a loop's next request sends back what the answer before it gave;
+    - **the models file has one more key** that an installation must get right for a Gemini model.
+- **What it leaves:**
+    - **Groq's `tool_use_failed` at a stream's end** still reads as an answer that broke off (ADR 0037);
+    - **the signature of an answer in words,** which nothing requires back, is passed over;
+    - **the thought a signature holds isn't in the guess at a prompt:** with reasoning, the provider counted 85 tokens of it that the guess doesn't, and the credits are held by the guess, then counted by the provider's count;
+    - **`make preflight` doesn't check the key;**
+    - **no end-to-end test:** the fake model makes no signature;
+    - **a model on the Gemini API without the key** still fails a loop's second request, a request its model's server refused, as before this decision;
+    - **a program that sends a made-up signature** gets its model's server's refusal, and the walk moves on to the next model of the chain, as after any refusal;
+    - **with a call required of a named tool,** a first call of another tool that is dropped takes its signature with it, and the call kept goes back with the stand-in;
+    - **a signature is the model's server's own:** nothing here can tell a real one from a made-up one, or one model's from another's.
+- **How to reverse it:** take out `ToolCall.signature`, the client's reading of it and `thought_signatures` with `SIGNATURE_STAND_IN`, the models file's key in `ModelEntry` and `chat_of`, the signature in `relay._taken`, the answer's and the request's models of `extra_content` in `actio.api.openai_format` with `_extra_of` and `_signature_of`, the key in the two models files, the request's tidying in `packages/llm/tests/conftest.py` with the check's part for it, the three cassettes of the Gemini API's that it added, the two recorded transcripts and the tests named above; then `make openapi`.
