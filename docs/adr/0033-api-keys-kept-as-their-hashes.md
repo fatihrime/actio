@@ -270,3 +270,7 @@ After the build, the same day, with the same Playwright and its three engines.
 ### 2026-11-29: a key has a number under way of its own at the gateway
 
 "No limit of its own for a key", under "What it leaves", no longer holds for how many chat completions a key has under way at once either: the plan of its account may say how many one key may, `key_answers_at_once`, and each key has a set of its own in Valkey, by its id ([ADR 0040](0040-a-key-has-only-so-many-chat-completions-under-way-at-once.md)). Two keys of one account, of the same name too, each have the whole number. The rest of it stands, as in the revision above.
+
+### 2026-11-29: a key says what it has spent
+
+"Nothing is kept … of what a key was used for beyond when it was last used", under "What it leaves", no longer holds for what it spent ([ADR 0041](0041-what-a-key-spent-is-kept-on-its-row-and-the-ledger-names-the-key-that-asked.md)): `api_keys` gains `spent_credits` and `spent_requests` (migration 0017), what the key's chat completions have cost and how many were counted, added in the transaction that writes each one's row of the ledger, which names the key. `GET /api/keys`, `GET /api/key` and the answer of `POST /api/keys` say them as `spent`, and `keys.recognize` reads them with the key, in its one statement. Revoking still deletes the row, and its sums with it: of a revoked key nothing is kept but its id, in the rows of the ledger that name it. The page says nothing of the sums yet.
