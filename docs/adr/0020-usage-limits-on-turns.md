@@ -547,3 +547,7 @@ A chat completion of the developer gateway's ([ADR 0035](0035-a-chat-completion-
 - **What is counted is decided as for a turn,** by the same functions, `answering.believed` and `answering.used`: the provider's count when it can be right, otherwise Actio's guess, nothing for a failure or a shutdown, and what was written by guess for a program that hung up.
 - **A row that can't be written** gives the hold back, and the request is answered 503: an answer never leaves uncounted.
 - **Not passed:** the plan's `answers_at_once`, which is counted from turns' rows.
+
+### 2026-11-29: a plan says a key's pace
+
+A plan of the file gains `key_requests_a_minute`: how many chat completions one API key of an account on it may ask the developer gateway for in a minute, a whole number from 1 to 600, and left out none, as the plan's three limits are ([ADR 0039](0039-a-key-asks-the-gateway-only-so-often-as-its-plan-says.md)). It is counted by the rate limiter, by the key, and not by the usage limits' engine, which counts credits; which plan's it is, `Plans.plan_for` says, as for the rest. The shipped file and the example's give `dev` 60, and the end-to-end stack's `free` 20.

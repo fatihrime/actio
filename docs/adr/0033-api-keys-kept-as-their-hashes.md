@@ -262,3 +262,7 @@ After the build, the same day, with the same Playwright and its three engines.
 ### 2026-11-28: the gateway's routes take a key too
 
 "One route takes a key: `GET /api/key`", in the decision, and "a key can do one thing", under "What it leaves", are no longer so. The routes of the developer gateway, `GET /v1/models` and `GET /v1/models/{model}`, take a key too, any key that works, through `CurrentKey` as it is and with `NO_KEY`, and no session ([ADR 0034](0034-the-gateway-answers-in-openais-form.md)). Their refusals are the same 401 and 403, in the same words, raised by the same dependency; under `/v1/` they leave in OpenAI's form, with `code` `invalid_api_key` on a 401. Still no scopes: what one key may do, every key that works may.
+
+### 2026-11-29: a key has a pace of its own at the gateway
+
+"No limit of its own for a key", under "What it leaves", no longer holds for how often a key asks for a chat completion: the plan of its account may say how many one key may ask for in a minute, `key_requests_a_minute`, and each key has a bucket of its own, by its id ([ADR 0039](0039-a-key-asks-the-gateway-only-so-often-as-its-plan-says.md)). The rest of it stands: nothing counts how often keys are made or tried, and a key that doesn't work is refused before anything is counted.

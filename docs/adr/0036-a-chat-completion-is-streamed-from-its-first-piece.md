@@ -178,3 +178,7 @@ A chat completion's model may call the tools its program offers ([ADR 0037](0037
 - **Decisions 5 and 6:** the relay hands each call on through the same `emit`, as a `relay.Called` beside a `relay.Piece`, and still never awaits it; the calls wait in `_Pieces` with the pieces, in the order they came.
 
 A stream without a call, and without a call required, is byte for byte as before. "Still no tools", under "What it leaves", no longer holds. **Tests:** those named in ADR 0037.
+
+### 2026-11-29: a key's pace, for a streamed request too
+
+"No limit of the gateway's own, neither a pace for a key", under "What it leaves", no longer holds for a key's pace ([ADR 0039](0039-a-key-asks-the-gateway-only-so-often-as-its-plan-says.md)); answers at once for a key are still to come. A streamed request past its key's pace is refused as a whole answer's is, with the 429 as its status and JSON: it is refused before a model is asked, so no stream begins. **Tests:** those named in ADR 0039.

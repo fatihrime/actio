@@ -239,3 +239,7 @@ A chat completion's model may call the tools its program offers, and the program
 - **Decision 12, a model that failed:** `FAILED` gains `tool_not_called`, 502 with `param` `tool_choice`, for an answer that doesn't hold the call its request requires.
 
 Everything else is as it was: the record, the credits, the runner, the hang-up and the shutdown, and a turn, which offers no tools. "No tools", under "What it leaves", no longer holds. **Tests:** those named in ADR 0037.
+
+### 2026-11-29: a key's pace, before the model's chain
+
+"No limit of the gateway's own", under "What it leaves", no longer holds for a key's pace ([ADR 0039](0039-a-key-asks-the-gateway-only-so-often-as-its-plan-says.md)); answers at once for a key are still to come. Decision 3's order has one step more, between the model by its name (2) and `catalog.chain_as_known` (3): the key's pace, `limits.chat_completion(key)`, which takes a token of the key's own bucket when the plan of its account states `key_requests_a_minute`, and refuses a request past it, 429, `code` `rate_limit_exceeded`, with `Retry-After`. So "each refusal leaving nothing behind" holds but for that token, which every request past the model's name takes, however it ends. The chat's rate limit on turns and the plan's `answers_at_once` are still not passed. **Tests:** those named in ADR 0039.
