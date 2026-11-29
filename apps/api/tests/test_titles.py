@@ -56,6 +56,7 @@ from actio_llm import (
     StreamEvent,
     TextDelta,
     TookTooLongError,
+    ToolUseFailedError,
     UnsupportedServerError,
     Usage,
     User,
@@ -1021,6 +1022,10 @@ async def test_a_title_the_model_couldnt_give_for_now_is_asked_for_again_in_thir
             (UnsupportedServerError("the server is older than this client"),),
             "no title, its model failed (UnsupportedServerError)",
         ),
+        (
+            (ReasoningDelta("A title, then."), ToolUseFailedError("refused for its tools")),
+            "no title, its model failed (ToolUseFailedError)",
+        ),
         ((LLMError("something else went wrong"),), "no title, its model failed (LLMError)"),
         ((DONE,), "its model wrote nothing to make a title of, and it keeps its first line"),
         (
@@ -1036,6 +1041,7 @@ async def test_a_title_the_model_couldnt_give_for_now_is_asked_for_again_in_thir
         "the provider refuses the request",
         "the question is too long for it",
         "its server is too old",
+        "its provider refuses its answer for its use of tools",
         "it fails otherwise",
         "it writes nothing",
         "only quotation marks",
@@ -1053,8 +1059,9 @@ async def test_a_title_the_model_wont_give_leaves_the_first_line_and_the_job_end
     work_through: Any,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """It would be the same at the next try, so there is none. The log says which
-    conversation, and what kind of trouble."""
+    """It would be the same at the next try, so there is none; and none either after an
+    answer its provider refused for its use of tools, which is no failure for now. The
+    log says which conversation, and what kind of trouble."""
     model, catalog = offer(*scripted(script), titles="standard")
     begun = await started(db)
     await ended(db, begun)

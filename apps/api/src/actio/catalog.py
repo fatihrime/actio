@@ -1585,13 +1585,17 @@ def asked_through(
       (`FOR_NOW`), before anything was handed on or after it; or ended without its
       `Finish`, whether or not anything was handed on;
     - **answered,** otherwise, when something was handed on (`actio_llm.hands_on`): it
-      finished, or was closed before its end by a stop, a cut or a cancellation; and
-      when its answer was cut at its server's time (`TookTooLongError`) after something
-      was handed on, which anyone can ask for on purpose;
+      finished, or was closed before its end by a stop, a cut or a cancellation; when
+      its answer was cut at its server's time (`TookTooLongError`) after something was
+      handed on, which anyone can ask for on purpose; and when it raised any other error
+      outside `FOR_NOW` after something was handed on, such as an answer its provider
+      refused for its use of tools (`ToolUseFailedError`), which anyone can bring about
+      too;
     - **with nothing to say of the model,** otherwise: it was closed or cancelled before
       anything was handed on, it raised an `LLMError` that is the request's own, such as
       a request too large or refused, a model its server hasn't got or a server too old,
-      or it raised anything else.
+      or an answer its provider refused for its use of tools with nothing handed on, or
+      it raised anything else.
 
     The same end of a try also says what its provider said of when it takes requests
     again (`OfferedModel.own_wait`), dated when the try ended:

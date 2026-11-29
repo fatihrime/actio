@@ -30,7 +30,10 @@ from actio_llm import (
     Finish,
     FinishReason,
     ProviderUnavailableError,
+    ReasoningDelta,
+    StreamInterruptedError,
     TextDelta,
+    ToolUseFailedError,
     Usage,
 )
 
@@ -528,6 +531,46 @@ async def test_a_request_too_large_ten_times_running_never_has_its_model_asked_l
     else:
         assert len(model.requests) == 5
         assert told(caplog, turn_id)[0] == failing(turn_id, "standard", 30)
+
+
+@pytest.mark.parametrize(
+    ("error", "code"),
+    [
+        (ToolUseFailedError(f"refused for its use of tools: {SECRET}"), "model_error"),
+        (StreamInterruptedError(f"broke off: {SECRET}"), "answer_interrupted"),
+    ],
+    ids=["refused for its tools", "broke off"],
+)
+async def test_answers_refused_for_their_tools_ten_times_running_never_have_their_model_failing(
+    error: Exception,
+    code: str,
+    start_app: Any,
+    settings: Settings,
+    migrated: str,
+    lineup: Any,
+    clock: Any,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Each after a thought: a failed turn, by the code of its model's failure. A model's
+    server refusing what an answer did with its tools is no failed try of the model's:
+    ten leave its breaker closed, and nothing is said of it. Ten that broke off after a
+    thought open it at the fifth."""
+    assert migrated
+    model = lineup.add("standard", ReasoningDelta("Hm."), error)
+    browser = await guest_on(start_app, settings, lineup)
+
+    answers = await asked(browser, 10)
+
+    assert [(turn_of(a)["status"], turn_of(a)["error"]) for a in answers] == [("failed", code)] * 10
+    assert len(model.requests) == 10
+    breaker = lineup.catalog().get("standard").breaker
+    if isinstance(error, ToolUseFailedError):
+        assert breaker.failing(clock.now) is None
+        assert of_breakers(caplog) == []
+    else:
+        assert breaker.failing(clock.now) is not None
+        assert of_breakers(caplog) == [OPENED]
+    assert SECRET not in caplog.text
 
 
 @pytest.mark.parametrize(

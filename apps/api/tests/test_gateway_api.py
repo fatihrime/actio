@@ -83,6 +83,7 @@ from actio_llm import (
     ToolCall,
     ToolResult,
     ToolSpec,
+    ToolUseFailedError,
     UnsupportedFeatureError,
     Usage,
     User,
@@ -3970,6 +3971,313 @@ async def test_a_model_that_fails_while_words_wait_for_the_call_required_is_its_
     )
     assert "Half" not in response.text
     assert await ledger(db) == []
+
+
+# A model's server may refuse an answer for what it did with the request's tools once the
+# answer is written, as Groq's layer does at the end of its stream: no call where one was
+# required, a call where none was offered, or a call its schema doesn't take.
+
+
+def refused_for_its_tools() -> ToolUseFailedError:
+    """A model's server that refused the answer for its use of tools, as the model's
+    client raises it: in its server's words, which may name a tool and must stay out of
+    the log."""
+    return ToolUseFailedError(
+        "groq refused the model's answer for its use of tools: Tool choice is required, but"
+        " model did not call a tool (QUOTEDMARK)"
+    )
+
+
+def refused_line(request_id: uuid.UUID) -> str:
+    """The log's line for a request whose model's server refused an answer without the
+    call it requires."""
+    return (
+        f"request {request_id}: the model's server refused an answer with no call of the tool"
+        " its request requires (ToolUseFailedError), and it is answered as tool_not_called"
+    )
+
+
+MODEL_FAILED = openais("The model's server failed.", kind="server_error", code=None)
+"""What a request whose model failed (`model_error`) is answered with: whole, and as a
+stream's last event."""
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
+@pytest.mark.parametrize(
+    ("choice", "required"),
+    [("required", MustCall()), (NAMED, MustCall("get_weather"))],
+    ids=["any tool", "the one named"],
+)
+@pytest.mark.parametrize(
+    "before",
+    [(ReasoningDelta("Hm."), TextDelta("It is sunny.")), ()],
+    ids=["after a thought and words", "before anything"],
+)
+async def test_a_call_required_whose_answer_its_server_refused_is_the_502_of_one_not_made(
+    gateway: Gateway,
+    lineup: Any,
+    db: AsyncSession,
+    server_ids: Any,
+    caplog: pytest.LogCaptureFixture,
+    before: tuple[Any, ...],
+    choice: Any,
+    required: MustCall,
+    stream: bool,
+) -> None:
+    """The model's server held the answer to the call itself, and refused it: the same as
+    an answer that ends without it here. Nothing was handed on, so a stream never began:
+    the 502 status, with `param` `tool_choice`, and nothing of the thought or the words.
+    Nothing in the ledger, and the hold given back. The log says so once, by the
+    request's id and the error's kind, never its text."""
+    model = lineup.add("standard", *before, refused_for_its_tools())
+    catalog = lineup.catalog()
+    opened = await gateway.opened(catalog, plans=gateway.limited(catalog))
+
+    response = await opened.ask(
+        asked(tools=[WEATHER, CLOCK_TOOL], tool_choice=choice, stream=stream, **WITH_USAGE)
+    )
+
+    request_id = server_ids.made[-1]
+    assert response.status_code == 502
+    assert response.headers["content-type"] == JSON
+    assert response.json() == openais(
+        NOT_CALLED, kind="server_error", code=None, param="tool_choice"
+    )
+    assert "Hm." not in response.text
+    assert "sunny" not in response.text
+    [request] = model.requests
+    assert request.must_call == required
+    assert await ledger(db) == []
+    assert await opened.session() == (0, 0)
+    assert told(caplog, request_id) == [refused_line(request_id)]
+    assert "QUOTEDMARK" not in caplog.text
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
+@pytest.mark.parametrize(
+    "before", [(), (ReasoningDelta("Hm."),)], ids=["before anything", "after a thought"]
+)
+async def test_a_refusal_for_its_tools_before_anything_has_the_stand_in_asked_and_after_not(
+    gateway: Gateway,
+    lineup: Any,
+    clock: Any,
+    db: AsyncSession,
+    server_ids: Any,
+    caplog: pytest.LogCaptureFixture,
+    before: tuple[Any, ...],
+    stream: bool,
+) -> None:
+    """Before anything was handed on, the walk moves on as after any failure: the model
+    that stands in is asked, held to the call, and its call is the answer. After a
+    thought the answer is the asked model's, though the program was given nothing of it:
+    the stand-in is never asked, and the request is the 502 of a call not made."""
+    lineup.add("standard", *before, refused_for_its_tools(), then=["second"])
+    second = lineup.add("second", IZMIR, CALLS_DONE)
+    opened = await gateway.opened(lineup.catalog())
+
+    response = await opened.ask(with_tools(tool_choice="required", stream=stream))
+
+    request_id = server_ids.made[-1]
+    if before:
+        assert second.requests == []
+        assert (response.status_code, response.headers["content-type"]) == (502, JSON)
+        assert response.json() == openais(
+            NOT_CALLED, kind="server_error", code=None, param="tool_choice"
+        )
+        assert told(caplog, request_id) == [refused_line(request_id)]
+        assert await ledger(db) == []
+    else:
+        [request] = second.requests
+        assert request.must_call == MustCall()
+        if stream:
+            of = partial(chunk, request_id, clock.now, model="second")
+            assert events_of(response) == [
+                of({"role": "assistant", "content": ""}),
+                of({"tool_calls": [{"index": 0, **IZMIR_SAID}]}),
+                of({}, finish_reason="tool_calls"),
+                "[DONE]",
+            ]
+        else:
+            assert message_of(response)["tool_calls"] == [IZMIR_SAID]
+            assert response.json()["model"] == "second"
+        assert told(caplog, request_id) == [
+            f"request {request_id}: model standard failed (ToolUseFailedError), and second is"
+            " asked next",
+            f"request {request_id}: model second answered in place of standard",
+        ]
+        assert len(await ledger(db)) == 1
+    assert "QUOTEDMARK" not in caplog.text
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
+async def test_a_refusal_for_its_tools_after_the_call_required_was_handed_on_is_the_models_failure(
+    gateway: Gateway,
+    lineup: Any,
+    clock: Any,
+    db: AsyncSession,
+    server_ids: Any,
+    caplog: pytest.LogCaptureFixture,
+    stream: bool,
+) -> None:
+    """The call was kept, and handed on: the request had what it required, and the
+    refusal is its model's failure as any other after something was handed on. Streamed,
+    the call's chunk and then the error, the stream's last event; whole, the 502 of a
+    model that failed. Never `tool_not_called`, and nothing counted."""
+    lineup.add("standard", IZMIR, refused_for_its_tools())
+    catalog = lineup.catalog()
+    opened = await gateway.opened(catalog, plans=gateway.limited(catalog))
+
+    response = await opened.ask(with_tools(tool_choice="required", stream=stream))
+
+    request_id = server_ids.made[-1]
+    if stream:
+        of = partial(chunk, request_id, clock.now)
+        assert events_of(response) == [
+            of({"role": "assistant", "content": ""}),
+            of({"tool_calls": [{"index": 0, **IZMIR_SAID}]}),
+            MODEL_FAILED,
+        ]
+    else:
+        assert (response.status_code, response.headers["content-type"]) == (502, JSON)
+        assert response.json() == MODEL_FAILED
+    assert await ledger(db) == []
+    assert await opened.session() == (0, 0)
+    assert told(caplog, request_id) == [
+        f"request {request_id}: the model failed (ToolUseFailedError), and it is answered as"
+        " model_error"
+    ]
+    assert "QUOTEDMARK" not in caplog.text
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
+async def test_a_refusal_for_its_tools_after_a_call_of_another_than_the_one_named_is_no_call(
+    gateway: Gateway,
+    lineup: Any,
+    db: AsyncSession,
+    server_ids: Any,
+    caplog: pytest.LogCaptureFixture,
+    stream: bool,
+) -> None:
+    """A call of another tool was dropped as it came: no call was kept, and the request is
+    the 502 of a call not made, its status for a stream too."""
+    lineup.add("standard", THE_TIME, refused_for_its_tools())
+    opened = await gateway.opened(lineup.catalog())
+
+    response = await opened.ask(
+        asked(tools=[WEATHER, CLOCK_TOOL], tool_choice=NAMED, stream=stream)
+    )
+
+    request_id = server_ids.made[-1]
+    assert (response.status_code, response.headers["content-type"]) == (502, JSON)
+    assert response.json() == openais(
+        NOT_CALLED, kind="server_error", code=None, param="tool_choice"
+    )
+    assert await ledger(db) == []
+    assert told(caplog, request_id) == [
+        refused_line(request_id),
+        f"request {request_id}: dropped 1 of the model's calls, of other tools than the one"
+        " its request requires",
+    ]
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
+@pytest.mark.parametrize(
+    "more",
+    [
+        {"tools": [WEATHER]},
+        {"tools": [WEATHER], "tool_choice": "auto"},
+        {"tools": [WEATHER], "tool_choice": "none"},
+        {},
+    ],
+    ids=["tool_choice left out", "auto", "none", "no tools"],
+)
+@pytest.mark.parametrize(
+    "before", [(ReasoningDelta("Hm."),), ()], ids=["after a thought", "before anything"]
+)
+async def test_a_refusal_for_its_tools_of_a_request_that_requires_no_call_is_the_models_failure(
+    gateway: Gateway,
+    lineup: Any,
+    clock: Any,
+    db: AsyncSession,
+    server_ids: Any,
+    caplog: pytest.LogCaptureFixture,
+    before: tuple[Any, ...],
+    more: Any,
+    stream: bool,
+) -> None:
+    """As a model's server refuses a call where no tool was offered, or one its schema
+    doesn't take: no call was required, so nothing waited, and the refusal is its model's
+    failure, as any other. Whole, the 502 of a model that failed; streamed after a
+    thought, the thought and then that error, the stream's last event; streamed before
+    anything, that 502, no stream having begun. Never the words of a call not made, which
+    the request never asked for, nor of an answer that broke off, and nothing counted."""
+    model = lineup.add("standard", *before, refused_for_its_tools())
+    catalog = lineup.catalog()
+    opened = await gateway.opened(catalog, plans=gateway.limited(catalog))
+
+    response = await opened.ask(asked(stream=stream, **more))
+
+    request_id = server_ids.made[-1]
+    [request] = model.requests
+    assert request.must_call is None
+    if stream and before:
+        of = partial(chunk, request_id, clock.now)
+        assert events_of(response) == [
+            of({"role": "assistant", "content": ""}),
+            of({"reasoning": "Hm."}),
+            MODEL_FAILED,
+        ]
+    else:
+        assert (response.status_code, response.headers["content-type"]) == (502, JSON)
+        assert response.json() == MODEL_FAILED
+    assert await ledger(db) == []
+    assert await opened.session() == (0, 0)
+    assert told(caplog, request_id) == [
+        f"request {request_id}: the model failed (ToolUseFailedError), and it is answered as"
+        " model_error"
+    ]
+    assert "QUOTEDMARK" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "error",
+    [refused_for_its_tools(), StreamInterruptedError("cut")],
+    ids=["refused for its tools", "broke off"],
+)
+async def test_answers_refused_for_their_tools_never_have_their_model_asked_last(
+    gateway: Gateway,
+    lineup: Any,
+    clock: Any,
+    caplog: pytest.LogCaptureFixture,
+    error: LLMError,
+) -> None:
+    """Any program with a key can have its answers refused so, as often as it likes: each
+    try ended once its model wrote a thought, an answer for the model's breaker, which
+    all share. A plain question after ten still goes to the model first. The same
+    requests with an answer that broke off in the refusal's place open the breaker at
+    the fifth, and the plain question goes to its stand-in."""
+    model = lineup.add("standard", ReasoningDelta("Hm."), error, then=["second"])
+    second = lineup.add("second", TextDelta("From the stand-in."), DONE)
+    catalog = lineup.catalog()
+    opened = await gateway.opened(catalog)
+
+    for _ in range(2 * AT_LEAST):
+        refused = await opened.ask(with_tools(tool_choice="required"))
+        assert refused.status_code == 502
+    model.script = [TextDelta("From the model."), DONE]
+    plain = await opened.ask(asked())
+
+    breaker = catalog.get("standard").breaker
+    if isinstance(error, ToolUseFailedError):
+        assert breaker.failing(clock.now) is None
+        assert message_of(plain)["content"] == "From the model."
+        assert (len(model.requests), second.requests) == (2 * AT_LEAST + 1, [])
+        assert "requests failed" not in caplog.text
+    else:
+        assert breaker.failing(clock.now) is not None
+        assert message_of(plain)["content"] == "From the stand-in."
+        assert len(model.requests) == AT_LEAST  # its stand-in asked first from the sixth
+        assert "model standard: 5 of its last 5 requests failed" in caplog.text
 
 
 # A thought's signature, which the model's server gave with a call, goes back with it

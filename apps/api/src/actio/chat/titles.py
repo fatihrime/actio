@@ -276,8 +276,11 @@ async def write(
     `WRITTEN_WITHIN_S`, or no model with room for the request had budget left for it.
     When it won't give one, the job ends well, since it would be the same the next time:
     it is missing from its server, the provider refused the request, or it wrote nothing
-    to make a title of. A cancellation is passed on, as ever: it is how a stop cuts the
-    job off, and the queue runs it again.
+    to make a title of. The job ends well too when the provider refused the model's
+    answer for its use of tools (`actio_llm.ToolUseFailedError`): another try might end
+    otherwise, but that failure says nothing of the provider and is none of `FOR_NOW`,
+    and a title's request offers no tools. A cancellation is passed on, as ever: it is
+    how a stop cuts the job off, and the queue runs it again.
     """
     if catalog.titles is None:
         logger.warning(
@@ -359,7 +362,8 @@ async def _ask(
     clock: Callable[[], datetime],
 ) -> str | None:
     """What the model wrote for a title: its text, never its reasoning. `None` when it
-    won't give one: it is missing from its server, or the provider refused the request.
+    won't give one: it is missing from its server, the provider refused the request, or
+    the provider refused the model's answer for its use of tools.
     Raises `NotWrittenError` when it couldn't for now: its server doesn't answer, it
     failed in a way that may be gone at a later try (`actio_llm.FOR_NOW`), it took
     longer than `WRITTEN_WITHIN_S`, or no model with room for the request had budget

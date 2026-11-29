@@ -32,6 +32,7 @@ from actio_llm import (
     TextDelta,
     TookTooLongError,
     ToolCall,
+    ToolUseFailedError,
     UnsupportedFeatureError,
     UnsupportedServerError,
     Usage,
@@ -148,6 +149,9 @@ def test_a_tool_call_nobody_asked_for_is_the_models_error() -> None:
         (TookTooLongError("still answering after 300 s"), "model_too_slow"),
         (ProviderError("HTTP 500"), "model_error"),
         (UnsupportedServerError("Ollama 0.31 is too old"), "model_error"),
+        # A turn offers no tools: its model's server refusing what it did with them is
+        # its failure, as a call it makes of none is.
+        (ToolUseFailedError("refused for its use of tools"), "model_error"),
         (LLMError("something new"), "model_error"),
     ],
 )

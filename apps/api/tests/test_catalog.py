@@ -86,6 +86,7 @@ from actio_llm import (
     TookTooLongError,
     ToolCall,
     ToolResult,
+    ToolUseFailedError,
     UnsupportedFeatureError,
     UnsupportedServerError,
     Usage,
@@ -94,7 +95,7 @@ from actio_llm import (
     call_tokens,
     tokens_in,
 )
-from actio_llm.breaker import Opened, Outcome
+from actio_llm.breaker import AT_LEAST, Opened, Outcome
 from actio_llm.openai_compatible import SIGNATURE_STAND_IN
 
 pytestmark = pytest.mark.anyio
@@ -1744,19 +1745,24 @@ async def test_a_model_without_a_budget_is_asked_through_its_own_client(budgets:
     assert counted(plain, budgets, GUESS, lambda: NOON) is plain.chat
 
 
-async def test_the_counted_client_hands_on_the_models_events_and_its_error_as_they_came(
-    budgets: Budgets,
-) -> None:
-    """The same objects: the walk sorts the error by its kind."""
-    thought, words, error = (
-        ReasoningDelta("Hm."),
-        TextDelta("A chain"),
+@pytest.mark.parametrize(
+    "error",
+    [
         ProviderUnavailableError("busy"),
-    )
+        ToolUseFailedError("refused the model's answer for its use of tools"),
+    ],
+    ids=["too busy", "refused for its tools"],
+)
+async def test_the_counted_client_hands_on_the_models_events_and_its_error_as_they_came(
+    error: LLMError, budgets: Budgets
+) -> None:
+    """The same objects: the walk sorts the error by its kind. What the request took is
+    the guess and what was handed on: the request was sent, and the model wrote."""
+    thought, words = ReasoningDelta("Hm."), TextDelta("A chain")
     model = counted_model(Says(thought, words, error))
     received: list[StreamEvent] = []
 
-    with pytest.raises(ProviderUnavailableError) as raised:
+    with pytest.raises(LLMError) as raised:
         await read(counted(model, budgets, GUESS, lambda: NOON), into=received)
 
     assert [a is b for a, b in zip(received, (thought, words), strict=True)] == [True, True]
@@ -2054,6 +2060,14 @@ async def ends_as(
         pytest.param(
             lambda: Says(WORDS, RequestRejectedError(SECRET)), "answered", id="refused after a word"
         ),
+        pytest.param(
+            lambda: Says(ToolUseFailedError(SECRET)), None, id="refused for its tools before a word"
+        ),
+        pytest.param(
+            lambda: Says(THOUGHT, ToolUseFailedError(SECRET)),
+            "answered",
+            id="refused for its tools after a thought",
+        ),
         pytest.param(lambda: Says(RuntimeError(SECRET)), None, id="anything else"),
         pytest.param(
             lambda: Says(WORDS, RuntimeError(SECRET)), "answered", id="anything else after a word"
@@ -2174,6 +2188,56 @@ async def test_nobody_has_a_model_asked_last_with_requests_of_their_own_ten_time
 
     assert model.breaker.failing(NOON) is None
     assert busy.breaker.failing(NOON) == Failing(timedelta(seconds=30))
+
+
+@pytest.mark.parametrize("before", [(THOUGHT,), ()], ids=["after a thought", "before anything"])
+async def test_answers_refused_for_their_tools_ten_times_running_never_have_a_model_asked_last(
+    before: tuple[StreamEvent, ...], budgets: Budgets, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Whoever sends a request can have its answer refused so: by a tool whose schema the
+    model's call can't satisfy, or by no tool after an earlier call. The same script ten
+    times over, with an answer that broke off in the refusal's place, opens its model's
+    breaker at the fifth."""
+    refused = offered("refused", chat=Says(*before, ToolUseFailedError(SECRET)))
+    broke_off = offered("broke-off", chat=Says(*before, StreamInterruptedError(SECRET)))
+
+    for _ in range(2 * AT_LEAST):
+        for model in (refused, broke_off):
+            await to_its_end(asked_through(model, budgets, GUESS, lambda: NOON))
+
+    assert refused.breaker.failing(NOON) is None
+    assert broke_off.breaker.failing(NOON) == Failing(timedelta(seconds=30))
+    assert [m for m in caplog.messages if "model refused" in m] == []
+
+
+@pytest.mark.parametrize(
+    ("script", "closes_it"),
+    [((THOUGHT, ToolUseFailedError(SECRET)), True), ((ToolUseFailedError(SECRET),), False)],
+    ids=["after a thought", "before anything"],
+)
+async def test_once_the_wait_is_over_an_answer_refused_for_its_tools_after_a_thought_closes_it(
+    script: tuple[StreamEvent | Exception, ...],
+    closes_it: bool,
+    budgets: Budgets,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The try that tries the model in its place: refused after a thought, it answered,
+    and the breaker is closed, so that one failure more is kept beside that answer.
+    Refused before anything, it had nothing to say: the breaker stays open, with no try
+    under way, and one failure more opens it again, for a minute."""
+    model = failing_now(offered("watched", chat=Says(*script)))
+    after_the_wait = NOON + timedelta(seconds=30)
+
+    await to_its_end(asked_through(model, budgets, GUESS, lambda: after_the_wait))
+
+    assert model.breaker.trying == 0
+    assert model.breaker.failing(after_the_wait) is None
+    closed = "model watched: it answered, and is asked in its place again"
+    assert caplog.messages == ([closed] if closes_it else [])
+    model.breaker.begins(after_the_wait).ends("failed", after_the_wait)
+    assert model.breaker.failing(after_the_wait) == (
+        None if closes_it else Failing(timedelta(minutes=1))
+    )
 
 
 async def test_the_recording_client_hands_on_the_models_events_and_its_error_as_they_came(
@@ -2588,6 +2652,15 @@ async def test_a_429_that_names_a_wait_is_still_a_failure_whose_breakers_line_co
         pytest.param((ProviderUnavailableError(SECRET),), to_its_end, False, id="too busy"),
         pytest.param((WORDS,), to_its_end, False, id="no finish after a word"),
         pytest.param((ContextOverflowError(SECRET),), to_its_end, False, id="too large"),
+        pytest.param(
+            (THOUGHT, ToolUseFailedError(SECRET)),
+            to_its_end,
+            True,
+            id="refused for its tools after a thought",
+        ),
+        pytest.param(
+            (ToolUseFailedError(SECRET),), to_its_end, False, id="refused for its tools before"
+        ),
         pytest.param((told_to_wait(1),), to_its_end, False, id="a 429 the walk waits out"),
         pytest.param((told_to_wait(None),), to_its_end, False, id="a 429 that names none"),
     ],

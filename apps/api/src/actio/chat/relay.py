@@ -30,7 +30,11 @@ the log. Nothing is handed on before the first call that is kept: the pieces bef
 wait here, in their order, and go on with it, before it; from then on everything goes
 on as it comes. An answer that ends without such a call is a failure of its own,
 `TOOL_NOT_CALLED`, of which nothing was handed on: what a program was given is always
-counted, and an answer that failed for want of its call gave it nothing.
+counted, and an answer that failed for want of its call gave it nothing. So is an answer
+the model's server refused for its use of tools (`actio_llm.ToolUseFailedError`) before
+a call was kept, as Groq's refuses one that didn't call as required: its server held it
+to the call, as this module does. Where no call was required, or one was kept already,
+that refusal is the model's failure as any other.
 
 It ends as a turn does, by the same rules, each written once in `answering` and called
 from both (`Answer`, `code_for`, `reason_for`, `believed`, `used`):
@@ -38,6 +42,8 @@ from both (`Answer`, `code_for`, `reason_for`, `believed`, `used`):
 - **the model finishes:** `completed`, counted by the provider's count, or by guess
   when it gave none, or one that can't be right; or `failed`, `TOOL_NOT_CALLED`, which
   costs nothing, when a call was required and isn't there;
+- **the model's server refuses the answer for its use of tools** where a call was
+  required and none was kept: `failed`, `TOOL_NOT_CALLED`, as above;
 - **the model is still writing at its server's time** for a whole answer
   (`actio_llm.TookTooLongError`) and has written something, words or a call:
   `completed`, with the reason `time_limit`, counted by guess, held to a call required
@@ -106,6 +112,7 @@ from actio_llm import (
     StreamInterruptedError,
     TookTooLongError,
     ToolCall,
+    ToolUseFailedError,
     Walk,
 )
 
@@ -121,9 +128,11 @@ RENEWED_EVERY = timedelta(seconds=15)
 
 
 TOOL_NOT_CALLED = "tool_not_called"
-"""The code a request fails with when its model's completed answer doesn't hold the call
-of a tool that the request requires (`ChatRequest.must_call`): no call at all, or a call
-of a tool other than the one named."""
+"""The code a request fails with when its model's answer doesn't hold the call of a tool
+that the request requires (`ChatRequest.must_call`): no call at all, or a call of a tool
+other than the one named. An answer that completed, or was cut at its server's time; and
+one its model's server refused for its use of tools before a call was kept
+(`actio_llm.ToolUseFailedError`), which never completed."""
 
 
 class NotRecordedError(Exception):
@@ -216,7 +225,9 @@ async def relay(
     requires a call (`ChatRequest.must_call`) drops a call of any tool but the one it
     names, if it names one; hands nothing on before the first call it keeps, and then
     the pieces that waited for it, in their order, before it; and fails, `TOOL_NOT_CALLED`,
-    which costs nothing, when its answer completes without one.
+    which costs nothing, when its answer completes without one, or when its model's
+    server refuses the answer for its use of tools (`ToolUseFailedError`) before one was
+    kept.
 
     `emit`, for a request whose program reads the answer as it is written, is called
     with each piece of it, in order, and once: what the answer's parts are made of; and
@@ -323,6 +334,17 @@ async def relay(
                 ending = Ending("failed", collected.parts, error=TOOL_NOT_CALLED)
             else:
                 ending = Ending("completed", collected.parts, finish_reason="time_limit")
+        elif isinstance(error, ToolUseFailedError) and not calls and _requires_a_call(walk, chain):
+            # The model's server held the answer to the call itself, and refused it: the
+            # same as an answer that ends without it here, and nothing was handed on.
+            logger.warning(
+                "request %s: the model's server refused an answer with no call of the tool its"
+                " request requires (%s), and it is answered as %s",
+                request_id,
+                type(error).__name__,
+                TOOL_NOT_CALLED,
+            )
+            ending = Ending("failed", collected.parts, error=TOOL_NOT_CALLED)
         else:
             # Its kind, never its text: that can quote the messages, or what the model
             # had written.
@@ -415,6 +437,15 @@ def _taken(call: ToolCall) -> ToolCall:
             "the model called a tool with arguments that can't be passed on as JSON"
         ) from None
     return ToolCall(storable(call.id), storable(call.name), arguments, storable(call.signature))
+
+
+def _requires_a_call(walk: Walk, chain: Sequence[Asking]) -> bool:
+    """Whether the request a model's failure was written for requires a call of a tool:
+    the request of the model that answered, or, when nothing was handed on, of the
+    chain's last model, whose failure the walk raises when no other one is in
+    `FOR_NOW`."""
+    request = walk.answered.request if walk.answered is not None else chain[-1].request
+    return request.must_call is not None
 
 
 def _without_the_call(answered: Link | None, calls: list[ToolCall], request_id: uuid.UUID) -> bool:
