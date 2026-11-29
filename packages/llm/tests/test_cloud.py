@@ -7,9 +7,10 @@ recorded answer and for a fresh one alike. `make test-cloud` asks the real serve
 instead, with your keys: about nineteen short requests, which count against your
 accounts' limits. Two of them go to `gemini-3.6-flash`, of which a free account had 20
 a day on 2026-11-25: everything else of the Gemini API's is asked of
-`gemini-3.5-flash-lite`, which had 500. Five exchanges depend on the state of the
-account or of the provider, such as a limit that was reached or a model too busy:
-written from real answers, they are never asked live.
+`gemini-3.5-flash-lite`, which had 500. Six exchanges are never asked live, written from
+real answers: five depend on the state of the account or of the provider, such as a
+limit that was reached or a model too busy, and one on what the model chose to write, an
+answer in words where a call was required.
 
 What each provider was seen to do, and why the adapter reads it as it does: ADR 0027,
 and for a thought's signature, which goes back with its call, ADR 0038.
@@ -35,6 +36,7 @@ from actio_llm import (
     FinishReason,
     Message,
     ModelNotFoundError,
+    MustCall,
     OpenAICompatible,
     ProviderError,
     ProviderUnavailableError,
@@ -49,6 +51,7 @@ from actio_llm import (
     ToolCall,
     ToolResult,
     ToolSpec,
+    ToolUseFailedError,
     Usage,
     User,
 )
@@ -305,6 +308,55 @@ async def test_groq_says_how_long_to_wait_at_its_rate_limit(cloud_with: Any) -> 
         await collect(groq.stream(ask(SMALL, thinking=False, max_output_tokens=64)))
 
     assert caught.value.retry_after_s == 2.0  # its `Retry-After`
+
+
+async def test_groq_refuses_an_answer_without_the_call_required_once_it_is_written(
+    cloud_with: Any,
+) -> None:
+    """Asked with a stream, as the client asks, to call a tool, of a question that needs
+    none: 200, the role, the model's thought and its words, and then a line `event:
+    error` with the refusal as its data, `tool_use_failed`, and the end, with no finish,
+    no usage and no `[DONE]`. Everything before it is handed on, and then the error, a
+    kind of its own, which says the server's message."""
+    groq, tape = cloud_with(
+        "groq",
+        "tool_not_called",
+        replay_only="it depends on what the model chose to write, an answer in words where a"
+        " call was required",
+        thinking_off=LEAST_REASONING,
+    )
+    received: list[StreamEvent] = []
+
+    async def read() -> None:
+        request = ask(
+            SMALL,
+            "Say hello in one word.",
+            briefly=False,
+            tools=[WEATHER],
+            thinking=False,
+            must_call=MustCall(),
+        )
+        async with asyncio.timeout(WAITS_AT_MOST_S):
+            async for event in groq.stream(request):
+                received.append(event)  # noqa: PERF401 - the list must outlive the exception
+
+    with pytest.raises(ToolUseFailedError) as caught:
+        await read()
+
+    thoughts = [delta["reasoning"] for delta in deltas(tape) if delta.get("reasoning")]
+    words = [delta["content"] for delta in deltas(tape) if delta.get("content")]
+    assert thoughts
+    assert words
+    assert received == [*map(ReasoningDelta, thoughts), *map(TextDelta, words)]
+    [refusal] = [event["error"] for event in tape.events if "error" in event]
+    assert refusal["code"] == "tool_use_failed"
+    assert tape.rest == "event: error"
+    assert not any(
+        choice.get("finish_reason") for e in tape.events for choice in e.get("choices", [])
+    )
+    assert type(caught.value) is ToolUseFailedError
+    message = refusal["message"]
+    assert str(caught.value) == f"groq refused the model's answer for its use of tools: {message}"
 
 
 # --- The Gemini API --------------------------------------------------------------------

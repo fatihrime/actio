@@ -1,0 +1,44 @@
+{
+  "method": "POST",
+  "path": "/openai/v1/chat/completions",
+  "request": {
+    "model": "openai/gpt-oss-20b",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Say hello in one word."
+      }
+    ],
+    "stream": true,
+    "stream_options": {
+      "include_usage": true
+    },
+    "max_completion_tokens": 512,
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "get_weather",
+          "description": "The weather in a city, right now.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "city": {
+                "type": "string",
+                "description": "The city's name"
+              }
+            },
+            "required": [
+              "city"
+            ]
+          }
+        }
+      }
+    ],
+    "tool_choice": "required",
+    "reasoning_effort": "low"
+  },
+  "status": 200,
+  "content_type": "text/event-stream",
+  "body": "data: {\"id\":\"chatcmpl-00000000-0000-0000-0000-000000000000\",\"object\":\"chat.completion.chunk\",\"created\":1795939039,\"model\":\"openai/gpt-oss-20b\",\"system_fingerprint\":\"fp_ce54c53bd5\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"},\"logprobs\":null,\"finish_reason\":null}],\"x_groq\":{\"id\":\"req_00000000000000000000000000\",\"seed\":1517114506}}\n\ndata: {\"id\":\"chatcmpl-00000000-0000-0000-0000-000000000000\",\"object\":\"chat.completion.chunk\",\"created\":1795939039,\"model\":\"openai/gpt-oss-20b\",\"system_fingerprint\":\"fp_ce54c53bd5\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning\":\"Need\",\"channel\":\"analysis\"},\"logprobs\":null,\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-00000000-0000-0000-0000-000000000000\",\"object\":\"chat.completion.chunk\",\"created\":1795939039,\"model\":\"openai/gpt-oss-20b\",\"system_fingerprint\":\"fp_ce54c53bd5\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning\":\" to\",\"channel\":\"analysis\"},\"logprobs\":null,\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-00000000-0000-0000-0000-000000000000\",\"object\":\"chat.completion.chunk\",\"created\":1795939039,\"model\":\"openai/gpt-oss-20b\",\"system_fingerprint\":\"fp_ce54c53bd5\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning\":\" output\",\"channel\":\"analysis\"},\"logprobs\":null,\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-00000000-0000-0000-0000-000000000000\",\"object\":\"chat.completion.chunk\",\"created\":1795939039,\"model\":\"openai/gpt-oss-20b\",\"system_fingerprint\":\"fp_ce54c53bd5\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning\":\" one\",\"channel\":\"analysis\"},\"logprobs\":null,\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-00000000-0000-0000-0000-000000000000\",\"object\":\"chat.completion.chunk\",\"created\":1795939039,\"model\":\"openai/gpt-oss-20b\",\"system_fingerprint\":\"fp_ce54c53bd5\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning\":\" word\",\"channel\":\"analysis\"},\"logprobs\":null,\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-00000000-0000-0000-0000-000000000000\",\"object\":\"chat.completion.chunk\",\"created\":1795939039,\"model\":\"openai/gpt-oss-20b\",\"system_fingerprint\":\"fp_ce54c53bd5\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning\":\" greeting\",\"channel\":\"analysis\"},\"logprobs\":null,\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-00000000-0000-0000-0000-000000000000\",\"object\":\"chat.completion.chunk\",\"created\":1795939039,\"model\":\"openai/gpt-oss-20b\",\"system_fingerprint\":\"fp_ce54c53bd5\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning\":\".\",\"channel\":\"analysis\"},\"logprobs\":null,\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-00000000-0000-0000-0000-000000000000\",\"object\":\"chat.completion.chunk\",\"created\":1795939039,\"model\":\"openai/gpt-oss-20b\",\"system_fingerprint\":\"fp_ce54c53bd5\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hi\"},\"logprobs\":null,\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-00000000-0000-0000-0000-000000000000\",\"object\":\"chat.completion.chunk\",\"created\":1795939039,\"model\":\"openai/gpt-oss-20b\",\"system_fingerprint\":\"fp_ce54c53bd5\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"!\"},\"logprobs\":null,\"finish_reason\":null}]}\n\nevent: error\ndata: {\"error\":{\"message\":\"Tool choice is required, but model did not call a tool\",\"type\":\"invalid_request_error\",\"code\":\"tool_use_failed\",\"failed_generation\":\"\",\"status_code\":400}}\n\n"
+}

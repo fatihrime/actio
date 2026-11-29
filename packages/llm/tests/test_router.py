@@ -34,6 +34,7 @@ from actio_llm import (
     TextDelta,
     TookTooLongError,
     ToolCall,
+    ToolUseFailedError,
     UnsupportedFeatureError,
     UnsupportedServerError,
     Usage,
@@ -228,6 +229,7 @@ async def test_a_later_link_is_asked_only_after_the_one_before_it_failed() -> No
         ProviderError("500"),
         UnsupportedServerError("Ollama 0.31 is too old"),
         StreamInterruptedError("the connection dropped"),
+        ToolUseFailedError("refused the model's answer for its use of tools"),
         LLMError("something new"),
     ],
     ids=lambda error: type(error).__name__,
@@ -274,18 +276,25 @@ async def test_a_stream_that_ends_without_its_finish_before_anything_moves_on() 
     ],
     ids=["a word", "blank space", "a thought", "a tool call"],
 )
+@pytest.mark.parametrize(
+    "error",
+    [
+        StreamInterruptedError("the connection dropped"),
+        ToolUseFailedError("refused the model's answer for its use of tools"),
+    ],
+    ids=["broke off", "refused for its tools"],
+)
 async def test_after_something_was_handed_on_the_error_is_raised_and_nobody_else_is_asked(
-    handed_on: StreamEvent,
+    handed_on: StreamEvent, error: LLMError
 ) -> None:
     """As it came. A thought counts: a page that has shown it can't take it back."""
     log: list[str] = []
-    error = StreamInterruptedError("the connection dropped")
     failures = Failures(log)
     second = Model("second", log, TextDelta("Never"), DONE)
     walk = Walk([link(Model("first", log, handed_on, error)), link(second)], on_failed=failures)
     seen: list[StreamEvent] = []
 
-    with pytest.raises(StreamInterruptedError) as failure:
+    with pytest.raises(LLMError) as failure:
         await walked_into(walk, seen)
 
     assert failure.value is error
@@ -479,6 +488,10 @@ async def test_the_pause_is_the_wait_the_server_asked_for_and_nothing_is_asked_d
         pytest.param((ModelNotFoundError("first-model"),), id="missing"),
         pytest.param((UnsupportedFeatureError("can't reason"),), id="can't do it"),
         pytest.param((UnsupportedServerError("Ollama 0.31 is too old"),), id="too old"),
+        pytest.param(
+            (ToolUseFailedError("refused the model's answer for its use of tools"),),
+            id="refused for its tools",
+        ),
         pytest.param((LLMError("something new"),), id="anything else"),
     ],
 )
@@ -886,6 +899,21 @@ async def test_closing_the_walk_early_closes_the_open_stream_and_gives_its_hold_
             1,
             id="missing, then too old: the last",
         ),
+        pytest.param(
+            [ContextOverflowError("too long"), ToolUseFailedError("refused for its tools")],
+            1,
+            id="too long, then refused for its tools: the last",
+        ),
+        pytest.param(
+            [ToolUseFailedError("refused for its tools"), StreamInterruptedError("broke off")],
+            1,
+            id="refused for its tools, then broke off: the second",
+        ),
+        pytest.param(
+            [ProviderUnavailableError("busy"), ToolUseFailedError("refused for its tools")],
+            0,
+            id="busy, then refused for its tools: the first",
+        ),
     ],
 )
 async def test_when_every_link_failed_the_first_error_another_try_may_not_meet_is_raised(
@@ -923,12 +951,26 @@ async def test_when_every_link_failed_the_first_error_another_try_may_not_meet_i
         (ContextOverflowError("too long"), False),
         (ModelNotFoundError("m"), False),
         (UnsupportedServerError("too old"), False),
+        (ToolUseFailedError("refused for its tools"), False),
         (LLMError("something new"), False),
     ],
     ids=lambda value: type(value).__name__ if isinstance(value, LLMError) else str(value),
 )
 def test_which_errors_another_try_may_not_meet_again(error: LLMError, for_now: bool) -> None:
     assert isinstance(error, FOR_NOW) is for_now
+
+
+def test_an_answer_refused_for_its_use_of_tools_is_no_other_kind_of_failure() -> None:
+    """Neither an answer that broke off, a provider that failed or is away, nor a request
+    refused, which another try would meet again: whoever sends the request can bring it
+    about, and another try may end otherwise."""
+    error = ToolUseFailedError("refused for its tools")
+
+    assert isinstance(error, LLMError)
+    assert not isinstance(
+        error,
+        StreamInterruptedError | ProviderError | ProviderUnavailableError | RequestRejectedError,
+    )
 
 
 # --- One link -------------------------------------------------------------------------

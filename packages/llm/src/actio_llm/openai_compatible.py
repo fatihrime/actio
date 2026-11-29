@@ -24,9 +24,13 @@ differ, it reads leniently and sends explicitly:
   (`SIGNATURE_STAND_IN`). Another server is sent nothing of it.
 - **A call required** of the model (`ChatRequest.must_call`) is sent as `tool_choice`:
   `"required"`, or the tool by its name. A request that requires none sends nothing,
-  and the model decides. Groq's layer refuses an answer that didn't call as asked. In a
-  stream, which is how this client asks, it sends the model's thought and its words and
-  then an error event (`tool_use_failed`), which is `StreamInterruptedError`.
+  and the model decides. Groq's layer refuses an answer that didn't use the tools as
+  asked: no call where one was required, a call where no tool was offered, or a call the
+  tool's schema doesn't take. In a stream, which is how this client asks, it sends the
+  model's thought, and its words where it wrote any, and then an error event whose code
+  is `tool_use_failed`, and ends there. That event, by its code alone, is `ToolUseFailedError`, whose text
+  holds the server's message and never the model's own writing it quotes
+  (`failed_generation`); any other error event is `StreamInterruptedError`.
 - **Token counts** are asked for with `stream_options.include_usage`. A server that
   ignores the option gets `Finish.usage = None`, never zeros. A `completion_tokens`
   that leaves the reasoning out, as the Gemini API's does, is made whole from
@@ -88,6 +92,7 @@ from actio_llm.errors import (
     RateLimitedError,
     RequestRejectedError,
     StreamInterruptedError,
+    ToolUseFailedError,
 )
 from actio_llm.wire import Timeouts, request_json, stream_lines
 
@@ -354,7 +359,15 @@ class _Parser:
             ) from error
         if not isinstance(chunk, dict):
             raise ProviderError(f"{self._provider} sent an event that isn't a JSON object")
-        if chunk.get("error"):
+        if reported := chunk.get("error"):
+            if isinstance(reported, dict) and reported.get("code") == "tool_use_failed":
+                # By its code alone. Its `failed_generation` is what the model wrote, and
+                # stays out of the text.
+                said = reported.get("message")
+                raise ToolUseFailedError(
+                    f"{self._provider} refused the model's answer for its use of tools"
+                    + (f": {said}" if isinstance(said, str) and said else "")
+                )
             message, _ = _error_parts(json.dumps(chunk))
             raise StreamInterruptedError(
                 f"{self._provider} reported an error mid-answer: {message}"

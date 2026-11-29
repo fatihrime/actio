@@ -48,6 +48,7 @@ from actio_llm.errors import (
     RequestRejectedError,
     StreamInterruptedError,
     TookTooLongError,
+    ToolUseFailedError,
     UnsupportedFeatureError,
     UnsupportedServerError,
 )
@@ -95,6 +96,7 @@ __all__ = [
     "ToolCall",
     "ToolResult",
     "ToolSpec",
+    "ToolUseFailedError",
     "UnsupportedFeatureError",
     "UnsupportedServerError",
     "Usage",

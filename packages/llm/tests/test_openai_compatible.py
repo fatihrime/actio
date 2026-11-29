@@ -45,6 +45,7 @@ from actio_llm import (
     ToolCall,
     ToolResult,
     ToolSpec,
+    ToolUseFailedError,
     Usage,
     User,
 )
@@ -1200,6 +1201,173 @@ async def test_an_error_event_mid_answer_is_an_interruption(serve: Serve) -> Non
         await collect(serve(body).stream(ask("hi")))
 
 
+GENERATED = '{"name": "get_weather", "arguments": {"city": "GENERATEDMARK"}}'
+"""What a refusal for the use of tools quotes of the model's own writing, as Groq's
+`failed_generation`: never in an error's text."""
+TOOLS_MISUSED = [
+    "Tool choice is required, but model did not call a tool",
+    "Tool choice is none, but model called a tool",
+    "Tool call validation failed: tool call validation failed: parameters for tool set_colour"
+    " did not match schema: errors: [`/colour`: value must be 'red']",
+]
+"""The three messages Groq's layer was seen to refuse an answer with, under one code."""
+
+
+def refused_for_its_tools(message: Any, **more: Any) -> dict[str, Any]:
+    """The error of an event that refuses an answer for its use of tools, as Groq's layer
+    sends one."""
+    error = {
+        "message": message,
+        "type": "invalid_request_error",
+        "code": "tool_use_failed",
+        "failed_generation": GENERATED,
+        "status_code": 400,
+    }
+    return {"error": error | more}
+
+
+def as_groq_sends(error: dict[str, Any]) -> bytes:
+    """An error event as Groq's layer ends a stream with one: an `event:` line, then its
+    data, and nothing after it."""
+    return f"event: error\ndata: {json.dumps(error)}\n\n".encode()
+
+
+@pytest.mark.parametrize(
+    "message",
+    TOOLS_MISUSED,
+    ids=["no call where one was required", "a call where none was offered", "off its schema"],
+)
+async def test_an_answer_refused_for_its_use_of_tools_is_a_kind_of_its_own_after_its_events(
+    serve: Serve, message: str
+) -> None:
+    """In a stream that answered 200: the role, a thought and words, then the refusal
+    as an error event, and the end, with no finish, no usage and no `[DONE]`. Every event
+    before it is yielded, in order; then the error, which says the server's message."""
+    pieces = [delta(role="assistant", content=""), delta(reasoning="Need one word.")]
+    pieces += [delta(content="Hi"), delta(content="!")]
+    body = sse(*pieces) + as_groq_sends(refused_for_its_tools(message))
+    received: list[StreamEvent] = []
+
+    async def read() -> None:
+        request = ask("hi", tools=[WEATHER], must_call=MustCall())
+        async for event in serve(body).stream(request):
+            received.append(event)  # noqa: PERF401 - the list must outlive the exception
+
+    with pytest.raises(ToolUseFailedError) as caught:
+        await read()
+
+    assert received == [ReasoningDelta("Need one word."), TextDelta("Hi"), TextDelta("!")]
+    assert type(caught.value) is ToolUseFailedError
+    assert (
+        str(caught.value) == f"Example refused the model's answer for its use of tools: {message}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("error", "said"),
+    [
+        (refused_for_its_tools(TOOLS_MISUSED[1]), f": {TOOLS_MISUSED[1]}"),
+        (refused_for_its_tools(None), ""),
+        (refused_for_its_tools({"text": GENERATED}), ""),
+        (refused_for_its_tools(""), ""),
+    ],
+    ids=["a message", "none", "one that is no string", "an empty one"],
+)
+async def test_an_answer_refused_for_its_tools_says_the_servers_message_and_nothing_it_quotes(
+    serve: Serve, error: dict[str, Any], said: str
+) -> None:
+    """What the model wrote, which the refusal quotes, is never in the error's text: nor
+    is the rest of the event when it has no message to say."""
+    body = sse(delta(reasoning="Rome, then.")) + as_groq_sends(error)
+
+    with pytest.raises(ToolUseFailedError) as caught:
+        await collect(serve(body).stream(ask("hi", tools=[WEATHER])))
+
+    assert str(caught.value) == f"Example refused the model's answer for its use of tools{said}"
+    assert "GENERATEDMARK" not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [
+        ({"message": "upstream reset", "code": "server_error"}, "upstream reset"),
+        ({"message": "upstream reset"}, "upstream reset"),
+        ({"message": "upstream reset", "code": 400}, "upstream reset"),
+        ({"message": "upstream reset", "code": None}, "upstream reset"),
+        ({"message": "upstream reset", "code": ["tool_use_failed"]}, "upstream reset"),
+        # A code that is a number, its name in `status`, as the Gemini API gives one.
+        ({"message": "upstream reset", "code": 400, "status": "tool_use_failed"}, "upstream reset"),
+        ("tool_use_failed", "tool_use_failed"),
+        ({"message": "tool_use_failed", "code": "server_error"}, "tool_use_failed"),
+        (
+            {"message": TOOLS_MISUSED[0], "type": "tool_use_failed", "code": "invalid_request"},
+            TOOLS_MISUSED[0],
+        ),
+        ({"message": TOOLS_MISUSED[0], "status_code": 400}, TOOLS_MISUSED[0]),
+    ],
+    ids=[
+        "another code",
+        "no code",
+        "a number",
+        "null",
+        "a list",
+        "its name in status",
+        "an error that is a string",
+        "the code in its message",
+        "the code as its type",
+        "a refusal's message, without its code",
+    ],
+)
+async def test_an_error_event_is_an_answer_refused_for_its_tools_by_its_code_alone(
+    serve: Serve, error: Any, message: str
+) -> None:
+    """Any other is an interruption, in the same words as ever: never by the message,
+    the `type`, the `status` or the `status_code`."""
+    body = sse(delta(content="Hel")) + as_groq_sends({"error": error})
+
+    with pytest.raises(StreamInterruptedError) as caught:
+        await collect(serve(body).stream(ask("hi")))
+
+    assert type(caught.value) is StreamInterruptedError
+    assert str(caught.value) == f"Example reported an error mid-answer: {message}"
+
+
+async def test_a_refusal_for_its_tools_sent_as_plain_lines_is_an_interruption_as_any(
+    serve: Serve,
+) -> None:
+    """Only an event is read by its code. The same error as plain lines that are no
+    event, the way the Gemini API ends a stream it breaks off, is an answer that ended
+    before it finished, in the words of one: no server was seen to send this error so."""
+    lines = json.dumps(refused_for_its_tools(TOOLS_MISUSED[0]), indent=2).splitlines()
+    body = sse(delta(reasoning="Hm.")) + "\n".join(lines).encode() + b"\n"
+
+    with pytest.raises(StreamInterruptedError) as caught:
+        await collect(serve(body).stream(ask("hi", tools=[WEATHER], must_call=MustCall())))
+
+    assert len(lines) > 2
+    assert type(caught.value) is StreamInterruptedError
+    assert str(caught.value) == f"Example's answer ended before it finished: {TOOLS_MISUSED[0]}"
+
+
+async def test_an_event_that_refuses_for_its_tools_and_holds_a_piece_too_is_the_refusal(
+    serve: Serve,
+) -> None:
+    """An error event's own choices are passed over, as any error event's are: the
+    pieces before it were handed on, and nothing of the event itself is."""
+    both = delta(content="lo") | refused_for_its_tools(TOOLS_MISUSED[0])
+    body = sse(delta(content="Hel"), both)
+    received: list[StreamEvent] = []
+
+    async def read() -> None:
+        async for event in serve(body).stream(ask("hi", tools=[WEATHER])):
+            received.append(event)  # noqa: PERF401 - the list must outlive the exception
+
+    with pytest.raises(ToolUseFailedError):
+        await read()
+
+    assert received == [TextDelta("Hel")]
+
+
 @pytest.mark.parametrize(
     ("status", "body", "headers", "error"),
     [
@@ -1223,6 +1391,9 @@ async def test_an_error_event_mid_answer_is_an_interruption(serve: Serve) -> Non
             {},
             RequestRejectedError,
         ),
+        # An answer refused for its use of tools, as Groq refuses one asked whole: at the
+        # door, before anything, a request refused as any other.
+        (400, json.dumps(refused_for_its_tools(TOOLS_MISUSED[0])), {}, RequestRejectedError),
         # Too deep for the JSON reader, which raises no `ValueError` then: as one that
         # isn't JSON, a server's failure.
         (500, "[" * 200_000, {}, ProviderError),

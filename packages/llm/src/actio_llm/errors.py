@@ -52,6 +52,16 @@ class TookTooLongError(StreamInterruptedError):
     A caller that doesn't know this kind takes it for an answer that broke off."""
 
 
+class ToolUseFailedError(LLMError):
+    """The provider took the request and its model wrote, and then the provider refused
+    the answer for what it did with the request's tools: no call where one was required,
+    a call where no tool was offered, or a call the tool's schema doesn't take.
+
+    Events already received are real, and no `Finish` follows. It says nothing against
+    the provider: another try may end otherwise, and whoever sends the request can bring
+    it about. So it is none of the kinds in `FOR_NOW`, and no request refused either."""
+
+
 class ProviderError(LLMError):
     """The provider failed, or sent something that isn't its own protocol."""
 
@@ -103,7 +113,10 @@ FOR_NOW: tuple[type[LLMError], ...] = (
 for now (`ConnectionFailedError` and `RateLimitedError` are `ProviderUnavailableError`s),
 an answer that broke off (`TookTooLongError` is a `StreamInterruptedError`), a provider
 that failed. A request the provider refused, or a server older than its client knows,
-would be the same the next time: those, and any other `LLMError`, are not.
+would be the same the next time: those, and any other `LLMError`, are not. Nor is an
+answer its provider refused for its use of tools (`ToolUseFailedError`): whoever sends
+the request can bring it about, and this tuple is what a model's breaker counts as a
+failed call.
 
 `isinstance(error, FOR_NOW)` says it. The walk down a chain of models (`actio_llm.router`)
 raises the first of these when every model failed, and a title that failed with one is
