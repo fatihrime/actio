@@ -604,3 +604,46 @@ The worker has a sixth job, `compare-usage` (`worker.COMPARE_USAGE`), and the fi
 - **What it needs:** the database and the engine, as the job that counts what was missed. It still reads no plans file: it compares the windows the counters have stored.
 - **It writes nothing,** so it is safe to repeat and to run beside itself, as every handler has to be (revision "the queue looks after what its workers leave behind").
 - **What the log gets:** Procrastinate's three lines for each run, 72 a day, and the job's own: one line at every run at least, so that a run can be told from none, and warnings when something is apart.
+
+### 2026-11-29: the API's own records are written in either role
+
+"`--role api` logs as it did", in the revision "`--role all`, and a worker in `make dev`", is no longer so. The `api` role, which the containers run, is given the log config the `all` role has: Actio's own records, and the queue's, are written from the settings' level, each in one line with its time, its level and its logger, as the worker role writes them, and everyone else's from warnings up. uvicorn's own lines are as they were.
+
+**Why now, and not with `--role all`.** That revision found that uvicorn's default sets up only its own loggers, so that Actio's records below a warning never reach the API's log and its warnings are written bare. It gave `all` a config, because the worker's lines would have been lost there, and left `api` as it was. The API said two things at `info` even then, both of the usage limits and both older than that revision (2026-11-15 and 2026-11-16): that a reservation was no longer held when it was settled, and when it was renewed ([ADR 0020](0020-usage-limits-on-turns.md)). In the containers they were written nowhere, and nobody saw that they were missing: nothing rested on them.
+
+On 2026-11-29 a third line was built, and something rests on it: which key a chat completion was asked with ([ADR 0041](0041-what-a-key-spent-is-kept-on-its-row-and-the-ledger-names-the-key-that-asked.md)), the one place that names the key of a request that fails. It was built on the belief that the API logs at `info`, as its settings say, which nothing had checked: its test passed, since a test hears the log through the test runner's own set-up, and the review of that change found that the API's process would never write the line. And every warning of the API's own, a model that failed among them, came with no time and no level.
+
+**The decision: `cli.main` gives uvicorn the one log config in both roles** (`_log_config`, as the earlier revision describes it). Nothing else of either role changes. Under `--reload` it reaches the server's own process as it does for `all`, being uvicorn's to set up.
+
+**Not chosen:**
+
+- **the gateway's line as a warning,** which the API's log wrote already: a warning for every request that is in order;
+- **a log config of the `api` role's own,** with the queue's logger left at warnings: two to keep alike, for one line. The API runs no job, and defers some, a conversation's title among them: with the one config, the queue's own line for each, `Deferred 1 job`, is written in the API's log too, as it is under `make dev`. It names nothing;
+- **the log set up by the command line** (`logging.basicConfig`), as the worker role does: under `--reload` the server's process sets its log up from uvicorn's config alone.
+
+**Tests** (`apps/api/tests/test_cli.py`): each role is given the config, a copy each, and everything else of the two is alike; and in either role, at `debug`, `info` and `error`, with the log set up as uvicorn sets it up, Actio's and the queue's records are written from the settings' level in the worker role's form, another library's from warnings up, and uvicorn's own as uvicorn writes them, once.
+
+#### Measured
+
+On 2026-11-29, on the development machine.
+
+- **uvicorn's own log, as `--role api` had it set up.** uvicorn 0.54.0 was given no log config and the level `info`, and a logger of Actio's then wrote once at `info` and once at a warning: the first was written nowhere, and the second as its bare text. Given the config, both were written, as `<time> INFO actio.api.gateway: …` and `<time> WARNING actio.api.gateway: …`.
+- **Failing first:** with the tests changed and the command line as it was, five tests failed: the `api` role being given a config, the two roles being alike, and the `api` role's three cases of the log's test. The `all` role's three passed. With the change, the file's 56 pass.
+- **On the stack as people get it,** about 18:38 UTC: `make up`, the shipped files, the local model, and an account made up for it with two API keys. One key asked for three chat completions that got past its limits, one of which its program hung up on, and for three that were refused before them (404, 400 and 400); then the account asked one turn in the chat. The API container's log over that time, 27 lines:
+    - three lines `<time> INFO actio.api.gateway: request <id>: asked with the API key <id>, of account <id>, for model standard`, each with that key's id and the account's: one for each request that got past its key's limits, the one hung up on among them, and none for the three refused;
+    - one warning, `<time> WARNING actio.chat.relay: request <id>: its program hung up, and its model was stopped`;
+    - one line of the queue's, `<time> INFO procrastinate.jobs: Deferred 1 job`, for the title of the turn's conversation;
+    - no line of a request's without its time and its level;
+    - uvicorn's own line for each request it answered, once: five for the six chat completions, the one hung up on having none, as before;
+    - neither a key, a key's prefix nor a key's name.
+- **Mistakes planted in the command line,** in a scratch copy, one at a time: the config given to the `all` role alone, Actio's records written from warnings up, every library's from the settings' level, uvicorn's own config written into, and Actio's level fixed at `info`. Each fails a test of `test_cli.py`.
+- **The review** of this part found the change to do what it says, and two sentences of this revision that didn't. It had said that the API's two lines at `info` came after `--role all` got its log: the repository's history shows them older. And it had said that the queue's logger says nothing where no worker runs: the API defers jobs, and the queue says so. Both are as they stand above, and the queue's line was then seen on the stack.
+
+**What it leaves:**
+
+- **the form of Actio's lines in the API container's log changed:** each now begins with its time, its level and its logger. Whatever read those lines by their old, bare form has to take the new one;
+- **the API's log grows by a line for each chat completion** that gets past its key's limits, **and by the queue's line for each job the API defers,** one for a conversation's first answer, both at the settings' own level; `ACTIO_LOG_LEVEL=warning` leaves them out, with every other line at `info`;
+- **no line of the log is tied to uvicorn's own line for its request:** uvicorn's access line carries no id;
+- **the log is lines of text,** not JSON.
+
+**How to reverse it:** give uvicorn the config in the `all` role alone again, in `cli.main`, and put the three tests of `test_cli.py` back as they were. The gateway's line would then be written under `make dev` alone.
