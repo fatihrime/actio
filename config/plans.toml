@@ -64,10 +64,15 @@ cached_input = 25_000
 #                  100. A key works while its account's plan allows some: an account
 #                  taken off such a plan has its keys refused, until it is put back on
 #                  one. A guest never has a key, whatever its plan says.
+# key_requests_a_minute
+#                  how many chat completions one API key of an account on the plan may
+#                  ask the developer gateway for in a minute, from 1 to 600: that many
+#                  at once, and then one more every 60/N seconds. Each key has its own.
+#                  A request past them is refused, and told how long to wait.
 #
-# Leave session_credits, week_credits or answers_at_once out and that has no limit: a
-# plan with none of the three limits nothing. api_keys is the other way round: left out,
-# or 0, an account on the plan may have no API key at all.
+# Leave session_credits, week_credits, answers_at_once or key_requests_a_minute out and
+# that has no limit: a plan with none of the four limits nothing. api_keys is the other
+# way round: left out, or 0, an account on the plan may have no API key at all.
 
 [plans.guest]
 title = "Guest"
@@ -97,3 +102,4 @@ session_credits = 1_500_000
 week_credits = 8_000_000
 answers_at_once = 4
 api_keys = 10
+key_requests_a_minute = 60

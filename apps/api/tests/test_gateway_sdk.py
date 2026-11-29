@@ -1,6 +1,6 @@
 """OpenAI's official Python SDK reads the gateway's answers: proof that their form is
 OpenAI's (ADR 0034, ADR 0035, ADR 0036), the calls of a program's tools among them, and
-that what it sends back of them is taken (ADR 0037). The SDK sends its requests straight
+that what it sends back of them is taken (ADR 0037), and a key's pace (ADR 0039). The SDK sends its requests straight
 to the app, in this process, and tries nothing twice, but where a test says otherwise.
 And it reads the recorded answers of `fixtures/gateway/` (`test_gateway_fixtures.py`),
 each at a transport that hands it a file's bytes.
@@ -39,6 +39,7 @@ from openai.lib.streaming.chat import FunctionToolCallArgumentsDoneEvent
 from openai.types.chat import ChatCompletion, ChatCompletionChunk
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from actio.api.rate_limits import in_words
 from actio.app import create_app
 from actio.core.settings import Settings
 from actio.identity import accounts
@@ -67,6 +68,8 @@ DEV = {
 }
 """A plan beside the tests' two, `guest` and `member`, which allow no keys: two at once,
 and a thousand credits a session, a credit a token."""
+PACED = {"paced": {"title": "Paced", "api_keys": 2, "key_requests_a_minute": 1}}
+"""One more, whose keys may each ask for one chat completion a minute (ADR 0039)."""
 OFFERED = ["standard", "local", "away", "rationed"]
 DONE = Finish(FinishReason.STOP, Usage(input_tokens=12, output_tokens=5))
 TOO_LONG = "pedal " * 2_000
@@ -139,7 +142,7 @@ async def gateway(
         settings,
         passwords=passwords,
         catalog=lineup.catalog(),
-        plans=plans_with(plans=DEV, models=lineup.names),
+        plans=plans_with(plans=DEV | PACED, models=lineup.names),
     )
     async with (
         app.router.lifespan_context(app),
@@ -324,6 +327,37 @@ async def test_both_refusals_of_a_429_are_the_sdks_rate_limit_error_each_with_it
         "rate_limit_exceeded",
     )
     assert int(no_budget.value.response.headers["retry-after"]) > 0
+
+
+async def test_a_key_that_asks_faster_than_its_pace_is_the_sdks_rate_limit_error(
+    gateway: Gateway,
+) -> None:
+    """Its words, the status's code, and `retry-after` among the response's headers,
+    which the SDK waits out by itself when it tries again: here it tries nothing twice.
+    The app reads the real clock, so the wait is whatever is left of the minute."""
+    await accounts.put_on_plan(gateway.db, email=DENIZ["email"], plan="paced")
+    await gateway.db.commit()
+    gateway.models["standard"].script = [TextDelta("Fine."), DONE]
+
+    async with gateway.sdk(gateway.key) as sdk:
+        await sdk.chat.completions.create(model="standard", messages=question())
+        with pytest.raises(RateLimitError) as raised:
+            await sdk.chat.completions.create(model="standard", messages=question())
+
+    wait = int(raised.value.response.headers["retry-after"])
+    assert 1 <= wait <= 60
+    assert (raised.value.status_code, raised.value.type, raised.value.code) == (
+        429,
+        "rate_limit_error",
+        "rate_limit_exceeded",
+    )
+    assert raised.value.param is None
+    assert raised.value.message == (
+        'Error code: 429 - This key asks faster than the plan of its account, "Paced",'
+        f" allows: 1 chat completion a minute. Try again in {in_words(wait)}."
+    )
+    assert "x-should-retry" not in raised.value.response.headers
+    assert len(gateway.models["standard"].requests) == 1
 
 
 @pytest.mark.parametrize(

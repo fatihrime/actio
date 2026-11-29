@@ -111,6 +111,18 @@ def test_the_end_to_end_stack_lets_an_account_have_two_api_keys_and_a_guest_none
     assert loaded.plan_for(is_guest=True, own_plan=None).api_keys == 0
 
 
+def test_the_end_to_end_stack_lets_a_key_ask_for_twenty_chat_completions_a_minute() -> None:
+    """What its test of a key's pace counts on (apps/web/e2e/gateway.spec.ts): a key asks
+    for 22 at once, and 20 are answered."""
+    folder = ROOT / "deploy/e2e/config"
+    offered = catalog.read_file(folder / "models.toml").models
+
+    loaded = plans.load(folder / "plans.toml", models=offered)
+
+    assert loaded.plan_for(is_guest=False, own_plan=None).key_requests_a_minute == 20
+    assert loaded.plan_for(is_guest=True, own_plan=None).key_requests_a_minute is None
+
+
 def test_the_end_to_end_stack_names_conversations_with_a_model_that_isnt_free() -> None:
     """Its tests see a title arrive (apps/web/e2e/sidebar.spec.ts), from the fake's model
     that says only what a question tells it to (test_catalog.py). A model that cost
@@ -165,6 +177,12 @@ def test_the_shipped_files_have_a_plan_for_developers_that_no_account_has_by_its
         ("free", 0),
         ("dev", 10),
     ]
+    # And so the one whose keys have a pace (ADR 0039): a chat completion a second.
+    assert [
+        (plan.name, plan.key_requests_a_minute)
+        for plan in map(loaded.named, loaded.names())
+        if plan
+    ] == [("guest", None), ("free", None), ("dev", 60)]
     limits = [
         (dev.session_credits, accounts.session_credits),
         (dev.week_credits, accounts.week_credits),
@@ -190,6 +208,10 @@ def test_a_file_says_what_models_cost_and_what_each_plan_allows(tmp_path: Path) 
     # Unlike the limits, a plan that says nothing of API keys gives none.
     assert [entry.api_keys for entry in file.plans.values()] == [0, 0, 0]
     assert [plan.api_keys for plan in map(Plans(file).named, file.plans) if plan] == [0, 0, 0]
+    # As the limits: a plan that says nothing of a key's pace limits it in nothing.
+    assert [entry.key_requests_a_minute for entry in file.plans.values()] == [None, None, None]
+    paces = [plan.key_requests_a_minute for plan in map(Plans(file).named, file.plans) if plan]
+    assert paces == [None, None, None]
 
 
 @pytest.mark.parametrize("keys", [0, 1, 100])
@@ -202,6 +224,24 @@ def test_a_plan_says_how_many_api_keys_an_account_may_have(tmp_path: Path, keys:
 
     assert staff is not None
     assert staff.api_keys == keys
+
+
+@pytest.mark.parametrize("pace", [1, 60, 600])
+def test_a_plan_says_how_many_chat_completions_a_key_may_ask_for_in_a_minute(
+    tmp_path: Path, pace: int
+) -> None:
+    """From 1 to 600. A plan that allows no keys may say it too: it is taken as it is."""
+    file = read_file(
+        written(
+            tmp_path,
+            GOOD.replace('title = "Staff"', f'title = "Staff"\nkey_requests_a_minute = {pace}'),
+        )
+    )
+
+    staff = Plans(file).named("staff")
+
+    assert staff is not None
+    assert (staff.api_keys, staff.key_requests_a_minute) == (0, pace)
 
 
 def test_a_missing_file_says_where_it_looked_and_how_to_point_elsewhere(tmp_path: Path) -> None:
@@ -300,6 +340,31 @@ MISTAKES = {
         'title = "Staff"',
         'title = "Staff"\napi_keys = "ten"',
         "plans.staff.api_keys",
+    ),
+    "a key's pace of none a minute": (
+        'title = "Staff"',
+        'title = "Staff"\nkey_requests_a_minute = 0',
+        "plans.staff.key_requests_a_minute",
+    ),
+    "a key's pace above what a plan may give": (
+        'title = "Staff"',
+        'title = "Staff"\nkey_requests_a_minute = 601',
+        "plans.staff.key_requests_a_minute",
+    ),
+    "a key's pace below none": (
+        'title = "Staff"',
+        'title = "Staff"\nkey_requests_a_minute = -60',
+        "plans.staff.key_requests_a_minute",
+    ),
+    "a key's pace in fractions": (
+        'title = "Staff"',
+        'title = "Staff"\nkey_requests_a_minute = 1.5',
+        "plans.staff.key_requests_a_minute",
+    ),
+    "a key's pace written as a word": (
+        'title = "Staff"',
+        'title = "Staff"\nkey_requests_a_minute = "sixty"',
+        "plans.staff.key_requests_a_minute",
     ),
     "the same plan twice": ("[plans.staff]", "[plans.free]", "valid TOML"),
     "a line that stops half-way": ("session_hours = 5", "session_hours = ", "valid TOML"),

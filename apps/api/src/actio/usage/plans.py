@@ -4,8 +4,9 @@ Both are read from a TOML file, `config/plans.toml`:
 
 - a **price** for each model on offer, in credits per million tokens;
 - **plans:** how many credits a session and a week allow, how many answers may be
-  written at once, and how many API keys an account may have. Guests get one plan, and
-  accounts another, unless an account is on one of the others of its own.
+  written at once, how many API keys an account may have, and how many chat completions
+  one of its keys may ask for in a minute. Guests get one plan, and accounts another,
+  unless an account is on one of the others of its own.
 
 `load` reads and checks the file. A mistake raises `PlansError`, which says where the
 file is and what is wrong in it. `Plans` is what the rest of Actio asks: which plan an
@@ -56,6 +57,12 @@ token. More than that is a slip of the hand."""
 MAX_API_KEYS = 100
 """The most API keys a plan may let an account have at once."""
 
+MAX_KEY_REQUESTS_A_MINUTE = 600
+"""The most chat completions a plan may let one API key ask for in a minute. The rate
+limiter counts the time a token takes to come back in whole milliseconds, rounded down,
+so a pace of N a minute runs a little faster than N where N doesn't divide 60,000: up to
+600, at most 1 % faster (0.96 %, at 577), and up to 60 at most 0.09 %."""
+
 _HOUR_MS = 3_600_000
 
 
@@ -89,7 +96,8 @@ class PriceEntry(BaseModel):
 
 class PlanEntry(BaseModel):
     """One `[plans.<name>]` table: how many credits each window allows, how many
-    answers may be written at once, and how many API keys an account may have."""
+    answers may be written at once, how many API keys an account may have, and how many
+    chat completions one of them may ask for in a minute."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -104,6 +112,10 @@ class PlanEntry(BaseModel):
     api_keys: int = Field(default=0, ge=0, le=MAX_API_KEYS)
     """How many API keys an account on the plan may have at once. Left out, or 0: none.
     Unlike the limits above, leaving it out gives nothing."""
+    key_requests_a_minute: int | None = Field(default=None, ge=1, le=MAX_KEY_REQUESTS_A_MINUTE)
+    """How many chat completions one API key of an account on the plan may ask the
+    developer gateway for in a minute: that many at once, and then one more every 60/N
+    seconds. Each key has its own. Left out: as many as it asks for."""
 
     @model_validator(mode="after")
     def _lets_a_session_reach_its_limit(self) -> Self:
@@ -190,6 +202,9 @@ class Plan:
     """How many answers an account may have being written at once. `None`: no limit."""
     api_keys: int
     """How many API keys an account on it may have at once. 0: none."""
+    key_requests_a_minute: int | None
+    """How many chat completions one API key of an account on it may ask for in a
+    minute. `None`: no limit."""
 
 
 class Plans:
@@ -204,6 +219,7 @@ class Plans:
                 entry.week_credits,
                 entry.answers_at_once,
                 entry.api_keys,
+                entry.key_requests_a_minute,
             )
             for name, entry in file.plans.items()
         }

@@ -11,20 +11,23 @@ Each takes a key, any key that works, and no session: a session's cookie is not 
 at (`CurrentKey`). A model is named by its name in the models file, and the list is the
 catalog's alone: no model's server is asked, and nothing is waited for. Whether a model
 can answer right now is `GET /api/models`'s to say. Every error here is OpenAI's, made
-from the `Problem` raised, wherever it was raised (`actio.api.problems`). Nothing is
-counted against a rate limit: a route that refuses whoever has no key that works is not
-one that anyone can call (ADR 0033).
+from the `Problem` raised, wherever it was raised (`actio.api.problems`). The two lists
+count against no rate limit: a route that refuses whoever has no key that works is not
+one that anyone can call (ADR 0033). A chat completion counts against its key's own
+pace, when the plan of the key's account says one (ADR 0039).
 
 A chat completion is asked as a turn is (`actio.api.turns.start_turn`), in its order,
-before a model is asked: the model's chain by what is known of it, the room, the
-providers' budgets, a provider's own wait and the breakers, by the one rule
-(`Chain.asked_with`); then the credits, held for the key's account at the asked model's
-price, whoever answers. A refusal on the way leaves nothing behind. It runs in the
-app's `TurnRunner`, as a `request`, so that a shutdown ends it as it ends a turn, and
-the route waits for it: a program that hangs up stops its model, since nobody else can
-read the answer. Nothing of it is stored but what it cost, its row of the usage ledger
-(`actio.chat.relay`). Not passed, on purpose: the chat's rate limit, a person's pace,
-and the plan's answers at once, counted from turns' rows.
+before a model is asked: the key's pace, where a turn's start asks the chat's, then the
+model's chain by what is known of it, the room, the providers' budgets, a provider's own
+wait and the breakers, by the one rule (`Chain.asked_with`); then the credits, held for
+the key's account at the asked model's price, whoever answers. A refusal on the way
+leaves nothing behind but the token of the key's pace, which every request takes once
+its model is found. It runs in the app's `TurnRunner`, as a `request`, so that a
+shutdown ends it as it ends a turn, and the route waits for it: a program that hangs up
+stops its model, since nobody else can read the answer. Nothing of it is stored but
+what it cost, its row of the usage ledger (`actio.chat.relay`). Not passed, on purpose:
+the chat's rate limit, a person's pace, and the plan's answers at once, counted from
+turns' rows.
 
 A streamed answer's response begins with the model's first piece (ADR 0036). Until
 then everything is as for a whole answer: a model that failed, a shutdown, a row of the
@@ -82,7 +85,7 @@ from actio.api.openai_format import (
     OpenAIModelList,
 )
 from actio.api.problems import Problem
-from actio.api.rate_limits import in_words
+from actio.api.rate_limits import Limits, in_words
 from actio.api.usage import UNAVAILABLE
 from actio.catalog import Asked, ModelStatus, OfferedModel, Spent
 from actio.chat import answering, relay
@@ -211,12 +214,15 @@ async def get_gateway_model(model: str, _: CurrentKey, catalog: Models) -> OpenA
         **NO_KEY,
         **NOT_OFFERED,
         429: {
-            "description": "The usage limit of the key's account is reached: `code` says "
-            "`insufficient_quota`, `x-should-retry` says `false`, and `Retry-After` how "
-            "long until it starts over, unless the request alone needs more than the "
-            "plan allows. Or no model that could answer can take the request right now, "
-            "the installation having reached the limits of its models' providers: `code` "
-            "says `rate_limit_exceeded`, and `Retry-After` how long to wait."
+            "description": "This key asks faster than the plan of its account allows, in "
+            "chat completions a minute: `code` says `rate_limit_exceeded`, and "
+            "`Retry-After` how long to wait, a minute at most. Or the usage limit of the "
+            "key's account is reached: `code` says `insufficient_quota`, `x-should-retry` "
+            "says `false`, and `Retry-After` how long until it starts over, unless the "
+            "request alone needs more than the plan allows. Or no model that could answer "
+            "can take the request right now, the installation having reached the limits "
+            "of its models' providers: `code` says `rate_limit_exceeded`, and "
+            "`Retry-After` how long to wait."
         },
         502: {
             "description": "The model's answer broke off, or its server failed. Or the "
@@ -225,8 +231,8 @@ async def get_gateway_model(model: str, _: CurrentKey, catalog: Models) -> OpenA
         },
         503: {
             "description": "The model can't answer right now, nor can any model asked in "
-            "its place. Or usage can't be counted right now, or this server is stopping, "
-            "and the answer wasn't finished."
+            "its place. Or the key's pace or the account's usage can't be counted right "
+            "now, or this server is stopping, and the answer wasn't finished."
         },
         504: {"description": "The model took too long, and wrote no answer."},
     },
@@ -237,6 +243,7 @@ async def create_chat_completion(
     request: Request,
     db: Database,
     catalog: Models,
+    limits: Limits,
     usage: Usage,
     runner: Runner,
     resources: AppResources,
@@ -261,6 +268,10 @@ async def create_chat_completion(
     its plan allow: `GET /api/usage` says how much is left. Its messages and its answer
     are kept nowhere.
 
+    One key may ask for N chat completions a minute and no more, when the plan of its
+    account says N: N at once, and then one more every 60/N seconds. A request past them
+    is refused, with `Retry-After`, and asks nothing of a model.
+
     A stream begins with the model's first piece: until then, a refusal or a model that
     failed is answered with its status, as for a whole answer. With
     `stream_options.include_usage`, one more chunk after the last says the tokens
@@ -274,6 +285,10 @@ async def create_chat_completion(
     if body.model not in {offered.name for offered in catalog}:
         raise Problem(404, NO_SUCH_MODEL, code="model_not_found")
     offered = catalog.get(body.model)
+    # The key's own pace, where a turn's start asks the chat's: after what costs nothing
+    # to refuse, and before anything that costs more than the refusal. From here on the
+    # request has taken its token, however it ends.
+    await limits.chat_completion(key)
     # The model, and those that stand in for it, by what is known, as a turn's start:
     # a program waits for this too, and the walk moves on when an old `ready` was wrong.
     chain = await catalog.chain_as_known(offered.name, now=now)

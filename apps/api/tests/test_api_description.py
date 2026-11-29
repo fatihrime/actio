@@ -219,6 +219,19 @@ async def test_the_tools_of_a_chat_completion_and_their_calls_are_described(
     assert "`tool_choice`" in responses["502"]["description"]
 
 
+async def test_a_chat_completions_429_says_a_keys_pace_beside_the_other_two(
+    description: dict[str, Any],
+) -> None:
+    """The three refusals for how much or how often, each by its `code` (ADR 0039)."""
+    responses = operations(description)["POST /v1/chat/completions"]["responses"]
+    said = responses["429"]["description"]
+
+    assert "asks faster than the plan of its account allows" in said
+    assert "chat completions a minute" in said
+    assert "`insufficient_quota`" in said
+    assert "limits of its models' providers" in said
+
+
 async def test_a_calls_thought_signature_is_described_where_it_is_given_and_sent_back(
     description: dict[str, Any],
 ) -> None:

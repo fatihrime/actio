@@ -555,6 +555,10 @@ export interface paths {
          *     its plan allow: `GET /api/usage` says how much is left. Its messages and its answer
          *     are kept nowhere.
          *
+         *     One key may ask for N chat completions a minute and no more, when the plan of its
+         *     account says N: N at once, and then one more every 60/N seconds. A request past them
+         *     is refused, with `Retry-After`, and asks nothing of a model.
+         *
          *     A stream begins with the model's first piece: until then, a refusal or a model that
          *     failed is answered with its status, as for a whole answer. With
          *     `stream_options.include_usage`, one more chunk after the last says the tokens
@@ -3426,7 +3430,7 @@ export interface operations {
                     "application/json": components["schemas"]["OpenAIErrorResponse"];
                 };
             };
-            /** @description The usage limit of the key's account is reached: `code` says `insufficient_quota`, `x-should-retry` says `false`, and `Retry-After` how long until it starts over, unless the request alone needs more than the plan allows. Or no model that could answer can take the request right now, the installation having reached the limits of its models' providers: `code` says `rate_limit_exceeded`, and `Retry-After` how long to wait. */
+            /** @description This key asks faster than the plan of its account allows, in chat completions a minute: `code` says `rate_limit_exceeded`, and `Retry-After` how long to wait, a minute at most. Or the usage limit of the key's account is reached: `code` says `insufficient_quota`, `x-should-retry` says `false`, and `Retry-After` how long until it starts over, unless the request alone needs more than the plan allows. Or no model that could answer can take the request right now, the installation having reached the limits of its models' providers: `code` says `rate_limit_exceeded`, and `Retry-After` how long to wait. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -3444,7 +3448,7 @@ export interface operations {
                     "application/json": components["schemas"]["OpenAIErrorResponse"];
                 };
             };
-            /** @description The model can't answer right now, nor can any model asked in its place. Or usage can't be counted right now, or this server is stopping, and the answer wasn't finished. */
+            /** @description The model can't answer right now, nor can any model asked in its place. Or the key's pace or the account's usage can't be counted right now, or this server is stopping, and the answer wasn't finished. */
             503: {
                 headers: {
                     [name: string]: unknown;

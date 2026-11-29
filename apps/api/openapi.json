@@ -1495,7 +1495,7 @@
           "gateway"
         ],
         "summary": "Create Chat Completion",
-        "description": "An answer to the request's messages, in the form OpenAI's API gives a chat\ncompletion: whole, or with `stream: true` as it is written, as OpenAI's API streams\none.\n\nThe model may call the tools the request offers: the answer holds the calls, and the\nprogram runs each tool itself, and sends its result back in its next request, after\nthe answer that called it. Nothing here runs a tool. With a call required by\n`tool_choice`, nothing of the answer is given before the call, streamed or not, and\nan answer without it isn't given at all.\n\nWhen the model can't answer before its first word, a model asked in its place does,\nas `GET /api/models` lists them (`then`): the answer's `model` names the model that\nwrote it. The request costs what a request to the model named costs, whoever\nanswers, and its credits are counted for the key's account, as the usage limits of\nits plan allow: `GET /api/usage` says how much is left. Its messages and its answer\nare kept nowhere.\n\nA stream begins with the model's first piece: until then, a refusal or a model that\nfailed is answered with its status, as for a whole answer. With\n`stream_options.include_usage`, one more chunk after the last says the tokens\ncounted.\n\nA program that closes the connection before the answer is whole stops the model:\nwhat it had written is counted all the same.",
+        "description": "An answer to the request's messages, in the form OpenAI's API gives a chat\ncompletion: whole, or with `stream: true` as it is written, as OpenAI's API streams\none.\n\nThe model may call the tools the request offers: the answer holds the calls, and the\nprogram runs each tool itself, and sends its result back in its next request, after\nthe answer that called it. Nothing here runs a tool. With a call required by\n`tool_choice`, nothing of the answer is given before the call, streamed or not, and\nan answer without it isn't given at all.\n\nWhen the model can't answer before its first word, a model asked in its place does,\nas `GET /api/models` lists them (`then`): the answer's `model` names the model that\nwrote it. The request costs what a request to the model named costs, whoever\nanswers, and its credits are counted for the key's account, as the usage limits of\nits plan allow: `GET /api/usage` says how much is left. Its messages and its answer\nare kept nowhere.\n\nOne key may ask for N chat completions a minute and no more, when the plan of its\naccount says N: N at once, and then one more every 60/N seconds. A request past them\nis refused, with `Retry-After`, and asks nothing of a model.\n\nA stream begins with the model's first piece: until then, a refusal or a model that\nfailed is answered with its status, as for a whole answer. With\n`stream_options.include_usage`, one more chunk after the last says the tokens\ncounted.\n\nA program that closes the connection before the answer is whole stops the model:\nwhat it had written is counted all the same.",
         "operationId": "create_chat_completion",
         "requestBody": {
           "content": {
@@ -1564,7 +1564,7 @@
             }
           },
           "429": {
-            "description": "The usage limit of the key's account is reached: `code` says `insufficient_quota`, `x-should-retry` says `false`, and `Retry-After` how long until it starts over, unless the request alone needs more than the plan allows. Or no model that could answer can take the request right now, the installation having reached the limits of its models' providers: `code` says `rate_limit_exceeded`, and `Retry-After` how long to wait.",
+            "description": "This key asks faster than the plan of its account allows, in chat completions a minute: `code` says `rate_limit_exceeded`, and `Retry-After` how long to wait, a minute at most. Or the usage limit of the key's account is reached: `code` says `insufficient_quota`, `x-should-retry` says `false`, and `Retry-After` how long until it starts over, unless the request alone needs more than the plan allows. Or no model that could answer can take the request right now, the installation having reached the limits of its models' providers: `code` says `rate_limit_exceeded`, and `Retry-After` how long to wait.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1584,7 +1584,7 @@
             }
           },
           "503": {
-            "description": "The model can't answer right now, nor can any model asked in its place. Or usage can't be counted right now, or this server is stopping, and the answer wasn't finished.",
+            "description": "The model can't answer right now, nor can any model asked in its place. Or the key's pace or the account's usage can't be counted right now, or this server is stopping, and the answer wasn't finished.",
             "content": {
               "application/json": {
                 "schema": {

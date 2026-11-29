@@ -71,10 +71,14 @@ answers_at_once = 2
 # Enough for the few short questions of the tests that sign up for other reasons, and
 # gone after two or three long ones. Two API keys, where the shipped file gives
 # accounts none: apps/web/e2e/keys.spec.ts makes them in the account's place, and
-# reaches the plan's number with the second.
+# reaches the plan's number with the second. Each key may ask the developer gateway for
+# 20 chat completions a minute: 20 at once, and then one more every 3 seconds. Each key
+# has its own, and apps/web/e2e/gateway.spec.ts asks one for 22 at once; left out, a key
+# would have no such limit.
 [plans.free]
 title = "Free"
 session_credits = 500
 week_credits = 5_000
 answers_at_once = 3
 api_keys = 2
+key_requests_a_minute = 20

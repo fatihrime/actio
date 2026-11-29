@@ -1,5 +1,6 @@
-"""Limits on what anyone can ask for: new guests, new accounts, password attempts, and
-what one account asks of the models.
+"""Limits on what anyone can ask for: new guests, new accounts, password attempts, what
+one account asks of the models, and how often one API key asks the developer gateway for
+a chat completion.
 
 A route counts an attempt before doing its work, in one line: `await limits.log_in(...)`.
 With no room left, that raises a 429 problem with a `Retry-After` header, and the work
@@ -7,7 +8,9 @@ never starts: a refused login costs one question to Valkey, and no password hash
 
 Attempts are counted per client address. Password attempts are also counted per email
 address, wherever they come from, so that guessing one account's password from many
-addresses is limited too. The rates are settings: see `Settings.limit_*`.
+addresses is limited too. The rates are settings: see `Settings.limit_*`. A key's pace
+is the one rate that isn't: the plan of the key's account says it
+(`Plan.key_requests_a_minute`).
 
 When Valkey doesn't answer, these routes answer 503 instead of going uncounted.
 """
@@ -21,13 +24,15 @@ from typing import Annotated
 
 from fastapi import Depends, Request
 
-from actio.api.dependencies import AppResources, AppSettings, Now
+from actio.api.dependencies import AppResources, AppSettings, KeyUse, Now
 from actio.api.problems import Problem
-from actio.core.rate_limit import LimiterUnavailableError, RateLimiter, Take
+from actio.core.rate_limit import LimiterUnavailableError, Rate, RateLimiter, Take
 from actio.core.settings import Settings
 from actio.identity.accounts import normalize_email
 
 logger = logging.getLogger(__name__)
+
+_MINUTE_MS = 60_000
 
 
 def client_address(request: Request) -> str:
@@ -118,6 +123,24 @@ class RateLimits:
             Take("warm-ups-user", str(user_id), self._settings.limit_warm_ups_per_user),
         )
 
+    async def chat_completion(self, key: KeyUse) -> None:
+        """Count a chat completion of the developer gateway's against the API key that
+        asks for it, at the pace the plan of its account says: N a minute, N at once and
+        then one more every 60/N seconds.
+
+        Per key, by its id, never by its account, its name or its prefix: each key of an
+        account has the whole pace, and a key is what its owner revokes when its program
+        misbehaves. A plan that says no pace asks nothing of Valkey. The plan is the one
+        `CurrentKey` asked for this request, so a change of plan holds from the next."""
+        pace = key.plan.key_requests_a_minute
+        if pace is None:
+            return
+        await self._spend(
+            f'This key asks faster than the plan of its account, "{key.plan.title}", allows:'
+            f" {_completions(pace)} a minute.",
+            Take("completions-key", str(key.holder.key_id), Rate(pace, _MINUTE_MS)),
+        )
+
     def _password_attempt(self, email: str) -> Take:
         return Take("logins-email", normalize_email(email), self._settings.limit_logins_per_email)
 
@@ -137,6 +160,10 @@ class RateLimits:
                 headers={"Retry-After": str(seconds)},
                 retry_after=seconds,
             )
+
+
+def _completions(count: int) -> str:
+    return "1 chat completion" if count == 1 else f"{count} chat completions"
 
 
 def in_words(seconds: int) -> str:

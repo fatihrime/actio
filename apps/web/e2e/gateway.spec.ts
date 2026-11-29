@@ -1,11 +1,12 @@
-// The developer gateway through the whole stack (ADR 0034, ADR 0035, ADR 0036, ADR 0037):
-// a key made in the account's place on the page lists the models with OpenAI's own
-// JavaScript SDK, pointed at the stack's address with /v1 and trying nothing twice, and
-// is given answers by the fake model, whole and streamed through the proxy as they are
-// written, which the account's usage counts, and the fake's calls of the program's own
-// tools; and the gateway's refusals are OpenAI's errors, which the SDK reads, the proxy's
-// refusal of a body too large among them. What each route answers, member by member, is
-// the API's tests' (apps/api/tests/test_gateway_api.py).
+// The developer gateway through the whole stack (ADR 0034, ADR 0035, ADR 0036, ADR 0037,
+// ADR 0039): a key made in the account's place on the page lists the models with
+// OpenAI's own JavaScript SDK, pointed at the stack's address with /v1 and trying nothing
+// twice, and is given answers by the fake model, whole and streamed through the proxy as
+// they are written, which the account's usage counts, and the fake's calls of the
+// program's own tools, as often as its pace allows; and the gateway's refusals are
+// OpenAI's errors, which the SDK reads, the proxy's refusal of a body too large among
+// them. What each route answers, member by member, is the API's tests'
+// (apps/api/tests/test_gateway_api.py, apps/api/tests/test_gateway_pace_api.py).
 import { randomInt } from "node:crypto";
 
 import type { Page } from "@playwright/test";
@@ -14,6 +15,7 @@ import OpenAI, {
   AuthenticationError,
   InternalServerError,
   NotFoundError,
+  RateLimitError,
 } from "openai";
 
 import { anAccountsKeys, make } from "./api-keys";
@@ -441,6 +443,49 @@ test("a call streamed is read whole by the SDK's helper, and a call required of 
       code: null,
       param: "tool_choice",
     });
+  }
+});
+
+test("a key that asks for more chat completions at once than its plan's pace is refused the rest, each with how long to wait", async ({
+  chat,
+  page,
+  baseURL,
+}) => {
+  const { keys } = await anAccountsKeys(chat, page);
+  const sdk = gateway(await make(keys, "SDK"), baseURL);
+
+  // The stack's plan for accounts gives each key 20 chat completions a minute, 20 at
+  // once and then one every 3 seconds (deploy/e2e/config/plans.toml). These are this
+  // key's first, of the model that costs nothing and waits at no gate.
+  const asked = await Promise.allSettled(
+    Array.from({ length: 22 }, () =>
+      sdk.chat.completions.create({
+        model: "local",
+        messages: question("Name a bike part."),
+      }),
+    ),
+  );
+
+  const answered = asked.filter((one) => one.status === "fulfilled");
+  const refused = asked.flatMap((one) =>
+    one.status === "rejected" ? [one.reason as unknown] : [],
+  );
+  expect(answered).toHaveLength(20);
+  expect(refused).toHaveLength(2);
+  for (const refusal of refused) {
+    expect(refusal).toBeInstanceOf(RateLimitError);
+    expect(refusal).toMatchObject({
+      status: 429,
+      type: "rate_limit_error",
+      code: "rate_limit_exceeded",
+      param: null,
+    });
+    expect((refusal as RateLimitError).message).toMatch(
+      /^429 This key asks faster than the plan of its account, "Free", allows: 20 chat completions a minute\. Try again in (1 second|[23] seconds)\.$/,
+    );
+    const wait = Number((refusal as RateLimitError).headers.get("retry-after"));
+    expect(wait).toBeGreaterThanOrEqual(1);
+    expect(wait).toBeLessThanOrEqual(3);
   }
 });
 
