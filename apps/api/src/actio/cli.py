@@ -121,10 +121,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         parser.exit(2, f"actio: {error}\n")
 
     app = "actio.app:create_app"
-    logs: dict[str, Any] = {}  # uvicorn's own
     if args.role == "all":
         app = "actio.app:create_app_with_worker"
-        logs = {"log_config": _log_config(settings)}
     uvicorn.run(
         app,
         factory=True,
@@ -137,7 +135,9 @@ def main(argv: Sequence[str] | None = None) -> None:
         reload=args.reload,
         # Watch only this package, not the whole repository.
         reload_dirs=[str(Path(__file__).parent)] if args.reload else None,
-        **logs,
+        # In either role: with uvicorn's own log, nothing Actio says below a warning
+        # would be written, and its warnings bare.
+        log_config=_log_config(settings),
     )
 
 
@@ -260,12 +260,15 @@ def _named(found: Plan) -> str:
 
 
 def _log_config(settings: Settings) -> dict[str, Any]:
-    """The log of the `all` role: uvicorn's own, and the worker's beside it.
+    """The log of the API, in the `api` role and in the `all` role: uvicorn's own, and
+    Actio's beside it.
 
     uvicorn's sets up only its own loggers, so everyone else's records below a warning
-    would be lost, the worker's among them, and the rest written bare. Here Actio's and
-    the queue's are written from the settings' level, and everyone else's from warnings
-    up, each in one line as the worker role writes it. Below a warning, the HTTP client
+    would be lost, and the rest written bare, with no time and no level: what the API
+    says of a request, such as which key asked a chat completion, and in the `all` role
+    the worker's lines. Here Actio's and the queue's are written from the settings'
+    level, and everyone else's from warnings up, each in one line as the worker role
+    writes it. Below a warning, the HTTP client
     writes a line for each request to a model's server, the reloader one for each change,
     and Alembic two each time the database's migration is read.
 

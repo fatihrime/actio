@@ -56,7 +56,7 @@ def test_api_role_serves_the_app_factory_with_settings(monkeypatch: pytest.Monke
     assert kwargs["server_header"] is False
     assert kwargs["forwarded_allow_ips"] == "*"
     assert kwargs["reload"] is False
-    assert "log_config" not in kwargs  # uvicorn's own
+    assert "log_config" in kwargs  # Actio's own records too: see the tests of the log below
 
 
 def test_the_all_role_serves_the_app_with_the_worker_as_the_api_role_serves_the_api(
@@ -73,9 +73,9 @@ def test_the_all_role_serves_the_app_with_the_worker_as_the_api_role_serves_the_
     [(api, served_as_api), (both, served_as_all)] = calls
     assert api == ("actio.app:create_app",)
     assert both == ("actio.app:create_app_with_worker",)
-    assert "log_config" in served_as_all
-    del served_as_all["log_config"]  # see the tests of the log below
-    assert served_as_all == served_as_api  # host, port, the wait at a stop, and the rest
+    # Host, port, the wait at a stop, the log, and the rest: only the app differs.
+    assert served_as_all == served_as_api
+    assert served_as_all["log_config"] is not served_as_api["log_config"]  # a copy each
 
 
 def test_the_server_is_told_how_long_to_wait_for_its_requests_when_it_stops(
@@ -160,6 +160,16 @@ WRITTEN_AS_THE_WORKER_DOES = re.compile(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d{3} 
             [("httpx2", logging.INFO), ("alembic.runtime.migration", logging.INFO)],
         ),
         (
+            "info",  # the level the settings have unless they are told another
+            [
+                ("actio.api.gateway", logging.INFO),
+                ("actio.usage.limits", logging.INFO),
+                ("actio.chat.relay", logging.WARNING),
+                ("httpx2", logging.WARNING),
+            ],
+            [("actio.api.gateway", logging.DEBUG), ("httpx2", logging.INFO)],
+        ),
+        (
             "error",
             [
                 ("actio.worker", logging.ERROR),
@@ -174,17 +184,23 @@ WRITTEN_AS_THE_WORKER_DOES = re.compile(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d{3} 
         ),
     ],
 )
-def test_the_all_role_logs_actio_and_the_queue_from_the_settings_level_and_the_rest_from_warnings(
+@pytest.mark.parametrize("role", ["api", "all"])
+def test_the_api_logs_actio_and_the_queue_from_the_settings_level_and_the_rest_from_warnings(
+    role: str,
     level: str,
     written: list[tuple[str, int]],
     left_out: list[tuple[str, int]],
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """The worker's lines, such as what the sweep deleted, are Actio's and the queue's.
-    Other libraries say a lot below a warning: a line for each request to a model's
-    server, for each change the reloader sees, two each time Alembic reads the
-    database's migration.
+    """In either role: `api`, as the containers run it, and `all`, as `make dev` does.
+    What the API says of a request below a warning, such as which key asked a chat
+    completion, is Actio's own, and so are the worker's lines, such as what the sweep
+    deleted, with the queue's. uvicorn's own log sets up only its own loggers: it would
+    drop those, and write a warning of Actio's bare, with no time and no level. Other
+    libraries say a lot below a warning: a line for each request to a model's server,
+    for each change the reloader sees, two each time Alembic reads the database's
+    migration.
 
     The log is set up as uvicorn sets it up, from what it was given, and records are
     sent through it. uvicorn's own lines are written as uvicorn writes them, once."""
@@ -193,7 +209,7 @@ def test_the_all_role_logs_actio_and_the_queue_from_the_settings_level_and_the_r
     monkeypatch.setenv("ACTIO_LOG_LEVEL", level)
     uvicorns_own = copy.deepcopy(uvicorn.config.LOGGING_CONFIG)
 
-    cli.main(["--role", "all"])
+    cli.main(["--role", role])
 
     [(args, kwargs)] = calls
     given = kwargs["log_config"]
