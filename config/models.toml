@@ -88,6 +88,16 @@ kind = "ollama"
 #   thinking_off = { reasoning_effort = "low" }
 #   thinking_on = { reasoning_effort = "medium" }
 #
+# thought_signatures for an "openai-compatible" server only: whether the model wants the
+#                    thought's signature its server gave with a call of a tool sent back
+#                    with the call (true or false), as the Gemini API's models do, which
+#                    refuse a call sent back without one. Then a call that has none,
+#                    such as one another server's model made, is sent with the stand-in
+#                    Google documents for it. Left out, false: no signature is sent. See
+#                    docs/adr/0038-a-thoughts-signature-travels-with-its-call.md:
+#
+#   thought_signatures = true
+#
 # then               other models of this file, asked in this one's place, in this
 #                    order, when it can't answer: its server is away, too busy, or
 #                    refuses the request. Only before the first word, or thought, of

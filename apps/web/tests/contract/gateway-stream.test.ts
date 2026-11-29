@@ -7,8 +7,9 @@
 // test fails when the gateway stops answering exactly them. Here the SDK reads the same
 // files, at a `fetch` that answers with one: through `create({ stream: true })`, which
 // hands on each chunk, and through its helper, whose `finalChatCompletion()` makes the
-// whole answer of them, the calls of a program's tools among them (ADR 0037). So a
-// stream the SDK would read otherwise fails here.
+// whole answer of them, the calls of a program's tools among them (ADR 0037), with the
+// thought's signature a call may have beside its function (ADR 0038). So a stream the
+// SDK would read otherwise fails here.
 //
 // In Node, as a program runs: in the simulated page the SDK refuses to run, taking it for
 // a browser.
@@ -181,7 +182,21 @@ const STREAMS: Record<string, Read> = {
       },
     ],
   },
+  "called_signed.sse": {
+    ...answer(""),
+    reasons: ["tool_calls"],
+    calls: [WEATHER_CALL],
+  },
 };
+
+/** What the recorded call of `called_signed.sse` and `called_signed.json` holds beside
+ * its function: the thought's signature its model's server gave with it (ADR 0038). */
+const SIGNED = { google: { thought_signature: "made-up-signature" } };
+
+/** A call's member that the SDK has no field for, as it kept it. */
+function extraOf(call: unknown): unknown {
+  return (call as { extra_content?: unknown }).extra_content;
+}
 
 function answer(words: string): Read {
   return {
@@ -272,6 +287,47 @@ it("the helper makes of a stream with a call the message the same answer asked w
         function: { name: "get_weather", arguments: '{"city":"Izmir"}' },
       },
     ]);
+  }
+  expect(final.id).toBe(whole.id);
+});
+
+it("a call's signature is kept chunk by chunk, by the helper's final message and whole", async () => {
+  const chunked: unknown[] = [];
+  const stream = await replaying("called_signed.sse").chat.completions.create({
+    model: "standard",
+    messages: QUESTION,
+    tools: [WEATHER],
+    stream: true,
+  });
+  for await (const chunk of stream) {
+    for (const call of chunk.choices[0]?.delta.tool_calls ?? []) {
+      chunked.push(extraOf(call));
+    }
+  }
+  const final = await replaying("called_signed.sse")
+    .chat.completions.stream({
+      model: "standard",
+      messages: QUESTION,
+      tools: [WEATHER],
+    })
+    .finalChatCompletion();
+  const whole = await replaying("called_signed.json").chat.completions.create({
+    model: "standard",
+    messages: QUESTION,
+    tools: [WEATHER],
+  });
+
+  expect(chunked).toEqual([SIGNED]);
+  for (const answered of [final, whole]) {
+    const [choice] = answered.choices;
+    expect(choice?.finish_reason).toBe("tool_calls");
+    const [call] = choice?.message.tool_calls ?? [];
+    expect(call).toMatchObject({
+      id: "call_1",
+      type: "function",
+      function: { name: "get_weather", arguments: '{"city":"Izmir"}' },
+    });
+    expect(extraOf(call)).toEqual(SIGNED);
   }
   expect(final.id).toBe(whole.id);
 });

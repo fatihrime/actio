@@ -24,7 +24,7 @@ import string
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from functools import partial
 from typing import Any
@@ -3400,11 +3400,13 @@ async def test_a_calls_id_name_and_arguments_are_made_storable_where_they_come_i
     gateway: Gateway, lineup: Any, clock: Any, server_ids: Any, stream: bool
 ) -> None:
     """Half a surrogate pair and U+0000, in its id, its name, its arguments' values and
-    their members' names, at any depth: U+FFFD, answered as strict JSON."""
+    their members' names, at any depth, and in the signature its server gave with it:
+    U+FFFD, answered as strict JSON."""
     odd = ToolCall(
         "call_\ud800",
         "get_\udc00weather",
         {"city": "\ud800zmir", "deep": [{"\udc00": {"x": "\x00"}}]},
+        "Q2\ud800lj\x00",
     )
     lineup.add("standard", odd, CALLS_DONE)
     opened = await gateway.opened(lineup.catalog())
@@ -3418,6 +3420,7 @@ async def test_a_calls_id_name_and_arguments_are_made_storable_where_they_come_i
             "name": "get_�weather",
             "arguments": '{"city":"�zmir","deep":[{"�":{"x":"�"}}]}',
         },
+        "extra_content": {"google": {"thought_signature": "Q2�lj�"}},
     }
     if stream:
         of = partial(chunk, server_ids.made[-1], clock.now)
@@ -3969,6 +3972,257 @@ async def test_a_model_that_fails_while_words_wait_for_the_call_required_is_its_
     assert await ledger(db) == []
 
 
+# A thought's signature, which the model's server gave with a call, goes back with it
+# (ADR 0038).
+
+SIGNED_IZMIR = replace(IZMIR, signature="Q2lj")
+"""`IZMIR`, with the signature its model's server gave with it, as the Gemini API's do."""
+
+
+def signature_said(signature: Any) -> Any:
+    """What a call is said with beside it, and sent back with, for its signature."""
+    return {"extra_content": {"google": {"thought_signature": signature}}}
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
+async def test_a_models_signed_call_says_its_signature_after_its_function_and_another_nothing(
+    gateway: Gateway, lineup: Any, clock: Any, server_ids: Any, stream: bool
+) -> None:
+    """Two calls, as the Gemini API makes them: the first with its signature, as the
+    model's server gave it, and the second, which has none, with no such member, `null`
+    or empty, whole or streamed."""
+    lineup.add("standard", SIGNED_IZMIR, THE_TIME, CALLS_DONE)
+    opened = await gateway.opened(lineup.catalog())
+
+    response = await opened.ask(asked(tools=[WEATHER, CLOCK_TOOL], stream=stream))
+
+    if stream:
+        of = partial(chunk, server_ids.made[-1], clock.now)
+        assert events_of(response) == [
+            of({"role": "assistant", "content": ""}),
+            of({"tool_calls": [{"index": 0, **IZMIR_SAID, **signature_said("Q2lj")}]}),
+            of({"tool_calls": [{"index": 1, **THE_TIME_SAID}]}),
+            of({}, finish_reason="tool_calls"),
+            "[DONE]",
+        ]
+    else:
+        assert message_of(response)["tool_calls"] == [
+            IZMIR_SAID | signature_said("Q2lj"),
+            THE_TIME_SAID,
+        ]
+    # After its function, as the Gemini API's own layer writes it.
+    assert response.text.count("extra_content") == 1
+    assert (
+        '"arguments":"{\\"city\\":\\"İzmir\\",\\"days\\":[1,2]}"},'
+        '"extra_content":{"google":{"thought_signature":"Q2lj"}}}'
+    ) in response.text
+
+
+async def test_a_call_sent_back_as_it_came_goes_to_the_model_with_its_signature_unchanged(
+    gateway: Gateway, lineup: Any
+) -> None:
+    """The loop, in process: the answer's message handed back as the program read it,
+    with a result for each call. The model's next request holds each call as it was made,
+    the first with its signature and the second without, which its client sends on."""
+    model = lineup.add("standard", SIGNED_IZMIR, THE_TIME, CALLS_DONE)
+    opened = await gateway.opened(lineup.catalog())
+    question = {"role": "user", "content": "Weather and time?"}
+
+    called_them = await opened.ask(
+        {"model": "standard", "messages": [question], "tools": [WEATHER, CLOCK_TOOL]}
+    )
+    model.script = [TextDelta("Sunny, at noon."), DONE]
+    answered = await opened.ask(
+        {
+            "model": "standard",
+            "messages": [
+                question,
+                message_of(called_them),
+                result("call_1", "Sunny"),
+                result("call_2", "Noon"),
+            ],
+            "tools": [WEATHER, CLOCK_TOOL],
+        }
+    )
+
+    assert message_of(answered)["content"] == "Sunny, at noon."
+    _, second = model.requests
+    earlier = second.messages[1]
+    assert earlier == Assistant("", tool_calls=(SIGNED_IZMIR, THE_TIME))
+    assert isinstance(earlier, Assistant)
+    assert [call.signature for call in earlier.tool_calls] == ["Q2lj", ""]
+
+
+@pytest.mark.parametrize(
+    ("beside", "signature"),
+    [
+        ({}, ""),
+        ({"extra_content": None}, ""),
+        ({"extra_content": {}}, ""),
+        ({"extra_content": {"google": None}}, ""),
+        ({"extra_content": {"google": {}}}, ""),
+        ({"extra_content": {"google": {"thought_signature": None}}}, ""),
+        ({"extra_content": {"google": {"thought_signature": ""}}}, ""),
+        (signature_said("Q2lj"), "Q2lj"),
+        # Members beside them are passed over, at either level.
+        (
+            {
+                "extra_content": {
+                    "google": {"thought_signature": "Q2lj", "thought": True},
+                    "another": {"x": 1},
+                }
+            },
+            "Q2lj",
+        ),
+    ],
+    ids=[
+        "left out",
+        "extra_content null",
+        "extra_content empty",
+        "google null",
+        "google empty",
+        "thought_signature null",
+        "thought_signature empty",
+        "a signature",
+        "members beside",
+    ],
+)
+async def test_an_earlier_calls_signature_is_taken_as_it_came_and_none_said_is_none(
+    gateway: Gateway, lineup: Any, beside: Any, signature: str
+) -> None:
+    """Nothing looks into it, or asks which model made it."""
+    model = lineup.add("standard", TextDelta("Sunny."), DONE)
+    opened = await gateway.opened(lineup.catalog())
+    messages = [EARLIER, calling(called() | beside), result()]
+
+    response = await opened.ask({"model": "standard", "messages": messages})
+
+    assert message_of(response)["content"] == "Sunny."
+    [request] = model.requests
+    assert request.messages[1] == Assistant(
+        "", tool_calls=(ToolCall("call_1", "get_weather", {}, signature),)
+    )
+
+
+async def test_a_programs_signature_that_cant_be_stored_reaches_the_model_made_storable(
+    gateway: Gateway, lineup: Any
+) -> None:
+    """U+0000 and half a surrogate pair, as a program may send them: U+FFFD, made so
+    where the body is read, as every string of it is."""
+    model = lineup.add("standard", TextDelta("Sunny."), DONE)
+    opened = await gateway.opened(lineup.catalog())
+    messages = [EARLIER, calling(called() | signature_said("Q2\x00l\ud800j")), result()]
+
+    response = await sent_as_text(opened, {"model": "standard", "messages": messages})
+
+    assert response.status_code == 200, response.text
+    [request] = model.requests
+    earlier = request.messages[1]
+    assert isinstance(earlier, Assistant)
+    [call] = earlier.tool_calls
+    assert call.signature == "Q2�l�j"
+
+
+async def test_a_signature_in_a_message_that_isnt_an_earlier_answer_changes_nothing(
+    gateway: Gateway, lineup: Any
+) -> None:
+    """Calls are passed over there, and so is what they were sent with: the model's
+    request is the one of the same message without them."""
+    model = lineup.add("standard", TextDelta("Sunny."), DONE)
+    opened = await gateway.opened(lineup.catalog())
+    plain = {"role": "user", "content": "Weather?"}
+    with_calls = plain | {"tool_calls": [called() | signature_said("Q2lj")]}
+
+    responses = [
+        await opened.ask({"model": "standard", "messages": [message], "tools": [WEATHER]})
+        for message in (plain, with_calls)
+    ]
+
+    assert [response.status_code for response in responses] == [200, 200]
+    first, second = model.requests
+    assert second == first
+    assert second.messages == [User("Weather?")]
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
+@pytest.mark.parametrize(
+    ("script", "more", "kept"),
+    [
+        # The first call kept, with its own, and never the dropped one's.
+        ((IZMIR, replace(THE_TIME, signature="Um9t")), {"parallel_tool_calls": False}, IZMIR),
+        (
+            (SIGNED_IZMIR, replace(THE_TIME, signature="Um9t")),
+            {"parallel_tool_calls": False},
+            SIGNED_IZMIR,
+        ),
+        # The call of the tool named, after a signed call of another, which is dropped and
+        # takes its signature with it.
+        ((replace(THE_TIME, signature="Um9t"), IZMIR), {"tool_choice": NAMED}, IZMIR),
+        ((THE_TIME, SIGNED_IZMIR), {"tool_choice": NAMED}, SIGNED_IZMIR),
+    ],
+    ids=[
+        "one call, the second signed",
+        "one call, both signed",
+        "a tool named, another's call signed",
+        "a tool named, its call signed",
+    ],
+)
+async def test_the_call_kept_of_several_carries_its_own_signature_and_never_a_dropped_ones(
+    gateway: Gateway,
+    lineup: Any,
+    clock: Any,
+    server_ids: Any,
+    script: Any,
+    more: Any,
+    kept: ToolCall,
+    stream: bool,
+) -> None:
+    lineup.add("standard", *script, CALLS_DONE)
+    opened = await gateway.opened(lineup.catalog())
+
+    response = await opened.ask(asked(tools=[WEATHER, CLOCK_TOOL], stream=stream, **more))
+
+    said = IZMIR_SAID | (signature_said(kept.signature) if kept.signature else {})
+    if stream:
+        of = partial(chunk, server_ids.made[-1], clock.now)
+        assert events_of(response)[1] == of({"tool_calls": [{"index": 0, **said}]})
+    else:
+        assert message_of(response)["tool_calls"] == [said]
+    assert "Um9t" not in response.text
+
+
+async def test_a_signature_on_an_earlier_call_adds_nothing_to_the_guess_at_the_prompt(
+    gateway: Gateway, lineup: Any, db: AsyncSession
+) -> None:
+    """The same request, its earlier call with a long signature and without: the same
+    credits held, and the same prompt counted by guess in the ledger."""
+    hold = asyncio.Event()
+    model = lineup.add("standard", TextDelta("Sunny."), hold, Finish(FinishReason.STOP, None))
+    catalog = lineup.catalog()
+    opened = await gateway.opened(catalog, plans=gateway.limited(catalog))
+    holding: list[int] = []
+    besides: list[Any] = [{}, signature_said("Q2lj" * 176)]
+
+    for beside in besides:
+        hold.clear()
+        messages = [EARLIER, calling(called() | beside), result()]
+        asking = opened.asking({"model": "standard", "messages": messages, "tools": [WEATHER]})
+        try:
+            await held(model)
+            holding.append((await opened.session())[1])
+        finally:
+            hold.set()
+        assert (await ended(asking)).status_code == 200
+
+    unsigned, signed = await ledger(db)
+    earlier = model.requests[1].messages[1]
+    assert isinstance(earlier, Assistant)
+    assert [call.signature for call in earlier.tool_calls] == ["Q2lj" * 176]
+    assert holding[0] == holding[1] > 0
+    assert (signed.input_tokens, signed.credits) == (unsigned.input_tokens, unsigned.credits)
+    assert signed.input_tokens == prompt_tokens(model.requests[0].messages, [WEATHER_SPEC])
+
+
 TOOLS_OF_THE_WRONG_FORM: list[tuple[Any, str, str]] = [
     (
         # The form of an earlier answer's calls, and of a result's id, is checked in any
@@ -4031,6 +4285,46 @@ TOOLS_OF_THE_WRONG_FORM: list[tuple[Any, str, str]] = [
         {"tools": [WEATHER], "parallel_tool_calls": "MARKER"},
         "parallel_tool_calls",
         "Input should be a valid boolean, unable to interpret input",
+    ),
+    # What an earlier answer gave beside a call, sent back: the form of each of its three
+    # levels is checked, as every member's that the API knows, in any message, whatever
+    # its role.
+    *(
+        (
+            {"messages": [EARLIER, calling(called() | {"extra_content": wrong})]},
+            "messages[1].tool_calls[0].extra_content",
+            "Input should be a valid dictionary or object to extract fields from",
+        )
+        for wrong in ("MARKER", ["MARKER"], 7, True)
+    ),
+    *(
+        (
+            {"messages": [EARLIER, calling(called() | {"extra_content": {"google": wrong}})]},
+            "messages[1].tool_calls[0].extra_content.google",
+            "Input should be a valid dictionary or object to extract fields from",
+        )
+        for wrong in ("MARKER", ["MARKER"], 7)
+    ),
+    *(
+        (
+            {"messages": [EARLIER, calling(called() | signature_said(wrong))]},
+            "messages[1].tool_calls[0].extra_content.google.thought_signature",
+            "Input should be a valid string",
+        )
+        for wrong in ({"MARKER": 1}, ["MARKER"], 7, 7.5, True)
+    ),
+    (
+        {
+            "messages": [
+                {
+                    "role": "user",
+                    "content": "Weather?",
+                    "tool_calls": [called() | {"extra_content": "MARKER"}],
+                }
+            ]
+        },
+        "messages[0].tool_calls[0].extra_content",
+        "Input should be a valid dictionary or object to extract fields from",
     ),
 ]
 
@@ -4256,13 +4550,17 @@ async def test_what_body_doesnt_look_at_is_made_storable_where_it_is_taken(
 async def test_the_log_says_nothing_of_a_tool(
     gateway: Gateway, lineup: Any, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """No name, no description, no argument, no result, at any level: a request that
-    offers tools, one whose answer is a call, one whose calls after the first are
-    dropped, one whose calls of another tool than the one named are, and one whose model
-    didn't call as required."""
+    """No name, no description, no argument, no result, no signature, at any level: a
+    request that offers tools, and sends an earlier call back with its signature, one
+    whose answer is a signed call, one whose calls after the first are dropped, one whose
+    calls of another tool than the one named are, one whose model didn't call as
+    required, and one whose model's signed call can't be passed on, whose error's text
+    holds none of it either."""
     caplog.set_level(logging.DEBUG)
-    call = ToolCall("call_1", "LOOKUPMARK", {"sku": "VALUEMARK"})
-    model = lineup.add("standard", call, ToolCall("call_2", "LOOKUPMARK", {}), CALLS_DONE)
+    call = ToolCall("call_1", "LOOKUPMARK", {"sku": "VALUEMARK"}, "SIGNATUREMARK")
+    model = lineup.add(
+        "standard", call, ToolCall("call_2", "LOOKUPMARK", {}, "SIGNATUREMARK"), CALLS_DONE
+    )
     opened = await gateway.opened(lineup.catalog())
     tool = {
         "type": "function",
@@ -4274,7 +4572,9 @@ async def test_the_log_says_nothing_of_a_tool(
     }
     messages = [
         {"role": "user", "content": "Is it in stock?"},
-        calling(called("call_0", "LOOKUPMARK", '{"sku": "VALUEMARK"}')),
+        calling(
+            called("call_0", "LOOKUPMARK", '{"sku": "VALUEMARK"}') | signature_said("SIGNATUREMARK")
+        ),
         result("call_0", "RESULTMARK"),
     ]
 
@@ -4282,7 +4582,11 @@ async def test_the_log_says_nothing_of_a_tool(
     dropped = await opened.ask(
         {"model": "standard", "messages": messages, "tools": [tool], "parallel_tool_calls": False}
     )
-    model.script = [ToolCall("call_3", "OTHERMARK", {"x": "VALUEMARK"}), call, CALLS_DONE]
+    model.script = [
+        ToolCall("call_3", "OTHERMARK", {"x": "VALUEMARK"}, "SIGNATUREMARK"),
+        call,
+        CALLS_DONE,
+    ]
     other = {"type": "function", "function": {"name": "OTHERMARK"}}
     named = {"type": "function", "function": {"name": "LOOKUPMARK"}}
     another_dropped = await opened.ask(
@@ -4295,12 +4599,24 @@ async def test_the_log_says_nothing_of_a_tool(
     streamed_call = await opened.ask(
         {"model": "standard", "messages": messages, "tools": [tool], "stream": True}
     )
+    model.script = [
+        ToolCall("call_4", "LOOKUPMARK", {"sku": math.nan}, "SIGNATUREMARK"),
+        CALLS_DONE,
+    ]
+    unwritable = await opened.ask({"model": "standard", "messages": messages, "tools": [tool]})
 
     assert [
-        r.status_code for r in (answered, dropped, another_dropped, not_called, streamed_call)
-    ] == [200, 200, 200, 502, 200]
+        r.status_code
+        for r in (answered, dropped, another_dropped, not_called, streamed_call, unwritable)
+    ] == [200, 200, 200, 502, 200, 502]
+    assert "SIGNATUREMARK" in answered.text
+    assert "MARK" not in unwritable.text
+    assert model.requests[0].messages[1] == Assistant(
+        "", tool_calls=(ToolCall("call_0", "LOOKUPMARK", {"sku": "VALUEMARK"}, "SIGNATUREMARK"),)
+    )
     assert sum(" dropped " in m for m in caplog.messages) == 2
     assert sum("tool_not_called" in m for m in caplog.messages) == 1
+    assert sum("the model failed (ProviderError)" in m for m in caplog.messages) == 1
     for record in caplog.records:
         written = " ".join([record.getMessage(), str(record.args), record.exc_text or ""])
         assert "MARK" not in written, record.getMessage()
@@ -4797,9 +5113,10 @@ async def test_the_relay_hands_each_call_on_whole_among_the_pieces_and_returns_t
     resources_opened: list[Resources],
     db: AsyncSession,
 ) -> None:
-    """Each with the model that writes, and in what it returns, in the order made; with
-    one call at most, the first alone. The answer is completed, by its model's reason."""
-    lineup.add("standard", TextDelta("Both. "), IZMIR, THE_TIME, CALLS_DONE)
+    """Each with the model that writes, and in what it returns, in the order made, the
+    first with the signature its server gave with it; with one call at most, the first
+    alone. The answer is completed, by its model's reason."""
+    lineup.add("standard", TextDelta("Both. "), SIGNED_IZMIR, THE_TIME, CALLS_DONE)
     catalog = lineup.catalog()
     plans = gateway.limited(catalog)
     opened = await gateway.opened(catalog, plans=plans)
@@ -4850,16 +5167,30 @@ async def test_the_relay_hands_each_call_on_whole_among_the_pieces_and_returns_t
 
     assert every == [
         Piece("text", "Both. ", "standard"),
-        Called(IZMIR, "standard"),
+        Called(SIGNED_IZMIR, "standard"),
         Called(THE_TIME, "standard"),
     ]
-    assert with_every.calls == (IZMIR, THE_TIME)
+    assert with_every.calls == (SIGNED_IZMIR, THE_TIME)
+    assert [call.signature for call in with_every.calls] == ["Q2lj", ""]
     assert (with_every.ending.status, with_every.ending.finish_reason) == (
         "completed",
         "tool_calls",
     )
     assert first == every[:2]
-    assert with_one.calls == (IZMIR,)
+    assert with_one.calls == (SIGNED_IZMIR,)
+
+
+@pytest.mark.parametrize(
+    ("signature", "taken"),
+    [("", ""), ("Q2lj", "Q2lj"), ("Q2\x00lj", "Q2�lj"), ("Q2\ud800lj\udfff", "Q2�lj�")],
+    ids=["none", "a signature", "U+0000", "halves of a pair"],
+)
+def test_a_call_is_taken_with_its_signature_made_storable(signature: str, taken: str) -> None:
+    """Where the call comes in, as its id and its name are: a model's server may send
+    either character, and the call is handed on and returned with it."""
+    call = relay._taken(ToolCall("call_\x00", "get_\ud800weather", {"city": "İzmir"}, signature))
+
+    assert call == ToolCall("call_�", "get_�weather", {"city": "İzmir"}, taken)
 
 
 # --- The log --------------------------------------------------------------------------

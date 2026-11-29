@@ -493,6 +493,47 @@ async def test_the_sdks_own_message_of_a_call_sent_back_with_its_result_is_answe
     ]
 
 
+SIGNED_IZMIR = ToolCall("call_1", "get_weather", {"city": "Izmir"}, "Q2lj")
+"""A call with the thought's signature its model's server gave with it."""
+
+
+async def test_the_sdks_own_message_of_a_signed_call_sends_its_signature_back_with_it(
+    gateway: Gateway,
+) -> None:
+    """The loop through a model that gave a signature with its call (ADR 0038): the
+    program hands back the SDK's own message object, which kept the call's member as it
+    came, and the model's next request holds the signature unchanged. A program written
+    for OpenAI's API does nothing more."""
+    standard = gateway.models["standard"]
+    standard.script = [SIGNED_IZMIR, CALLS_DONE]
+    asked: list[Any] = [{"role": "user", "content": "Weather in Izmir?"}]
+
+    async with gateway.sdk(gateway.key) as sdk:
+        called = await sdk.chat.completions.create(
+            model="standard", messages=asked, tools=[WEATHER]
+        )
+        [choice] = called.choices
+        [call] = choice.message.tool_calls or []
+        assert call.to_dict()["extra_content"] == {"google": {"thought_signature": "Q2lj"}}
+        standard.script = [TextDelta("It is 18 degrees."), DONE]
+        answered = await sdk.chat.completions.create(
+            model="standard",
+            messages=[
+                *asked,
+                choice.message,  # type: ignore[list-item] # the SDK's own, as programs send it
+                {"role": "tool", "tool_call_id": call.id, "content": "18 degrees"},
+            ],
+            tools=[WEATHER],
+        )
+
+    assert answered.choices[0].message.content == "It is 18 degrees."
+    _, second = standard.requests
+    assert second.messages[1] == Assistant("", tool_calls=(SIGNED_IZMIR,))
+    earlier = second.messages[1]
+    assert isinstance(earlier, Assistant)
+    assert earlier.tool_calls[0].signature == "Q2lj"
+
+
 async def test_the_sdk_reads_calls_streamed_by_its_helper_whose_final_message_has_them(
     gateway: Gateway,
 ) -> None:
@@ -633,7 +674,20 @@ RECORDED_STREAMS = {
             (1, "call_2", "function", "get_time", "{}"),
         ),
     ),
+    "called_signed.sse": Read(
+        "",
+        "",
+        ["tool_calls"],
+        {"standard"},
+        None,
+        0,
+        None,
+        ((0, "call_1", "function", "get_weather", '{"city":"Izmir"}'),),
+    ),
 }
+SIGNED = {"google": {"thought_signature": "made-up-signature"}}
+"""What the recorded call of `called_signed.sse` and `called_signed.json` holds beside its
+function."""
 
 
 @pytest.mark.parametrize(("name", "expected"), RECORDED_STREAMS.items())
@@ -757,4 +811,49 @@ async def test_the_sdks_helper_makes_of_a_stream_with_a_call_the_message_the_who
             "get_weather",
             '{"city":"Izmir"}',
         )
+        assert "extra_content" not in call.to_dict()
+    assert final.id == whole.id
+
+
+async def test_the_sdk_keeps_a_calls_signature_chunk_by_chunk_by_its_helper_and_whole() -> None:
+    """From `called_signed.sse` and `called_signed.json`: the call's sixth member, which
+    the SDK has no field for, is kept as it came, in the chunk's call, in the final
+    message of the `stream()` helper and in the whole answer's, so that a program that
+    hands the message back sends it back."""
+    async with replaying("called_signed.sse") as sdk:
+        chunked = [
+            call.to_dict()
+            async for chunk in await sdk.chat.completions.create(
+                model="standard", messages=question(), tools=[WEATHER], stream=True
+            )
+            for choice in chunk.choices
+            for call in choice.delta.tool_calls or ()
+        ]
+    async with (
+        replaying("called_signed.sse") as sdk,
+        sdk.chat.completions.stream(
+            model="standard", messages=question(), tools=[WEATHER]
+        ) as stream,
+    ):
+        async for _ in stream:
+            pass
+        final = await stream.get_final_completion()
+    async with replaying("called_signed.json") as sdk:
+        whole = await sdk.chat.completions.create(
+            model="standard", messages=question(), tools=[WEATHER]
+        )
+
+    [in_its_chunk] = chunked
+    assert in_its_chunk["extra_content"] == SIGNED
+    for read in (final, whole):
+        [choice] = read.choices
+        assert choice.finish_reason == "tool_calls"
+        [call] = choice.message.tool_calls or []
+        assert call.type == "function"
+        assert (call.id, call.function.name, call.function.arguments) == (
+            "call_1",
+            "get_weather",
+            '{"city":"Izmir"}',
+        )
+        assert call.to_dict()["extra_content"] == SIGNED
     assert final.id == whole.id

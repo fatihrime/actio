@@ -86,6 +86,12 @@ CALLED_TWICE = (
     Finish(FinishReason.TOOL_CALLS, Usage(input_tokens=12, output_tokens=5)),
 )
 """Two calls, and no words."""
+CALLED_SIGNED = (
+    ToolCall("call_1", "get_weather", {"city": "Izmir"}, "made-up-signature"),
+    Finish(FinishReason.TOOL_CALLS, Usage(input_tokens=12, output_tokens=5)),
+)
+"""One call, with the thought's signature its model's server gave with it, made up here:
+the Gemini API's own are some hundreds of characters (ADR 0038)."""
 
 # The key's id comes from the test's `server_ids`, 01900000-0000-7000-8000-000000000001,
 # and the request's after it, …002: every chunk's `id` says `chatcmpl-` and the second.
@@ -164,6 +170,7 @@ async def asked(
             CALLED_TWICE,
             {"tools": TOOLS, "stream_options": {"include_usage": True}},
         ),
+        ("called_signed.sse", CALLED_SIGNED, {"tools": TOOLS}),
     ],
 )
 async def test_a_stream_is_what_was_recorded(
@@ -181,7 +188,7 @@ async def test_a_stream_is_what_was_recorded(
     then words; an answer cut at its longest; one of no words; one whose model's stream
     broke off after some words, which ends with the error, and no `[DONE]`; and, with
     the program's tools offered, a thought, words and a call, and two calls and no words,
-    with the usage (ADR 0037)."""
+    with the usage (ADR 0037), and one call with its thought's signature (ADR 0038)."""
     assert migrated
     lineup.add("standard", *script, thinking=True)
 
@@ -236,6 +243,25 @@ async def test_the_answer_of_a_call_asked_whole_is_what_was_recorded(
 
     assert response.status_code == 200, response.text
     as_recorded("called.json", json.dumps(response.json(), indent=2) + "\n")
+
+
+async def test_the_answer_of_a_signed_call_asked_whole_is_what_was_recorded(
+    start_app: Any,
+    settings: Settings,
+    migrated: str,
+    plans_with: Any,
+    db: AsyncSession,
+    lineup: Any,
+) -> None:
+    """The body of `called_signed.sse`'s answer, asked whole: its call holds the
+    signature beside its function, for an SDK to read, and to send back with the call."""
+    assert migrated
+    lineup.add("standard", *CALLED_SIGNED)
+
+    response = await asked(start_app, settings, plans_with, db, lineup.catalog(), body(tools=TOOLS))
+
+    assert response.status_code == 200, response.text
+    as_recorded("called_signed.json", json.dumps(response.json(), indent=2) + "\n")
 
 
 async def test_a_stream_by_a_model_that_stood_in_is_what_was_recorded(

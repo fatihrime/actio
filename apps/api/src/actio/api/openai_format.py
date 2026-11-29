@@ -36,6 +36,12 @@ its arguments JSON's compact text, and the last chunk's reason is `tool_calls`:
 
     data: {"id":"chatcmpl-…",…,"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"get_weather","arguments":"{\"city\":\"Izmir\"}"}}]},"logprobs":null,"finish_reason":null}]}
 
+A call whose model's server gave a thought's signature with it, as the Gemini API's do,
+says it after its function, as the Gemini API's own layer does, whole or streamed, and
+the request that sends the call back is taken with it there (ADR 0038):
+
+    "extra_content": {"google": {"thought_signature": "…"}}
+
 With `stream_options.include_usage`, every chunk has `usage`, `null`, and one more after
 the last, with no choice, has the tokens counted. What goes wrong once a stream has
 begun is its last event, OpenAI's error, and nothing follows it, `[DONE]` neither:
@@ -405,6 +411,25 @@ class ChatCompletionRequestToolCallFunction(Described):
     for nothing."""
 
 
+class ChatCompletionRequestToolCallGoogle(Described):
+    """What an earlier answer gave beside a call under `google`, as the Gemini API's own
+    layer gives it. Any member beside this one is passed over."""
+
+    thought_signature: str | None = None
+    """What the model's server gave with the call, as the answer gave it. It goes on
+    with the call, as it came, to a model whose server wants it back, and to no other.
+    Left out, `null` or empty: none."""
+
+
+class ChatCompletionRequestToolCallExtraContent(Described):
+    """What an earlier answer gave beside a call, as it gave it. Any member beside this
+    one is passed over."""
+
+    google: ChatCompletionRequestToolCallGoogle | None = None
+    """What the model's server gave with the call, as the answer gave it. Left out, or
+    `null`: nothing."""
+
+
 class ChatCompletionRequestToolCall(Described):
     """A call of a tool in an earlier answer, as the answer gave it. Any member beside
     these is passed over."""
@@ -416,6 +441,10 @@ class ChatCompletionRequestToolCall(Described):
     """`function`. Any other is refused."""
     function: ChatCompletionRequestToolCallFunction | None = None
     """The function called, which a call of type `function` needs."""
+    extra_content: ChatCompletionRequestToolCallExtraContent | None = None
+    """What the answer gave beside the call, such as the thought's signature the
+    model's server gave with it: send it back as it came. It goes on with the call to a
+    model whose server wants it back. Left out, or `null`: nothing."""
 
     @model_validator(mode="after")
     def _has_its_function(self) -> Self:
@@ -736,8 +765,9 @@ def messages_of(request: ChatCompletionRequest) -> list[Message]:
     """The messages of a request that nothing in was refused (`refused`), in the neutral
     format, in the order sent, and nothing added: each with its text, a list's parts
     joined by a line break; an earlier answer with its calls of tools, each with its
-    arguments as it was taken; and a tool's result with the name of the tool its call
-    called, the latest call before it of its id."""
+    arguments as it was taken, and the signature it came back with, as it came; and a
+    tool's result with the name of the tool its call called, the latest call before it
+    of its id."""
     made: list[Message] = []
     called: dict[str, str] = {}  # each call's id, and the name of the tool it called
     for message in request.messages:
@@ -751,7 +781,7 @@ def messages_of(request: ChatCompletionRequest) -> list[Message]:
             made.append(ToolResult(call_id, called.get(call_id, ""), text))
         elif message.role == "assistant" and message.tool_calls:
             calls = tuple(
-                ToolCall(call.id, function.name, function.arguments)
+                ToolCall(call.id, function.name, function.arguments, _signature_of(call))
                 for call in message.tool_calls
                 if (function := call.function) is not None
             )
@@ -760,6 +790,16 @@ def messages_of(request: ChatCompletionRequest) -> list[Message]:
         else:
             made.append(ROLES.get(message.role, User)(text))
     return made
+
+
+def _signature_of(call: ChatCompletionRequestToolCall) -> str:
+    """The signature an earlier answer gave beside a call, as the request sends it back:
+    empty for none. Nothing looks into it, or asks which model made it: one its model's
+    server can't read is that server's refusal. It is storable already, and isn't made
+    so again: `Body` did, inside seven objects and lists, well within the sixteen levels
+    it looks through."""
+    google = None if call.extra_content is None else call.extra_content.google
+    return (google.thought_signature or "") if google is not None else ""
 
 
 def tools_of(request: ChatCompletionRequest) -> tuple[ToolSpec, ...]:
@@ -865,6 +905,34 @@ class ChatCompletionToolCallFunction(Described):
     the tool's `parameters`: the program checks it before it runs the tool."""
 
 
+class ChatCompletionToolCallGoogle(Described):
+    """What the model's server gave with a call under `google`, as the Gemini API's own
+    layer gives it."""
+
+    thought_signature: str
+    """The signature of the model's thought, as its server gave it with the call: send it
+    back with the call, as it came, in the next request, and the model goes on from the
+    thought it holds."""
+
+
+class ChatCompletionToolCallExtraContent(Described):
+    """What the model's server gave with a call beside it, in the member the Gemini API's
+    own layer gives it in."""
+
+    google: ChatCompletionToolCallGoogle
+    """What the Gemini API's server gave with the call."""
+
+
+def _extra_of(call: ToolCall) -> ChatCompletionToolCallExtraContent | None:
+    """What a call is said with beside it: the signature its model's server gave with it,
+    or nothing when it gave none."""
+    if not call.signature:
+        return None
+    return ChatCompletionToolCallExtraContent(
+        google=ChatCompletionToolCallGoogle(thought_signature=call.signature)
+    )
+
+
 class ChatCompletionMessageToolCall(Described):
     """A call of one of the request's tools. The program runs the tool, and sends its
     result back in its next request, as a message of role `tool` whose `tool_call_id` is
@@ -878,6 +946,12 @@ class ChatCompletionMessageToolCall(Described):
     """Always `function`."""
     function: ChatCompletionToolCallFunction
     """The function called, and what with."""
+    extra_content: ChatCompletionToolCallExtraContent | None = Field(
+        default=None, exclude_if=lambda extra: extra is None
+    )
+    """What the model's server gave with the call, such as the signature of the model's
+    thought that the Gemini API gives: send it back with the call, as it came, in the
+    next request. Left out when it gave nothing."""
 
 
 class ChatCompletionMessage(Described):
@@ -989,7 +1063,10 @@ def completion(
                     reasoning=thought,
                     tool_calls=[
                         ChatCompletionMessageToolCall(
-                            id=call.id, type="function", function=_function_of(call)
+                            id=call.id,
+                            type="function",
+                            function=_function_of(call),
+                            extra_content=_extra_of(call),
                         )
                         for call in calls
                     ],
@@ -1065,7 +1142,7 @@ DONE = b"data: [DONE]\n\n"
 
 class ChatCompletionChunkToolCall(Described):
     """A call of one of the request's tools, whole, in a chunk of its own: never in
-    fragments, so each chunk of a call has every member."""
+    fragments, so each chunk of a call has all of it."""
 
     index: int
     """Its place among the answer's calls, from 0, in the order they came."""
@@ -1076,6 +1153,12 @@ class ChatCompletionChunkToolCall(Described):
     """Always `function`."""
     function: ChatCompletionToolCallFunction
     """The function called, and what with."""
+    extra_content: ChatCompletionToolCallExtraContent | None = Field(
+        default=None, exclude_if=lambda extra: extra is None
+    )
+    """What the model's server gave with the call, such as the signature of the model's
+    thought that the Gemini API gives: send it back with the call, as it came, in the
+    next request. Left out when it gave nothing."""
 
 
 class ChatCompletionChunkDelta(Described):
@@ -1166,7 +1249,11 @@ class Stream:
     def called(self, index: int, call: ToolCall) -> bytes:
         """The chunk of one call of a tool, whole, the answer's `index`-th from 0."""
         made = ChatCompletionChunkToolCall(
-            index=index, id=call.id, type="function", function=_function_of(call)
+            index=index,
+            id=call.id,
+            type="function",
+            function=_function_of(call),
+            extra_content=_extra_of(call),
         )
         return self._chunk(ChatCompletionChunkDelta(tool_calls=[made]))
 

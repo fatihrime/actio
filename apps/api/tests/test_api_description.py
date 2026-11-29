@@ -219,6 +219,37 @@ async def test_the_tools_of_a_chat_completion_and_their_calls_are_described(
     assert "`tool_choice`" in responses["502"]["description"]
 
 
+async def test_a_calls_thought_signature_is_described_where_it_is_given_and_sent_back(
+    description: dict[str, Any],
+) -> None:
+    """Beside a call, after its function, whole and streamed, and in an earlier answer's
+    call sent back: every model it is given and taken in, and every member of each, is
+    described (ADR 0038). Given, the member is left out when there is none, and so is
+    never required."""
+    schemas = description["components"]["schemas"]
+
+    for name in (
+        "ChatCompletionToolCallExtraContent",
+        "ChatCompletionToolCallGoogle",
+        "ChatCompletionRequestToolCallExtraContent",
+        "ChatCompletionRequestToolCallGoogle",
+    ):
+        assert schemas[name]["description"], name
+        for member, about in schemas[name]["properties"].items():
+            assert about.get("description"), f"{name}.{member}"
+    for name in (
+        "ChatCompletionMessageToolCall",
+        "ChatCompletionChunkToolCall",
+        "ChatCompletionRequestToolCall",
+    ):
+        members = schemas[name]["properties"]
+        assert list(members)[-1] == "extra_content", name
+        assert members["extra_content"]["description"], name
+        assert "extra_content" not in schemas[name].get("required", []), name
+    given = schemas["ChatCompletionToolCallGoogle"]
+    assert given["required"] == ["thought_signature"]
+
+
 async def test_no_operation_of_the_gateway_claims_a_422(description: dict[str, Any]) -> None:
     """The framework describes one for a route with a path parameter, or a body. No
     route under `/v1/` answers one: a body that isn't of the expected form is a 400

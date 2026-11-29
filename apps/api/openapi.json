@@ -1773,6 +1773,17 @@
           "function": {
             "$ref": "#/components/schemas/ChatCompletionToolCallFunction",
             "description": "The function called, and what with."
+          },
+          "extra_content": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChatCompletionToolCallExtraContent"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the model's server gave with the call, such as the signature of the model's\nthought that the Gemini API gives: send it back with the call, as it came, in the\nnext request. Left out when it gave nothing."
           }
         },
         "type": "object",
@@ -2202,6 +2213,17 @@
               }
             ],
             "description": "The function called, which a call of type `function` needs."
+          },
+          "extra_content": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChatCompletionRequestToolCallExtraContent"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the answer gave beside the call, such as the thought's signature the\nmodel's server gave with it: send it back as it came. It goes on with the call to a\nmodel whose server wants it back. Left out, or `null`: nothing."
           }
         },
         "type": "object",
@@ -2211,6 +2233,24 @@
         ],
         "title": "ChatCompletionRequestToolCall",
         "description": "A call of a tool in an earlier answer, as the answer gave it. Any member beside\nthese is passed over."
+      },
+      "ChatCompletionRequestToolCallExtraContent": {
+        "properties": {
+          "google": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChatCompletionRequestToolCallGoogle"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the model's server gave with the call, as the answer gave it. Left out, or\n`null`: nothing."
+          }
+        },
+        "type": "object",
+        "title": "ChatCompletionRequestToolCallExtraContent",
+        "description": "What an earlier answer gave beside a call, as it gave it. Any member beside this\none is passed over."
       },
       "ChatCompletionRequestToolCallFunction": {
         "properties": {
@@ -2233,6 +2273,25 @@
         ],
         "title": "ChatCompletionRequestToolCallFunction",
         "description": "The function an earlier answer called, and what with."
+      },
+      "ChatCompletionRequestToolCallGoogle": {
+        "properties": {
+          "thought_signature": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Thought Signature",
+            "description": "What the model's server gave with the call, as the answer gave it. It goes on\nwith the call, as it came, to a model whose server wants it back, and to no other.\nLeft out, `null` or empty: none."
+          }
+        },
+        "type": "object",
+        "title": "ChatCompletionRequestToolCallGoogle",
+        "description": "What an earlier answer gave beside a call under `google`, as the Gemini API's own\nlayer gives it. Any member beside this one is passed over."
       },
       "ChatCompletionResponseFormat": {
         "properties": {
@@ -2294,6 +2353,20 @@
         "title": "ChatCompletionTool",
         "description": "A tool the program offers the model: the program runs it when the model calls it,\nand sends back the result in its next request. Nothing here runs a tool. Any member\nbeside these is passed over."
       },
+      "ChatCompletionToolCallExtraContent": {
+        "properties": {
+          "google": {
+            "$ref": "#/components/schemas/ChatCompletionToolCallGoogle",
+            "description": "What the Gemini API's server gave with the call."
+          }
+        },
+        "type": "object",
+        "required": [
+          "google"
+        ],
+        "title": "ChatCompletionToolCallExtraContent",
+        "description": "What the model's server gave with a call beside it, in the member the Gemini API's\nown layer gives it in."
+      },
       "ChatCompletionToolCallFunction": {
         "properties": {
           "name": {
@@ -2314,6 +2387,21 @@
         ],
         "title": "ChatCompletionToolCallFunction",
         "description": "The function a model called, and what with."
+      },
+      "ChatCompletionToolCallGoogle": {
+        "properties": {
+          "thought_signature": {
+            "type": "string",
+            "title": "Thought Signature",
+            "description": "The signature of the model's thought, as its server gave it with the call: send it\nback with the call, as it came, in the next request, and the model goes on from the\nthought it holds."
+          }
+        },
+        "type": "object",
+        "required": [
+          "thought_signature"
+        ],
+        "title": "ChatCompletionToolCallGoogle",
+        "description": "What the model's server gave with a call under `google`, as the Gemini API's own\nlayer gives it."
       },
       "ChatCompletionToolFunction": {
         "properties": {
@@ -3969,7 +4057,7 @@
         "type": "object"
       },
       "ChatCompletionChunkToolCall": {
-        "description": "A call of one of the request's tools, whole, in a chunk of its own: never in\nfragments, so each chunk of a call has every member.",
+        "description": "A call of one of the request's tools, whole, in a chunk of its own: never in\nfragments, so each chunk of a call has all of it.",
         "properties": {
           "index": {
             "description": "Its place among the answer's calls, from 0, in the order they came.",
@@ -3990,6 +4078,18 @@
           "function": {
             "$ref": "#/components/schemas/ChatCompletionToolCallFunction",
             "description": "The function called, and what with."
+          },
+          "extra_content": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChatCompletionToolCallExtraContent"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "What the model's server gave with the call, such as the signature of the model's\nthought that the Gemini API gives: send it back with the call, as it came, in the\nnext request. Left out when it gave nothing."
           }
         },
         "required": [

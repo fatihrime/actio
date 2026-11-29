@@ -256,6 +256,16 @@ class ModelEntry(BaseModel):
     thinking_on: dict[str, JsonValue] | None = None
     """What a request to the model holds when a turn asks for reasoning, in place of
     nothing. Only where `thinking_off` may be, and as it may be."""
+    thought_signatures: bool = Field(default=False, strict=True)
+    """Whether the model wants each earlier call of a tool sent back with the thought's
+    signature its server gave with it, as the Gemini API's models do, which refuse a
+    call sent back without one (ADR 0038). Then a call that has one is sent with it, and
+    the first call of an answer that has none, as another server's model made it, with
+    Google's stand-in. Of the model, not of its provider: Google's documentation says
+    its 3 and 4 series require it, and its 2.5 models don't. Only for a model of an
+    "openai-compatible"
+    server, and `true` or `false` alone: a string or a number is a mistake. Left out,
+    false: no signature is sent."""
     then: tuple[Name, ...] = ()
     """Other models of the file, asked in this one's place, in this order, when it can't
     answer before the first word (ADR 0028). Their own `then` isn't followed."""
@@ -348,6 +358,11 @@ class CatalogFile(BaseModel):
                             f"models.{name}: `{told}` can't hold `{member}`, "
                             "which Actio writes into a request itself"
                         )
+            if provider.kind == "ollama" and "thought_signatures" in model.model_fields_set:
+                raise ValueError(
+                    f"models.{name}: leave `thought_signatures` out for a model on Ollama, "
+                    "whose API has no place for a thought's signature"
+                )
             for stand_in in model.then:
                 if stand_in == name:
                     raise ValueError(f"models.{name}: `then` can't name the model itself")
@@ -1758,7 +1773,8 @@ async def build(
         def chat_of(entry: ModelEntry) -> ChatProvider:
             """The one client of an Ollama, for every model on it. For a server that
             speaks OpenAI's API, a model's own, over its provider's HTTP client: what
-            the model is told about reasoning is its own."""
+            the model is told about reasoning is its own, and so is whether it is sent
+            the thoughts' signatures."""
             if entry.provider in ollamas:
                 return ollamas[entry.provider]
             return OpenAICompatible(
@@ -1767,6 +1783,7 @@ async def build(
                 timeouts=file.providers[entry.provider].timeouts,
                 thinking_off=entry.thinking_off,
                 thinking_on=entry.thinking_on,
+                thought_signatures=entry.thought_signatures,
             )
 
         # One for each model on a provider: two models of the file that are one model on

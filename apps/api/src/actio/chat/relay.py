@@ -147,7 +147,8 @@ class Relayed:
     """The tokens its row of the ledger counts. `None`: nothing was counted."""
     calls: tuple[ToolCall, ...] = ()
     """The model's calls of the tools its request offered, in the order it made them,
-    each made storable: its id, its name and its arguments. Empty when it called none."""
+    each made storable: its id, its name, its arguments and the signature its server
+    gave with it. Empty when it called none."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -403,17 +404,17 @@ def _of_another_tool(call: ToolCall, required: MustCall | None) -> bool:
 
 def _taken(call: ToolCall) -> ToolCall:
     """A call of a tool as the model made it, made storable where it comes in: its id,
-    its name, and its arguments at every level, the names of their members too.
-    Arguments that JSON's text can't write again, such as `NaN`, or of more than
-    `NESTED_AT_MOST` levels, are the model's failure: an answer written with them would
-    be none."""
+    its name, its arguments at every level, the names of their members too, and the
+    signature its server gave with it, kept with it to be handed on. Arguments that
+    JSON's text can't write again, such as `NaN`, or of more than `NESTED_AT_MOST`
+    levels, are the model's failure: an answer written with them would be none."""
     try:
         arguments = storable_json(dict(call.arguments))
     except ValueError:  # a `TooDeepError` too
         raise ProviderError(
             "the model called a tool with arguments that can't be passed on as JSON"
         ) from None
-    return ToolCall(storable(call.id), storable(call.name), arguments)
+    return ToolCall(storable(call.id), storable(call.name), arguments, storable(call.signature))
 
 
 def _without_the_call(answered: Link | None, calls: list[ToolCall], request_id: uuid.UUID) -> bool:

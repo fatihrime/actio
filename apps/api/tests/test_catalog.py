@@ -61,6 +61,7 @@ from actio_fakellm.app import DEFAULT_MODELS as FAKE_MODELS
 from actio_fakellm.app import QUIET
 from actio_fakellm.app import create_app as create_fake_llm
 from actio_llm import (
+    Assistant,
     ChatProvider,
     ChatRequest,
     ConnectionFailedError,
@@ -84,6 +85,7 @@ from actio_llm import (
     Timeouts,
     TookTooLongError,
     ToolCall,
+    ToolResult,
     UnsupportedFeatureError,
     UnsupportedServerError,
     Usage,
@@ -93,6 +95,7 @@ from actio_llm import (
     tokens_in,
 )
 from actio_llm.breaker import Opened, Outcome
+from actio_llm.openai_compatible import SIGNATURE_STAND_IN
 
 pytestmark = pytest.mark.anyio
 
@@ -403,6 +406,15 @@ async def test_the_example_that_offers_free_cloud_models_opens_with_their_keys(
             "tokens a minute": ("gemini", "gemini-3.5-flash-lite", 225_000),
         },
     }
+    # The Gemini API refuses a call sent back without its thought's signature: its two
+    # models are sent theirs, and Groq's and the local one none.
+    assert {name: model.thought_signatures for name, model in file.models.items()} == {
+        "standard": False,
+        "groq-large": False,
+        "groq-small": False,
+        "gemini-flash": True,
+        "gemini-lite": True,
+    }
 
 
 def test_a_file_says_which_models_run_where(tmp_path: Path) -> None:
@@ -412,6 +424,27 @@ def test_a_file_says_which_models_run_where(tmp_path: Path) -> None:
     assert list(file.models) == ["standard", "big"]
     assert file.models["big"].thinking is True
     assert file.providers["lab"].url == "http://lab.internal:8000/v1"
+    # Left out, a model is sent no thought's signature.
+    assert [model.thought_signatures for model in file.models.values()] == [False, False]
+
+
+@pytest.mark.parametrize("said", [True, False])
+def test_a_file_says_which_models_are_sent_their_thoughts_signatures(
+    tmp_path: Path, said: bool
+) -> None:
+    """Of a model of a server that speaks OpenAI's API, whether or not it can reason:
+    Gemini's flash-lite signs a call without reasoning."""
+    file = read_file(
+        written(
+            tmp_path,
+            GOOD.replace(
+                "thinking = true", f"thinking = false\nthought_signatures = {str(said).lower()}"
+            ),
+        )
+    )
+
+    assert file.models["big"].thought_signatures is said
+    assert file.models["standard"].thought_signatures is False
 
 
 async def test_a_file_names_the_model_that_writes_titles_or_none(tmp_path: Path) -> None:
@@ -609,6 +642,26 @@ MISTAKES = {
         "thinking = true",
         "thinking = true\nthinking_on = { extra_body = { at = 1979-05-27 } }",
         "models.big.thinking_on",
+    ),
+    "thought signatures for a model on Ollama": (
+        "max_output_tokens = 2048",
+        "max_output_tokens = 2048\nthought_signatures = true",
+        "models.standard: leave `thought_signatures` out for a model on Ollama",
+    ),
+    "no thought signatures, said of a model on Ollama": (
+        "max_output_tokens = 2048",
+        "max_output_tokens = 2048\nthought_signatures = false",
+        "models.standard: leave `thought_signatures` out for a model on Ollama",
+    ),
+    "thought signatures written as a word": (
+        "thinking = true",
+        'thinking = true\nthought_signatures = "yes"',
+        "models.big.thought_signatures",
+    ),
+    "thought signatures written as a number": (
+        "thinking = true",
+        "thinking = true\nthought_signatures = 1",
+        "models.big.thought_signatures",
     ),
     "a stand-in that isn't one of the models": (
         "thinking = true",
@@ -4080,6 +4133,61 @@ thinking_off = {}
     ]
     assert big.gate is not None
     assert big.gate is small.gate is lite.gate
+
+
+async def test_a_model_the_file_says_wants_signatures_is_sent_them_and_another_none() -> None:
+    """Two models of one server that speaks OpenAI's API, each through its own client: an
+    earlier answer's call that has no signature, as another server's model made it, goes
+    to the one that wants them with Google's stand-in, and one that has its own with
+    that; to the other with nothing beside it."""
+    file = parsed(
+        GOOD
+        + """
+[models.signed]
+title = "The lab's model that wants signatures"
+provider = "lab"
+model = "fake-signed"
+context_window = 8192
+max_output_tokens = 1024
+thought_signatures = true
+"""
+    )
+    sent: list[dict[str, Any]] = []
+
+    def answer(request: httpx2.Request) -> httpx2.Response:
+        sent.append(json.loads(request.content))
+        return httpx2.Response(
+            200, content=b'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n'
+        )
+
+    unsigned = ToolCall("fc_1", "get_weather", {"city": "Izmir"})
+    signed = ToolCall("call_2", "get_weather", {"city": "Bursa"}, "c2lnbmF0dXJl")
+
+    async with catalogs.build(
+        file, ollama_url="http://ollama", transports={"lab": httpx2.MockTransport(answer)}
+    ) as catalog:
+        for offered in (catalog.get("signed"), catalog.get("big")):
+            for call in (unsigned, signed):
+                request = ChatRequest(
+                    offered.model,
+                    [
+                        User("Weather?"),
+                        Assistant(tool_calls=(call,)),
+                        ToolResult(call.id, call.name, "Sunny."),
+                    ],
+                )
+                async with aclosing(offered.chat.stream(request)) as events:
+                    async for _ in events:
+                        pass
+
+    beside = [body["messages"][1]["tool_calls"][0].get("extra_content") for body in sent]
+    assert [body["model"] for body in sent] == ["fake-signed"] * 2 + ["fake-chat"] * 2
+    assert beside == [
+        {"google": {"thought_signature": SIGNATURE_STAND_IN}},
+        {"google": {"thought_signature": "c2lnbmF0dXJl"}},
+        None,
+        None,
+    ]
 
 
 # --- Asking about a model -------------------------------------------------------------

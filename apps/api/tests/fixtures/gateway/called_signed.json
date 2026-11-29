@@ -1,0 +1,40 @@
+{
+  "id": "chatcmpl-01900000-0000-7000-8000-000000000002",
+  "object": "chat.completion",
+  "created": 1794312000,
+  "model": "standard",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+          {
+            "id": "call_1",
+            "type": "function",
+            "function": {
+              "name": "get_weather",
+              "arguments": "{\"city\":\"Izmir\"}"
+            },
+            "extra_content": {
+              "google": {
+                "thought_signature": "made-up-signature"
+              }
+            }
+          }
+        ]
+      },
+      "logprobs": null,
+      "finish_reason": "tool_calls"
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 12,
+    "completion_tokens": 5,
+    "total_tokens": 17,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    }
+  }
+}

@@ -1,0 +1,8 @@
+data: {"id":"chatcmpl-01900000-0000-7000-8000-000000000002","object":"chat.completion.chunk","created":1794312000,"model":"standard","choices":[{"index":0,"delta":{"role":"assistant","content":""},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-01900000-0000-7000-8000-000000000002","object":"chat.completion.chunk","created":1794312000,"model":"standard","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"get_weather","arguments":"{\"city\":\"Izmir\"}"},"extra_content":{"google":{"thought_signature":"made-up-signature"}}}]},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-01900000-0000-7000-8000-000000000002","object":"chat.completion.chunk","created":1794312000,"model":"standard","choices":[{"index":0,"delta":{},"logprobs":null,"finish_reason":"tool_calls"}]}
+
+data: [DONE]
+

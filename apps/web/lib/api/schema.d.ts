@@ -702,6 +702,12 @@ export interface components {
             type: "function";
             /** @description The function called, and what with. */
             function: components["schemas"]["ChatCompletionToolCallFunction"];
+            /**
+             * @description What the model's server gave with the call, such as the signature of the model's
+             *     thought that the Gemini API gives: send it back with the call, as it came, in the
+             *     next request. Left out when it gave nothing.
+             */
+            extra_content?: components["schemas"]["ChatCompletionToolCallExtraContent"] | null;
         };
         /**
          * ChatCompletionNamedToolChoice
@@ -925,6 +931,24 @@ export interface components {
             type: string;
             /** @description The function called, which a call of type `function` needs. */
             function?: components["schemas"]["ChatCompletionRequestToolCallFunction"] | null;
+            /**
+             * @description What the answer gave beside the call, such as the thought's signature the
+             *     model's server gave with it: send it back as it came. It goes on with the call to a
+             *     model whose server wants it back. Left out, or `null`: nothing.
+             */
+            extra_content?: components["schemas"]["ChatCompletionRequestToolCallExtraContent"] | null;
+        };
+        /**
+         * ChatCompletionRequestToolCallExtraContent
+         * @description What an earlier answer gave beside a call, as it gave it. Any member beside this
+         *     one is passed over.
+         */
+        ChatCompletionRequestToolCallExtraContent: {
+            /**
+             * @description What the model's server gave with the call, as the answer gave it. Left out, or
+             *     `null`: nothing.
+             */
+            google?: components["schemas"]["ChatCompletionRequestToolCallGoogle"] | null;
         };
         /**
          * ChatCompletionRequestToolCallFunction
@@ -943,6 +967,20 @@ export interface components {
              *     for nothing.
              */
             arguments: string;
+        };
+        /**
+         * ChatCompletionRequestToolCallGoogle
+         * @description What an earlier answer gave beside a call under `google`, as the Gemini API's own
+         *     layer gives it. Any member beside this one is passed over.
+         */
+        ChatCompletionRequestToolCallGoogle: {
+            /**
+             * Thought Signature
+             * @description What the model's server gave with the call, as the answer gave it. It goes on
+             *     with the call, as it came, to a model whose server wants it back, and to no other.
+             *     Left out, `null` or empty: none.
+             */
+            thought_signature?: string | null;
         };
         /**
          * ChatCompletionResponseFormat
@@ -988,6 +1026,15 @@ export interface components {
             function?: components["schemas"]["ChatCompletionToolFunction"] | null;
         };
         /**
+         * ChatCompletionToolCallExtraContent
+         * @description What the model's server gave with a call beside it, in the member the Gemini API's
+         *     own layer gives it in.
+         */
+        ChatCompletionToolCallExtraContent: {
+            /** @description What the Gemini API's server gave with the call. */
+            google: components["schemas"]["ChatCompletionToolCallGoogle"];
+        };
+        /**
          * ChatCompletionToolCallFunction
          * @description The function a model called, and what with.
          */
@@ -1004,6 +1051,20 @@ export interface components {
              *     the tool's `parameters`: the program checks it before it runs the tool.
              */
             arguments: string;
+        };
+        /**
+         * ChatCompletionToolCallGoogle
+         * @description What the model's server gave with a call under `google`, as the Gemini API's own
+         *     layer gives it.
+         */
+        ChatCompletionToolCallGoogle: {
+            /**
+             * Thought Signature
+             * @description The signature of the model's thought, as its server gave it with the call: send it
+             *     back with the call, as it came, in the next request, and the model goes on from the
+             *     thought it holds.
+             */
+            thought_signature: string;
         };
         /**
          * ChatCompletionToolFunction
@@ -2017,7 +2078,7 @@ export interface components {
         /**
          * ChatCompletionChunkToolCall
          * @description A call of one of the request's tools, whole, in a chunk of its own: never in
-         *     fragments, so each chunk of a call has every member.
+         *     fragments, so each chunk of a call has all of it.
          */
         ChatCompletionChunkToolCall: {
             /**
@@ -2039,6 +2100,13 @@ export interface components {
             type: "function";
             /** @description The function called, and what with. */
             function: components["schemas"]["ChatCompletionToolCallFunction"];
+            /**
+             * @description What the model's server gave with the call, such as the signature of the model's
+             *     thought that the Gemini API gives: send it back with the call, as it came, in the
+             *     next request. Left out when it gave nothing.
+             * @default null
+             */
+            extra_content: components["schemas"]["ChatCompletionToolCallExtraContent"] | null;
         };
         /**
          * OpenAIError
