@@ -467,8 +467,8 @@ describe("the list", () => {
     const rows = within(list).getAllByRole("listitem").map(linesOf);
     expect(rows.map((lines) => lines.at(-1))).toEqual([
       "Spent nothing",
-      "Spent nothing in 3 answered requests",
-      "Spent 1,234 credits in 56 answered requests",
+      "Spent nothing in 3 counted requests",
+      "Spent 1,234 credits in 56 counted requests",
     ]);
     // A key never used has the same lines as any: that it was never used, then what it
     // spent.
@@ -607,7 +607,7 @@ describe("the revoked keys", () => {
         "Made on May 20, 2025",
         "Last used today at 8:45 AM",
         "Revoked today at 9:00 AM",
-        "Spent 9 credits in 2 answered requests",
+        "Spent 9 credits in 2 counted requests",
       ],
       [
         "Fig",
@@ -623,7 +623,7 @@ describe("the revoked keys", () => {
         "Made on Jun 1, 2026",
         "Last used on Nov 9, 2026",
         "Revoked on Nov 9, 2026",
-        "Spent nothing in 3 answered requests",
+        "Spent nothing in 3 counted requests",
       ],
     ]);
     // None can be revoked again, or brought back.

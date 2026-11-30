@@ -262,7 +262,7 @@ test("each key says what its chat completions spent, in the account's place, its
   const firstRow = rowOf("First");
   const secondRow = rowOf("Second");
   await expect(firstRow.locator("p").last()).toHaveText(
-    "Spent 9 credits in 2 answered requests",
+    "Spent 9 credits in 2 counted requests",
   );
   await expect(secondRow.locator("p").last()).toHaveText("Spent nothing");
   const showRevoked = keys.getByRole("button", { name: "Revoked keys" });
@@ -290,7 +290,7 @@ test("each key says what its chat completions spent, in the account's place, its
   // midnight came between its last look and the revoking, when it is the day.
   await expect(revokedRows).toContainText(/Revoked (today at|on) /);
   await expect(revokedRows.locator("p").last()).toHaveText(
-    "Spent 9 credits in 2 answered requests",
+    "Spent 9 credits in 2 counted requests",
   );
 
   // Listed by the API apart from the keys that count, saying what it spent and when it
@@ -513,7 +513,24 @@ test("a key made in the page is given a call of the program's own tool, and the 
   expect(answered.choices[0]?.finish_reason).toBe("stop");
 });
 
-test("a call streamed is read whole by the SDK's helper, and a call required of a model that answers in words is the SDK's 502", async ({
+/** What the account's one key has spent, as the page's own read of its keys says it,
+ * with its session. */
+async function spentByTheKey(
+  page: Page,
+): Promise<{ credits: number; requests: number }> {
+  const listed = await page.request.get("/api/keys");
+  expect(listed.status()).toBe(200);
+  const { keys } = (await listed.json()) as {
+    keys: { spent: { credits: number; requests: number } }[];
+  };
+  const [only] = keys;
+  if (only === undefined || keys.length !== 1) {
+    throw new Error("The account has no key, or more than one.");
+  }
+  return only.spent;
+}
+
+test("a call streamed is read whole by the SDK's helper, and a call required of a model that answers in words is the SDK's 502, which is counted and not to be tried again", async ({
   chat,
   page,
   baseURL,
@@ -542,7 +559,9 @@ test("a call streamed is read whole by the SDK's helper, and a call required of 
 
   // The fake answers in words whatever `tool_choice` says. Nothing of them is handed on
   // without the call, so a stream never begins either: the 502 is the status, whole or
-  // streamed.
+  // streamed. What the fake wrote is counted all the same, which the error says, and the
+  // SDK is told not to try it again by itself.
+  const before = await spentByTheKey(page);
   for (const stream of [false, true]) {
     const notCalled = await refusal(
       sdk.chat.completions.create({
@@ -561,8 +580,20 @@ test("a call streamed is read whole by the SDK's helper, and a call required of 
       type: "server_error",
       code: null,
       param: "tool_choice",
+      message:
+        "502 The model didn't call a tool, as the request's `tool_choice` requires. Try again, or send `tool_choice` as \"auto\". What the model wrote was counted against this key's account.",
     });
+    expect(
+      (notCalled as InternalServerError).headers.get("x-should-retry"),
+      `stream: ${String(stream)}`,
+    ).toBe("false");
   }
+  // The fake counts a word as a token, by its own count: one read, and two written,
+  // "Echo: Weather?", for each of the two, at a credit a word.
+  expect(await spentByTheKey(page)).toEqual({
+    credits: before.credits + 6,
+    requests: before.requests + 2,
+  });
 });
 
 test("a key that asks for more chat completions at once than its plan's pace is refused the rest, each with how long to wait", async ({

@@ -9,34 +9,34 @@ describe("spentInWords", () => {
 
   it("says the requests that a model answered for nothing, one and more", () => {
     expect(spentInWords({ credits: 0, requests: 1 })).toBe(
-      "Spent nothing in 1 answered request",
+      "Spent nothing in 1 counted request",
     );
     expect(spentInWords({ credits: 0, requests: 3 })).toBe(
-      "Spent nothing in 3 answered requests",
+      "Spent nothing in 3 counted requests",
     );
   });
 
   it("says the credits and the requests, each one and more", () => {
     expect(spentInWords({ credits: 1, requests: 1 })).toBe(
-      "Spent 1 credit in 1 answered request",
+      "Spent 1 credit in 1 counted request",
     );
     expect(spentInWords({ credits: 1, requests: 2 })).toBe(
-      "Spent 1 credit in 2 answered requests",
+      "Spent 1 credit in 2 counted requests",
     );
     expect(spentInWords({ credits: 9, requests: 1 })).toBe(
-      "Spent 9 credits in 1 answered request",
+      "Spent 9 credits in 1 counted request",
     );
     expect(spentInWords({ credits: 9, requests: 2 })).toBe(
-      "Spent 9 credits in 2 answered requests",
+      "Spent 9 credits in 2 counted requests",
     );
   });
 
   it("groups the thousands, as the page writes a whole number", () => {
     expect(spentInWords({ credits: 1_234_567, requests: 1_234 })).toBe(
-      "Spent 1,234,567 credits in 1,234 answered requests",
+      "Spent 1,234,567 credits in 1,234 counted requests",
     );
     expect(spentInWords({ credits: 0, requests: 12_345 })).toBe(
-      "Spent nothing in 12,345 answered requests",
+      "Spent nothing in 12,345 counted requests",
     );
   });
 });
