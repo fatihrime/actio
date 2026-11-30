@@ -163,3 +163,63 @@ A turn whose model fails leaves one warning in the log. It now reads `turn …: 
 - **The sixteen levels still hold every string the API reads as text,** with room to spare, and nothing of the code changed.
 - **JSON passed on as it came,** a tool's schema and an earlier call's arguments, may go deeper than sixteen: it is made storable by a rule of its own, a hundred levels down (`storable_json`, ADR 0037).
 - **Why only now:** the review of ADR 0038 counted where a call's signature sits, and found the sentence.
+
+### 2026-11-30: a test's migrated database is a copy of one migrated once
+
+"Each test gets its own empty database", under "How it is tested", now holds for the tests that take the fixture `database_url` alone. Every test still gets a database of its own, but a test that needs the tables no longer has the migrations run on it.
+
+**Why only now.** On 2026-11-29 CI's main job was cancelled at its limit of 15 minutes, with every test passed, where it had taken 12: its runner was slower at everything, the static checks by 40 %. The next push took 16 minutes, on a runner as slow, under a limit of 25 by then. The suite was timed here, part by part, to see what it spends its time on, and the tests' databases showed:
+
+- of 3,410 Python tests, 1,541 ask for a database with every migration applied: 385 name the fixture `migrated` themselves, and the rest take a fixture that names it, such as `api` or `db`;
+- each of those had the 18 migrations run on a database of its own, which took 154 ms of the 188 ms such a database cost, from made to dropped;
+- 957 tests took 0.1 to 0.2 s to take down, where dropping a database takes 10 ms.
+
+**Decided:**
+
+- **A test that names `migrated` is given a copy.** `database_url`, the fixture that makes a test's database, reads what the test asks for before any of its fixtures is made: pytest's `request.fixturenames`, which holds what the test's own signature names and what its fixtures name. For a test that names `migrated` it makes the database with `CREATE DATABASE … TEMPLATE`, from a database the migrations were run on once, when a test of the run first asked for one (the fixture `migrated_once`). A copy takes about as long to make as an empty database.
+- **A test that takes `database_url` alone is given an empty database,** as before. Those are the tests of the migrations, which run them from nothing, undo them and start six migrators at once, and the tests of a process on a database that was never migrated. A migration that fails still fails there, in the tests written for it.
+- **The database the copies are made of takes no connection** (`ALLOW_CONNECTIONS false`). A row written there would be in every database made after it, and Postgres makes a copy only while nobody is connected to the database it copies. A test that tries to connect is refused.
+- **`migrated` is right however it is asked for.** A test that asks for it with `request.getfixturevalue` alone, which `database_url` can't know of beforehand, has an empty database by then. The fixture runs the migrations on it, as it did for every test.
+- **A database's connections are ended before it is dropped.** A test's app is still running when its database is dropped: the fixture that shuts apps down is set up before the one that makes the database, and so is taken down after it. `DROP DATABASE … WITH (FORCE)` ended those connections itself, and then took 116 ms. The fixture now ends them first (`pg_terminate_backend`), the connections of the tests' own role alone, looks until none of those is left, for a tenth of a second at the most, and drops with `FORCE` all the same, for a connection made in between or another role's.
+
+**Measured** on 2026-11-30, on an Apple M1 Pro with Docker 29.9.3, against Postgres 17.11 from the image pinned in `compose.yaml`, started as the tests' own server is: its data in memory, `fsync` off. The medians of 40 runs each, with nothing else running, and each statement with the connection it takes:
+
+| A test's database | Made | The migrations | Dropped | In all |
+|---|---|---|---|---|
+| Empty, then every migration, as before | 22 ms | 154 ms | 10 ms | 188 ms |
+| A copy of a migrated database | 24 ms | | 11 ms | 36 ms |
+
+- **A copy is the database the migrations build.** `pg_dump` of a copy, its schema and its rows, is line for line that of a database migrated from nothing, 1,550 lines. A copy doesn't take what was set on the database itself (`ALTER DATABASE … SET`), and no migration sets anything there.
+- **What Postgres asks in return.** A copy asked for while one connection to the copied database was open was refused after 5.2 s ("source database … is being accessed by other users"). The function that runs the migrations leaves no connection behind, and eight copies of one database asked for at once were all made.
+- **Dropping a database,** the medians of 30: 11 ms when nobody was ever connected, 10 ms with a connection closed just before, 116 ms with one left open, and 12 ms with one left open that was ended first and looked for. It was gone at the first look in all 30.
+- **The whole suite,** `uv run pytest --cov` as `make test` runs it, twice within the hour on that machine. The second run had four of the five tests below, since the last was written after it.
+
+    | | Before | After |
+    |---|---|---|
+    | The run | 704 s, 3,402 passed | 354 s, 3,406 passed |
+    | Its set-ups of 0.02 s or more, added up | 297 s in 1,579 | 52 s in 1,583 |
+    | Its teardowns of 0.02 s or more, added up | 117 s in 974 | 5 s in 67 |
+
+- **A migration that fails,** planted in a scratch copy of the tree. The tests of the migrations fail as before. Each test that names `migrated` ends in an error at its set-up, with the migration's own error: for the 30 such tests of one file the migrations were tried once, and the run took 1.3 s. No database was left on the server, the half-made one that was to be copied included.
+
+**Not taken:**
+
+- **`migrated` dropping the empty database and making the copy in its place,** which needs no look at what the test names. It makes and drops one more empty database for each such test: 32 ms by the parts above, 49 s over the suite.
+- **`STRATEGY FILE_COPY`.** A copy was made in 17 ms with it, against 24 ms by the server's default, about 10 s over the suite. Left at the default: it is 3 % of what the suite takes now, and it was timed on the tests' own server alone, not on one a developer brings (`ACTIO_TEST_POSTGRES_URL`).
+- **Running the tests in parallel** was not tried.
+
+**What it leaves:**
+
+- **No test holds the drop's speed.** With the connections not ended first, or ended and not waited for, every test passes, and by the teardowns added up above the suite takes about two minutes longer. A test that allowed a tenth of a second would fail on a slow runner with nothing wrong.
+- **No test holds that the database to be copied is dropped,** at a run's end or when its migrations fail. Both were seen by hand: a server given by its address held no database of the tests after a run, and none after the run with the migration that fails.
+- **No test holds that only the role's own connections are ended:** the tests' own server is asked as a superuser, which may end any. It was tried by hand, under "The review".
+- **A test's app still outlives its database by a moment,** as it did. Its connections are ended under it, as `FORCE` ended them before.
+- **A new migration costs the suite its own time once a run,** where it cost that for each of 1,541 tests.
+- **Most of a run is the tests themselves now.** Of the 354 s, the tests' own calls of 0.02 s or more add up to 267 s.
+
+**Tested,** in `test_schema.py`: a test that names `migrated` is given a database at the newest migration that nothing had connected to, by the server's own count (`pg_stat_database.sessions`, which was 0 for a copy and 1 for a database the migrations were run on, 25 times of 25); so is a test that names it through another fixture; one that asks for it late has the migrations run then; the database the tests copy refuses a connection; and no database of an earlier test is left on the run's own server. Thirteen mistakes were planted in a scratch copy, one at a time. Nine failed a test: seven one of those five, and two a test of the migrations that was there already, every database made as a copy and the second database of a test that compares two made as one. The other four fail nothing, and are the first three points of "What it leaves".
+
+**The review,** by a reviewer that had not seen the change written, once: nothing that had to be fixed, and seven smaller points, all taken.
+
+- **One was in the code.** The fixture ended every connection to a database before dropping it. A role that is no superuser is refused that statement when one of the backends isn't its to end, and the database would have been left on a server a developer brings. Tried with such a role, and a superuser's connection standing in for a backend it may not end: refused, "permission denied to terminate process", and nothing is refused when the role ends its own alone. So only the role's own are ended, and any other is `FORCE`'s, as before.
+- **The others were words:** a copy said to be no slower than an empty database, where the table says 24 ms against 22; the two minutes, said as measured where they are the teardowns added up; which tests the planted mistakes failed; the opening sentence, narrower than the decision under it; and two things no test holds that weren't said.
