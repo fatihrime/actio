@@ -1708,7 +1708,8 @@ export interface components {
         PriceOut: {
             /**
              * Input
-             * @description For what it reads: the conversation so far.
+             * @description For what it reads: all that it is sent for an answer, the instructions as well as
+             *     the conversation so far.
              */
             input: number;
             /**
@@ -3109,7 +3110,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Too many messages in a short time, or a usage limit is reached. `Retry-After` says how long to wait. For a usage limit, `window` names the one that is full, `resets_at` says when it starts over, and `alternatives` lists the models that cost nothing. Or as many answers are being written as the plan allows at once, which `at_once` says: nobody knows when one ends, so there is no `Retry-After`. Or no model that could answer can take the message right now, the installation having reached the limits of its models' providers: `model` names the model asked, and `Retry-After` says how long to wait. */
+            /** @description Too many messages in a short time, or a usage limit is reached, or no model that could answer can take the message right now, the installation having reached the limits of its models' providers: `Retry-After` says how long to wait. For a usage limit, `window` names the one that is full, `resets_at` says when it starts over, and `alternatives` lists the models that cost nothing; for the providers' limits, `model` names the model asked. Or as many answers are being written as the plan allows at once, which `at_once` says: nobody knows when one ends, so there is no `Retry-After`. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -3530,7 +3531,7 @@ export interface operations {
                     "application/json": components["schemas"]["OpenAIErrorResponse"];
                 };
             };
-            /** @description This key asks faster than the plan of its account allows, in chat completions a minute: `code` says `rate_limit_exceeded`, and `Retry-After` how long to wait, a minute at most. Or this key has as many chat completions under way as the plan of its account allows at once: `code` says `rate_limit_exceeded`, and there is no `Retry-After`, since nobody knows when an answer ends: one more can be asked once one is answered. Or the usage limit of the key's account is reached: `code` says `insufficient_quota`, `x-should-retry` says `false`, and `Retry-After` how long until it starts over, unless the request alone needs more than the plan allows. Or no model that could answer can take the request right now, the installation having reached the limits of its models' providers: `code` says `rate_limit_exceeded`, and `Retry-After` how long to wait. */
+            /** @description This key asks faster than the plan of its account allows, in chat completions a minute: `code` says `rate_limit_exceeded`, and `Retry-After` how long to wait, a minute at most. Or this key has as many chat completions under way as the plan of its account allows at once: `code` says `rate_limit_exceeded`, and there is no `Retry-After`, since nobody knows when an answer ends: one more can be asked once one is answered. Or the usage limit of the key's account is reached: `code` says `insufficient_quota`, `x-should-retry` says `false`, and `Retry-After` how long until it starts over, unless the request alone needs more than the plan allows. Or no model that could answer can take the request right now, the installation having reached the limits of its models' providers: `code` says `rate_limit_exceeded`, and `Retry-After` how long to wait; when that is longer than two minutes, `x-should-retry` says `false` too, so that an SDK doesn't try it again by itself before then. */
             429: {
                 headers: {
                     [name: string]: unknown;

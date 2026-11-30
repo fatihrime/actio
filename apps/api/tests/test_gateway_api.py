@@ -44,11 +44,13 @@ from valkey.exceptions import ConnectionError as ValkeyConnectionError
 import actio.app
 from actio.api import gateway as gateway_routes
 from actio.api import problems
+from actio.api import turns as turn_routes
 from actio.api.body import Body
 from actio.api.dependencies import get_clock, get_new_id
 from actio.api.problems import Problem
 from actio.app import create_app
 from actio.catalog import Budget, Catalog, Gate
+from actio.chat import events as turn_events
 from actio.chat import relay, running
 from actio.chat.answering import Asking, Halt
 from actio.chat.relay import Called, Handed, Piece
@@ -490,7 +492,9 @@ def as_sent(*events: Any) -> str:
 
 def events_of(response: httpx.Response) -> list[Any]:
     """The events of a streamed answer, in order: each as its JSON, and `[DONE]` as it
-    is. Each is one `data:` line, and an empty line after it."""
+    is. Each is one `data:` line, and an empty line after it, and nothing else is there:
+    a line that is neither, such as a comment that keeps a silent connection open, fails
+    every test that reads a stream through this."""
     assert response.headers["content-type"] == STREAM, response.text
     blocks = response.text.split("\n\n")
     assert blocks[-1] == "", response.text
@@ -584,6 +588,18 @@ def told(caplog: pytest.LogCaptureFixture, request_id: uuid.UUID) -> list[str]:
         if record.levelno >= logging.WARNING
         and record.getMessage().startswith(f"request {request_id}: ")
     ]
+
+
+@asynccontextmanager
+async def budgets_away(settings: Settings) -> AsyncIterator[Resources]:
+    """The app's resources, with the budgets' counters where nothing listens: a look at
+    them can't be had. In `open_resources`' place: `monkeypatch.setattr(actio.app,
+    "open_resources", budgets_away)`."""
+    async with (
+        open_resources(settings) as resources,
+        Valkey.from_url("valkey://127.0.0.1:1/0") as nowhere,
+    ):
+        yield replace(resources, budgets=Budgets(nowhere))
 
 
 def named(prefix: str) -> list[asyncio.Task[Any]]:
@@ -1811,6 +1827,97 @@ async def test_a_request_no_model_has_budget_for_is_refused_for_now_before_its_c
     ]
 
 
+@pytest.mark.parametrize(
+    ("seconds", "should_retry"),
+    [(120, None), (121, "false")],
+    ids=["two minutes, which an SDK waits out", "a second more, which none does"],
+)
+async def test_a_refusal_for_now_longer_than_an_sdk_waits_out_says_not_to_try_it_again(
+    seconds: int,
+    should_retry: str | None,
+    gateway: Gateway,
+    lineup: Any,
+    clock: Any,
+    db: AsyncSession,
+) -> None:
+    """The lone model's provider said to wait, exactly so long by the test's clock. Up to
+    the longest wait an SDK of OpenAI's waits out, the Python SDK's two minutes, the
+    refusal says `Retry-After` alone, as a shorter one does; past it, `x-should-retry:
+    false` beside it. Either way nothing is held or counted, and no model is asked."""
+    model = lineup.add("standard", TextDelta("Never."), DONE)
+    catalog = lineup.catalog()
+    catalog.get("standard").own_wait.told(clock.now + timedelta(seconds=seconds))
+    opened = await gateway.opened(catalog, plans=gateway.limited(catalog))
+
+    response = await opened.ask(asked())
+
+    assert gateway_routes.SDKS_WAIT_AT_MOST_S == 120
+    assert response.status_code == 429
+    assert response.headers["retry-after"] == str(seconds)
+    assert response.headers.get("x-should-retry") == should_retry
+    assert response.json()["error"]["code"] == "rate_limit_exceeded"
+    assert model.requests == []
+    assert await ledger(db) == []
+    assert await opened.session() == (0, 0)
+
+
+async def test_a_request_refused_for_a_providers_wait_says_first_that_the_budgets_were_unread(
+    gateway: Gateway,
+    lineup: Any,
+    clock: Any,
+    server_ids: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The model has a budget, which can't be read where nothing listens, and its
+    provider said to wait: by Actio's own count it has some left, and by its provider's
+    word none, so the request is refused for now. The log says, by the request's id,
+    that the budgets couldn't be read, then the refusal, as a turn's start does."""
+    monkeypatch.setattr(actio.app, "open_resources", budgets_away)
+    model = lineup.add("standard", TextDelta("Never."), DONE, budget={"requests_a_minute": 10})
+    catalog = lineup.catalog()
+    catalog.get("standard").own_wait.told(clock.now + timedelta(seconds=49))
+    opened = await gateway.opened(catalog, plans=gateway.limited(catalog))
+
+    response = await opened.ask(asked())
+
+    request_id = server_ids.made[-1]
+    assert response.status_code == 429
+    assert response.headers["retry-after"] == "49"
+    assert model.requests == []
+    assert told(caplog, request_id) == [
+        f"request {request_id}: the models' budgets couldn't be read (ConnectionError), and by"
+        " Actio's own count each is taken to have some left",
+        f"request {request_id}: no model has budget left for the request, which is refused for"
+        " about 49 s: standard for about 49 s (its provider's own wait)",
+    ]
+
+
+async def test_a_request_that_runs_with_the_budgets_unread_says_so_by_its_id(
+    gateway: Gateway,
+    lineup: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The model has a budget, which can't be read where nothing listens, and no
+    provider said to wait: the request is answered, and the first thing the log says of
+    it, by its id, is that the budgets couldn't be read, in the words a refused one's
+    says it in."""
+    monkeypatch.setattr(actio.app, "open_resources", budgets_away)
+    lineup.add("standard", TextDelta("Fine."), DONE, budget={"requests_a_minute": 10})
+    catalog = lineup.catalog()
+    opened = await gateway.opened(catalog, plans=gateway.limited(catalog))
+
+    response = await opened.ask(asked())
+
+    assert response.status_code == 200, response.text
+    request_id = uuid.UUID(response.json()["id"].removeprefix("chatcmpl-"))
+    assert told(caplog, request_id)[:1] == [
+        f"request {request_id}: the models' budgets couldn't be read (ConnectionError), and by"
+        " Actio's own count each is taken to have some left"
+    ]
+
+
 async def test_a_request_larger_than_the_plan_allows_is_refused_for_good_and_asks_no_model(
     gateway: Gateway, lineup: Any, clock: Any, budgets: Budgets, db: AsyncSession
 ) -> None:
@@ -2369,6 +2476,33 @@ async def test_a_request_cancelled_from_outside_gives_its_hold_back_and_costs_no
 # afterwards, and what takes a connection that closes is `test_turns_live.py`'s. A test
 # that has to hold the program's side, its reading or its hang-up, calls the app as
 # ASGI, by hand (`bare`).
+
+
+async def test_a_stream_whose_model_is_silent_is_sent_its_chunks_and_nothing_else(
+    gateway: Gateway, lineup: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Held after its first piece for 150 ms of real time, where a turn's reader is sent
+    the line that keeps a silent connection open after 30 ms, and every 30 ms after it,
+    the turn's events being looked at every 10 ms: the stream is its chunks, then
+    `[DONE]`. This catches the turn's way of streaming given to the gateway; it can't
+    catch a keep-alive of the gateway's own that waits longer than 150 ms."""
+    monkeypatch.setattr(turn_events, "TICK", timedelta(milliseconds=10))
+    monkeypatch.setattr(turn_routes, "KEEP_ALIVE_AFTER", timedelta(milliseconds=30))
+    hold = asyncio.Event()
+    model = lineup.add("standard", TextDelta("Half "), hold, TextDelta("an answer."), DONE)
+    opened = await gateway.opened(lineup.catalog())
+
+    asking = opened.asking(streamed())
+    await held(model)
+    await asyncio.sleep(0.15)
+    hold.set()
+    response = await ended(asking)
+
+    assert response.status_code == 200, response.text
+    assert "keep-alive" not in response.text
+    events = events_of(response)
+    assert joined(events, "content") == "Half an answer."
+    assert events[-1] == "[DONE]"
 
 
 async def test_a_streamed_answer_is_openais_chunks_one_for_each_piece_and_counted_as_ever(
@@ -6002,8 +6136,16 @@ async def test_what_cost_nothing_adds_nothing_to_its_key_and_writes_no_row(
         case "no budget":
             status = 429
         case _:
-            # Room for the first request's hold, and not for the next one's after it.
-            dev, status = dev | {"session_credits": 55, "week_credits": 550}, 429
+            # Room for the first request's hold, and not for the next one's after it. A
+            # hold is, a credit a token, the guess at the prompt and a quarter more, and
+            # the shortest answer the plans allow; the first request uses what DONE says.
+            guess = prompt_tokens([User(message["content"]) for message in asked()["messages"]])
+            a_hold = held_for_prompt(guess) + gateway.plans_with().min_answer_tokens
+            assert DONE.usage is not None
+            used = DONE.usage.input_tokens + DONE.usage.output_tokens
+            session = a_hold + used // 2
+            assert a_hold <= session < a_hold + used
+            dev, status = dev | {"session_credits": session, "week_credits": 10 * session}, 429
     opened = await gateway.opened(
         catalog, plans=gateway.plans_with(plans={"dev": dev}, models=lineup.names)
     )

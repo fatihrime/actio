@@ -34,6 +34,10 @@ logger = logging.getLogger(__name__)
 
 _MINUTE_MS = 60_000
 
+AWAY = "This can't be done right now. Try again in a moment."
+"""For the 503 when Valkey doesn't answer, where a limit can't be counted: here, and at
+the count of what an API key has under way at once (`actio.api.gateway`)."""
+
 
 def client_address(request: Request) -> str:
     """What a client's attempts are counted under: its network address.
@@ -151,7 +155,7 @@ class RateLimits:
             logger.warning(
                 "rate limits: Valkey is unreachable (%s)", type(error.__cause__).__name__
             )
-            raise Problem(503, "This can't be done right now. Try again in a moment.") from None
+            raise Problem(503, AWAY) from None
         if wait:
             seconds = math.ceil(wait.total_seconds())
             raise Problem(

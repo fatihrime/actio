@@ -8,9 +8,12 @@ import subprocess
 import sys
 import uuid
 from datetime import UTC, datetime
+from pathlib import Path
 
 import psycopg
 import pytest
+from alembic.config import Config
+from alembic.script import ScriptDirectory
 from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -318,6 +321,31 @@ def test_a_revoked_keys_row_is_kept_and_going_back_deletes_it(database_url: str)
         with pytest.raises(psycopg.errors.CheckViolation, match="hash_until_revoked"):
             connection.execute("UPDATE api_keys SET key_hash = NULL")
         connection.rollback()
+
+
+ALEMBIC_INI = Path(__file__).resolve().parents[1] / "alembic.ini"
+"""The configuration `make migration` writes a new migration through."""
+
+
+def test_a_new_migration_is_named_by_all_that_make_migration_was_given() -> None:
+    """Alembic cuts a name longer than 40 characters at a word, and ends it with `_`,
+    unless its configuration says a longer length. The file's name, as Alembic's own
+    command makes it for the name given."""
+    script = ScriptDirectory.from_config(Config(str(ALEMBIC_INI)))
+    name = "a revoked key's row is kept without its hash, with what it spent"
+
+    path = script._rev_path(script.versions, "0099", name, datetime.now(UTC))
+
+    assert path.name == "0099_a_revoked_key_s_row_is_kept_without_its_hash_with_what_it_spent.py"
+
+
+def test_no_migrations_name_was_cut_short() -> None:
+    """A name Alembic cut ends with `_`: none of the migrations' files does."""
+    versions = importlib.resources.files("actio.migrations").joinpath("versions")
+    names = [entry.name for entry in versions.iterdir() if entry.name.endswith(".py")]
+
+    assert names
+    assert [name for name in names if name.removesuffix(".py").endswith("_")] == []
 
 
 def test_the_models_and_the_migrations_agree(database_url: str) -> None:

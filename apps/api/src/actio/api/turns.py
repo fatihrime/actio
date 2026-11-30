@@ -78,7 +78,7 @@ from actio.api.described import Described
 from actio.api.problems import Problem
 from actio.api.rate_limits import Limits, in_words
 from actio.api.usage import UNAVAILABLE
-from actio.catalog import Asked, OfferedModel, Spent, UnknownModelError
+from actio.catalog import OfferedModel, Spent, UnknownModelError
 from actio.chat import answering, context, tree, turns
 from actio.chat.answering import Ended, Halt
 from actio.chat.events import EventsLostError, EventsUnavailableError, TurnEvents
@@ -176,14 +176,14 @@ class TurnRequest(Body):
         409: {"description": "The message was sent before, or an answer is still being written."},
         429: {
             "description": "Too many messages in a short time, or a usage limit is "
-            "reached. `Retry-After` says how long to wait. For a usage limit, `window` "
-            "names the one that is full, `resets_at` says when it starts over, and "
-            "`alternatives` lists the models that cost nothing. Or as many answers are "
-            "being written as the plan allows at once, which `at_once` says: nobody "
-            "knows when one ends, so there is no `Retry-After`. Or no model that could "
-            "answer can take the message right now, the installation having reached the "
-            "limits of its models' providers: `model` names the model asked, and "
-            "`Retry-After` says how long to wait."
+            "reached, or no model that could answer can take the message right now, the "
+            "installation having reached the limits of its models' providers: "
+            "`Retry-After` says how long to wait. For a usage limit, `window` names the "
+            "one that is full, `resets_at` says when it starts over, and `alternatives` "
+            "lists the models that cost nothing; for the providers' limits, `model` names "
+            "the model asked. Or as many answers are being written as the plan allows at "
+            "once, which `at_once` says: nobody knows when one ends, so there is no "
+            "`Retry-After`."
         },
         503: {
             "description": "The model can't answer right now, nor can any model asked "
@@ -246,7 +246,8 @@ async def start_turn(
     tokens = prompt_tokens(messages)
     # What the providers' plans have left for the request, for each ready model that has
     # a budget (ADR 0030). A look that can't be had refuses nothing by itself, and has
-    # nobody asked last for a budget's count: the log says so below, with the turn's id.
+    # nobody asked last for a budget's count: the log says so below, with the turn's id,
+    # or with the conversation's when the turn is refused for now all the same.
     try:
         spent = await chain.look(resources.budgets, tokens, now=now)
         unread = None
@@ -268,13 +269,21 @@ async def start_turn(
     if asked.refused is not None:
         # Before anything is committed or held: nothing of the turn is left behind, and
         # the credits are never touched. By the conversation's id: the turn's row is
-        # rolled back. Names and numbers alone.
+        # rolled back. Names and numbers alone. A look that couldn't be had is said
+        # first, as it is below for a turn that runs.
+        if unread is not None:
+            logger.warning(
+                "conversation %s: the models' budgets couldn't be read (%s), and by Actio's"
+                " own count each is taken to have some left",
+                conversation_id,
+                unread,
+            )
         logger.warning(
             "conversation %s: no model has budget left for the request, which is refused"
             " for about %d s: %s",
             conversation_id,
             asked.refused.seconds,
-            _waits(asked),
+            asked.waits(),
         )
         raise _no_budget(offered.name, asked.refused)
     # Before anything is committed: a turn that is refused here leaves nothing behind.
@@ -320,8 +329,8 @@ async def start_turn(
         )
     if unread is not None:
         logger.warning(
-            "turn %s: the models' budgets couldn't be read (%s), and each is taken to have"
-            " some left",
+            "turn %s: the models' budgets couldn't be read (%s), and by Actio's own count each"
+            " is taken to have some left",
             turn.id,
             unread,
         )
@@ -557,15 +566,6 @@ def _no_budget(model: str, refused: Spent) -> Problem:
         headers={"Retry-After": str(seconds)},
         retry_after=seconds,
         model=model,
-    )
-
-
-def _waits(asked: Asked) -> str:
-    """Each model without budget left for the request, in the chain's order, with its
-    wait and its limit in words, a provider's own wait among them: names and numbers
-    alone."""
-    return ", ".join(
-        f"{model.name} for about {short.seconds} s ({short.limit})" for model, short in asked.spent
     )
 
 

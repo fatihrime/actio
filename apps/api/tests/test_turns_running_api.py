@@ -1869,13 +1869,18 @@ async def test_a_number_said_while_the_one_before_it_is_handed_on_is_dropped_whe
     migrated: str,
     lineup: Any,
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """One answer at a time, held by this test as an account's of its own, and another
     account's answer waits before the turn's: two. Handing that on takes a while. Then
     the place goes on, which makes it one, and that one ends: the turn's turn has come
     while the two is still being handed on. The two is handed on whole, and the one is
     dropped: the stream says two, then that its turn has come, never a number after it,
-    and only then the answer."""
+    and only then the answer.
+
+    The two is let go only once the turn has stepped past its gate, which says how long
+    it waited in the very step in which it hands on nothing more: never by which task
+    the event loop happens to wake first."""
     assert migrated
     handing_on, slow = handing_on_slowly(monkeypatch, 2)
     gate = Gate(1)
@@ -1892,7 +1897,8 @@ async def test_a_number_said_while_the_one_before_it_is_handed_on_is_dropped_whe
             await handing_on.wait()
         await theirs_passed.wait()  # the turn is told one, while the two is handed on
         theirs_go.set()
-        await theirs  # the turn passes
+        await theirs  # the turn's place comes
+        await until(lambda: "for the model's server" in caplog.text)  # and it has passed
         slow.set()
         reader = await asked
 

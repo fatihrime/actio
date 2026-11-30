@@ -445,8 +445,8 @@ async def test_the_log_says_that_the_budgets_couldnt_be_read_after_the_rooms_lin
     assert told(caplog, turn_id) == [
         f"turn {turn_id}: model standard has room for 40 tokens, and the request is about"
         f" {prompt_tokens(request.messages)}: it is passed over",
-        f"turn {turn_id}: the models' budgets couldn't be read (ConnectionError), and each is"
-        " taken to have some left",
+        f"turn {turn_id}: the models' budgets couldn't be read (ConnectionError), and by"
+        " Actio's own count each is taken to have some left",
         f"turn {turn_id}: model second answered in place of standard",
     ]
 
@@ -1249,8 +1249,8 @@ async def test_budgets_that_cant_be_read_or_counted_refuse_nobody_and_fail_nothi
     assert (turn["status"], await answered_by(chat, response)) == ("completed", "standard")
     assert second.requests == []
     assert of_budgets(caplog) == [
-        f"turn {turn['id']}: the models' budgets couldn't be read (ConnectionError), and each"
-        " is taken to have some left",
+        f"turn {turn['id']}: the models' budgets couldn't be read (ConnectionError), and by"
+        " Actio's own count each is taken to have some left",
         "model standard: what a request to it took of its budget couldn't be counted"
         " (ConnectionError)",
     ]

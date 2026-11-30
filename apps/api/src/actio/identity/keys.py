@@ -30,6 +30,7 @@ import re
 import secrets
 import string
 import uuid
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -139,10 +140,6 @@ async def make(
         key_hash=hash_key(text),
         created_at=now,
         last_used_at=None,
-        # Set here, though the columns have defaults: the new object says them from the
-        # start, whether or not its flush reads back what the database filled in.
-        spent_credits=0,
-        spent_requests=0,
     )
     db.add(key)
     await db.flush()
@@ -189,17 +186,26 @@ async def listed(db: AsyncSession, user_id: uuid.UUID, *, revoked_at_most: int) 
         .from_statement(union_all(not_revoked, revoked))
         .execution_options(populate_existing=True)
     )
-    rows = (await db.scalars(both)).all()
-    # No order is promised for a union's rows: each part is put in its own here, the
-    # revoked by the columns the statement cut them by.
+    return in_order((await db.scalars(both)).all(), revoked_at_most=revoked_at_most)
+
+
+def in_order(rows: Iterable[ApiKey], *, revoked_at_most: int) -> Listed:
+    """An account's keys as `listed` gives them, from the rows its statement read, in
+    whichever order they came: no order is promised for a union's rows. Each part is put
+    in its own here, by the rows alone: those not revoked by when they were made, the
+    smaller id first of two made at one moment, and the revoked by the columns the
+    statement cut them by, the one revoked last first, and the larger id first of two
+    revoked at one moment; then `revoked_at_most` of these, and whether there were
+    more."""
+    kept = list(rows)
     gone = sorted(
-        (row for row in rows if row.revoked_at is not None),
+        (row for row in kept if row.revoked_at is not None),
         key=lambda row: (row.revoked_at, row.id),
         reverse=True,
     )
     return Listed(
         not_revoked=sorted(
-            (row for row in rows if row.revoked_at is None),
+            (row for row in kept if row.revoked_at is None),
             key=lambda row: (row.created_at, row.id),
         ),
         revoked=gone[:revoked_at_most],

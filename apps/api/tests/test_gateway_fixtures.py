@@ -309,3 +309,16 @@ async def test_a_stream_a_shutdown_ended_is_what_was_recorded(
 
     assert response.status_code == 200, response.text
     as_recorded("stopping.sse", response.text)
+
+
+def test_every_recorded_stream_is_data_lines_alone() -> None:
+    """No line keeps a silent connection open, as a turn's stream has one (ADR 0036):
+    each `.sse` file of the folder, by its listing, so that one recorded later is held
+    too, holds `data:` lines and the empty lines between events, and nothing else."""
+    streams = sorted(FIXTURES.glob("*.sse"))
+
+    assert streams
+    for path in streams:
+        lines = path.read_text().split("\n")
+        assert any(line.startswith("data: ") for line in lines), path.name
+        assert [line for line in lines if line and not line.startswith("data: ")] == [], path.name

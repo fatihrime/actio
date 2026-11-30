@@ -24,8 +24,35 @@ def _rate(value: object) -> object:
 RateSetting = Annotated[Rate, NoDecode, BeforeValidator(_rate)]
 
 
-class Settings(BaseSettings):
+class PlanSettings(BaseSettings):
+    """What ``actio plan`` reads, and nothing else: the database's address and the plans
+    file. So it runs where the settings it doesn't use are unset, or wrong, as Valkey's
+    may be. ``Settings``, which every role reads, holds these too, as they are written
+    here."""
+
     model_config = SettingsConfigDict(env_prefix="ACTIO_", frozen=True)
+
+    database_url: SecretStr
+    """Postgres, as ``postgresql://user:password@host:5432/database``. Required.
+
+    It holds a password, so it is a secret: it never appears when settings are printed.
+    A password with characters such as ``@`` or ``/`` must be percent-encoded.
+    """
+
+    plans_file: Path = Path("config/plans.toml")
+    """The file that says what the models cost, and how much each kind of account may
+    use. Found the same way as the models file."""
+
+    @field_validator("database_url")
+    @classmethod
+    def _is_postgres(cls, value: SecretStr) -> SecretStr:
+        if not value.get_secret_value().startswith(("postgresql://", "postgres://")):
+            raise ValueError("must start with postgresql://")
+        return value
+
+
+class Settings(PlanSettings):
+    """What a process of any role reads: those of ``PlanSettings``, and the rest."""
 
     host: str = "127.0.0.1"
     """Interface to listen on. Localhost by default; containers set ``0.0.0.0``."""
@@ -42,13 +69,6 @@ class Settings(BaseSettings):
 
     The rate limits count by the address this yields. Behind a further proxy or a CDN,
     name the proxies here instead of ``*``, or a client could choose its own address.
-    """
-
-    database_url: SecretStr
-    """Postgres, as ``postgresql://user:password@host:5432/database``. Required.
-
-    It holds a password, so it is a secret: it never appears when settings are printed.
-    A password with characters such as ``@`` or ``/`` must be percent-encoded.
     """
 
     valkey_url: SecretStr
@@ -68,10 +88,6 @@ class Settings(BaseSettings):
     models_file: Path = Path("config/models.toml")
     """The file that lists the models on offer. The default is where the repository
     keeps it, seen from the repository's root; the container image sets its own path."""
-
-    plans_file: Path = Path("config/plans.toml")
-    """The file that says what the models cost, and how much each kind of account may
-    use. Found the same way as the models file."""
 
     ollama_url: str = Field(default="http://127.0.0.1:11434", pattern=r"^https?://[^\s/]+/?$")
     """Where the Ollama server is, as seen from this process. From inside a container,
@@ -106,13 +122,6 @@ class Settings(BaseSettings):
     limit_warm_ups_per_user: RateSetting = Rate.parse("120/hour")
     """Requests one account, a guest included, may make to have a model loaded ahead of
     a question. The page makes one a minute at most, in each tab."""
-
-    @field_validator("database_url")
-    @classmethod
-    def _is_postgres(cls, value: SecretStr) -> SecretStr:
-        if not value.get_secret_value().startswith(("postgresql://", "postgres://")):
-            raise ValueError("must start with postgresql://")
-        return value
 
     @field_validator("public_url")
     @classmethod

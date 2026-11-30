@@ -180,9 +180,10 @@ class ProviderEntry(BaseModel):
     api_key_env: str | None = Field(default=None, pattern=r"^[A-Z][A-Z0-9_]*$")
     """The name of the environment variable that holds the server's key. The key itself
     never goes in the file."""
-    answers_at_once: int | None = Field(default=None, ge=1)
+    answers_at_once: int | None = Field(default=None, ge=1, strict=True)
     """How many answers the server writes at the same time, across all the models it
-    runs. Left out: see `at_once`."""
+    runs. A whole number of 1 or more: a string, a fraction, `4.0` and `true` are
+    mistakes. Left out: see `at_once`."""
     begins_within_seconds: float | None = Field(
         default=None, gt=0, strict=True, allow_inf_nan=False
     )
@@ -243,11 +244,16 @@ class ModelEntry(BaseModel):
     title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
     provider: Name
     model: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
-    context_window: int = Field(ge=256)
-    max_output_tokens: int = Field(ge=1)
-    thinking: bool | None = None
+    context_window: int = Field(ge=256, strict=True)
+    """How many tokens the model takes at once: what it is sent, and its answer. A whole
+    number of 256 or more: a string, a fraction, `8192.0` and `true` are mistakes."""
+    max_output_tokens: int = Field(ge=1, strict=True)
+    """The longest answer the model is asked for, in tokens: less than `context_window`,
+    which holds the answer too. A whole number of 1 or more, as `context_window` is."""
+    thinking: bool | None = Field(default=None, strict=True)
     """Whether the model can reason before it answers. Only for providers that can't be
-    asked; an Ollama server says so itself."""
+    asked; an Ollama server says so itself. `true` or `false` alone: a string or a
+    number is a mistake."""
     thinking_off: dict[str, JsonValue] | None = None
     """What a request to the model holds when a turn asks for no reasoning, in place of
     the client's own `reasoning_effort = "none"`: an empty table holds nothing. Only for
@@ -925,6 +931,15 @@ class Asked:
     where it was isn't named: a chain's only model, one of a chain whose every model
     asked is failing, one that was last already, or one that its budget alone put last,
     which `spent` names. Empty when the request is refused."""
+
+    def waits(self) -> str:
+        """Each model of `spent`, in the chain's order, with its wait in whole seconds
+        and its limit in words, a provider's own wait among them, as the log says them
+        where a request is refused for now: names and numbers alone."""
+        return ", ".join(
+            f"{model.name} for about {short.seconds} s ({short.limit})"
+            for model, short in self.spent
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -1680,12 +1695,13 @@ class _Recorded:
 
     def _said(self, change: Change | None) -> None:
         """Say in the log what the end of a try changed of the breaker: names and
-        numbers alone."""
+        numbers alone. A breaker is one model's on one provider, whatever chains it is
+        in, so the words hold for a model that nothing stands in for too."""
         match change:
             case Opened(failed=failed, calls=calls):
                 logger.warning(
-                    "model %s: %d of its last %d requests failed, and for %d s it is asked"
-                    " after models that aren't failing",
+                    "model %s: %d of its last %d requests failed, and for %d s it counts as"
+                    " failing: where a chain has models that aren't, it is asked after them",
                     self._name,
                     failed,
                     calls,
@@ -1693,8 +1709,8 @@ class _Recorded:
                 )
             case OpenedAgain():
                 logger.warning(
-                    "model %s: it failed again, and for %d s more it is asked after models"
-                    " that aren't failing",
+                    "model %s: it failed again, and for %d s more it counts as failing: where"
+                    " a chain has models that aren't, it is asked after them",
                     self._name,
                     change.seconds,
                 )
@@ -1714,7 +1730,7 @@ class _Recorded:
         say it in the log: names and numbers alone. `words` is how many of the provider's
         waits had been noted when the try began (`OwnWait.words`)."""
         if wait is not None:
-            self._own_wait.told(ended + wait)
+            self._own_wait.told(_later(ended, wait))
             logger.warning(
                 "model %s: its provider said to wait %d s, and until then it counts as having"
                 " no budget left",
@@ -1727,6 +1743,16 @@ class _Recorded:
                 " having budget again",
                 self._name,
             )
+
+
+def _later(moment: datetime, wait: timedelta) -> datetime:
+    """`wait` after `moment`, or the last moment a `datetime` can say, when that is past
+    it: a clock near the end of time never makes the end of a try raise, in the
+    `finally` that must not."""
+    try:
+        return moment + wait
+    except OverflowError:
+        return datetime.max.replace(tzinfo=moment.tzinfo)
 
 
 @asynccontextmanager

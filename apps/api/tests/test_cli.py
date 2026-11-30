@@ -17,7 +17,6 @@ import psycopg_pool
 import pytest
 import uvicorn
 import uvicorn.config
-from pydantic import ValidationError
 
 from actio import cli, worker
 from actio.core import jobs, schema
@@ -502,14 +501,88 @@ def test_unknown_role_exits_with_a_usage_error(capsys: pytest.CaptureFixture[str
     assert "invalid choice" in capsys.readouterr().err
 
 
-def test_a_process_without_its_database_setting_does_not_start(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.delenv("ACTIO_DATABASE_URL")
+def nothing_starts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fail the test if a server, a worker or a migration is started."""
     monkeypatch.setattr(uvicorn, "run", lambda *_args, **_kwargs: pytest.fail("it started"))
+    monkeypatch.setattr(worker, "run", lambda _settings: pytest.fail("the worker started"))
+    monkeypatch.setattr(schema, "upgrade", lambda _url: pytest.fail("it migrated"))
 
-    with pytest.raises(ValidationError, match="database_url"):
-        cli.main(["--role", "api"])
+
+def ended(capsys: pytest.CaptureFixture[str], *args: str) -> tuple[int | str | None, str, str]:
+    """Run the command line with `args`, which must end it: the status it ends with, and
+    what it wrote on stdout and on stderr."""
+    with pytest.raises(SystemExit) as stopped:
+        cli.main(list(args))
+    out, err = capsys.readouterr()
+    return stopped.value.code, out, err
+
+
+PASSWORD = "s3cret-pw"
+"""In a setting's value: never in what the command line says of it."""
+
+
+@pytest.mark.parametrize("role", cli.ROLES)
+def test_a_process_without_its_database_setting_does_not_start(
+    role: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """One line, and status 2, as a mistake in a file of `config/` is: not a trace."""
+    monkeypatch.delenv("ACTIO_DATABASE_URL")
+    nothing_starts(monkeypatch)
+
+    assert ended(capsys, "--role", role) == (2, "", "actio: ACTIO_DATABASE_URL isn't set\n")
+
+
+@pytest.mark.parametrize(
+    ("variable", "given", "said"),
+    [
+        (
+            "ACTIO_DATABASE_URL",
+            f"mysql://actio:{PASSWORD}@db.internal:3306/actio",
+            "must start with postgresql://",
+        ),
+        ("ACTIO_PORT", "65536", "Input should be less than or equal to 65535"),
+        (
+            "ACTIO_VALKEY_URL",
+            f"http://:{PASSWORD}@kv.internal:6379/0",
+            "must start with valkey:// (or valkeys://, for TLS)",
+        ),
+    ],
+    ids=["a database of another kind", "a port out of range", "valkey of another kind"],
+)
+def test_a_setting_that_is_wrong_is_named_and_what_it_was_given_is_not_said(
+    variable: str,
+    given: str,
+    said: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv(variable, given)
+    nothing_starts(monkeypatch)
+
+    status, out, err = ended(capsys, "--role", "api")
+
+    assert (status, out, err) == (2, "", f"actio: {variable} is wrong: {said}\n")
+    assert given not in err
+    assert PASSWORD not in err
+
+
+def test_two_settings_that_are_wrong_are_named_in_the_one_line(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("ACTIO_DATABASE_URL", f"mysql://actio:{PASSWORD}@db.internal/actio")
+    monkeypatch.delenv("ACTIO_VALKEY_URL")
+    monkeypatch.setenv("ACTIO_PORT", "0")
+    nothing_starts(monkeypatch)
+
+    status, out, err = ended(capsys, "--role", "worker")
+
+    assert (status, out) == (2, "")
+    assert err == (
+        "actio: ACTIO_DATABASE_URL is wrong: must start with postgresql://;"
+        " ACTIO_PORT is wrong: Input should be greater than or equal to 1;"
+        " ACTIO_VALKEY_URL isn't set\n"
+    )
+    assert PASSWORD not in err
 
 
 def test_the_api_does_not_start_without_its_models_file(
@@ -898,6 +971,62 @@ def test_plan_on_a_database_that_newer_code_migrated_doesnt_say_to_migrate(
         f"actio: the database is at migration 9999, and this code needs {schema.head()}:"
         " the database is ahead of this code\n",
     )
+
+
+@pytest.mark.parametrize(
+    "valkey",
+    [None, "http://kv.internal:6379/0", ""],
+    ids=["unset", "no valkey address", "set and empty"],
+)
+def test_plan_reads_no_setting_of_valkeys_which_it_never_asks(
+    valkey: str | None,
+    account: str,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Nor any other it doesn't use: a port out of range changes nothing either."""
+    if valkey is None:
+        monkeypatch.delenv("ACTIO_VALKEY_URL")
+    else:
+        monkeypatch.setenv("ACTIO_VALKEY_URL", valkey)
+    monkeypatch.setenv("ACTIO_PORT", "0")
+
+    put = plan(capsys, ADA, "dev")
+
+    assert put == (
+        0,
+        f"{ADA} is now on the plan {ON_DEV}. Before, it was on {ON_THE_ACCOUNTS_PLAN}.\n",
+        "",
+    )
+    assert adas_row(account)[0] == "dev"
+
+
+@pytest.mark.parametrize(
+    ("given", "said"),
+    [
+        (None, "actio: ACTIO_DATABASE_URL isn't set\n"),
+        (
+            f"mysql://actio:{PASSWORD}@db.internal:3306/actio",
+            "actio: ACTIO_DATABASE_URL is wrong: must start with postgresql://\n",
+        ),
+    ],
+    ids=["unset", "of another kind"],
+)
+def test_plan_without_its_database_setting_says_so_in_one_line_and_not_what_it_was_given(
+    given: str | None,
+    said: str,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Before the plans file is read, and with nothing asked of a database."""
+    if given is None:
+        monkeypatch.delenv("ACTIO_DATABASE_URL")
+    else:
+        monkeypatch.setenv("ACTIO_DATABASE_URL", given)
+    monkeypatch.setenv("ACTIO_PLANS_FILE", "/nowhere/plans.toml")
+    monkeypatch.setattr(cli, "plan", lambda *_args, **_kwargs: pytest.fail("it connected"))
+
+    assert plan(capsys, ADA, "dev") == (2, "", said)
 
 
 def test_plan_takes_a_plan_or_the_default_and_not_both(

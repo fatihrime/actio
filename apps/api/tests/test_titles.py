@@ -2037,8 +2037,8 @@ async def test_a_titles_own_failures_are_recorded_and_the_sixth_title_asks_the_s
 
     assert len(named_one.requests) == 5
     assert (
-        "model standard: 5 of its last 5 requests failed, and for 30 s it is asked after models"
-        " that aren't failing"
+        "model standard: 5 of its last 5 requests failed, and for 30 s it counts as failing:"
+        " where a chain has models that aren't, it is asked after them"
     ) in caplog.messages
     assert said(caplog)[-2:] == [
         failing_line(conversations[-1], "standard", 30),
@@ -2454,7 +2454,7 @@ async def test_budgets_that_cant_be_read_or_counted_keep_no_title_from_being_wri
         (
             logging.WARNING,
             f"conversation {begun.conversation.id}: the models' budgets couldn't be read"
-            " (ConnectionError), and each is taken to have some left",
+            " (ConnectionError), and by Actio's own count each is taken to have some left",
         )
     ]
     assert (
@@ -2495,7 +2495,7 @@ async def test_with_the_budgets_unreadable_a_providers_own_wait_still_orders_a_t
         (
             logging.WARNING,
             f"conversation {begun.conversation.id}: the models' budgets couldn't be read"
-            " (ConnectionError), and each is taken to have some left",
+            " (ConnectionError), and by Actio's own count each is taken to have some left",
         ),
         asked_after_its_own_wait(begun.conversation.id, "standard"),
         (

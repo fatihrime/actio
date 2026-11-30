@@ -168,8 +168,8 @@ def failing(turn_id: str, model: str, seconds: int | None) -> str:
 
 
 OPENED = (
-    "model standard: 5 of its last 5 requests failed, and for 30 s it is asked after models"
-    " that aren't failing"
+    "model standard: 5 of its last 5 requests failed, and for 30 s it counts as failing:"
+    " where a chain has models that aren't, it is asked after them"
 )
 """The breaker's line when five failed tries of `standard` opened it."""
 
@@ -303,8 +303,8 @@ async def test_once_the_wait_is_over_it_is_asked_in_its_place_and_failing_waits_
     ]
     assert of_breakers(caplog) == [
         OPENED,
-        "model standard: it failed again, and for 60 s more it is asked after models that"
-        " aren't failing",
+        "model standard: it failed again, and for 60 s more it counts as failing: where a"
+        " chain has models that aren't, it is asked after them",
     ]
 
 
@@ -599,7 +599,6 @@ async def test_turns_stopped_while_their_model_writes_never_have_it_asked_last(
         chat = Chat(browser)
         asking = chat.asking()
         await held(model)
-        model.waiting.clear()
         stopped = await chat.stop(await chat.running_turn())
         await asyncio.wait_for(asking, PATIENCE_S)
         assert stopped.json()["status"] == "stopped"

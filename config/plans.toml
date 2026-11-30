@@ -31,7 +31,8 @@ min_answer_tokens = 256
 #
 # In credits per million tokens, for every model in models.toml, under the same name:
 #
-# input         what the model reads: the conversation so far
+# input         what the model reads: all that it is sent for an answer, the instructions
+#               as well as the conversation so far
 # output        what it writes: its answer, and its reasoning
 # cached_input  what it reads again from its server's cache. Left out: the price of input
 #

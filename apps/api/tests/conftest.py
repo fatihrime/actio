@@ -559,7 +559,8 @@ class ScriptedModel:
         """Set once the model has been asked: the turn is now running."""
         self.waiting = asyncio.Event()
         """Set while the model waits for an `asyncio.Event` of its script. Whatever it
-        yielded before has been taken by then: stored in the turn, and streamed."""
+        yielded before has been taken by then: stored in the turn, and streamed. Cleared
+        once that wait is over, however it ended: the event set, or the wait cancelled."""
         self.closing = asyncio.Event()
         """Set when the answer's stream begins to end, whoever ends it."""
         self.closed = asyncio.Event()
@@ -574,8 +575,11 @@ class ScriptedModel:
                     raise item
                 if isinstance(item, asyncio.Event):
                     self.waiting.set()
-                    await item.wait()
-                    self.waiting.clear()
+                    try:
+                        await item.wait()
+                    finally:
+                        # A wait that was cancelled, by a stop or a shutdown, is over too.
+                        self.waiting.clear()
                 elif callable(item):
                     item()
                 else:

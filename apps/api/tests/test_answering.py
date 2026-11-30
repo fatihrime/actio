@@ -1,23 +1,34 @@
 """The parts of a turn that need no server: collecting an answer as it streams, naming
-what went wrong, choosing what a model is shown, and how much of its window that takes."""
+what went wrong, choosing what a model is shown, and how much of its window that takes.
+And one that needs Postgres and Valkey: a turn's `answer` cancelled from outside, which
+records how it ended all the same."""
 
+import asyncio
 import uuid
 from datetime import UTC, datetime
 from typing import Any
 
+import anyio
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+from valkey.asyncio import Valkey
 
-from actio.chat import answering, context
+from actio.chat import answering, context, turns
 from actio.chat.answering import Answer, Closed, Opened, Used, Wrote, code_for, used
-from actio.chat.models import Message
+from actio.chat.models import Message, Turn
 from actio.chat.parts import Part, ReasoningPart, TextPart
 from actio.chat.turns import Ending
+from actio.core.budget import Budgets
+from actio.core.database import create_engine, create_session_factory
 from actio.core.ids import new_id
-from actio.usage.limits import Reserved
+from actio.identity import sessions
+from actio.usage.limits import Account, Reserved, UsageLimits
 from actio_llm import (
     Assistant,
+    ChatRequest,
     ConnectionFailedError,
     ContextOverflowError,
     Finish,
@@ -43,6 +54,7 @@ from actio_llm import (
     tokens_in,
 )
 from actio_quota import Rates
+from actio_quota.engine import ValkeyQuota
 
 NOON = datetime(2026, 11, 10, 12, 0, tzinfo=UTC)
 STOP = Finish(FinishReason.STOP, Usage(input_tokens=3, output_tokens=2))
@@ -488,3 +500,133 @@ def test_what_goes_back_to_a_model_is_what_the_conversation_takes() -> None:
 
         assert shown[2:] == sent
         assert figure == 30 + added
+
+
+# --- A turn cancelled from outside ----------------------------------------------------
+
+PATIENCE_S = 5.0
+"""How long the test waits for a turn to get somewhere. It takes milliseconds; this only
+keeps a broken turn from hanging the test run."""
+
+
+async def to_nobody(step: answering.Step) -> None:
+    """Where a turn's steps go that nobody reads along with."""
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("by", ["its task", "a scope around it"])
+async def test_a_turn_cancelled_from_outside_is_recorded_as_interrupted_and_holds_nothing(
+    by: str,
+    db: AsyncSession,
+    migrated: str,
+    valkey_url: str,
+    lineup: Any,
+    plans_with: Any,
+) -> None:
+    """Not by its `Halt`: by its task's cancellation, as a process going down faster than
+    it could say so does, or by a cancel scope around it, as a caller's time limit is,
+    which cancels again at every wait that isn't shielded. Either way the cancellation
+    comes out of `answer`, the model's stream is closed, and the turn is recorded, under
+    a shield: no longer `running` but `interrupted`, with what its model had written as
+    its answer, and its hold on the credits given back, since a shutdown costs nothing."""
+    hold = asyncio.Event()
+    model = lineup.add("standard", TextDelta("Half an "), hold, STOP)
+    offered = lineup.catalog().get("standard")
+    _, guest = await sessions.start_guest_session(db, now=NOON)
+    begun = await turns.ask(
+        db,
+        user_id=guest.user_id,
+        conversation_id=new_id(),
+        message_id=new_id(),
+        parent_id=None,
+        parts=[TextPart(text="Name a bike part.")],
+        model="standard",
+        thinking=False,
+        turn_id=new_id(),
+        now=NOON,
+    )
+    account = Account(guest.user_id, is_guest=True, own_plan=None)
+    prefix = f"test-{uuid.uuid4().hex[:16]}"
+    answer_id = new_id()
+    engine = create_engine(migrated)
+    scope = anyio.CancelScope()
+    reached_the_end = False
+    async with Valkey.from_url(valkey_url) as valkey:
+        usage = UsageLimits(ValkeyQuota(valkey, prefix=prefix), plans_with())
+        reserved = await usage.reserve(
+            db,
+            account,
+            begun.turn.id,
+            key_id=None,
+            model="standard",
+            prompt_tokens=10,
+            max_output_tokens=offered.max_output_tokens,
+            hold_for=turns.STALE_AFTER,
+            now=NOON,
+        )
+        await db.commit()
+        held_before = await held_now(usage, db, account)
+
+        async def answered() -> None:
+            nonlocal reached_the_end
+            with scope:
+                await answering.answer(
+                    [
+                        answering.Asking(
+                            offered,
+                            ChatRequest(model=offered.model, messages=[User("Name a bike part.")]),
+                        )
+                    ],
+                    model="standard",
+                    account=guest.user_id,
+                    conversation_id=begun.conversation.id,
+                    turn_id=begun.turn.id,
+                    answer_id=answer_id,
+                    open_session=create_session_factory(engine),
+                    clock=lambda: NOON,
+                    usage=usage,
+                    reserved=reserved,
+                    budgets=Budgets(valkey, prefix=f"{prefix}:b"),  # the model has none
+                    tokens=10,
+                    emit=to_nobody,
+                    halt=answering.Halt(),
+                )
+                reached_the_end = True
+
+        task = asyncio.create_task(answered())
+        try:
+            await asyncio.wait_for(model.waiting.wait(), PATIENCE_S)
+            if by == "its task":
+                task.cancel()
+            else:
+                scope.cancel()
+            await asyncio.wait({task}, timeout=PATIENCE_S)
+            held_after = await held_now(usage, db, account)
+        finally:
+            if not task.done():  # a turn that never ended: the test fails below
+                task.cancel()
+                await asyncio.wait({task}, timeout=PATIENCE_S)
+            await engine.dispose()
+
+    assert task.done()
+    assert task.cancelled() is (by == "its task")
+    assert scope.cancelled_caught is (by == "a scope around it")
+    assert not reached_the_end
+    assert model.closed.is_set()
+    turn = await db.scalar(
+        select(Turn).where(Turn.id == begun.turn.id).execution_options(populate_existing=True)
+    )
+    assert turn is not None
+    assert (turn.status, turn.answer_id) == ("interrupted", answer_id)
+    answer = await db.get(Message, answer_id)
+    assert answer is not None
+    assert [part["text"] for part in answer.parts] == ["Half an "]
+    assert held_before > 0
+    assert held_after == 0
+
+
+async def held_now(usage: UsageLimits, db: AsyncSession, account: Account) -> int:
+    """What the account's session holds of its credits now, for requests under way."""
+    status = await usage.status(db, account, now=NOON)
+    [session] = [window for window in status.windows if window.name == "session"]
+    return session.reserved

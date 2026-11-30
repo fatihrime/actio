@@ -37,10 +37,12 @@ from openai import (
     PermissionDeniedError,
     RateLimitError,
 )
+from openai._constants import MAX_RETRY_AFTER_DELAY
 from openai.lib.streaming.chat import FunctionToolCallArgumentsDoneEvent
 from openai.types.chat import ChatCompletion, ChatCompletionChunk
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from actio.api import gateway as gateway_routes
 from actio.api.rate_limits import in_words
 from actio.app import create_app
 from actio.core.settings import Settings
@@ -438,6 +440,12 @@ async def test_with_its_own_retries_the_sdk_sends_a_request_over_the_usage_limit
 
     assert raised.value.code == "insufficient_quota"
     assert gateway.sent == ["/v1/chat/completions"]
+
+
+def test_a_refusal_for_now_says_not_to_try_it_again_past_the_wait_this_sdk_waits_out() -> None:
+    """The gateway's number is this SDK's own longest wait: an upgrade that moves it
+    fails here, and the number is chosen again (`gateway.SDKS_WAIT_AT_MOST_S`)."""
+    assert gateway_routes.SDKS_WAIT_AT_MOST_S == MAX_RETRY_AFTER_DELAY
 
 
 # --- A chat completion, streamed ------------------------------------------------------

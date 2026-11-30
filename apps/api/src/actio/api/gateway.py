@@ -94,7 +94,7 @@ from actio.api.openai_format import (
     OpenAIModelList,
 )
 from actio.api.problems import Problem
-from actio.api.rate_limits import Limits, in_words
+from actio.api.rate_limits import AWAY, Limits, in_words
 from actio.api.usage import UNAVAILABLE
 from actio.catalog import Asked, ModelStatus, OfferedModel, Spent
 from actio.chat import answering, relay
@@ -147,6 +147,17 @@ STOPPING = "This server is stopping, and the answer wasn't finished. Try again i
 GONE = 499
 """The status of the response to a program that hung up, as some servers write it: no
 status of HTTP's own says it."""
+
+SDKS_WAIT_AT_MOST_S = 120
+"""The longest refusal for now an SDK of OpenAI's waits out by itself: longer, and its
+429 says `x-should-retry: false` too, so that none tries it again before its wait is
+over and is refused again. The larger of the two SDKs' own, read in their sources on
+2026-11-30: the Python SDK 3.46.0 waits out a `Retry-After` of up to its
+`MAX_RETRY_AFTER_DELAY`, 120 s (`openai/_constants.py`), and doesn't try a longer one
+again; the JavaScript SDK 7.65.0 waits out one of up to 60 s, and tries a longer one
+twice more after its own short pauses. Both obey `x-should-retry: false`. At 60, a
+program of the Python SDK's would no longer wait out a refusal of 61 to 120 s, and
+have it answered."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -240,7 +251,9 @@ async def get_gateway_model(model: str, _: CurrentKey, catalog: Models) -> OpenA
             "unless the request alone needs more than the plan allows. Or no model that "
             "could answer can take the request right now, the installation having reached "
             "the limits of its models' providers: `code` says `rate_limit_exceeded`, and "
-            "`Retry-After` how long to wait."
+            "`Retry-After` how long to wait; when that is longer than two minutes, "
+            "`x-should-retry` says `false` too, so that an SDK doesn't try it again by "
+            "itself before then."
         },
         502: {
             "description": "The model's answer broke off, or its server failed. Or the "
@@ -369,13 +382,16 @@ async def create_chat_completion(
         failing = chain.failing(now)
         asked = chain.asked_with(tokens, spent, failing)
         if asked.refused is not None:
-            # Before the credits are touched: nothing of the request is left behind.
+            # Before the credits are touched: nothing of the request is left behind. A
+            # look that couldn't be had is said first, as `_say_how_asked` says it.
+            if unread is not None:
+                _say_unread(request_id, unread)
             logger.warning(
                 "request %s: no model has budget left for the request, which is refused for"
                 " about %d s: %s",
                 request_id,
                 asked.refused.seconds,
-                _waits(asked),
+                asked.waits(),
             )
             raise _no_budget(asked.refused)
         # The credits are held for the asked model, at its price, whoever answers, and for no
@@ -799,7 +815,7 @@ async def _take_a_place(
             "answers at once: Valkey is unreachable (%s)", type(error.__cause__).__name__
         )
         # In the rate limiter's words, as for the key's pace.
-        raise Problem(503, "This can't be done right now. Try again in a moment.") from None
+        raise Problem(503, AWAY) from None
     if not taken:
         # Nothing in the log: a program can bring it about at will.
         raise _too_many_at_once(key.plan.title, at_most)
@@ -822,22 +838,18 @@ def _too_many_at_once(title: str, at_most: int) -> Problem:
 def _no_budget(refused: Spent) -> Problem:
     """The 429 for a request that is refused for now (`Asked.refused`): some ready models
     have room for it, and none of those has budget left for it. `Retry-After` says how
-    long until one has, and an SDK waits it out by itself. `code` is the status's,
-    `rate_limit_exceeded`."""
+    long until one has, and an SDK waits it out by itself, up to `SDKS_WAIT_AT_MOST_S`;
+    a longer wait carries `x-should-retry: false` too, which the SDKs heed. `code` is
+    the status's, `rate_limit_exceeded`."""
     seconds = refused.seconds
+    headers = {"Retry-After": str(seconds)}
+    if seconds > SDKS_WAIT_AT_MOST_S:
+        headers["x-should-retry"] = "false"
     return Problem(
         429,
         "No model can take this request right now: this installation has reached the limits"
         f" of its models' providers. Try again in {in_words(seconds)}.",
-        headers={"Retry-After": str(seconds)},
-    )
-
-
-def _waits(asked: Asked) -> str:
-    """Each model without budget left for the request, in the chain's order, with its
-    wait and its limit in words: names and numbers alone."""
-    return ", ".join(
-        f"{model.name} for about {short.seconds} s ({short.limit})" for model, short in asked.spent
+        headers=headers,
     )
 
 
@@ -927,12 +939,7 @@ def _say_how_asked(
             tokens,
         )
     if unread is not None:
-        logger.warning(
-            "request %s: the models' budgets couldn't be read (%s), and each is taken to have"
-            " some left",
-            request_id,
-            unread,
-        )
+        _say_unread(request_id, unread)
     for passed, short in asked.spent:
         logger.warning(
             "request %s: model %s has no budget left for the request for about %d s (%s): it"
@@ -958,3 +965,15 @@ def _say_how_asked(
                 passed.name,
                 said.seconds,
             )
+
+
+def _say_unread(request_id: uuid.UUID, unread: str) -> None:
+    """Say in the log that the look at the budgets couldn't be had, by the error's kind,
+    `unread`: so nobody was asked last, and nobody refused, for Actio's own count. A
+    provider's own wait was read all the same."""
+    logger.warning(
+        "request %s: the models' budgets couldn't be read (%s), and by Actio's own count"
+        " each is taken to have some left",
+        request_id,
+        unread,
+    )

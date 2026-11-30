@@ -4,6 +4,7 @@ is written in this file: each is made when the test runs."""
 
 import asyncio
 import hashlib
+import itertools
 import re
 import secrets
 import string
@@ -575,29 +576,78 @@ async def test_of_keys_revoked_at_one_moment_the_one_listed_has_the_largest_id(
 ) -> None:
     """Three revoked at one moment, and one listed: the statement leaves keys out by
     their ids too, as the list orders them, so the one listed has the largest id,
-    wherever it stands among the rows as they were written. Three accounts write theirs
-    in three orders, the largest id last, in the middle and first: leaving out by the
-    moment alone, the statement would choose among the three by itself."""
+    wherever its row stands among the others. Six accounts make theirs in one order,
+    the test's own ids, and revoke them in the six orders there are, each writing the
+    rows anew in its order: leaving out by the moment alone, or by nothing, the
+    statement would choose among the three by itself, as the rows come."""
     ids = {"Smallest": 1, "Middle": 2, "Largest": 3}
     listed = {}
-    for account, written in enumerate(
-        (
-            ("Smallest", "Middle", "Largest"),
-            ("Middle", "Largest", "Smallest"),
-            ("Largest", "Smallest", "Middle"),
-        )
-    ):
+    for account, revoked in enumerate(itertools.permutations(ids)):
         user_id = await an_account(db, f"account{account}@example.com")
-        for name in written:
-            row = await made_with_id(db, user_id, name, at_ms=10 * (account + 1) + ids[name])
+        rows = {
+            name: await made_with_id(db, user_id, name, at_ms=10 * (account + 1) + at)
+            for name, at in ids.items()
+        }
+        for name in revoked:
             assert await keys.revoke(
-                db, key_id=row.id, user_id=user_id, now=NOON + timedelta(hours=1)
+                db, key_id=rows[name].id, user_id=user_id, now=NOON + timedelta(hours=1)
             )
         await db.commit()
         found = await keys.listed(db, user_id, revoked_at_most=1)
-        listed[written] = ([key.name for key in found.revoked], found.more_revoked)
+        listed[revoked] = ([key.name for key in found.revoked], found.more_revoked)
 
+    assert len(listed) == 6
     assert listed == dict.fromkeys(listed, (["Largest"], True))
+
+
+def a_key(name: str, key_id: int, *, made: int, revoked: int | None = None) -> ApiKey:
+    """A key's row as the list's statement reads one, not stored: its id the number
+    given, made `made` hours after noon, and revoked `revoked` hours after it."""
+    return ApiKey(
+        id=uuid.UUID(int=key_id),
+        user_id=uuid.UUID(int=0),
+        name=name,
+        prefix="act_00000000",
+        key_hash=None if revoked is not None else bytes(32),
+        created_at=NOON + timedelta(hours=made),
+        last_used_at=None,
+        spent_credits=0,
+        spent_requests=0,
+        revoked_at=None if revoked is None else NOON + timedelta(hours=revoked),
+    )
+
+
+def test_the_list_is_put_in_its_order_from_its_rows_alone_in_whichever_order_they_come() -> None:
+    """No order is promised for a union's rows: every order of the same rows gives the
+    same list. Two made at one moment, the smaller id first; two revoked at one moment,
+    the larger id first; and of the revoked, so many, the one revoked last first, and
+    whether there were more. Each row's id is out of the order it is listed in."""
+    rows = [
+        a_key("Made first", 5, made=0),
+        a_key("Made at one moment, smaller", 2, made=1),
+        a_key("Made at one moment, larger", 4, made=1),
+        a_key("Revoked first", 9, made=0, revoked=2),
+        a_key("Revoked at one moment, smaller", 1, made=0, revoked=3),
+        a_key("Revoked at one moment, larger", 3, made=0, revoked=3),
+    ]
+
+    each = {
+        order: keys.in_order(order, revoked_at_most=2) for order in itertools.permutations(rows)
+    }
+
+    first = next(iter(each.values()))
+    assert [key.name for key in first.not_revoked] == [
+        "Made first",
+        "Made at one moment, smaller",
+        "Made at one moment, larger",
+    ]
+    assert [key.name for key in first.revoked] == [
+        "Revoked at one moment, larger",
+        "Revoked at one moment, smaller",
+    ]
+    assert first.more_revoked is True
+    assert len(each) == 720
+    assert list(each.values()) == [first] * 720
 
 
 async def test_the_database_refuses_two_keys_with_one_hash(db: AsyncSession) -> None:

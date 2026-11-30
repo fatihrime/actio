@@ -61,7 +61,8 @@ class PriceOut(Described):
     """What a model costs, in credits per million tokens."""
 
     input: int
-    """For what it reads: the conversation so far."""
+    """For what it reads: all that it is sent for an answer, the instructions as well as
+    the conversation so far."""
     output: int
     """For what it writes: its answer, and its reasoning."""
     cached_input: int

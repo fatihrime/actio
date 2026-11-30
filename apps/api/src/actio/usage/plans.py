@@ -9,8 +9,10 @@ Both are read from a TOML file, `config/plans.toml`:
   plan, and accounts another, unless an account is on one of the others of its own.
 
 `load` reads and checks the file. A mistake raises `PlansError`, which says where the
-file is and what is wrong in it. `Plans` is what the rest of Actio asks: which plan an
-account has, what a model costs, and which windows a request has to fit in right now.
+file is and what is wrong in it. Every number of the file is a whole one, taken only as
+TOML wrote it: a string, a number written with a fraction, such as `60.0`, and `true`
+are mistakes. `Plans` is what the rest of Actio asks: which plan an account has, what a
+model costs, and which windows a request has to fit in right now.
 
 Nothing here counts anything, or reads a clock: the engine in `packages/quota` counts,
 and is told the time.
@@ -78,11 +80,12 @@ class PriceEntry(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    input: int = Field(ge=0, le=MAX_PRICE)
-    """For what the model reads: the conversation so far."""
-    output: int = Field(ge=0, le=MAX_PRICE)
+    input: int = Field(ge=0, le=MAX_PRICE, strict=True)
+    """For what the model reads: all that it is sent for an answer, the instructions as
+    well as the conversation so far."""
+    output: int = Field(ge=0, le=MAX_PRICE, strict=True)
     """For what it writes: its answer, and its reasoning."""
-    cached_input: int | None = Field(default=None, ge=0, le=MAX_PRICE)
+    cached_input: int | None = Field(default=None, ge=0, le=MAX_PRICE, strict=True)
     """For what it reads again from its server's cache. Left out: the price of `input`."""
 
     @model_validator(mode="after")
@@ -102,21 +105,23 @@ class PlanEntry(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
-    session_credits: int | None = Field(default=None, ge=0, le=MAX_CREDITS)
+    session_credits: int | None = Field(default=None, ge=0, le=MAX_CREDITS, strict=True)
     """Left out: a session has no limit of its own."""
-    week_credits: int | None = Field(default=None, ge=0, le=MAX_CREDITS)
+    week_credits: int | None = Field(default=None, ge=0, le=MAX_CREDITS, strict=True)
     """Left out: a week has no limit."""
-    answers_at_once: int | None = Field(default=None, ge=1)
+    answers_at_once: int | None = Field(default=None, ge=1, strict=True)
     """How many answers one account may have being written at the same time, in all its
     conversations. Left out: as many as it asks for."""
-    api_keys: int = Field(default=0, ge=0, le=MAX_API_KEYS)
+    api_keys: int = Field(default=0, ge=0, le=MAX_API_KEYS, strict=True)
     """How many API keys an account on the plan may have at once. Left out, or 0: none.
     Unlike the limits above, leaving it out gives nothing."""
-    key_requests_a_minute: int | None = Field(default=None, ge=1, le=MAX_KEY_REQUESTS_A_MINUTE)
+    key_requests_a_minute: int | None = Field(
+        default=None, ge=1, le=MAX_KEY_REQUESTS_A_MINUTE, strict=True
+    )
     """How many chat completions one API key of an account on the plan may ask the
     developer gateway for in a minute: that many at once, and then one more every 60/N
     seconds. Each key has its own. Left out: as many as it asks for."""
-    key_answers_at_once: int | None = Field(default=None, ge=1)
+    key_answers_at_once: int | None = Field(default=None, ge=1, strict=True)
     """How many chat completions one API key of an account on the plan may have under
     way at the same time, of the developer gateway's. Each key has its own. Left out: as
     many as it asks for."""
@@ -144,11 +149,11 @@ class PlansFile(BaseModel):
     """The plan of someone who hasn't signed up."""
     accounts: Name
     """The plan of an account, unless it is on another of its own."""
-    session_hours: int = Field(ge=1, le=7 * 24)
+    session_hours: int = Field(ge=1, le=7 * 24, strict=True)
     """How long a session lasts, from the first request that opens it."""
     week_resets: str
     """When the week starts over, as `MON 00:00 Europe/Istanbul`."""
-    min_answer_tokens: int = Field(ge=1, le=100_000)
+    min_answer_tokens: int = Field(ge=1, le=100_000, strict=True)
     """The shortest answer worth starting: a request that can't afford this many tokens
     is refused, instead of being answered in a handful of words."""
     prices: dict[Name, PriceEntry] = Field(min_length=1)

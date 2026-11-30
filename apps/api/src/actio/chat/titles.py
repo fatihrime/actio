@@ -456,19 +456,15 @@ async def _ask(
                 )
             if unread is not None:
                 logger.warning(
-                    "conversation %s: the models' budgets couldn't be read (%s), and each is"
-                    " taken to have some left",
+                    "conversation %s: the models' budgets couldn't be read (%s), and by"
+                    " Actio's own count each is taken to have some left",
                     conversation_id,
                     unread,
                 )
             if asked.refused is not None:
                 # Names and numbers alone. The job's own waits decide when it is asked
                 # for again, not the budget's, nor the provider's.
-                waits = ", ".join(
-                    f"{model.name} for about {short.seconds} s ({short.limit})"
-                    for model, short in asked.spent
-                )
-                said = f"no title, no model has budget left for the request: {waits}"
+                said = f"no title, no model has budget left for the request: {asked.waits()}"
                 logger.warning("conversation %s: %s", conversation_id, said)
                 raise NotWrittenError(f"conversation {conversation_id}: {said}")
             for passed, short in asked.spent:

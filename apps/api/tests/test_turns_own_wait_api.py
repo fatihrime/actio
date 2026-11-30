@@ -618,7 +618,8 @@ async def test_with_the_budgets_unreadable_a_providers_own_wait_still_orders_and
 ) -> None:
     """Each model has a budget, which can't be read: each is taken to have some left,
     but the one its provider told to wait. In a chain it is asked last, after the line
-    that says the budgets couldn't be read; alone, its question is refused."""
+    that says the budgets couldn't be read; alone, its question is refused, and the
+    same line, by the conversation's id, comes right before the refusal's."""
     assert migrated
     lineup.add(
         "standard",
@@ -640,13 +641,17 @@ async def test_with_the_budgets_unreadable_a_providers_own_wait_still_orders_and
 
     after_id = turn_of(after)["id"]
     assert told(caplog, after_id) == [
-        f"turn {after_id}: the models' budgets couldn't be read (ConnectionError), and each is"
-        " taken to have some left",
+        f"turn {after_id}: the models' budgets couldn't be read (ConnectionError), and by"
+        " Actio's own count each is taken to have some left",
         asked_last(after_id, "standard", 49),
         answered_for(after_id, "second"),
     ]
     assert (refused.status_code, refused.json()["retry_after"]) == (429, 49)
-    assert refusals(caplog, chat.id) == [refused_for(chat.id, 49, ("alone", 49, OWN))]
+    assert refusals(caplog, chat.id) == [
+        f"conversation {chat.id}: the models' budgets couldn't be read (ConnectionError), and"
+        " by Actio's own count each is taken to have some left",
+        refused_for(chat.id, 49, ("alone", 49, OWN)),
+    ]
 
 
 @pytest.mark.parametrize(

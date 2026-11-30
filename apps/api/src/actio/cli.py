@@ -13,7 +13,13 @@ Beside the roles, ``plan`` does a piece of an installer's work, and exits: ``act
 EMAIL`` says which plan of the plans file an account is on, ``actio plan EMAIL NAME``
 puts it on the plan ``NAME`` of its own, and ``actio plan EMAIL --default`` takes its own
 plan away, so that it has the one the file names for accounts again. It reads the plans
-file alone, and connects to the database alone.
+file alone, and connects to the database alone, and of the settings it reads those two's
+alone (`PlanSettings`): it runs without Valkey's.
+
+A setting that is missing or wrong ends any role, and `actio plan`, with one line and
+status 2, as a mistake in a file of `config/` does: each such setting named by its
+environment variable, with what is wrong with it, and never the value it was given,
+since the database's address holds a password.
 """
 
 import argparse
@@ -26,6 +32,7 @@ from pathlib import Path
 from typing import Any
 
 import uvicorn
+from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from uvicorn.config import LOGGING_CONFIG
@@ -34,7 +41,7 @@ from actio import worker
 from actio.catalog import CatalogError, read_file
 from actio.core import jobs, schema
 from actio.core.database import create_engine, create_session_factory
-from actio.core.settings import Settings
+from actio.core.settings import PlanSettings, Settings
 from actio.identity import accounts
 from actio.usage.plans import Plan, Plans, PlansError
 from actio.usage.plans import load as load_plans
@@ -85,7 +92,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     if args.reload and args.role not in ("api", "all"):
         parser.error(f"--reload restarts the API's server; the {args.role} role has none")
 
-    settings = Settings()
+    settings = _read(Settings, parser)
     if args.role == "migrate":
         revision = schema.upgrade(settings.database_url.get_secret_value())
         sys.stdout.write(f"The database schema is at migration {revision}.\n")
@@ -141,6 +148,32 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
 
 
+def _read[Read: PlanSettings](settings: type[Read], parser: argparse.ArgumentParser) -> Read:
+    """The settings `settings` holds, from the environment; or, when one is missing or
+    wrong, the end of the process, with one line on stderr and status 2: see
+    `_what_is_wrong`."""
+    try:
+        return settings()
+    except ValidationError as error:
+        parser.exit(2, f"actio: {_what_is_wrong(error)}\n")
+
+
+def _what_is_wrong(error: ValidationError) -> str:
+    """Each setting that is missing or wrong, by its environment variable, such as
+    `ACTIO_DATABASE_URL`, with what is wrong with it, in one line. Never what was given,
+    which the error's own text and each fault's `input` hold: the database's address
+    holds a password. A fault's message holds none of it."""
+    prefix = str(PlanSettings.model_config.get("env_prefix", ""))
+    said = []
+    for fault in error.errors():
+        variable = (prefix + "_".join(str(part) for part in fault["loc"])).upper()
+        if fault["type"] == "missing":
+            said.append(f"{variable} isn't set")
+        else:
+            said.append(f"{variable} is wrong: {fault['msg'].removeprefix('Value error, ')}")
+    return "; ".join(said)
+
+
 class PlanError(Exception):
     """What keeps `actio plan` from doing what it was asked, in one line: no account has
     the address, or the database can't be reached or isn't at this code's migration."""
@@ -170,7 +203,8 @@ def _plan(argv: Sequence[str]) -> None:
     )
     args = parser.parse_args(argv)
 
-    settings = Settings()
+    # The database's address and the plans file alone: nothing here asks Valkey.
+    settings = _read(PlanSettings, parser)
     try:
         # The plans file alone: no model is asked anything here.
         plans = Plans(read_plans(settings.plans_file))

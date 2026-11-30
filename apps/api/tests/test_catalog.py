@@ -553,6 +553,64 @@ MISTAKES = {
         'context_window = "large"',
         "models.big.context_window",
     ),
+    # A number as TOML writes one, and nothing else (ADR 0013, revision of 2026-11-30):
+    # each of these was taken as the number it reads as.
+    "a window in quotes": (
+        "context_window = 32768",
+        'context_window = "32768"',
+        "models.big.context_window",
+    ),
+    "a window written as a fraction": (
+        "context_window = 32768",
+        "context_window = 32768.0",
+        "models.big.context_window",
+    ),
+    # Refused by its bound too, as the 1 a `true` was taken for.
+    "a window that is a yes": (
+        "context_window = 32768",
+        "context_window = true",
+        "models.big.context_window",
+    ),
+    "a longest answer in quotes": (
+        "max_output_tokens = 4096",
+        'max_output_tokens = "4096"',
+        "models.big.max_output_tokens",
+    ),
+    "a longest answer written as a fraction": (
+        "max_output_tokens = 4096",
+        "max_output_tokens = 4096.0",
+        "models.big.max_output_tokens",
+    ),
+    "a longest answer that is a yes": (
+        "max_output_tokens = 4096",
+        "max_output_tokens = true",
+        "models.big.max_output_tokens",
+    ),
+    "answers at once in quotes": (
+        'url = "http://lab.internal:8000/v1"',
+        'url = "http://lab.internal:8000/v1"\nanswers_at_once = "2"',
+        "providers.lab.answers_at_once",
+    ),
+    "answers at once written as a fraction": (
+        'url = "http://lab.internal:8000/v1"',
+        'url = "http://lab.internal:8000/v1"\nanswers_at_once = 2.0',
+        "providers.lab.answers_at_once",
+    ),
+    "answers at once that are a yes": (
+        'kind = "ollama"',
+        'kind = "ollama"\nanswers_at_once = true',
+        "providers.ollama.answers_at_once",
+    ),
+    "thinking written as a word": (
+        "thinking = true",
+        'thinking = "true"',
+        "models.big.thinking",
+    ),
+    "thinking written as a number": (
+        "thinking = true",
+        "thinking = 1",
+        "models.big.thinking",
+    ),
     "the same model twice": (
         "[models.big]",
         "[models.standard]",
@@ -2330,13 +2388,13 @@ async def test_the_log_says_what_each_try_changed_by_the_models_name_and_numbers
         await to_its_end(client)
 
     assert caplog.messages == [
-        "model watched: 5 of its last 5 requests failed, and for 30 s it is asked after"
-        " models that aren't failing",
-        "model watched: it failed again, and for 60 s more it is asked after models that"
-        " aren't failing",
+        "model watched: 5 of its last 5 requests failed, and for 30 s it counts as failing:"
+        " where a chain has models that aren't, it is asked after them",
+        "model watched: it failed again, and for 60 s more it counts as failing: where a"
+        " chain has models that aren't, it is asked after them",
         "model watched: it answered, and is asked in its place again",
-        "model watched: 3 of its last 5 requests failed, and for 30 s it is asked after"
-        " models that aren't failing",
+        "model watched: 3 of its last 5 requests failed, and for 30 s it counts as failing:"
+        " where a chain has models that aren't, it is asked after them",
     ]
     assert SECRET not in caplog.text
     assert "ProviderUnavailableError" not in caplog.text
@@ -2599,6 +2657,33 @@ async def test_a_429_that_names_a_day_or_more_is_kept_for_a_day(
     assert caplog.messages == [waits_line("watched", 86_400)]
 
 
+async def test_a_429_near_the_end_of_time_is_kept_until_its_last_moment_and_raises_nothing_else(
+    budgets: Budgets, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The wait it names, and the breaker's it opens, would both end past what a
+    `datetime` can say: each ends at the last moment one can. The try's end, in its
+    `finally`, raises nothing: the 429 alone is handed on, as it came."""
+    end = datetime.max.replace(tzinfo=UTC)
+    near = end - timedelta(seconds=10)
+    error = told_to_wait(49)
+    model = offered("watched", chat=Says(error))
+    for _ in range(4):
+        model.breaker.begins(near).ends("failed", near)
+
+    with pytest.raises(RateLimitedError) as raised:
+        await read(asked_through(model, budgets, GUESS, lambda: near), into=[])
+
+    assert raised.value is error
+    assert model.own_wait.left(near) == timedelta(seconds=10)
+    assert model.own_wait.left(end) is None
+    assert model.breaker.failing(near) == Failing(timedelta(seconds=10))
+    assert caplog.messages == [
+        "model watched: 5 of its last 5 requests failed, and for 30 s it counts as failing:"
+        " where a chain has models that aren't, it is asked after them",
+        waits_line("watched", 49),
+    ]
+
+
 async def test_a_wait_kept_keeps_a_429s_request_and_guess_counted_in_the_budget_as_before(
     budgets: Budgets,
 ) -> None:
@@ -2631,8 +2716,8 @@ async def test_a_429_that_names_a_wait_is_still_a_failure_whose_breakers_line_co
     assert model.breaker.failing(NOON) == Failing(timedelta(seconds=30))
     assert caplog.messages == [
         *[waits_line("watched", 49)] * 4,
-        "model watched: 5 of its last 5 requests failed, and for 30 s it is asked after"
-        " models that aren't failing",
+        "model watched: 5 of its last 5 requests failed, and for 30 s it counts as failing:"
+        " where a chain has models that aren't, it is asked after them",
         waits_line("watched", 49),
     ]
     assert SECRET not in caplog.text

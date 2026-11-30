@@ -436,6 +436,85 @@ MISTAKES = {
         'title = "Staff"\nkey_answers_at_once = "four"',
         "plans.staff.key_answers_at_once",
     ),
+    # A number as TOML writes one, and nothing else (ADR 0013, revision of 2026-11-30):
+    # each of these was taken as the number it reads as.
+    "a price in quotes": ("input = 250_000", 'input = "250000"', "prices.standard.input"),
+    "a price written as a fraction": (
+        "output = 1_000_000",
+        "output = 1000000.0",
+        "prices.standard.output",
+    ),
+    "a price of the cache that is a yes": (
+        "cached_input = 25_000",
+        "cached_input = true",
+        "prices.standard.cached_input",
+    ),
+    "credits in quotes": (
+        "session_credits = 25_000",
+        'session_credits = "25000"',
+        "plans.guest.session_credits",
+    ),
+    "credits written as a fraction": (
+        "week_credits = 100_000",
+        "week_credits = 100000.0",
+        "plans.guest.week_credits",
+    ),
+    "answers at once in quotes": (
+        "answers_at_once = 2",
+        'answers_at_once = "2"',
+        "plans.guest.answers_at_once",
+    ),
+    "answers at once written as a fraction": (
+        "answers_at_once = 2",
+        "answers_at_once = 2.0",
+        "plans.guest.answers_at_once",
+    ),
+    "API keys in quotes": (
+        'title = "Staff"',
+        'title = "Staff"\napi_keys = "10"',
+        "plans.staff.api_keys",
+    ),
+    "API keys that are a yes": (
+        'title = "Staff"',
+        'title = "Staff"\napi_keys = true',
+        "plans.staff.api_keys",
+    ),
+    "a key's pace in quotes": (
+        'title = "Staff"',
+        'title = "Staff"\nkey_requests_a_minute = "60"',
+        "plans.staff.key_requests_a_minute",
+    ),
+    "a key's pace written as a fraction": (
+        'title = "Staff"',
+        'title = "Staff"\nkey_requests_a_minute = 60.0',
+        "plans.staff.key_requests_a_minute",
+    ),
+    "a key's number at once in quotes": (
+        'title = "Staff"',
+        'title = "Staff"\nkey_answers_at_once = "4"',
+        "plans.staff.key_answers_at_once",
+    ),
+    "a key's number at once written as a fraction": (
+        'title = "Staff"',
+        'title = "Staff"\nkey_answers_at_once = 4.0',
+        "plans.staff.key_answers_at_once",
+    ),
+    "a session's hours in quotes": ("session_hours = 5", 'session_hours = "5"', "session_hours"),
+    "a session's hours written as a fraction": (
+        "session_hours = 5",
+        "session_hours = 5.0",
+        "session_hours",
+    ),
+    "the shortest answer in quotes": (
+        "min_answer_tokens = 256",
+        'min_answer_tokens = "256"',
+        "min_answer_tokens",
+    ),
+    "the shortest answer written as a fraction": (
+        "min_answer_tokens = 256",
+        "min_answer_tokens = 256.0",
+        "min_answer_tokens",
+    ),
     "the same plan twice": ("[plans.staff]", "[plans.free]", "valid TOML"),
     "a line that stops half-way": ("session_hours = 5", "session_hours = ", "valid TOML"),
 }
