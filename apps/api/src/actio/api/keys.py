@@ -62,7 +62,9 @@ class KeySpent(Described):
     together."""
     requests: int
     """How many requests are in that sum. One that was refused, or whose model failed,
-    cost nothing and isn't among them; one that a model answered for nothing is."""
+    cost nothing and isn't among them, but for the two failures that are counted for
+    what the model wrote: a call of a tool that was required and not made, and an answer
+    refused for the model's use of tools. One that a model answered for nothing is."""
 
 
 class KeyOut(Described):

@@ -51,7 +51,10 @@ a model when no ready model of its chain can call any are refused, at the place 
 reasoning asked of a model that can't is. A call that `tool_choice` requires is passed
 on to the model's server, and its answer held to it in the relay, which hands nothing on
 before the call: so a stream begins with it, and an answer without it fails, 502, as a
-status, having given nothing.
+status, having given nothing. What its model wrote is counted all the same, as it is
+for an answer its model's server refused for its use of tools, since whoever sends the
+request can bring either about: the error says so, and tells an SDK not to try it again
+by itself (`_failed`).
 """
 
 import asyncio
@@ -132,6 +135,11 @@ NOT_CALLED = (
     ' send `tool_choice` as "auto".'
 )
 """For a request whose answer doesn't hold the call its `tool_choice` requires."""
+
+COUNTED = "What the model wrote was counted against this key's account."
+"""Said after a failure's own words when the request was counted all the same: a call
+required and not made, or an answer its model's server refused for its use of tools,
+which whoever sends the request can bring about (`relay.relay`)."""
 
 STOPPING = "This server is stopping, and the answer wasn't finished. Try again in a moment."
 """For the 503 of a request a shutdown ended before its model had finished."""
@@ -237,7 +245,12 @@ async def get_gateway_model(model: str, _: CurrentKey, catalog: Models) -> OpenA
         502: {
             "description": "The model's answer broke off, or its server failed. Or the "
             "model didn't call a tool as `tool_choice` requires: `param` says `tool_choice`, "
-            "and nothing of that answer was given, so a stream never began."
+            "and nothing of that answer was given, so a stream never began. What the model "
+            "wrote for such an answer is counted all the same, as it is for one its server "
+            "refused for what the model did with the request's tools, and the message then "
+            "says so. For a call not made, and for an answer that was counted, "
+            "`x-should-retry` says `false`, so that an SDK doesn't try it again by itself: "
+            "each try would be counted again."
         },
         503: {
             "description": "The model can't answer right now, nor can any model asked in "
@@ -270,7 +283,8 @@ async def create_chat_completion(
     program runs each tool itself, and sends its result back in its next request, after
     the answer that called it. Nothing here runs a tool. With a call required by
     `tool_choice`, nothing of the answer is given before the call, streamed or not, and
-    an answer without it isn't given at all.
+    an answer without it isn't given at all, and is counted all the same for what the
+    model wrote, as an answer its model's server refused for its use of tools is.
 
     When the model can't answer before its first word, a model asked in its place does,
     as `GET /api/models` lists them (`then`): the answer's `model` names the model that
@@ -739,17 +753,27 @@ def _answered(relayed: Relayed) -> Relayed:
     failure, or a shutdown."""
     ending = relayed.ending
     if ending.status == "failed":
-        raise _failed(ending.error)
+        raise _failed(ending.error, counted=relayed.credits is not None)
     if ending.status != "completed":
         raise Problem(503, STOPPING)
     return relayed
 
 
-def _failed(code: str | None) -> Problem:
-    """The error a request whose model failed with `code` is answered with (`FAILED`)."""
+def _failed(code: str | None, *, counted: bool = False) -> Problem:
+    """The error a request whose model failed with `code` is answered with (`FAILED`).
+
+    One that was `counted` all the same says so after its own words (`COUNTED`). It, and
+    a call required and not made whether or not it was counted, carries
+    `x-should-retry: false`, as the usage limit's refusal does: an SDK tries a 502 twice
+    more by itself, and each try would be counted again. Whether to pay for another is
+    the program's to decide. A stream that has begun has no headers left to set, and is
+    tried again by no SDK."""
     failed = FAILED.get(code or "", FAILED["model_error"])
     said = failed.said or answering.EXPLANATIONS[code or "model_error"]
-    return Problem(failed.status, said, code=failed.code, param=failed.param)
+    if counted:
+        said = f"{said} {COUNTED}"
+    headers = {"x-should-retry": "false"} if counted or code == relay.TOOL_NOT_CALLED else None
+    return Problem(failed.status, said, headers=headers, code=failed.code, param=failed.param)
 
 
 async def _take_a_place(

@@ -548,7 +548,8 @@ export interface paths {
          *     program runs each tool itself, and sends its result back in its next request, after
          *     the answer that called it. Nothing here runs a tool. With a call required by
          *     `tool_choice`, nothing of the answer is given before the call, streamed or not, and
-         *     an answer without it isn't given at all.
+         *     an answer without it isn't given at all, and is counted all the same for what the
+         *     model wrote, as an answer its model's server refused for its use of tools is.
          *
          *     When the model can't answer before its first word, a model asked in its place does,
          *     as `GET /api/models` lists them (`then`): the answer's `model` names the model that
@@ -841,8 +842,9 @@ export interface components {
              *     of any other is dropped. With a call required, nothing of the answer is given before
              *     that call comes, streamed or not: what the model thought and wrote before it comes
              *     with it. An answer without it isn't given at all: the request fails, 502, with
-             *     `param` `tool_choice`, streamed too, and costs nothing. A model whose server can't be
-             *     told this may answer in words all the same.
+             *     `param` `tool_choice`, streamed too, and what the model wrote is counted all the
+             *     same, which the error says. A model whose server can't be told this may answer in
+             *     words all the same.
              */
             tool_choice?: (("auto" | "none" | "required") | components["schemas"]["ChatCompletionNamedToolChoice"]) | null;
             /**
@@ -1378,7 +1380,9 @@ export interface components {
             /**
              * Requests
              * @description How many requests are in that sum. One that was refused, or whose model failed,
-             *     cost nothing and isn't among them; one that a model answered for nothing is.
+             *     cost nothing and isn't among them, but for the two failures that are counted for
+             *     what the model wrote: a call of a tool that was required and not made, and an answer
+             *     refused for the model's use of tools. One that a model answered for nothing is.
              */
             requests: number;
         };
@@ -3535,7 +3539,7 @@ export interface operations {
                     "application/json": components["schemas"]["OpenAIErrorResponse"];
                 };
             };
-            /** @description The model's answer broke off, or its server failed. Or the model didn't call a tool as `tool_choice` requires: `param` says `tool_choice`, and nothing of that answer was given, so a stream never began. */
+            /** @description The model's answer broke off, or its server failed. Or the model didn't call a tool as `tool_choice` requires: `param` says `tool_choice`, and nothing of that answer was given, so a stream never began. What the model wrote for such an answer is counted all the same, as it is for one its server refused for what the model did with the request's tools, and the message then says so. For a call not made, and for an answer that was counted, `x-should-retry` says `false`, so that an SDK doesn't try it again by itself: each try would be counted again. */
             502: {
                 headers: {
                     [name: string]: unknown;

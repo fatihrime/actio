@@ -1670,8 +1670,9 @@ async def test_a_model_that_failed_is_answered_by_its_code_and_costs_nothing(
     stream: bool,
 ) -> None:
     """Before its first word, asked whole or streamed: the status and the JSON, never an
-    event stream, the hold given back, and nothing counted. The log says its kind and its
-    code, never its text."""
+    event stream, the hold given back, and nothing counted, which is why an SDK may try
+    it again by itself: no `x-should-retry`. The log says its kind and its code, never
+    its text."""
     lineup.add("standard", error)
     catalog = lineup.catalog()
     opened = await gateway.opened(catalog, plans=gateway.limited(catalog))
@@ -1680,6 +1681,7 @@ async def test_a_model_that_failed_is_answered_by_its_code_and_costs_nothing(
 
     assert response.status_code == status
     assert response.headers["content-type"] == JSON
+    assert "x-should-retry" not in response.headers
     assert response.json() == openais(said, kind=kind, code=code, param=param)
     assert await ledger(db) == []
     assert await opened.session() == (0, 0)
@@ -1699,6 +1701,7 @@ async def test_a_model_that_failed_after_some_words_costs_nothing_either(
 
     request_id = server_ids.made[-1]
     assert response.status_code == 502
+    assert "x-should-retry" not in response.headers
     assert "Half an" not in response.text
     assert await ledger(db) == []
     assert await opened.session() == (0, 0)
@@ -3076,6 +3079,18 @@ NOT_CALLED = (
     ' send `tool_choice` as "auto".'
 )
 CANT_CALL = "This model can't call tools: leave `tools` out, or ask another model."
+COUNTED = "What the model wrote was counted against this key's account."
+"""Said after a failure's own words, once, when the request was counted all the same: a
+call required and not made, or an answer its model's server refused for its tools."""
+
+
+def counted_line(request_id: uuid.UUID, read: int, written: int, *, guessed: bool) -> str:
+    """The log's line for a request that failed and is counted all the same."""
+    by = "by guess" if guessed else "by its server's count"
+    return (
+        f"request {request_id}: what its model wrote is counted all the same (read {read},"
+        f" wrote {written}, {by})"
+    )
 
 
 def with_tools(text: str = "Weather in İzmir?", **more: Any) -> Any:
@@ -3615,7 +3630,12 @@ async def test_without_one_call_at_most_every_call_is_in_the_answer(
     [("required", MustCall()), (NAMED, MustCall("get_weather"))],
     ids=["any tool", "the one named"],
 )
-async def test_a_call_required_is_passed_on_and_an_answer_in_words_is_a_502_that_costs_nothing(
+@pytest.mark.parametrize(
+    "finish",
+    [DONE, Finish(FinishReason.STOP, None), Finish(FinishReason.STOP, Usage(12, 0))],
+    ids=["with a count", "without one", "with a count that can't be right"],
+)
+async def test_a_call_required_is_passed_on_and_an_answer_in_words_is_a_502_that_is_counted(
     gateway: Gateway,
     lineup: Any,
     db: AsyncSession,
@@ -3624,15 +3644,22 @@ async def test_a_call_required_is_passed_on_and_an_answer_in_words_is_a_502_that
     choice: Any,
     required: MustCall,
     stream: bool,
+    finish: Finish,
 ) -> None:
     """Whoever answered: the request each model is asked with says it, and the answer is
     held to it here. Nothing of the model's words was handed on while no call came, so a
     stream never began: the 502 status, with `param` `tool_choice`, and no event, as a
-    whole answer's. Nothing in the ledger, and the hold given back. The log says so
-    once, by the request's id."""
-    model = lineup.add("standard", ReasoningDelta("Hm."), TextDelta("It is sunny."), DONE)
+    whole answer's, which says once that what the model wrote was counted, and tells an
+    SDK not to try it again. Counted all the same, as the answer would have been: by its
+    server's count, or by guess without one, and with one that can't be right, nothing
+    written beside the words, as a completed answer's count is checked; in the request's
+    row of the ledger, which names its key, in the key's sums and in the account's usage.
+    The log says how it failed, then that it is counted, by the request's id and numbers
+    alone."""
+    model = lineup.add("standard", ReasoningDelta("Hm."), TextDelta("It is sunny."), finish)
     catalog = lineup.catalog()
     opened = await gateway.opened(catalog, plans=gateway.limited(catalog))
+    [(key_id, _)] = (await keys_listed(opened.browser)).values()
 
     response = await opened.ask(
         asked(tools=[WEATHER, CLOCK_TOOL], tool_choice=choice, stream=stream, **WITH_USAGE)
@@ -3641,17 +3668,75 @@ async def test_a_call_required_is_passed_on_and_an_answer_in_words_is_a_502_that
     request_id = server_ids.made[-1]
     assert response.status_code == 502
     assert response.headers["content-type"] == JSON
+    assert response.headers["x-should-retry"] == "false"
     assert response.json() == openais(
-        NOT_CALLED, kind="server_error", code=None, param="tool_choice"
+        f"{NOT_CALLED} {COUNTED}", kind="server_error", code=None, param="tool_choice"
     )
     assert "sunny" not in response.text
     [request] = model.requests
     assert (list(request.tools), request.must_call) == ([WEATHER_SPEC, CLOCK_SPEC], required)
+    cant_be_right = []
+    if finish.usage is not None and finish.usage.output_tokens > 0:
+        read, written, guessed = 12, 5, False
+    else:
+        read = prompt_tokens([User("Name a bike part.")], [WEATHER_SPEC, CLOCK_SPEC])
+        written, guessed = tokens_in("Hm.") + tokens_in("It is sunny."), True
+        if finish.usage is not None:
+            cant_be_right = [
+                f"request {request_id}: its model's server reported counts that can't be right"
+                " (read 12, 0 of that from its cache, wrote 0); it is counted by guess"
+            ]
+    [entry] = await ledger(db)
+    assert (entry.reservation_id, entry.key_id, entry.credits) == (
+        request_id,
+        key_id,
+        read + written,
+    )
+    assert (entry.input_tokens, entry.output_tokens, entry.estimated) == (read, written, guessed)
+    assert await sums(db) == {key_id: (read + written, 1)}
+    [(_, spent)] = (await keys_listed(opened.browser)).values()
+    assert spent == {"credits": read + written, "requests": 1}
+    assert await opened.session() == (read + written, 0)
+    assert told(caplog, request_id) == [
+        f"request {request_id}: the model's answer holds no call of the tool its request"
+        " requires, and it is answered as tool_not_called",
+        *cant_be_right,
+        counted_line(request_id, read, written, guessed=guessed),
+    ]
+
+
+async def test_a_failure_that_is_counted_whose_row_cant_be_written_says_nothing_of_a_count(
+    gateway: Gateway,
+    lineup: Any,
+    db: AsyncSession,
+    server_ids: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A call required and not made, whose row the ledger refuses: the 503 of a row that
+    can't be written, as an answer's, with nothing counted and nothing added to its key,
+    and the log doesn't say that it is counted: it says so only once the row is there."""
+    lineup.add("standard", TextDelta("It is sunny."), DONE)
+    catalog = lineup.catalog()
+    opened = await gateway.opened(catalog, plans=gateway.limited(catalog))
+
+    def cannot_write(*_args: Any, **_kwargs: Any) -> int:
+        raise OperationalError("INSERT INTO usage_ledger", None, OSError("connection lost"))
+
+    monkeypatch.setattr(UsageLimits, "record", cannot_write)
+
+    response = await opened.ask(with_tools(tool_choice="required"))
+
+    request_id = server_ids.made[-1]
+    assert response.status_code == 503, response.text
+    assert COUNTED not in response.text
     assert await ledger(db) == []
+    assert list((await sums(db)).values()) == [(0, 0)]
     assert await opened.session() == (0, 0)
     assert told(caplog, request_id) == [
         f"request {request_id}: the model's answer holds no call of the tool its request"
-        " requires, and it is answered as tool_not_called"
+        " requires, and it is answered as tool_not_called",
+        f"request {request_id}: what it used couldn't be recorded (OperationalError)",
     ]
 
 
@@ -3680,7 +3765,8 @@ async def test_an_answer_is_held_to_the_call_required_and_to_nothing_else(
     gateway: Gateway, lineup: Any, db: AsyncSession, script: Any, choice: Any, answered: bool
 ) -> None:
     """With a tool named, a call of any other tool is dropped: an answer that holds none
-    but such calls fails the request, as one of words does."""
+    but such calls fails the request, as one of words does, and is counted all the same,
+    by its server's count."""
     lineup.add("standard", *script)
     catalog = lineup.catalog()
     opened = await gateway.opened(catalog, plans=gateway.limited(catalog))
@@ -3689,7 +3775,8 @@ async def test_an_answer_is_held_to_the_call_required_and_to_nothing_else(
     response = await opened.ask(asked(tools=[WEATHER, CLOCK_TOOL], **more))
 
     assert response.status_code == (200 if answered else 502), response.text
-    assert len(await ledger(db)) == (1 if answered else 0)
+    [entry] = await ledger(db)
+    assert (entry.input_tokens, entry.output_tokens) == (12, 5)
 
 
 @pytest.mark.parametrize(
@@ -3698,22 +3785,32 @@ async def test_an_answer_is_held_to_the_call_required_and_to_nothing_else(
     ids=["words", "nothing at all"],
 )
 async def test_a_call_required_and_not_made_streams_nothing_and_its_twin_streams_as_ever(
-    gateway: Gateway, lineup: Any, clock: Any, server_ids: Any, script: Any
+    gateway: Gateway, lineup: Any, db: AsyncSession, clock: Any, server_ids: Any, script: Any
 ) -> None:
-    """Required: the 502 status, as a whole answer's, never an event. The same script
-    with `"auto"` streams its words as they came, and completes."""
+    """Required: the 502 status, as a whole answer's, never an event, counted all the same
+    for the words its model wrote, and saying so. An answer of nothing at all is the same
+    502, and costs nothing, whatever its server counted for reading the request: no row,
+    and no word of a count. The same script with `"auto"` streams its words as they came,
+    and completes."""
     lineup.add("standard", *script)
     opened = await gateway.opened(lineup.catalog())
+    wrote = len(script) == 2
 
     required = await opened.ask(with_tools(stream=True, tool_choice="required"))
+    counted = len(await ledger(db))
     auto = await opened.ask(with_tools(stream=True, tool_choice="auto"))
 
     assert (required.status_code, required.headers["content-type"]) == (502, JSON)
+    assert required.headers["x-should-retry"] == "false"
     assert required.json() == openais(
-        NOT_CALLED, kind="server_error", code=None, param="tool_choice"
+        f"{NOT_CALLED} {COUNTED}" if wrote else NOT_CALLED,
+        kind="server_error",
+        code=None,
+        param="tool_choice",
     )
+    assert counted == (1 if wrote else 0)
     of = partial(chunk, server_ids.made[-1], clock.now)
-    words = [of({"content": "It is sunny."})] if len(script) == 2 else []
+    words = [of({"content": "It is sunny."})] if wrote else []
     assert events_of(auto) == [
         of({"role": "assistant", "content": ""}),
         *words,
@@ -3782,25 +3879,48 @@ async def test_one_call_at_most_of_the_tool_named_is_its_first_call(
 
 @pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
 async def test_a_call_required_of_an_answer_cut_at_its_servers_time_holds_it_too(
-    gateway: Gateway, lineup: Any, db: AsyncSession, stream: bool
+    gateway: Gateway,
+    lineup: Any,
+    db: AsyncSession,
+    server_ids: Any,
+    caplog: pytest.LogCaptureFixture,
+    stream: bool,
 ) -> None:
     """Completed with what was written, words or a call, and held to the call required
     as any completed answer is: words alone are the 502, nothing of them handed on, and
-    a call is the answer, cut there, counted by guess."""
+    counted by guess all the same, as the cut answer would have been; and a call is the
+    answer, cut there, counted by guess."""
     model = lineup.add("standard", TextDelta("It is "), TookTooLongError("over"))
     catalog = lineup.catalog()
     opened = await gateway.opened(catalog, plans=gateway.limited(catalog))
+    [(key_id, _)] = (await keys_listed(opened.browser)).values()
 
     words_only = await opened.ask(with_tools(tool_choice="required", stream=stream))
+    words_id = server_ids.made[-1]
     model.script = [IZMIR, TookTooLongError("over")]
     called_it = await opened.ask(with_tools(tool_choice="required"))
+    called_id = server_ids.made[-1]
 
     assert (words_only.status_code, words_only.headers["content-type"]) == (502, JSON)
-    assert words_only.json()["error"]["param"] == "tool_choice"
+    assert words_only.headers["x-should-retry"] == "false"
+    assert words_only.json() == openais(
+        f"{NOT_CALLED} {COUNTED}", kind="server_error", code=None, param="tool_choice"
+    )
     assert message_of(called_it)["tool_calls"] == [IZMIR_SAID]
     assert called_it.json()["choices"][0]["finish_reason"] == "length"
-    [entry] = await ledger(db)
-    assert (entry.output_tokens, entry.estimated) == (call_tokens(IZMIR), True)
+    read = prompt_tokens([User("Weather in İzmir?")], [WEATHER_SPEC])
+    entries = await ledger(db)
+    assert {
+        entry.reservation_id: (entry.input_tokens, entry.output_tokens, entry.estimated)
+        for entry in entries
+    } == {
+        words_id: (read, tokens_in("It is "), True),
+        called_id: (read, call_tokens(IZMIR), True),
+    }
+    assert await sums(db) == {key_id: (sum(entry.credits for entry in entries), 2)}
+    assert told(caplog, words_id)[-1] == counted_line(
+        words_id, read, tokens_in("It is "), guessed=True
+    )
 
 
 # The loop's second request: an earlier answer's calls, and their results, sent back.
@@ -3924,7 +4044,8 @@ async def test_a_stand_in_is_held_to_the_call_required_as_the_asked_model_is(
 ) -> None:
     """Whoever answered: the model asked in another's place is sent the requirement, and
     its answer waits for the call as the asked model's does. In words, the 502 status and
-    nothing of them, for a stream too; with the call, the answer, which names it."""
+    nothing of them, for a stream too, counted all the same; with the call, the answer,
+    which names it."""
     lineup.add("deep", ProviderUnavailableError("busy"), then=["plain"])
     plain = lineup.add("plain", *script)
     opened = await gateway.opened(lineup.catalog())
@@ -3937,14 +4058,15 @@ async def test_a_stand_in_is_held_to_the_call_required_as_the_asked_model_is(
         assert response.status_code == 200, response.text
         named_as = events_of(response)[0]["model"] if stream else response.json()["model"]
         assert named_as == "plain"
-        assert len(await ledger(db)) == 1
     else:
         assert (response.status_code, response.headers["content-type"]) == (502, JSON)
         assert response.json() == openais(
-            NOT_CALLED, kind="server_error", code=None, param="tool_choice"
+            f"{NOT_CALLED} {COUNTED}", kind="server_error", code=None, param="tool_choice"
         )
         assert "sunny" not in response.text
-        assert await ledger(db) == []
+    # The asked model's request, at its price, whoever answered.
+    [entry] = await ledger(db)
+    assert (entry.model, entry.input_tokens, entry.output_tokens) == ("deep", 12, 5)
 
 
 async def test_a_shutdown_while_words_wait_for_the_call_required_is_the_503_and_no_stream(
@@ -4036,6 +4158,11 @@ def refused_line(request_id: uuid.UUID) -> str:
 MODEL_FAILED = openais("The model's server failed.", kind="server_error", code=None)
 """What a request whose model failed (`model_error`) is answered with: whole, and as a
 stream's last event."""
+MODEL_FAILED_COUNTED = openais(
+    f"The model's server failed. {COUNTED}", kind="server_error", code=None
+)
+"""The same, for a request counted all the same: its model's server refused the answer
+for its use of tools after something was written."""
 
 
 @pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
@@ -4062,12 +4189,15 @@ async def test_a_call_required_whose_answer_its_server_refused_is_the_502_of_one
 ) -> None:
     """The model's server held the answer to the call itself, and refused it: the same as
     an answer that ends without it here. Nothing was handed on, so a stream never began:
-    the 502 status, with `param` `tool_choice`, and nothing of the thought or the words.
-    Nothing in the ledger, and the hold given back. The log says so once, by the
-    request's id and the error's kind, never its text."""
+    the 502 status, with `param` `tool_choice`, `x-should-retry: false`, and nothing of
+    the thought or the words. What the model wrote is counted all the same, by guess,
+    which the error says once; before anything was written, nothing is counted, and
+    the error says nothing of it, the hold given back. The log says how it failed once,
+    by the request's id and the error's kind, never its text, then what is counted."""
     model = lineup.add("standard", *before, refused_for_its_tools())
     catalog = lineup.catalog()
     opened = await gateway.opened(catalog, plans=gateway.limited(catalog))
+    [(key_id, _)] = (await keys_listed(opened.browser)).values()
 
     response = await opened.ask(
         asked(tools=[WEATHER, CLOCK_TOOL], tool_choice=choice, stream=stream, **WITH_USAGE)
@@ -4076,16 +4206,30 @@ async def test_a_call_required_whose_answer_its_server_refused_is_the_502_of_one
     request_id = server_ids.made[-1]
     assert response.status_code == 502
     assert response.headers["content-type"] == JSON
-    assert response.json() == openais(
-        NOT_CALLED, kind="server_error", code=None, param="tool_choice"
-    )
+    assert response.headers["x-should-retry"] == "false"
+    said = f"{NOT_CALLED} {COUNTED}" if before else NOT_CALLED
+    assert response.json() == openais(said, kind="server_error", code=None, param="tool_choice")
     assert "Hm." not in response.text
     assert "sunny" not in response.text
     [request] = model.requests
     assert request.must_call == required
-    assert await ledger(db) == []
-    assert await opened.session() == (0, 0)
-    assert told(caplog, request_id) == [refused_line(request_id)]
+    if before:
+        read = prompt_tokens([User("Name a bike part.")], [WEATHER_SPEC, CLOCK_SPEC])
+        written = tokens_in("Hm.") + tokens_in("It is sunny.")
+        [entry] = await ledger(db)
+        assert (entry.reservation_id, entry.key_id) == (request_id, key_id)
+        assert (entry.input_tokens, entry.output_tokens, entry.estimated) == (read, written, True)
+        assert await sums(db) == {key_id: (read + written, 1)}
+        assert await opened.session() == (read + written, 0)
+        assert told(caplog, request_id) == [
+            refused_line(request_id),
+            counted_line(request_id, read, written, guessed=True),
+        ]
+    else:
+        assert await ledger(db) == []
+        assert await sums(db) == {key_id: (0, 0)}
+        assert await opened.session() == (0, 0)
+        assert told(caplog, request_id) == [refused_line(request_id)]
     assert "QUOTEDMARK" not in caplog.text
 
 
@@ -4106,7 +4250,8 @@ async def test_a_refusal_for_its_tools_before_anything_has_the_stand_in_asked_an
     """Before anything was handed on, the walk moves on as after any failure: the model
     that stands in is asked, held to the call, and its call is the answer. After a
     thought the answer is the asked model's, though the program was given nothing of it:
-    the stand-in is never asked, and the request is the 502 of a call not made."""
+    the stand-in is never asked, and the request is the 502 of a call not made, its
+    thought counted by guess."""
     lineup.add("standard", *before, refused_for_its_tools(), then=["second"])
     second = lineup.add("second", IZMIR, CALLS_DONE)
     opened = await gateway.opened(lineup.catalog())
@@ -4118,10 +4263,15 @@ async def test_a_refusal_for_its_tools_before_anything_has_the_stand_in_asked_an
         assert second.requests == []
         assert (response.status_code, response.headers["content-type"]) == (502, JSON)
         assert response.json() == openais(
-            NOT_CALLED, kind="server_error", code=None, param="tool_choice"
+            f"{NOT_CALLED} {COUNTED}", kind="server_error", code=None, param="tool_choice"
         )
-        assert told(caplog, request_id) == [refused_line(request_id)]
-        assert await ledger(db) == []
+        read = prompt_tokens([User("Weather in İzmir?")], [WEATHER_SPEC])
+        assert told(caplog, request_id) == [
+            refused_line(request_id),
+            counted_line(request_id, read, tokens_in("Hm."), guessed=True),
+        ]
+        [entry] = await ledger(db)
+        assert (entry.output_tokens, entry.estimated) == (tokens_in("Hm."), True)
     else:
         [request] = second.requests
         assert request.must_call == MustCall()
@@ -4156,12 +4306,15 @@ async def test_a_refusal_for_its_tools_after_the_call_required_was_handed_on_is_
     stream: bool,
 ) -> None:
     """The call was kept, and handed on: the request had what it required, and the
-    refusal is its model's failure as any other after something was handed on. Streamed,
-    the call's chunk and then the error, the stream's last event; whole, the 502 of a
-    model that failed. Never `tool_not_called`, and nothing counted."""
+    refusal is its model's failure as any other after something was handed on, but
+    counted all the same, by guess, the call's tokens in it. Streamed, the call's chunk
+    and then the error, the stream's last event; whole, the 502 of a model that failed,
+    with `x-should-retry: false`. Each says once that it was counted. Never
+    `tool_not_called`."""
     lineup.add("standard", IZMIR, refused_for_its_tools())
     catalog = lineup.catalog()
     opened = await gateway.opened(catalog, plans=gateway.limited(catalog))
+    [(key_id, _)] = (await keys_listed(opened.browser)).values()
 
     response = await opened.ask(with_tools(tool_choice="required", stream=stream))
 
@@ -4171,16 +4324,25 @@ async def test_a_refusal_for_its_tools_after_the_call_required_was_handed_on_is_
         assert events_of(response) == [
             of({"role": "assistant", "content": ""}),
             of({"tool_calls": [{"index": 0, **IZMIR_SAID}]}),
-            MODEL_FAILED,
+            MODEL_FAILED_COUNTED,
         ]
     else:
         assert (response.status_code, response.headers["content-type"]) == (502, JSON)
-        assert response.json() == MODEL_FAILED
-    assert await ledger(db) == []
-    assert await opened.session() == (0, 0)
+        assert response.headers["x-should-retry"] == "false"
+        assert response.json() == MODEL_FAILED_COUNTED
+    read = prompt_tokens([User("Weather in İzmir?")], [WEATHER_SPEC])
+    [entry] = await ledger(db)
+    assert (entry.input_tokens, entry.output_tokens, entry.estimated) == (
+        read,
+        call_tokens(IZMIR),
+        True,
+    )
+    assert await sums(db) == {key_id: (read + call_tokens(IZMIR), 1)}
+    assert await opened.session() == (read + call_tokens(IZMIR), 0)
     assert told(caplog, request_id) == [
         f"request {request_id}: the model failed (ToolUseFailedError), and it is answered as"
-        " model_error"
+        " model_error",
+        counted_line(request_id, read, call_tokens(IZMIR), guessed=True),
     ]
     assert "QUOTEDMARK" not in caplog.text
 
@@ -4195,7 +4357,9 @@ async def test_a_refusal_for_its_tools_after_a_call_of_another_than_the_one_name
     stream: bool,
 ) -> None:
     """A call of another tool was dropped as it came: no call was kept, and the request is
-    the 502 of a call not made, its status for a stream too."""
+    the 502 of a call not made, its status for a stream too, with `x-should-retry:
+    false`. A call dropped isn't counted, and nothing else was written: nothing is
+    counted, and the error says nothing of it."""
     lineup.add("standard", THE_TIME, refused_for_its_tools())
     opened = await gateway.opened(lineup.catalog())
 
@@ -4205,6 +4369,7 @@ async def test_a_refusal_for_its_tools_after_a_call_of_another_than_the_one_name
 
     request_id = server_ids.made[-1]
     assert (response.status_code, response.headers["content-type"]) == (502, JSON)
+    assert response.headers["x-should-retry"] == "false"
     assert response.json() == openais(
         NOT_CALLED, kind="server_error", code=None, param="tool_choice"
     )
@@ -4243,35 +4408,58 @@ async def test_a_refusal_for_its_tools_of_a_request_that_requires_no_call_is_the
 ) -> None:
     """As a model's server refuses a call where no tool was offered, or one its schema
     doesn't take: no call was required, so nothing waited, and the refusal is its model's
-    failure, as any other. Whole, the 502 of a model that failed; streamed after a
-    thought, the thought and then that error, the stream's last event; streamed before
-    anything, that 502, no stream having begun. Never the words of a call not made, which
-    the request never asked for, nor of an answer that broke off, and nothing counted."""
+    failure, as any other, but one whoever sends the request can bring about. After a
+    thought it is counted all the same, by guess: whole, the 502 of a model that failed,
+    which says once that it was counted, with `x-should-retry: false`; streamed, the
+    thought and then that error, the stream's last event. Before anything, nothing is
+    counted: that 502, no stream having begun, which says nothing of it and has no
+    `x-should-retry`. Never the words of a call not made, which the request never asked
+    for, nor of an answer that broke off."""
     model = lineup.add("standard", *before, refused_for_its_tools())
     catalog = lineup.catalog()
     opened = await gateway.opened(catalog, plans=gateway.limited(catalog))
+    [(key_id, _)] = (await keys_listed(opened.browser)).values()
 
     response = await opened.ask(asked(stream=stream, **more))
 
     request_id = server_ids.made[-1]
     [request] = model.requests
     assert request.must_call is None
+    failed = MODEL_FAILED_COUNTED if before else MODEL_FAILED
     if stream and before:
         of = partial(chunk, request_id, clock.now)
         assert events_of(response) == [
             of({"role": "assistant", "content": ""}),
             of({"reasoning": "Hm."}),
-            MODEL_FAILED,
+            failed,
         ]
     else:
         assert (response.status_code, response.headers["content-type"]) == (502, JSON)
-        assert response.json() == MODEL_FAILED
-    assert await ledger(db) == []
-    assert await opened.session() == (0, 0)
-    assert told(caplog, request_id) == [
+        assert response.headers.get("x-should-retry") == ("false" if before else None)
+        assert response.json() == failed
+    line = (
         f"request {request_id}: the model failed (ToolUseFailedError), and it is answered as"
         " model_error"
-    ]
+    )
+    if before:
+        shown = [WEATHER_SPEC] if more.get("tools") and more.get("tool_choice") != "none" else []
+        read = prompt_tokens([User("Name a bike part.")], shown)
+        [entry] = await ledger(db)
+        assert (entry.input_tokens, entry.output_tokens, entry.estimated) == (
+            read,
+            tokens_in("Hm."),
+            True,
+        )
+        assert await sums(db) == {key_id: (read + tokens_in("Hm."), 1)}
+        assert await opened.session() == (read + tokens_in("Hm."), 0)
+        assert told(caplog, request_id) == [
+            line,
+            counted_line(request_id, read, tokens_in("Hm."), guessed=True),
+        ]
+    else:
+        assert await ledger(db) == []
+        assert await opened.session() == (0, 0)
+        assert told(caplog, request_id) == [line]
     assert "QUOTEDMARK" not in caplog.text
 
 
@@ -4314,6 +4502,71 @@ async def test_answers_refused_for_their_tools_never_have_their_model_asked_last
         assert message_of(plain)["content"] == "From the stand-in."
         assert len(model.requests) == AT_LEAST  # its stand-in asked first from the sixth
         assert "model standard: 5 of its last 5 requests failed" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("script", "choice"),
+    [
+        ((TextDelta("It is sunny."), Finish(FinishReason.STOP, Usage(100, 100))), "required"),
+        ((ReasoningDelta("x" * 1_000), refused_for_its_tools()), "auto"),
+    ],
+    ids=["a call required and not made", "refused for its tools"],
+)
+async def test_answers_that_fail_by_their_senders_doing_reach_the_usage_limit(
+    gateway: Gateway, lineup: Any, db: AsyncSession, script: Any, choice: str
+) -> None:
+    """What such answers cost is the account's usage, and its limits bound them: the
+    first request, admitted with less room than it asked for, fails and uses up the
+    session, by its server's count or by guess; the next is refused until the session
+    starts over, `insufficient_quota`, and asks no model. Before this step both cost
+    nothing, and a program could have its model write for ever."""
+    model = lineup.add("standard", *script)
+    catalog = lineup.catalog()
+    opened = await gateway.opened(catalog, plans=gateway.limited(catalog, session=200))
+
+    failed = await opened.ask(with_tools(tool_choice=choice))
+    model.script = [TextDelta("Never."), DONE]
+    refused = await opened.ask(asked())
+
+    assert failed.status_code == 502, failed.text
+    [entry] = await ledger(db)
+    assert entry.credits >= 200
+    assert await opened.session() == (entry.credits, 0)
+    assert refused.status_code == 429
+    assert refused.headers["x-should-retry"] == "false"
+    assert refused.json()["error"]["code"] == "insufficient_quota"
+    assert len(model.requests) == 1
+
+
+async def test_only_a_failure_its_sender_can_bring_about_is_counted_and_says_so(
+    gateway: Gateway, lineup: Any, db: AsyncSession, server_ids: Any
+) -> None:
+    """Of the same thought and words, a model whose answer broke off, or whose server
+    failed, costs nothing and says nothing of it, with no `x-should-retry`; refused for
+    its use of tools, with no call required, it is counted, and says so once."""
+    model = lineup.add("standard")
+    catalog = lineup.catalog()
+    opened = await gateway.opened(catalog, plans=gateway.limited(catalog))
+    said: dict[str, tuple[Any, str | None]] = {}
+    ids: dict[str, uuid.UUID] = {}
+
+    for name, error in (
+        ("broke off", StreamInterruptedError("cut")),
+        ("failed", ProviderError("broken")),
+        ("refused for its tools", refused_for_its_tools()),
+    ):
+        model.script = [ReasoningDelta("Hm."), TextDelta("It is sunny."), error]
+        response = await opened.ask(with_tools())
+        ids[name] = server_ids.made[-1]
+        assert response.status_code == 502, name
+        said[name] = (response.json()["error"]["message"], response.headers.get("x-should-retry"))
+
+    assert said == {
+        "broke off": ("The answer broke off: the connection to the model was lost.", None),
+        "failed": ("The model's server failed.", None),
+        "refused for its tools": (f"The model's server failed. {COUNTED}", "false"),
+    }
+    assert [entry.reservation_id for entry in await ledger(db)] == [ids["refused for its tools"]]
 
 
 # A thought's signature, which the model's server gave with a call, goes back with it
@@ -5703,7 +5956,6 @@ async def test_a_model_that_answers_for_nothing_is_one_request_more_and_no_credi
 
 COST_NOTHING = [
     "a model that failed",
-    "an answer without the call it required",
     "the body's form",
     "a model nobody offers",
     "the pace",
@@ -5713,8 +5965,10 @@ COST_NOTHING = [
     "a usage limit reached",
 ]
 """What a request of a key's can meet that costs nothing, and leaves no row of the ledger:
-its model's failure, a call required and not made, and each refusal on the way, in the
-order the route asks them. A shutdown is `test_a_shutdown_ends_a_request_…`'s."""
+its model's failure, and each refusal on the way, in the order the route asks them. A
+shutdown is `test_a_shutdown_ends_a_request_…`'s. A call required and not made, and an
+answer refused for its use of tools, are counted, as their own tests hold
+(`test_a_call_required_is_passed_on_…`)."""
 
 
 @pytest.mark.parametrize("why", COST_NOTHING)
@@ -5735,8 +5989,6 @@ async def test_what_cost_nothing_adds_nothing_to_its_key_and_writes_no_row(
     match why:
         case "a model that failed":
             body, status = asked(model="broken"), 502
-        case "an answer without the call it required":
-            body, status = asked(tools=[WEATHER], tool_choice="required"), 502
         case "the body's form":
             body, status = {"model": "standard"}, 400
         case "a model nobody offers":

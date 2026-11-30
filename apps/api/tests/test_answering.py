@@ -10,10 +10,12 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from actio.chat import answering, context
-from actio.chat.answering import Answer, Closed, Opened, Wrote, code_for
+from actio.chat.answering import Answer, Closed, Opened, Used, Wrote, code_for, used
 from actio.chat.models import Message
 from actio.chat.parts import Part, ReasoningPart, TextPart
+from actio.chat.turns import Ending
 from actio.core.ids import new_id
+from actio.usage.limits import Reserved
 from actio_llm import (
     Assistant,
     ConnectionFailedError,
@@ -37,7 +39,10 @@ from actio_llm import (
     UnsupportedServerError,
     Usage,
     User,
+    call_tokens,
+    tokens_in,
 )
+from actio_quota import Rates
 
 NOON = datetime(2026, 11, 10, 12, 0, tzinfo=UTC)
 STOP = Finish(FinishReason.STOP, Usage(input_tokens=3, output_tokens=2))
@@ -199,6 +204,112 @@ def test_which_limit_is_told_by_the_counts_the_turn_keeps() -> None:
     kept = answering.reason_for(Finish(FinishReason.LENGTH, reported), None, context_window=4_096)
 
     assert kept == "length"
+
+
+# --- What an ending is counted for ----------------------------------------------------
+#
+# A gateway's request whose failure its sender can bring about, a call required and not
+# made or an answer refused for its use of tools, is counted all the same when told so
+# (`counted_though_failed`). Every other failure, and a shutdown, costs nothing.
+
+RESERVED = Reserved(
+    id=uuid.uuid4(),
+    user_id=uuid.uuid4(),
+    key_id=uuid.uuid4(),
+    model="standard",
+    price=Rates(1_000_000, 1_000_000),
+    prompt_tokens=40,
+    max_output_tokens=512,
+    capped=False,
+    windows={},
+)
+"""A request held for a prompt guessed at 40 tokens."""
+COUNTED = Usage(input_tokens=12, output_tokens=5, cached_input_tokens=4)
+WRITTEN: list[Part] = [ReasoningPart(text="Hm."), TextPart(text="It is sunny.")]
+CALL = ToolCall("call_1", "get_weather", {"city": "İzmir"})
+
+
+@pytest.mark.parametrize(
+    ("ending", "calls", "counts"),
+    [
+        pytest.param(
+            Ending("failed", WRITTEN, error="tool_not_called", usage=COUNTED),
+            (),
+            Used(12, 4, 5, estimated=False),
+            id="by its count",
+        ),
+        pytest.param(
+            Ending("failed", WRITTEN, error="tool_not_called"),
+            (),
+            Used(40, 0, tokens_in("Hm.") + tokens_in("It is sunny."), estimated=True),
+            id="by guess",
+        ),
+        pytest.param(
+            Ending("failed", WRITTEN, error="model_error"),
+            (CALL,),
+            Used(
+                40,
+                0,
+                tokens_in("Hm.") + tokens_in("It is sunny.") + call_tokens(CALL),
+                estimated=True,
+            ),
+            id="by guess, with a call",
+        ),
+        pytest.param(
+            Ending("failed", [], error="model_error"),
+            (),
+            None,
+            id="nothing written",
+        ),
+        pytest.param(
+            Ending("failed", [], error="tool_not_called", usage=Usage(12, 0)),
+            (),
+            None,
+            id="nothing written, by its server's count: it only read",
+        ),
+        pytest.param(
+            Ending("failed", [], error="tool_not_called", usage=COUNTED),
+            (),
+            Used(12, 4, 5, estimated=False),
+            id="nothing kept, and its server counted what was written: a call dropped",
+        ),
+    ],
+)
+def test_a_failed_ending_told_it_is_its_senders_is_counted_as_its_answer_would_be(
+    ending: Ending, calls: tuple[ToolCall, ...], counts: Used | None
+) -> None:
+    """By the count it holds, or else by guess, its calls too. It is counted for what its
+    model wrote: with nothing kept and no count, nothing, as a stopped request that wrote
+    nothing; and nothing either when its server's own count says that nothing was
+    written, the reading alone. A count of something written holds what was dropped."""
+    assert used(ending, RESERVED, calls=calls, counted_though_failed=True) == counts
+
+
+@pytest.mark.parametrize("error", ["tool_not_called", "model_error", "answer_interrupted"])
+def test_a_failed_ending_not_told_so_costs_nothing_whatever_it_holds(error: str) -> None:
+    ending = Ending("failed", WRITTEN, error=error, usage=COUNTED)
+
+    assert used(ending, RESERVED, calls=(CALL,)) is None
+
+
+@pytest.mark.parametrize("told", [False, True])
+def test_a_shutdown_costs_nothing_whatever_it_is_told(told: bool) -> None:
+    for ending in (Ending("interrupted", WRITTEN), Ending("interrupted", WRITTEN, usage=COUNTED)):
+        assert used(ending, RESERVED, calls=(CALL,), counted_though_failed=told) is None
+
+
+@pytest.mark.parametrize(
+    "ending",
+    [
+        Ending("completed", WRITTEN, finish_reason="stop", usage=COUNTED),
+        Ending("completed", WRITTEN, finish_reason="time_limit"),
+        Ending("stopped", WRITTEN),
+    ],
+    ids=["completed", "cut at its server's time", "stopped"],
+)
+def test_being_told_changes_nothing_of_an_ending_that_didnt_fail(ending: Ending) -> None:
+    assert used(ending, RESERVED, counted_though_failed=True) == used(ending, RESERVED)
+    assert used(ending, RESERVED) is not None
 
 
 # --- What a model is shown ------------------------------------------------------------

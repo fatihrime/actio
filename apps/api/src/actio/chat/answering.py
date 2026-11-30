@@ -702,10 +702,14 @@ async def _beat(
             await on_beat()
 
 
-def _costs_nothing(ending: Ending) -> bool:
-    """Whether a turn that ended this way is free whatever it wrote: the fault was the
-    model's, or Actio's own."""
-    return ending.status in ("failed", "interrupted")
+def _costs_nothing(ending: Ending, *, counted_though_failed: bool = False) -> bool:
+    """Whether a turn, or a gateway's request, that ended this way is free whatever it
+    wrote: one that a shutdown interrupted, always, and one that failed, unless it is told
+    that its failure is one its sender can bring about (`counted_though_failed`). The
+    others are the model's, its server's or Actio's own."""
+    if ending.status == "interrupted":
+        return True
+    return ending.status == "failed" and not counted_though_failed
 
 
 @dataclass(frozen=True, slots=True)
@@ -789,12 +793,28 @@ def _kept(reported: Timings | None, turn_id: uuid.UUID) -> Timings | None:
     return None
 
 
-def used(ending: Ending, reserved: Reserved, *, calls: Sequence[ToolCall] = ()) -> Used | None:
+def used(
+    ending: Ending,
+    reserved: Reserved,
+    *,
+    calls: Sequence[ToolCall] = (),
+    counted_though_failed: bool = False,
+) -> Used | None:
     """What to count for a turn that ended this way, or a gateway's request, which may
     have been answered with `calls` of tools beside its parts. `None`: nothing.
 
     - **A failed turn costs nothing,** and neither does one that a shutdown
-      interrupted. The fault was the model's, or Actio's own.
+      interrupted. The fault was the model's, its server's, or Actio's own.
+    - **But a gateway's request whose failure its sender can bring about is counted all
+      the same,** when told so (`counted_though_failed`): a call of a tool required and
+      not made, or an answer its model's server refused for its use of tools
+      (`actio.chat.relay`). What its model wrote is counted as the same answer would
+      have been, had it been given, by the rules below: by its count when it holds one,
+      and otherwise by guess. It is counted for what its model wrote, so one whose
+      model wrote nothing costs nothing: by its server's count, when that says nothing
+      was written and nothing was kept, the reading alone; and without a count, when
+      nothing was kept. A call that was dropped is in its server's count alone. A turn
+      is never told so, and a shutdown is never counted, whatever it is told.
     - **A provider's count is taken as it is.** One that couldn't be right was dropped
       when the turn ended (`believed`), and never gets here.
     - **Without one, what was written is counted by guess,** with the guess at the
@@ -806,13 +826,15 @@ def used(ending: Ending, reserved: Reserved, *, calls: Sequence[ToolCall] = ()) 
       whether the model had even begun to read. A turn has no calls, and is told of
       none.
     """
-    if _costs_nothing(ending):
+    if _costs_nothing(ending, counted_though_failed=counted_though_failed):
         return None
-    if ending.usage is not None:
-        counted = ending.usage
-        return Used(counted.input_tokens, counted.cached_input_tokens, counted.output_tokens, False)
     written = sum(tokens_in(part.text) for part in ending.parts)
     written += sum(call_tokens(call) for call in calls)
+    if ending.usage is not None:
+        counted = ending.usage
+        if ending.status == "failed" and counted.output_tokens == 0 and written == 0:
+            return None  # its model wrote nothing, by its server's own count: it only read
+        return Used(counted.input_tokens, counted.cached_input_tokens, counted.output_tokens, False)
     if written == 0:
         return None
     return Used(reserved.prompt_tokens, 0, written, estimated=True)

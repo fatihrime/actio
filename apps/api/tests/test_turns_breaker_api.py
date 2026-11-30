@@ -551,9 +551,11 @@ async def test_answers_refused_for_their_tools_ten_times_running_never_have_thei
     clock: Any,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Each after a thought: a failed turn, by the code of its model's failure. A model's
-    server refusing what an answer did with its tools is no failed try of the model's:
-    ten leave its breaker closed, and nothing is said of it. Ten that broke off after a
+    """Each after a thought: a failed turn, by the code of its model's failure, which
+    costs nothing, a refusal for its tools too: a turn offers none, and its reader brought
+    nothing about, where a gateway's request so refused is counted. A model's server
+    refusing what an answer did with its tools is no failed try of the model's: ten
+    leave its breaker closed, and nothing is said of it. Ten that broke off after a
     thought open it at the fifth."""
     assert migrated
     model = lineup.add("standard", ReasoningDelta("Hm."), error)
@@ -562,6 +564,7 @@ async def test_answers_refused_for_their_tools_ten_times_running_never_have_thei
     answers = await asked(browser, 10)
 
     assert [(turn_of(a)["status"], turn_of(a)["error"]) for a in answers] == [("failed", code)] * 10
+    assert [turn_of(a)["credits"] for a in answers] == [None] * 10
     assert len(model.requests) == 10
     breaker = lineup.catalog().get("standard").breaker
     if isinstance(error, ToolUseFailedError):

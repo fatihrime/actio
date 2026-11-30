@@ -559,8 +559,9 @@ class ChatCompletionRequest(Body):
     of any other is dropped. With a call required, nothing of the answer is given before
     that call comes, streamed or not: what the model thought and wrote before it comes
     with it. An answer without it isn't given at all: the request fails, 502, with
-    `param` `tool_choice`, streamed too, and costs nothing. A model whose server can't be
-    told this may answer in words all the same."""
+    `param` `tool_choice`, streamed too, and what the model wrote is counted all the
+    same, which the error says. A model whose server can't be told this may answer in
+    words all the same."""
     parallel_tool_calls: bool | None = None
     """`false`: the answer holds one call at most, the model's first, and those after it
     are dropped. `true`, or left out: as many as the model makes. The model's server isn't

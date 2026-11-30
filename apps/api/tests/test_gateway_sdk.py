@@ -665,6 +665,28 @@ async def test_a_call_required_that_the_model_didnt_make_is_the_sdks_status_erro
     )
 
 
+async def test_with_its_own_retries_the_sdk_sends_a_request_whose_call_wasnt_made_once(
+    gateway: Gateway,
+) -> None:
+    """It would try a 502 twice more, each try counted again, unless told not to:
+    `x-should-retry` tells it, as for a usage limit's refusal."""
+    standard = gateway.models["standard"]
+    standard.script = [TextDelta("It is sunny."), DONE]
+
+    async with gateway.sdk(gateway.key, retries=2) as sdk:
+        with pytest.raises(InternalServerError) as raised:
+            await sdk.chat.completions.create(
+                model="standard",
+                messages=question("Weather in Izmir?"),
+                tools=[WEATHER],
+                tool_choice="required",
+            )
+
+    assert (raised.value.status_code, raised.value.param) == (502, "tool_choice")
+    assert gateway.sent == ["/v1/chat/completions"]
+    assert len(standard.requests) == 1
+
+
 # --- The recorded answers -------------------------------------------------------------
 
 RECORDED = Path(__file__).parent / "fixtures" / "gateway"
