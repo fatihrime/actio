@@ -19,8 +19,9 @@ jobs:
   check:
     name: Lint, types, tests and build
     runs-on: ubuntu-24.04
-    # About 12 minutes on a runner of the usual speed, most of it the Python tests. A
-    # runner a third slower took the job past 15 minutes with every test passed.
+    # Far more than the job takes. It took 12 minutes until 2026-11-29, then 15 and 16
+    # on two runners that were slower at everything, the static checks by 40 %: at 15,
+    # the limit it had, it was cancelled with every test passed.
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
