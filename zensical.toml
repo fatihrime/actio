@@ -65,6 +65,7 @@ nav = [
     { "0039. A key asks the gateway only so often" = "adr/0039-a-key-asks-the-gateway-only-so-often-as-its-plan-says.md" },
     { "0040. A key has only so many chat completions under way" = "adr/0040-a-key-has-only-so-many-chat-completions-under-way-at-once.md" },
     { "0041. What a key spent is kept on its row" = "adr/0041-what-a-key-spent-is-kept-on-its-row-and-the-ledger-names-the-key-that-asked.md" },
+    { "0042. A revoked key's row is kept, without its hash" = "adr/0042-a-revoked-keys-row-is-kept-without-its-hash.md" },
     { "Template" = "adr/0000-template.md" },
   ] },
 ]

@@ -559,3 +559,7 @@ A plan of the file gains `key_answers_at_once`: how many chat completions one AP
 ### 2026-11-29: the ledger's row names the API key that asked
 
 The ledger gains `key_id` (migration 0017): the API key that asked, by its id alone, for a chat completion of the developer gateway's, and empty for a turn, which a session asked, and for every row written before ([ADR 0041](0041-what-a-key-spent-is-kept-on-its-row-and-the-ledger-names-the-key-that-asked.md)). It is not a foreign key, as `user_id` isn't one: revoking a key deletes its row, and the ledger's rows stay, naming an id nobody has. `reserve` is told the key, `key_id`, by keyword and without a default, `None` for a turn; the reservation carries it, and `record` writes it into the row. The order of the four moments is as it was. What a key's rows cost is added to the key's own row in the transaction that writes each, and nowhere else: a key's sums are its rows'. The worker's jobs read the ledger's named columns, and are as they were.
+
+### 2026-11-29: a revoked key's row is kept
+
+"Revoking a key deletes its row", the reason the revision above gives for `key_id` being no foreign key, no longer holds: revoking keeps the key's row, without its hash ([ADR 0042](0042-a-revoked-keys-row-is-kept-without-its-hash.md)). `key_id` is still no foreign key, for the reason `user_id` isn't one: the ledger's rows outlive what they name. A key revoked before migration 0018 left no row, and a key's row goes with its account, while the rows here that name it stay. The ledger is as it was.

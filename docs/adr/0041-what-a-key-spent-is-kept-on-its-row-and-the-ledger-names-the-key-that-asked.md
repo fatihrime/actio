@@ -189,3 +189,15 @@ A throwaway on a Postgres of the pinned image (17.11), through Docker Desktop's 
     - **a refusal is counted nowhere,** and says nothing in the log: the metrics that come later;
     - **a request that failed is in the log alone,** by the line that names its key and the line that says how it failed, for as long as the log is kept.
 - **How to reverse it:** take out `keys.spent` and its call in `relay._record`, `spent_credits` and `spent_requests` on `ApiKey` and `KeyHolder`, `KeySpent` and `KeyOut.spent` in `actio.api.keys`, `key_id` on `UsageEntry`, `Reserved`, `reserve` and `ledger.add` with the turn's and the gateway's `key_id=`, and the log's line in `create_chat_completion`; the tests named above, the fake API's `spent` and the end-to-end test; then `make openapi`, and a migration that drops the three columns, which loses which key asked each request and what every key has spent.
+
+## Revisions
+
+### 2026-11-29: a revoked key's row is kept
+
+"A key whose row is gone, revoked while its request was under way, changes nothing and raises nothing", in decision 4, and "a revoked key's sums go with its row", under "What it leaves", no longer hold: revoking keeps the key's row, without its hash ([ADR 0042](0042-a-revoked-keys-row-is-kept-without-its-hash.md)). A request under way when its key is revoked adds what it cost to that row, as to any key's, and `GET /api/keys` says it under `revoked`. An id that no row has, as a key revoked before migration 0018 left, still changes nothing in `keys.spent`, and raises nothing.
+
+The same goes for three more places of this record:
+
+- **decision 1's reason for no foreign key,** "revoking deletes a key's row, and the ledger's rows stay, naming an id that then belongs to no key": the ledger's `key_id` still has none, for the reason `user_id` has none, that the ledger's rows outlive what they name: a key revoked before migration 0018, whose row is gone, and a key's row, which goes with its account;
+- **the second half of the line under "What it leaves",** "and the ledger's rows that name it then name an id nobody has": true now only of a key revoked before migration 0018;
+- **two entries of the tests' list,** which that step replaced: the rule's "a key whose row is gone, with nothing raised and no row made" is now an id that no row has, changing nothing and raising nothing, beside a revoked key's row taking what its request cost (`apps/api/tests/test_keys.py`); and the gateway's "… and no row of keys made" is now the revoked key's row having the request's credits and one request, and the list saying so under `revoked` (`apps/api/tests/test_gateway_api.py`).
