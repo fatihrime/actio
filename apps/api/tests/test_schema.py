@@ -1,4 +1,5 @@
-"""Migrations, run against a real Postgres: each test gets its own empty database."""
+"""Migrations, run against a real Postgres: each test gets its own empty database, and
+runs them itself. Last, the databases the other tests are given."""
 
 import asyncio
 import importlib.resources
@@ -10,7 +11,9 @@ from datetime import UTC, datetime
 
 import psycopg
 import pytest
+from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from actio.core import schema
 from actio.core.database import create_engine, create_session_factory
@@ -453,3 +456,82 @@ async def test_current_reads_the_revision_through_the_apps_own_engine(database_u
 def test_an_unreachable_database_is_an_error_not_a_hang() -> None:
     with pytest.raises(OperationalError):
         schema.upgrade("postgresql://actio:pw@127.0.0.1:1/actio")
+
+
+# --- The databases the tests are given (conftest.py) ------------------------------------
+#
+# The tests above take `database_url` alone, which is empty, and run the migrations from
+# nothing. A test that names `migrated` is given a copy of a database migrated once in
+# the run.
+
+
+def connections_so_far(postgres_url: str, database_url: str) -> int:
+    """How many connections the server has counted to the database, asked from another
+    database: none for one that was made as a copy and left alone, and one or more for
+    a database the migrations were run on."""
+    with psycopg.connect(postgres_url) as server:
+        counted = server.execute(
+            "SELECT sessions FROM pg_stat_database WHERE datname = %s",
+            [database_url.rsplit("/", 1)[1]],
+        ).fetchone()
+    assert counted is not None
+    return int(counted[0])
+
+
+def test_a_test_that_names_a_migrated_database_is_given_a_copy_of_one(
+    migrated: str, postgres_url: str
+) -> None:
+    """Every migration is applied, and nothing connected to the database to apply them."""
+    assert connections_so_far(postgres_url, migrated) == 0
+
+    assert revisions_in(migrated) == [schema.head()]
+
+
+@pytest.mark.anyio
+async def test_a_test_that_names_one_through_another_fixture_is_given_a_copy_too(
+    db: AsyncSession, database_url: str, postgres_url: str
+) -> None:
+    """`db` asks for the migrated database: this test's own signature doesn't name it."""
+    assert connections_so_far(postgres_url, database_url) == 0
+
+    revisions = await db.scalars(text("SELECT version_num FROM alembic_version"))
+
+    assert revisions.all() == [schema.head()]
+
+
+def test_a_migrated_database_asked_for_late_is_migrated_then(
+    database_url: str, request: pytest.FixtureRequest
+) -> None:
+    """Nothing in a signature names `migrated` here, so the database was made empty.
+    Asked for once the test runs, the fixture runs the migrations on it."""
+    assert revisions_in(database_url) == []
+
+    migrated = request.getfixturevalue("migrated")
+
+    assert migrated == database_url
+    assert revisions_in(database_url) == [schema.head()]
+
+
+def test_the_database_the_tests_copy_takes_no_connection(
+    migrated_once: str, postgres_url: str
+) -> None:
+    """A row written there would be in every database made after, and Postgres copies a
+    database only while nobody is connected to it."""
+    copied = f"{postgres_url.rsplit('/', 1)[0]}/{migrated_once}"
+
+    with pytest.raises(psycopg.OperationalError, match="not currently accepting connections"):
+        psycopg.connect(copied).close()
+
+
+def test_no_database_of_an_earlier_test_is_left(
+    database_url: str, migrated_once: str, postgres_url: str
+) -> None:
+    """A test's database is dropped when the test is over. The tests above have had
+    theirs: what the run's own server holds is this test's and the one the tests copy."""
+    if os.environ.get("ACTIO_TEST_POSTGRES_URL"):
+        pytest.skip("a server given by its address may hold the databases of other runs")
+    with psycopg.connect(postgres_url) as server:
+        of_tests = server.execute(r"SELECT datname FROM pg_database WHERE datname LIKE 'test\_%'")
+        names = {name for (name,) in of_tests}
+
+    assert names == {database_url.rsplit("/", 1)[1], migrated_once}

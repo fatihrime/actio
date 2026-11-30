@@ -6,6 +6,7 @@ The Postgres and Valkey servers come from the conftest.py at the repository's ro
 import asyncio
 import json
 import os
+import time
 import uuid
 from collections.abc import (
     AsyncGenerator,
@@ -117,34 +118,117 @@ def passwords() -> Passwords:
 # --- Databases ------------------------------------------------------------------------
 
 
+GONE_WITHIN_S = 0.1
+"""How long a database's connections are looked for once they were ended, before it is
+dropped whether they are gone or not."""
+
+
+def _end_connections(server: psycopg.Connection[Any], name: str) -> None:
+    """End this role's connections to the database `name`, and wait until they are gone,
+    or `GONE_WITHIN_S` are over.
+
+    A test's database is dropped while the test's app may still run, with its
+    connections open: an app is shut down by a fixture that was set up before the
+    database was made, and so is taken down after it. `DROP DATABASE ... WITH (FORCE)`
+    ends such connections itself, and then took 116 ms where it takes 10 with nobody
+    connected. Ended here first, they were gone at the first look, 30 times of 30.
+
+    Only this role's own, which it may always end: a role that is no superuser is
+    refused the whole statement when one of the backends is not its to end, and the
+    database would not be dropped. Any other is left to FORCE, as before."""
+    ended = server.execute(
+        "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity"
+        " WHERE datname = %s AND usename = current_user",
+        [name],
+    ).fetchone()
+    if ended == (0,):
+        return
+    deadline = time.monotonic() + GONE_WITHIN_S
+    while time.monotonic() < deadline:
+        left = server.execute(
+            "SELECT count(*) FROM pg_stat_activity WHERE datname = %s AND usename = current_user",
+            [name],
+        ).fetchone()
+        if left == (0,):
+            return
+        time.sleep(0.001)
+
+
 @contextmanager
-def _empty_database(postgres_url: str) -> Iterator[str]:
+def _database(postgres_url: str, *, copy_of: str | None = None) -> Iterator[str]:
+    """A new database on the server, there until the block is left: empty, or a copy of
+    the database called `copy_of`, which Postgres makes only while nobody is connected
+    to that one."""
     name = f"test_{uuid.uuid4().hex}"
+    create = sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name))
+    if copy_of is not None:
+        create += sql.SQL(" TEMPLATE {}").format(sql.Identifier(copy_of))
     with psycopg.connect(postgres_url, autocommit=True) as server:
-        server.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
-    yield f"{postgres_url.rsplit('/', 1)[0]}/{name}"
-    with psycopg.connect(postgres_url, autocommit=True) as server:
-        server.execute(sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(name)))
+        server.execute(create)
+    try:
+        yield f"{postgres_url.rsplit('/', 1)[0]}/{name}"
+    finally:
+        with psycopg.connect(postgres_url, autocommit=True) as server:
+            _end_connections(server, name)
+            # With FORCE all the same: for a connection made since, or one not gone yet.
+            server.execute(sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(name)))
+
+
+@pytest.fixture(scope="session")
+def migrated_once(postgres_url: str) -> Iterator[str]:
+    """The name of a database with every migration applied, made when a test of the run
+    first asks for a migrated database, for `database_url` to copy.
+
+    It takes no connection: Postgres copies a database only while nobody is connected to
+    it, and a row written there would be in every database made after."""
+    with _database(postgres_url) as url:
+        schema.upgrade(url)
+        name = url.rsplit("/", 1)[1]
+        with psycopg.connect(postgres_url, autocommit=True) as server:
+            server.execute(
+                sql.SQL("ALTER DATABASE {} WITH ALLOW_CONNECTIONS false").format(
+                    sql.Identifier(name)
+                )
+            )
+        yield name
+
+
+def _names_migrated(request: pytest.FixtureRequest) -> bool:
+    """Whether the test names the fixture `migrated`, in its own signature or through
+    another fixture's, such as `api` or `db`: known before any of its fixtures is made.
+    A test that asks for it with `request.getfixturevalue` alone doesn't."""
+    return "migrated" in request.fixturenames
 
 
 @pytest.fixture
-def database_url(postgres_url: str) -> Iterator[str]:
-    """A new, empty database for one test, on the session's Postgres server."""
-    with _empty_database(postgres_url) as url:
+def database_url(postgres_url: str, request: pytest.FixtureRequest) -> Iterator[str]:
+    """A new database for one test, on the session's Postgres server: empty, unless the
+    test names `migrated` too, itself or through another fixture.
+
+    Then it is made with every migration applied, as a copy of `migrated_once`: running
+    the migrations on a test's database took 154 ms, and a copy takes about as long to
+    make as an empty database, 24 ms against 22. A test of the migrations themselves
+    takes this fixture alone, and runs them from nothing."""
+    copy_of = request.getfixturevalue("migrated_once") if _names_migrated(request) else None
+    with _database(postgres_url, copy_of=copy_of) as url:
         yield url
 
 
 @pytest.fixture
 def another_database_url(postgres_url: str) -> Iterator[str]:
-    """A second empty database, for a test that compares two."""
-    with _empty_database(postgres_url) as url:
+    """A second database, always empty, for a test that compares two."""
+    with _database(postgres_url) as url:
         yield url
 
 
 @pytest.fixture
-def migrated(database_url: str) -> str:
-    """This test's database, with every migration applied."""
-    schema.upgrade(database_url)
+def migrated(database_url: str, request: pytest.FixtureRequest) -> str:
+    """This test's database, with every migration applied: `database_url` made it so,
+    for a test that names this fixture. One that asks for it with
+    `request.getfixturevalue` alone has an empty database by then, and the migrations
+    are run on it here."""
+    if not _names_migrated(request):
+        schema.upgrade(database_url)
     return database_url
 
 
