@@ -40,7 +40,7 @@ dev: .env ## Run the stack at http://localhost:8080 with the API, its worker and
 down: ## Stop all containers; their data is kept
 	$(DEV_COMPOSE) down
 
-smoke: ## Check the running stack through Caddy: the web page, and that the API is healthy and ready
+smoke: ## Check the running stack through Caddy: the web page, the API's health, readiness and docs, a guest session, the models, the usage limits, and the gateway's refusal without a key
 	@./scripts/smoke-test.sh
 
 # Compares the table models with a database at the latest migration, and writes what
@@ -56,9 +56,11 @@ migration: .env ## Write a new database migration from the table models: make mi
 
 # Says which plan of the plans file an account is on, puts it on another (plan=NAME), or
 # takes its own plan away (args=--default), where the API runs: in the API's container
-# while `make up` runs it, with the plans file that container reads, and otherwise
-# natively, on the database and the plans file of `make dev`. Connects to the database
-# alone; a change holds from the account's next request.
+# while `make up` runs it, with the code that container was built from and the plans
+# file it reads, and otherwise natively, on the database and the plans file of
+# `make dev`. After an update of the repository, run `make up` first: a container built
+# before this command answers with the roles' usage line and "unrecognized arguments:
+# plan …". Connects to the database alone; a change holds from the account's next request.
 plan: ## Say which plan an account is on, or put it on another: make plan email=you@example.com plan=dev
 	@test -n "$(email)" || { echo 'Usage: make plan email=ADDRESS [plan=NAME | args=--default]'; exit 1; }
 	@if [ -n "$$(docker compose ps --quiet --status running api 2>/dev/null)" ]; then \
@@ -78,8 +80,14 @@ docs: ## Preview the documentation site at http://localhost:8001, reloading on e
 
 check: lint test build ## Run what CI's main job runs: static checks, tests, then the builds
 
-lint: ## Run every static check on all files; fixes what it safely can
+# The hooks read what a commit would hold: the secrets of what is staged, and the
+# private names of the files git knows. The second line scans what isn't committed yet,
+# staged or not, new files included, for both (scripts/check-uncommitted.sh): a hook of
+# the manual stage, which no commit runs. Without --all-files, pre-commit would first
+# stash what isn't staged.
+lint: ## Run every static check on all files, fixing what it safely can, then scan what isn't committed yet for secrets and private names
 	uv run pre-commit run --all-files --show-diff-on-failure
+	uv run pre-commit run --hook-stage manual --all-files gitleaks-uncommitted
 
 fmt: ## Format code and apply safe lint fixes
 	uv run ruff format .

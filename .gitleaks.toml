@@ -1,0 +1,25 @@
+# gitleaks' rules for this repository: its own, and one more of the repository's.
+#
+# gitleaks reads this file by itself, at the path it scans: the commit hook and
+# `make lint` (scripts/check-uncommitted.sh) scan the repository's root, and CI's secrets
+# job its checkout. Nothing names it on a command line.
+#
+# gitleaks' own rules stay (`useDefault`). Of an Actio API key they found one only after
+# `curl` with its header: as an assignment, in JSON or alone on a line, they let it
+# through (ADR 0033, revision of 2026-11-30).
+[extend]
+useDefault = true
+
+# A whole Actio API key: `act_`, eight characters, `_`, and 43 more, each a digit or an
+# ASCII letter, as a word of its own: with no letter, digit or `_` right before it or
+# after it. Its form is written in actio.identity.keys (BEGINS, NAMED_BY, SECRET,
+# ALPHABET), and scripts/tests/test_secrets.py holds the two alike. A document writes a
+# key as `act_…`, which this leaves alone, as it does a key's first twelve characters.
+# It is looked for in the files gitleaks' own rules read: they leave some unread, the
+# lock files of pnpm and of some other tools, pictures and node_modules among them
+# (ADR 0033, revision of 2026-11-30).
+[[rules]]
+id = "actio-api-key"
+description = "An Actio API key, whole"
+regex = '''\bact_[0-9A-Za-z]{8}_[0-9A-Za-z]{43}\b'''
+keywords = ["act_"]

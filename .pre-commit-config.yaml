@@ -1,6 +1,7 @@
 # Every static check for this repo, defined once. They run:
 #   - on staged files at each `git commit` (hooks installed by `make install`);
-#   - on all files with `make lint` and `make check`;
+#   - on all files with `make lint` and `make check`, which then run the one hook of the
+#     manual stage too: what isn't committed yet, scanned for secrets and private names;
 #   - in CI, through `make check`.
 # Update the pinned versions with `uv run pre-commit autoupdate --freeze`.
 default_install_hook_types: [pre-commit, commit-msg]
@@ -135,12 +136,24 @@ repos:
     hooks:
       - id: zizmor
 
-  # Secrets and private names. gitleaks scans what you're committing; the denylist
+  # Secrets and private names. gitleaks scans what you're committing, with its own rules
+  # and the repository's, which it reads from .gitleaks.toml by itself; the denylist
   # blocks terms from ~/.config/actio/denylist.txt in files and commit messages.
   - repo: https://github.com/gitleaks/gitleaks
     rev: 83d9cd684c87d95d656c1458ef04895a7f1cbd8e  # frozen: v8.30.1 (same version as CI)
     hooks:
       - id: gitleaks
+      # What isn't committed yet, staged or not, new files included, scanned as the hook
+      # above scans a commit, and the new files handed to the denylist's script: see the
+      # script. In this hook's environment, where `gitleaks` is on the PATH. At the manual
+      # stage, so that it never runs at a commit, where the hook above reads exactly what
+      # is committed and a new file that isn't part of the commit would stop it: `make
+      # lint` runs it, with --all-files, after the other hooks. SKIP=gitleaks skips both.
+      - id: gitleaks
+        alias: gitleaks-uncommitted
+        name: gitleaks (what isn't committed yet)
+        entry: scripts/check-uncommitted.sh
+        stages: [manual]
   - repo: local
     hooks:
       - id: denylist
