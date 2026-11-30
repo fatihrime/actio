@@ -66,7 +66,10 @@ services:
       dockerfile: Dockerfile
     <<: *hardening
     user: "1000:1000"
-    tmpfs: [/config, /data] # Caddy's runtime state; nothing worth keeping
+    # Where Caddy keeps its instance's id, its storage's locks and a copy of its config:
+    # nothing worth keeping. Each is the proxy's user's own. A tmpfs is otherwise root's,
+    # mode 755, and hides the image's own folders, so the user could write in neither.
+    tmpfs: ["/config:uid=1000,gid=1000,mode=700", "/data:uid=1000,gid=1000,mode=700"]
     environment:
       ACTIO_API_UPSTREAM: api:8000
       ACTIO_WEB_UPSTREAM: web:3000

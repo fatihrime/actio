@@ -1,5 +1,14 @@
 # Caddy is the stack's single entry point: http://localhost:8080 in development.
 # /api/* and /v1/* go to the API; every other path goes to the web app.
+#
+# The global options: no admin endpoint, and no TLS. Each start of the proxy says five
+# warnings, and each is one of these two choices: "admin endpoint disabled", of
+# `admin off`; and for each of the two listeners, :8080 and 127.0.0.1:2020, "HTTP/2
+# skipped because it requires TLS" and "HTTP/3 skipped because it requires TLS", of
+# `auto_https off`. The four of HTTP would go with the listeners kept to HTTP/1.1, by
+# the servers' option `protocols h1`: that isn't done, since it would keep an
+# installation that puts TLS on this file to HTTP/1.1 by a line it didn't write,
+# without a word. See docs/adr/0005-container-images.md, revision of 2026-11-30.
 {
 	admin off
 	auto_https off

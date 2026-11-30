@@ -534,6 +534,31 @@ def test_the_proxy_runs_the_config_it_was_built_with(stack: dict[str, Any]) -> N
     assert validate.endswith("caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile")
 
 
+def test_the_proxys_two_folders_are_in_memory_and_its_users_own(stack: dict[str, Any]) -> None:
+    """Caddy keeps its instance's id and its storage's locks in /data, and a copy of its
+    config in /config. Its root filesystem is read-only, so the two are in memory. A
+    tmpfs is root's, mode 755, unless it is told otherwise, and it hides the image's own
+    folders there: the proxy, which doesn't run as root, could write in neither, and said
+    so at every start. So each is its user's own, and nobody else's. See ADR 0005,
+    revision of 2026-11-30."""
+    caddy = stack["services"]["caddy"]
+    [uid, gid] = caddy["user"].split(":")
+    mounted: dict[str, list[dict[str, str]]] = {}
+    for mount in caddy["tmpfs"]:
+        path, _, written = mount.partition(":")
+        options = {}
+        for option in filter(None, written.split(",")):
+            name, _, value = option.partition("=")
+            options[name] = value
+        mounted.setdefault(path, []).append(options)
+
+    for folder in ("/config", "/data"):
+        assert len(mounted.get(folder, [])) == 1, f"{folder}: one tmpfs"
+        [options] = mounted[folder]
+        assert (options.get("uid"), options.get("gid")) == (uid, gid), folder
+        assert options.get("mode") == "700", folder
+
+
 def test_valkey_keeps_nothing_on_disk(stack: dict[str, Any]) -> None:
     """The usage limits' counters are rebuilt from the ledger when they are missing. A
     Valkey that restarted with a file from before would hold counters that are there,
