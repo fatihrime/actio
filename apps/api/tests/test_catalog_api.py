@@ -106,7 +106,7 @@ async def test_the_models_on_offer_and_the_default(api: httpx.AsyncClient) -> No
         "models": [
             {
                 "id": "standard",
-                "title": "Fake",
+                "title": "Qwen 3.5 4B",
                 "provider": "openai-compatible",
                 "model": "fake-chat",
                 "context_window": 8192,

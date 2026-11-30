@@ -71,7 +71,7 @@
   "models": [
     {
       "id": "standard",
-      "title": "Fake"
+      "title": "Qwen 3.5 4B"
     }
   ]
 }

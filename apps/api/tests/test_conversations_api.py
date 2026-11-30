@@ -325,7 +325,7 @@ async def test_a_conversation_comes_with_the_branch_that_is_shown(
         ],
         "unanswered": None,
         # The one model the tests offer, by its name and its title.
-        "models": [{"id": "standard", "title": "Fake"}],
+        "models": [{"id": "standard", "title": "Qwen 3.5 4B"}],
     }
 
 
@@ -337,7 +337,7 @@ async def test_an_empty_conversation_has_no_messages_and_names_the_models_on_off
     body = (await api.get(f"/api/conversations/{conversation.id}")).json()
 
     assert (body["current_leaf_id"], body["messages"]) == (None, [])
-    assert body["models"] == [{"id": "standard", "title": "Fake"}]
+    assert body["models"] == [{"id": "standard", "title": "Qwen 3.5 4B"}]
 
 
 async def test_a_conversation_names_the_models_on_offer_as_the_list_of_models_does(
@@ -471,7 +471,7 @@ async def test_showing_the_branch_through_another_version(
     ]
     assert response.json()["current_leaf_id"] == str(bike.sit.id)
     assert response.json()["last_active_at"] == "2026-11-10T12:05:00Z"  # looking isn't activity
-    assert response.json()["models"] == [{"id": "standard", "title": "Fake"}]
+    assert response.json()["models"] == [{"id": "standard", "title": "Qwen 3.5 4B"}]
     assert (await api.get(path)).json() == response.json()  # and it stays shown
 
 

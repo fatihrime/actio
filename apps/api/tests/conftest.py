@@ -431,7 +431,7 @@ FAKE_MODELS = CatalogFile.model_validate(
         "providers": {"fake": {"kind": "openai-compatible", "url": "http://fakellm/v1"}},
         "models": {
             "standard": {
-                "title": "Fake",
+                "title": "Qwen 3.5 4B",
                 "provider": "fake",
                 "model": "fake-chat",
                 "context_window": 8192,
@@ -441,7 +441,11 @@ FAKE_MODELS = CatalogFile.model_validate(
         },
     }
 )
-"""What the app under test offers: one model, on a provider called `fake`."""
+"""What the app under test offers: one model, on a provider called `fake`. Its title is
+the one the web app's tests give their own `standard` (`apps/web/tests/fake-api.ts`):
+the recorded read of a conversation names the model by it (`conversation.json`), and
+those tests read that file beside their own list of models, which a test of theirs holds
+it to (`apps/web/tests/contract/fake-api.test.ts`)."""
 
 
 @pytest.fixture
