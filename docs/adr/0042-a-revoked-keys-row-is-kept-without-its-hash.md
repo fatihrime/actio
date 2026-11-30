@@ -214,3 +214,9 @@ Measured by the supervisor, on a Postgres of the pinned image (17.11), through D
     - **the rules:** `keys.revoke` a `DELETE … RETURNING` again, without `now`, and `revoke_key` without `Now`; `revoked_at IS NULL` out of `keys.make`; and `keys.listed` with `Listed` given back as a read of the account's keys alone, oldest first, which `list_keys` calls;
     - **the answer:** `REVOKED_LISTED`, `RevokedKey` and the two members of `KeyList` taken out; the descriptions reworded for a revoked key said as they were, `KeyOut.id`, `KeyOut.last_used_at`, `KeyList.keys`, the docstrings of `list_keys` and `revoke_key`, and the 404's description and words; then `make openapi`;
     - **the tests:** those named above, the fake API's two members, the end-to-end test's last part, and the page's test's quotes of the 404.
+
+## Revisions
+
+### 2026-11-30: the page lists the revoked keys
+
+"The page says nothing of the revoked keys yet: it lists `keys`, as before", under "What it leaves", no longer holds. The account's section of keys lists the revoked ones too, last, behind a button "Revoked keys", in the API's order, each with when it was revoked and what it had spent, and says when the account revoked more than are listed ([ADR 0033](0033-api-keys-kept-as-their-hashes.md), revision "the page says what each key spent, and lists the revoked keys"). The API didn't change.
