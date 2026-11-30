@@ -291,9 +291,15 @@ class _Parser:
         try:
             chunk = json.loads(line)
         except (ValueError, RecursionError) as error:
-            raise ProviderError(f"Ollama sent a line that isn't JSON: {line[:200]!r}") from error
+            # Its length alone: its start may hold part of what the model wrote.
+            raise ProviderError(
+                f"Ollama sent a line that isn't JSON ({len(line)} characters)"
+            ) from error
         if not isinstance(chunk, dict):
-            raise ProviderError(f"Ollama sent a line that isn't a JSON object: {line[:200]!r}")
+            # The same: a line that is JSON and no object may be the model's words too.
+            raise ProviderError(
+                f"Ollama sent a line that isn't a JSON object ({len(line)} characters)"
+            )
         if "error" in chunk:
             raise StreamInterruptedError(f"Ollama reported an error mid-answer: {chunk['error']}")
 

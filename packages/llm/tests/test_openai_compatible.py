@@ -1126,6 +1126,24 @@ async def test_a_stream_that_is_not_the_protocol_is_a_provider_error(
         await collect(serve(body).stream(ask("hi")))
 
 
+async def test_an_event_that_isnt_json_is_said_by_its_length_and_nothing_of_it(
+    serve: Serve,
+) -> None:
+    """Its start may hold part of a thought's signature, as here, or of what the model
+    wrote: neither is in the error's text, which a trace may show."""
+    event = (
+        '{"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "extra_content":'
+        ' {"google": {"thought_signature": "SIGNATURE-MARKER'
+    )
+
+    with pytest.raises(ProviderError) as caught:
+        await collect(serve(sse(f"data: {event}")).stream(ask("hi")))
+
+    assert str(caught.value) == f"Example sent an event that isn't JSON ({len(event)} characters)"
+    assert "MARKER" not in str(caught.value)
+    assert isinstance(caught.value.__cause__, ValueError)
+
+
 async def test_an_error_sent_as_plain_lines_mid_answer_is_an_interruption_that_says_it(
     serve: Serve,
 ) -> None:
@@ -1410,7 +1428,7 @@ async def test_other_error_shapes_are_understood(
 
     assert type(caught.value) is error
     if isinstance(caught.value, RateLimitedError):
-        assert caught.value.retry_after_s is None  # absent, or a date: not a number of seconds
+        assert caught.value.retry_after_s is None  # absent, or neither a number nor a date
 
 
 @pytest.mark.parametrize(
@@ -1514,6 +1532,52 @@ async def test_a_spent_quota_says_how_long_to_wait_in_its_body(
 
     assert caught.value.retry_after_s == wait
     assert "You exceeded your current quota." in str(caught.value)
+
+
+DATED = "Mon, 30 Nov 2026 12:00:00 GMT"
+"""When a refusal below was sent, by its server's own clock: its `Date` header."""
+
+
+@pytest.mark.parametrize(
+    ("retry_after", "date", "wait"),
+    [
+        # A date, read against the response's own `Date`: the seconds from one to the other.
+        ("Mon, 30 Nov 2026 12:00:49 GMT", DATED, 49.0),
+        ("Mon, 30 Nov 2026 13:00:00 GMT", DATED, 3600.0),
+        # In a zone of its own, and in none, which is UTC, on either side.
+        ("Mon, 30 Nov 2026 15:00:49 +0300", DATED, 49.0),
+        ("Mon, 30 Nov 2026 12:00:49", DATED, 49.0),
+        ("Mon, 30 Nov 2026 12:00:49 GMT", "Mon, 30 Nov 2026 12:00:00", 49.0),
+        # At its `Date`, and before it: no wait.
+        (DATED, DATED, 0.0),
+        ("Mon, 30 Nov 2026 11:59:00 GMT", DATED, 0.0),
+        # No `Date` to read it against, or one that can't be read: no wait named.
+        ("Mon, 30 Nov 2026 12:00:49 GMT", None, None),
+        ("Mon, 30 Nov 2026 12:00:49 GMT", "a moment ago", None),
+        # Neither a number nor a date.
+        ("tomorrow", DATED, None),
+        ("Mon, 32 Nov 2026 12:00:49 GMT", DATED, None),
+        # The seconds form, as it was, with a `Date` beside it or none.
+        ("49", DATED, 49.0),
+        ("49", None, 49.0),
+        ("1.5", "a moment ago", 1.5),
+        ("-1", DATED, None),
+    ],
+)
+async def test_a_retry_after_given_as_a_date_is_read_against_the_responses_own_date(
+    serve: Serve, retry_after: str, date: str | None, wait: float | None
+) -> None:
+    """Never against a clock of the client's: two moments are compared by the clock that
+    dated them. The body says a wait of its own too, which is read only when there is no
+    `Retry-After` at all: one that names no wait names none."""
+    headers = {"retry-after": retry_after} | ({} if date is None else {"date": date})
+    body = json.dumps(retry_info("83280s")).encode()
+    adapter = serve(lambda _request: httpx2.Response(429, content=body, headers=headers))
+
+    with pytest.raises(RateLimitedError) as caught:
+        await collect(adapter.stream(ask("hi")))
+
+    assert caught.value.retry_after_s == wait
 
 
 async def test_a_model_listed_by_a_path_is_listed_by_its_name_too(serve: Serve) -> None:

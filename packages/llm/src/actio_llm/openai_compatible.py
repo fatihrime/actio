@@ -42,10 +42,12 @@ differ, it reads leniently and sends explicitly:
 - **What a model is told about reasoning** is the caller's to say, per model:
   `thinking_off` and `thinking_on`. Left out, off is `reasoning_effort: "none"`.
 - **A refusal** is `{"error": {...}}`, or a list of one such object, as the Gemini
-  API's chat answers. How long a 429 asks to wait is read from `Retry-After`, or else
-  from the body's `google.rpc.RetryInfo`. The Gemini API may also send such a list in
-  the middle of a stream, as plain lines that are no event, and end it there: the
-  answer broke off, and the error's message says what the list said.
+  API's chat answers. How long a 429 asks to wait is read from `Retry-After`, in
+  seconds or as a date, which is read against the response's own `Date` and never a
+  clock of the client's, or else from the body's `google.rpc.RetryInfo`. The Gemini
+  API may also send such a list in the middle of a stream, as plain lines that are no
+  event, and end it there: the answer broke off, and the error's message says what the
+  list said.
 - **A model's id** in the list of models may be written `models/<name>`, as the Gemini
   API writes it, while its chat takes `<name>`. Another server may name a model so and
   take exactly that, as vLLM started with a path does: so the list holds both
@@ -63,6 +65,8 @@ import re
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import aclosing
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 import httpx2
@@ -279,7 +283,10 @@ class OpenAICompatible:
         detail = f"{self._provider} answered HTTP {status}: {message}"
         if status == 429:
             header = response.headers.get("retry-after")
-            wait = _seconds(header) if header is not None else _retry_delay(text)
+            if header is None:
+                wait = _retry_delay(text)
+            else:
+                wait = _seconds(header, dated=response.headers.get("date"))
             return RateLimitedError(detail, retry_after_s=wait)
         if status in (401, 403) or (status == 400 and "api key" in message.lower()):
             # Not the request's fault, and another provider can still serve it. The
@@ -354,8 +361,10 @@ class _Parser:
         try:
             chunk = json.loads(data)
         except (ValueError, RecursionError) as error:
+            # Its length alone: its start may hold part of a thought's signature, or of
+            # what the model wrote.
             raise ProviderError(
-                f"{self._provider} sent an event that isn't JSON: {data[:200]!r}"
+                f"{self._provider} sent an event that isn't JSON ({len(data)} characters)"
             ) from error
         if not isinstance(chunk, dict):
             raise ProviderError(f"{self._provider} sent an event that isn't a JSON object")
@@ -592,13 +601,41 @@ def _error_parts(body: str) -> tuple[str, str | None]:
     return body.strip()[:500] or "(empty response)", None
 
 
-def _seconds(value: str | None) -> float | None:
-    """A `Retry-After` header given in seconds. The date form is ignored."""
+def _seconds(value: str, *, dated: str | None) -> float | None:
+    """How long a `Retry-After` header, `value`, asks to wait, in seconds: given as a
+    number of seconds, or as an HTTP date (RFC 9110). A date is read against the
+    response's own `Date` header, `dated`, never against a clock of this process: two
+    moments are compared by the clock that dated them. The wait is then the seconds
+    from `Date` to `Retry-After`, and 0 when `Retry-After` is not after it. A date
+    without a zone is UTC.
+
+    `None` for a number below 0, for a date with no `Date` beside it or with one that
+    can't be read, and for what is neither a number nor a date."""
     try:
-        seconds = float(value) if value is not None else None
+        seconds = float(value)
+    except ValueError:
+        return _until(value, dated)
+    return seconds if seconds >= 0 else None
+
+
+def _until(value: str, dated: str | None) -> float | None:
+    """The seconds from the date `dated` to the date `value`, and 0 when `value` is not
+    after `dated`. `None` when either is missing or can't be read as a date."""
+    if dated is None:
+        return None
+    try:
+        until, now = _moment(value), _moment(dated)
     except ValueError:
         return None
-    return seconds if seconds is not None and seconds >= 0 else None
+    return max(0.0, (until - now).total_seconds())
+
+
+def _moment(text: str) -> datetime:
+    """An HTTP date as a moment, read as email's dates are, which an HTTP date is one
+    form of. A date without a zone, or one that says its zone isn't known, is UTC.
+    Raises `ValueError` for anything else."""
+    moment = parsedate_to_datetime(text)
+    return moment if moment.tzinfo is not None else moment.replace(tzinfo=UTC)
 
 
 _DURATION = re.compile(r"(\d+(?:\.\d+)?)s")

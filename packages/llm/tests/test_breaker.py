@@ -304,6 +304,24 @@ def test_a_call_ends_once() -> None:
         call.ends("failed", NOON)
 
 
+def test_a_breaker_that_opens_near_the_end_of_time_is_open_until_its_last_moment() -> None:
+    """Its wait would end past what a `datetime` can say: it ends at the last moment one
+    can, and nothing raises, opening or opening again. The wait said is the rule's."""
+    end = datetime.max.replace(tzinfo=UTC)
+    near = end - timedelta(seconds=10)
+    breaker = Breaker()
+
+    *_, opened = failed_times(breaker, 5, near)
+    failing_near, failing_at_the_end = breaker.failing(near), breaker.failing(end)
+    again = ended(breaker, "failed", end)
+
+    assert opened == Opened(5, 5, timedelta(seconds=30))
+    assert failing_near == Failing(timedelta(seconds=10))
+    assert failing_at_the_end is None
+    assert again == OpenedAgain(timedelta(minutes=1))
+    assert breaker.trying == 0
+
+
 def test_a_wait_is_said_in_whole_seconds_rounded_up_and_one_at_the_least() -> None:
     assert Failing(timedelta(0)).seconds == 1
     assert Failing(timedelta(milliseconds=1)).seconds == 1

@@ -736,6 +736,39 @@ async def test_a_response_that_is_not_ollamas_protocol_is_a_provider_error(
         await collect(ollama.stream(ask("hi")))
 
 
+async def test_a_line_that_isnt_json_is_said_by_its_length_and_nothing_of_it(
+    serve: Serve,
+) -> None:
+    """Its start may hold part of what the model wrote, as here: none of it is in the
+    error's text, which a trace may show."""
+    line = '{"message": {"role": "assistant", "content": "MARKER of what the model wro'
+    ollama = serve(lambda _request: httpx2.Response(200, content=f"{line}\n".encode()))
+
+    with pytest.raises(ProviderError) as caught:
+        await collect(ollama.stream(ask("hi")))
+
+    assert str(caught.value) == f"Ollama sent a line that isn't JSON ({len(line)} characters)"
+    assert "MARKER" not in str(caught.value)
+    assert isinstance(caught.value.__cause__, ValueError)
+
+
+async def test_a_line_that_is_no_json_object_is_said_by_its_length_and_nothing_of_it(
+    serve: Serve,
+) -> None:
+    """A line that is JSON, and a list where an object is due, may be the model's words
+    as well: none of it is in the error's text either."""
+    line = '["MARKER of what the model wrote"]'
+    ollama = serve(lambda _request: httpx2.Response(200, content=f"{line}\n".encode()))
+
+    with pytest.raises(ProviderError) as caught:
+        await collect(ollama.stream(ask("hi")))
+
+    assert str(caught.value) == (
+        f"Ollama sent a line that isn't a JSON object ({len(line)} characters)"
+    )
+    assert "MARKER" not in str(caught.value)
+
+
 async def test_tool_calls_without_ids_get_one(serve: Serve) -> None:
     calls = [
         {"function": {"name": "a", "arguments": {}}},

@@ -224,6 +224,16 @@ class Breaker:
         open for. The calls kept count no more from here on: nothing reads them while it
         is open, and the answer that closes it starts them anew (`_end`)."""
         wait = WAITS[self._wait]
-        self._until = now + wait
+        self._until = _later(now, wait)
         self._trying.clear()
         return wait
+
+
+def _later(now: datetime, wait: timedelta) -> datetime:
+    """`wait` after `now`, or the last moment a `datetime` can say, when that is past
+    it: a clock near the end of time never makes the end of a call raise, which its
+    caller says in a `finally`."""
+    try:
+        return now + wait
+    except OverflowError:
+        return datetime.max.replace(tzinfo=now.tzinfo)
