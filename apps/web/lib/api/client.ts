@@ -33,6 +33,10 @@ export type UsageWindow = Schemas["WindowOut"];
 export type ApiKey = Schemas["KeyOut"];
 /** An API key that was just made, with the whole key, which no other answer holds. */
 export type NewKey = Schemas["NewKey"];
+/** What a key's requests have cost so far, and how many were counted. */
+export type KeySpent = Schemas["KeySpent"];
+/** A key its account revoked, as the list says it apart: with when it was revoked. */
+export type RevokedKey = Schemas["RevokedKey"];
 export type KeyList = Schemas["KeyList"];
 export type Problem = Schemas["Problem"];
 
@@ -202,7 +206,9 @@ export async function getUsage(): Promise<Usage> {
   return answered(await api().GET("/api/usage"));
 }
 
-/** The account's API keys, oldest first, and how many its plan lets it have at once. */
+/** The account's API keys, oldest first, and how many its plan lets it have at once;
+ * and apart, the keys it revoked, the one revoked last first, and whether there are more
+ * of them than are listed. */
 export async function listKeys(): Promise<KeyList> {
   return answered(await api().GET("/api/keys"));
 }

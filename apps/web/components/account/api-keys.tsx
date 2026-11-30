@@ -3,18 +3,19 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { Ref, SyntheticEvent } from "react";
 
+import { ChevronDownIcon, ChevronUpIcon } from "@/components/icons";
 import { Notice, NoticeButton } from "@/components/notice";
 import { KEY_NAME_MAX, KEY_NAME_MIN, keyNameProblem } from "@/lib/account";
 import { ApiProblem, makeKey, revokeKey } from "@/lib/api/client";
-import type { ApiKey, KeyList } from "@/lib/api/client";
-import { useApiKeys } from "@/lib/api-keys";
+import type { ApiKey, KeyList, RevokedKey } from "@/lib/api/client";
+import { spentInWords, useApiKeys } from "@/lib/api-keys";
 import { explain, isSessionEnd } from "@/lib/chat/outcomes";
 import { onDay, useNow } from "@/lib/time";
 
 import { Field, focusOn, PLAIN_BUTTON, SubmitButton, typed } from "./form";
 
-/** How often the list looks at the clock: whether a key was made or used today is the
- * only thing in it that depends on it. */
+/** How often the lists look at the clock: whether a key was made, used or revoked today
+ * is the only thing in them that depends on it. */
 const MINUTE_MS = 60_000;
 
 /** A key that was just made: what it is called, and the whole of it, which no other
@@ -77,13 +78,17 @@ function keyboardLost(): boolean {
 }
 
 /** The account's API keys: what its plan allows, the form that makes one, a key just
- * made, shown whole once, and the list, where each can be revoked (ADR 0033, revision
- * "an account's keys in its place on the page").
+ * made, shown whole once, the list, where each says what it has spent and can be
+ * revoked, and last, behind a button, the keys the account revoked (ADR 0033, revisions
+ * "an account's keys in its place on the page" and "the page says what each key spent,
+ * and lists the revoked keys").
  *
  * What is listed is what the API said last (`lib/api-keys.ts`). After anything that may
  * have changed the keys, they are read again, and nothing is inserted, taken out or
  * sorted here. A key that was just made is held in this component's state alone, while
- * it is shown: "Done", leaving the place and the end of the session take it away. */
+ * it is shown: "Done", leaving the place and the end of the session take it away.
+ * Whether the revoked keys are shown is this component's state too: closed for each
+ * session, and left as it is by every reading of the keys. */
 export function ApiKeys({
   holder,
   onSessionEnded,
@@ -96,6 +101,7 @@ export function ApiKeys({
   const keys = useApiKeys(holder);
   const { read } = keys;
   const [made, setMade] = useState<Made | null>(null);
+  const [revokedShown, setRevokedShown] = useState(false);
   // What went wrong with the last making or revoking. A failure to read the keys is
   // the hook's own (`keys.error`).
   const [problem, setProblem] = useState<unknown>(null);
@@ -294,8 +300,15 @@ export function ApiKeys({
           You have more keys than your plan allows. Revoke some to make another.
         </p>
       )}
-      {read !== null && read.keys.length > 0 && (
-        <KeyRows keys={read.keys} onRevoke={revoke} />
+      {read !== null && (
+        <KeyLists
+          read={read}
+          revokedShown={revokedShown}
+          onToggleRevoked={() => {
+            setRevokedShown((shown) => !shown);
+          }}
+          onRevoke={revoke}
+        />
       )}
     </section>
   );
@@ -459,16 +472,52 @@ async function copied(text: string): Promise<boolean> {
   }
 }
 
-/** The account's keys, in the API's order. */
-function KeyRows({
-  keys,
+/** The account's keys, when it has any, and after them the keys it revoked, behind their
+ * button, when it revoked any: two children of the section, either of which may be
+ * missing. Both lists say "today" by one reading of the clock. */
+function KeyLists({
+  read,
+  revokedShown,
+  onToggleRevoked,
   onRevoke,
 }: {
-  keys: ApiKey[];
+  read: KeyList;
+  /** Whether the revoked keys are shown. */
+  revokedShown: boolean;
+  onToggleRevoked: () => void;
   /** Whether the key is gone. */
   onRevoke: (apiKey: ApiKey) => Promise<boolean>;
 }) {
   const now = useNow(MINUTE_MS);
+  return (
+    <>
+      {read.keys.length > 0 && (
+        <KeyRows keys={read.keys} now={now} onRevoke={onRevoke} />
+      )}
+      {read.revoked.length > 0 && (
+        <RevokedKeys
+          revoked={read.revoked}
+          more={read.more_revoked}
+          now={now}
+          shown={revokedShown}
+          onToggle={onToggleRevoked}
+        />
+      )}
+    </>
+  );
+}
+
+/** The account's keys, in the API's order. */
+function KeyRows({
+  keys,
+  now,
+  onRevoke,
+}: {
+  keys: ApiKey[];
+  now: number;
+  /** Whether the key is gone. */
+  onRevoke: (apiKey: ApiKey) => Promise<boolean>;
+}) {
   return (
     <ul aria-label="Your API keys">
       {keys.map((apiKey) => (
@@ -483,8 +532,9 @@ function KeyRows({
   );
 }
 
-/** One key: its name, its prefix, when it was made and last used, and the button that
- * revokes it, which asks first, in the row's place: there is no way back. */
+/** One key: its name, its prefix, when it was made and last used, what it has spent, and
+ * the button that revokes it, which asks first, in the row's place: there is no way
+ * back. */
 function KeyRow({
   apiKey,
   now,
@@ -532,21 +582,9 @@ function KeyRow({
       </li>
     );
   }
-  const at = new Date(now);
   return (
     <li className="flex items-start gap-3 border-t border-border py-3">
-      <div className="min-w-0 flex-1 space-y-0.5 text-sm">
-        <p className="font-medium wrap-anywhere">{apiKey.name}</p>
-        <p className="font-mono text-muted-foreground">{apiKey.prefix}…</p>
-        <p className="text-xs text-muted-foreground">
-          Made {onDay(new Date(apiKey.created_at), at)}
-        </p>
-        <p className="text-xs text-muted-foreground">
-          {apiKey.last_used_at === null
-            ? "Never used"
-            : `Last used ${onDay(new Date(apiKey.last_used_at), at)}`}
-        </p>
-      </div>
+      <KeyLines apiKey={apiKey} revokedAt={null} now={now} />
       <button
         ref={button}
         id={revokeButtonId(apiKey.id)}
@@ -560,6 +598,103 @@ function KeyRow({
         Revoke
       </button>
     </li>
+  );
+}
+
+/** What a row says of a key, a line each: its name, its prefix, when it was made, when
+ * it was last used, when it was revoked, of a revoked key, and last what it has spent,
+ * as the API said it. */
+function KeyLines({
+  apiKey,
+  revokedAt,
+  now,
+}: {
+  apiKey: ApiKey;
+  /** When it was revoked, or nothing for a key that works. */
+  revokedAt: string | null;
+  now: number;
+}) {
+  const at = new Date(now);
+  return (
+    <div className="min-w-0 flex-1 space-y-0.5 text-sm">
+      <p className="font-medium wrap-anywhere">{apiKey.name}</p>
+      <p className="font-mono text-muted-foreground">{apiKey.prefix}…</p>
+      <p className="text-xs text-muted-foreground">
+        Made {onDay(new Date(apiKey.created_at), at)}
+      </p>
+      <p className="text-xs text-muted-foreground">
+        {apiKey.last_used_at === null
+          ? "Never used"
+          : `Last used ${onDay(new Date(apiKey.last_used_at), at)}`}
+      </p>
+      {revokedAt !== null && (
+        <p className="text-xs text-muted-foreground">
+          Revoked {onDay(new Date(revokedAt), at)}
+        </p>
+      )}
+      <p className="text-xs text-muted-foreground">
+        {spentInWords(apiKey.spent)}
+      </p>
+    </div>
+  );
+}
+
+/** The keys the account revoked, behind a button, in the API's order, the one revoked
+ * last first. Always shown, they would take many times the room of the keys that work,
+ * for rows nobody can act on: a revoked key can't be revoked again or brought back, so
+ * its row has no button. The button's name carries no number, since the API lists 50 at
+ * the most. What it shows is on the page from when the button is, and hidden while it
+ * is closed, with the button in one element: the section spaces its children, and a
+ * hidden last one would leave the button a margin under it. */
+function RevokedKeys({
+  revoked,
+  more,
+  now,
+  shown,
+  onToggle,
+}: {
+  revoked: RevokedKey[];
+  /** Whether the account revoked more keys than are listed. */
+  more: boolean;
+  now: number;
+  shown: boolean;
+  onToggle: () => void;
+}) {
+  const id = useId();
+  const button = useRef<HTMLButtonElement>(null);
+  return (
+    <div>
+      <button
+        ref={button}
+        type="button"
+        aria-expanded={shown}
+        aria-controls={id}
+        onClick={() => {
+          // Put there, not left to the click: WebKit puts the keyboard on no button
+          // that is clicked.
+          button.current?.focus();
+          onToggle();
+        }}
+        className="flex items-center gap-1 rounded-md border border-input px-3 py-1 text-sm font-medium hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+      >
+        Revoked keys
+        {shown ? <ChevronUpIcon /> : <ChevronDownIcon />}
+      </button>
+      <div id={id} hidden={!shown} className="mt-3">
+        <ul aria-label="Your revoked API keys">
+          {revoked.map((each) => (
+            <li key={each.id} className="border-t border-border py-3">
+              <KeyLines apiKey={each} revokedAt={each.revoked_at} now={now} />
+            </li>
+          ))}
+        </ul>
+        {more && (
+          <p className="text-xs text-muted-foreground">
+            The keys you revoked before these aren’t listed.
+          </p>
+        )}
+      </div>
+    </div>
   );
 }
 

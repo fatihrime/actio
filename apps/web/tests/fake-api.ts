@@ -17,6 +17,7 @@ import type {
   ModelTitle,
   NewKey,
   Problem,
+  RevokedKey,
   StoredMessage,
   Turn,
   Usage,
@@ -583,11 +584,22 @@ export function listedKey(changes: Partial<ApiKey> = {}): ApiKey {
   };
 }
 
+/** A key its account revoked, as the list says it apart: a key as listed, revoked at the
+ * fake API's moment. `changes` says how it differs, as when it was revoked. */
+export function revokedKey(changes: Partial<RevokedKey> = {}): RevokedKey {
+  return { ...listedKey(), revoked_at: MOMENT, ...changes };
+}
+
 /** What `GET /api/keys` answers: these keys, in this order, and how many the plan
- * allows at once, and no key revoked, which the page doesn't read. An account with
- * none, on a plan that allows none, without either. */
-export function keyList(keys: ApiKey[] = [], atMost = 0): KeyList {
-  return { keys, at_most: atMost, revoked: [], more_revoked: false };
+ * allows at once; then the keys revoked, in this order, and whether more were revoked
+ * than those. An account with none, on a plan that allows none, without any. */
+export function keyList(
+  keys: ApiKey[] = [],
+  atMost = 0,
+  revoked: RevokedKey[] = [],
+  moreRevoked = false,
+): KeyList {
+  return { keys, at_most: atMost, revoked, more_revoked: moreRevoked };
 }
 
 /** What `POST /api/keys` answers: a key just made, with the whole of it, of a key's

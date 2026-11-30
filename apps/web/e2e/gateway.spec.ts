@@ -3,10 +3,11 @@
 // lists the models with OpenAI's own JavaScript SDK, pointed at the stack's address with
 // /v1 and trying nothing twice, and is given answers by the fake model, whole and
 // streamed through the proxy as they are written, which the account's usage counts, and
-// so does the key itself, revoked too, and the fake's calls of the program's own tools,
-// as often as its pace allows and as many at once as it may have under way; and the
-// gateway's refusals are OpenAI's errors, which the SDK reads, the proxy's refusal of a
-// body too large among them. What each route answers, member by member, is the API's tests'
+// so does the key itself, which the account's place says, revoked too, and the fake's
+// calls of the program's own tools, as often as its pace allows and as many at once as
+// it may have under way; and the gateway's refusals are OpenAI's errors, which the SDK
+// reads, the proxy's refusal of a body too large among them. What each route answers,
+// member by member, is the API's tests'
 // (apps/api/tests/test_gateway_api.py, apps/api/tests/test_gateway_pace_api.py,
 // apps/api/tests/test_gateway_at_once_api.py).
 import { randomInt } from "node:crypto";
@@ -206,7 +207,7 @@ async function session(
   return { used: found.used, reserved: found.reserved };
 }
 
-test("each key says what its chat completions spent, in the account's list and at GET /api/key, and the account's usage counts them, and a revoked key goes on saying it in the list", async ({
+test("each key says what its chat completions spent, in the account's place, its list and at GET /api/key, and the account's usage counts them, and a key revoked in the page goes on saying it among the revoked keys", async ({
   chat,
   page,
   baseURL,
@@ -249,11 +250,52 @@ test("each key says what its chat completions spent, in the account's list and a
     requests: 2,
   });
 
-  // Revoked with the page's session, the first key is listed apart from the keys that
-  // count, saying what it spent and when it was revoked, and is refused from then on.
+  // The page, loaded again, says it in each key's row, as its last line, and has no
+  // revoked key to show.
+  await page.reload();
+  const listedOnPage = keys.getByRole("list", { name: "Your API keys" });
+  await expect(listedOnPage.getByRole("listitem")).toHaveCount(2);
+  const rowOf = (name: string) =>
+    listedOnPage
+      .getByRole("listitem")
+      .filter({ has: page.getByText(name, { exact: true }) });
+  const firstRow = rowOf("First");
+  const secondRow = rowOf("Second");
+  await expect(firstRow.locator("p").last()).toHaveText(
+    "Spent 9 credits in 2 answered requests",
+  );
+  await expect(secondRow.locator("p").last()).toHaveText("Spent nothing");
+  const showRevoked = keys.getByRole("button", { name: "Revoked keys" });
+  await expect(showRevoked).toHaveCount(0);
+
+  // Revoked through the page's own button and question, the first key goes from the
+  // keys, and is among the revoked ones, behind their button, saying what it spent.
+  await keys.getByRole("button", { name: "Revoke “First”" }).click();
+  await keys
+    .getByRole("group", { name: "Revoke “First”?" })
+    .getByRole("button", { name: "Revoke", exact: true })
+    .click();
+  await expect(listedOnPage.getByRole("listitem")).toHaveCount(1);
+  await expect(listedOnPage).toContainText("Second");
+  await expect(showRevoked).toHaveAttribute("aria-expanded", "false");
+  await showRevoked.click();
+  await expect(showRevoked).toHaveAttribute("aria-expanded", "true");
+  const revokedRows = keys
+    .getByRole("list", { name: "Your revoked API keys" })
+    .getByRole("listitem");
+  await expect(revokedRows).toHaveCount(1);
+  await expect(revokedRows.locator("p").first()).toHaveText("First");
+  await expect(revokedRows).toContainText(`${first.slice(0, 12)}…`);
+  // "today at", by the browser's clock, which the page reads once a minute: unless
+  // midnight came between its last look and the revoking, when it is the day.
+  await expect(revokedRows).toContainText(/Revoked (today at|on) /);
+  await expect(revokedRows.locator("p").last()).toHaveText(
+    "Spent 9 credits in 2 answered requests",
+  );
+
+  // Listed by the API apart from the keys that count, saying what it spent and when it
+  // was revoked, and refused from then on.
   const firstId = spent.find((key) => key.name === "First")?.id ?? "";
-  const revoking = await page.request.delete(`/api/keys/${firstId}`);
-  expect(revoking.status()).toBe(204);
   const relisted = await page.request.get("/api/keys");
   expect(relisted.status()).toBe(200);
   const afterRevoking = (await relisted.json()) as {

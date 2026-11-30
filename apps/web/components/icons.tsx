@@ -68,11 +68,20 @@ export function CheckIcon() {
   );
 }
 
-/** A point upwards: what opens above. */
+/** A point upwards: what opens above, or closes upwards. */
 export function ChevronUpIcon() {
   return (
     <Icon>
       <path d="M4.5 10l3.5-3.5 3.5 3.5" />
+    </Icon>
+  );
+}
+
+/** A point downwards: what opens below. */
+export function ChevronDownIcon() {
+  return (
+    <Icon>
+      <path d="M4.5 6l3.5 3.5 3.5-3.5" />
     </Icon>
   );
 }

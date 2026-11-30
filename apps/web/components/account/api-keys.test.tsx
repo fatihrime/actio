@@ -3,10 +3,13 @@
 // here: each is drawn as the test runs (`madeKey`).
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
+import type { ReactElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 
+import { ChevronDownIcon, ChevronUpIcon } from "@/components/icons";
 import type { ApiKey, KeyList } from "@/lib/api/client";
-import { clockAt } from "@/tests/clock";
+import { clockAt, NOON } from "@/tests/clock";
 import {
   account,
   asListed,
@@ -18,6 +21,7 @@ import {
   listedKey,
   madeKey,
   problem,
+  revokedKey,
 } from "@/tests/fake-api";
 import { narrowWindow, open } from "@/tests/open";
 
@@ -54,6 +58,32 @@ const ZEBRA = listedKey({
 });
 const THREE = [MANGO, APPLE, ZEBRA];
 
+// Three revoked keys, in the API's order: an order that sorting them by name, by when
+// they were made, by when they were revoked or by their ids, either way, would change.
+const PEAR = revokedKey({
+  id: "01900000-0000-7000-8000-0000000000b2",
+  name: "Pear",
+  created_at: "2025-05-20T10:00:00Z",
+  last_used_at: "2026-11-10T08:45:00Z",
+  revoked_at: "2026-11-10T09:00:00Z",
+  spent: { credits: 9, requests: 2 },
+});
+const FIG = revokedKey({
+  id: "01900000-0000-7000-8000-0000000000b3",
+  name: "Fig",
+  created_at: "2024-02-10T10:00:00Z",
+  revoked_at: "2025-03-03T16:00:00Z",
+});
+const KIWI = revokedKey({
+  id: "01900000-0000-7000-8000-0000000000b1",
+  name: "Kiwi",
+  created_at: "2026-06-01T10:00:00Z",
+  last_used_at: "2026-11-09T17:30:00Z",
+  revoked_at: "2026-11-09T18:00:00Z",
+  spent: { credits: 0, requests: 3 },
+});
+const REVOKED = [PEAR, FIG, KIWI];
+
 /** The fake API of an account whose keys are read as `lists` say, one after the other,
  * the last one again after that. Without them, as the fake API reads them. */
 function asAda(...lists: KeyList[]) {
@@ -87,6 +117,68 @@ function namesListed(): string[] {
     : within(list)
         .getAllByRole("listitem")
         .map((item) => item.querySelector("p")?.textContent ?? "");
+}
+
+/** The button that shows the revoked keys and hides them. */
+function revokedButton(): Promise<HTMLElement> {
+  return screen.findByRole("button", { name: "Revoked keys" });
+}
+
+/** The list of the revoked keys, on the page whether it is shown or hidden. */
+function revokedList(): HTMLElement | null {
+  return screen.queryByRole("list", {
+    name: "Your revoked API keys",
+    hidden: true,
+  });
+}
+
+/** The revoked keys shown, by name, in the order shown: none while they are hidden. */
+function revokedShown(): string[] {
+  const list = screen.queryByRole("list", { name: "Your revoked API keys" });
+  return list === null
+    ? []
+    : within(list)
+        .getAllByRole("listitem")
+        .map((item) => item.querySelector("p")?.textContent ?? "");
+}
+
+/** The revoked keys on the page, by name, in the order there, shown or hidden. */
+function revokedOnThePage(): string[] {
+  const list = revokedList();
+  return list === null
+    ? []
+    : within(list)
+        .getAllByRole("listitem", { hidden: true })
+        .map((item) => item.querySelector("p")?.textContent ?? "");
+}
+
+/** What `button` shows when it is pressed: the element it says it controls. */
+function controlledBy(button: HTMLElement): HTMLElement | null {
+  return document.getElementById(button.getAttribute("aria-controls") ?? "");
+}
+
+/** The lines an icon draws, as its markup has them. */
+function drawnBy(icon: ReactElement): string[] {
+  return Array.from(
+    renderToStaticMarkup(icon).matchAll(/ d="([^"]*)"/g),
+    (found) => found[1] ?? "",
+  );
+}
+
+/** The lines of the sign on `button`. */
+function signOn(button: HTMLElement): string[] {
+  return Array.from(
+    button.querySelectorAll("svg path"),
+    (line) => line.getAttribute("d") ?? "",
+  );
+}
+
+/** What a row says, a line each, in order. Between a time and its "AM" the browser puts
+ * a space that doesn't break: here it is a plain one. */
+function linesOf(row: HTMLElement): string[] {
+  return Array.from(row.querySelectorAll("p"), (line) =>
+    line.textContent.replace(/\s/g, " "),
+  );
 }
 
 /** Name a key and make it, as a person does. */
@@ -269,6 +361,38 @@ describe("what the plan allows", () => {
     expect(within(keys).queryByRole("list")).not.toBeInTheDocument();
   });
 
+  it("counts the keys that work alone, and no revoked one, against what it allows", async () => {
+    asAda(keyList([MANGO], 2, REVOKED));
+
+    open("/account");
+
+    const keys = await section();
+    expect(await within(keys).findByLabelText("Name")).toBeInTheDocument();
+    expect(
+      within(keys).getByText(/An API key lets a program/),
+    ).toHaveTextContent(
+      "An API key lets a program use Actio as this account. Your plan allows 2 at once.",
+    );
+    expect(within(keys).queryByText(/to make another/)).not.toBeInTheDocument();
+  });
+
+  it("says that it allows none, and offers no form, with revoked keys and none that works", async () => {
+    asAda(keyList([], 0, REVOKED));
+
+    open("/account");
+
+    const keys = await section();
+    expect(
+      await within(keys).findByText(/Your plan allows none/),
+    ).toHaveTextContent(
+      "An API key lets a program use Actio as this account. Your plan allows none.",
+    );
+    expect(within(keys).queryByLabelText("Name")).not.toBeInTheDocument();
+    expect(
+      within(keys).getByRole("button", { name: "Revoked keys" }),
+    ).toBeInTheDocument();
+  });
+
   it.each([
     [
       "as many keys as it allows",
@@ -325,6 +449,32 @@ describe("the list", () => {
     ).toBeInTheDocument();
   });
 
+  it("says of each key what it has spent, as the API said it, as its last line", async () => {
+    asAda(
+      keyList(
+        [
+          MANGO,
+          { ...APPLE, spent: { credits: 0, requests: 3 } },
+          { ...ZEBRA, spent: { credits: 1_234, requests: 56 } },
+        ],
+        3,
+      ),
+    );
+
+    open("/account");
+
+    const list = await screen.findByRole("list", { name: "Your API keys" });
+    const rows = within(list).getAllByRole("listitem").map(linesOf);
+    expect(rows.map((lines) => lines.at(-1))).toEqual([
+      "Spent nothing",
+      "Spent nothing in 3 answered requests",
+      "Spent 1,234 credits in 56 answered requests",
+    ]);
+    // A key never used has the same lines as any: that it was never used, then what it
+    // spent.
+    expect(rows[0]?.slice(-2)).toEqual(["Never used", "Spent nothing"]);
+  });
+
   it("names each key's button for a screen reader by the key", async () => {
     asAda(keyList(THREE, 3));
 
@@ -335,6 +485,200 @@ describe("the list", () => {
     });
     expect(revoke).toHaveTextContent(/^Revoke$/);
   });
+});
+
+describe("the revoked keys", () => {
+  it.each([
+    ["with keys", keyList([MANGO, APPLE], 3)],
+    ["without any", keyList([], 2)],
+  ])(
+    "have nothing on the page where the account revoked none, %s",
+    async (_, list) => {
+      asAda(list);
+
+      open("/account");
+
+      const keys = await section();
+      // The keys are read, and drawn.
+      expect(await within(keys).findByLabelText("Name")).toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "Revoked keys", hidden: true }),
+      ).not.toBeInTheDocument();
+      expect(revokedList()).not.toBeInTheDocument();
+    },
+  );
+
+  it("are behind a button, last in the section, closed at first, shown when it is pressed and hidden again, with the keyboard on it each time", async () => {
+    asAda(keyList([MANGO], 2, REVOKED));
+    const user = open("/account");
+
+    const button = await revokedButton();
+    expect(button).toHaveAttribute("type", "button");
+    expect(button).toHaveAttribute("aria-expanded", "false");
+    // On the page from when the button is, and hidden: what the button controls. The
+    // two are one child of the section, its last.
+    const list = revokedList();
+    expect(list).not.toBeVisible();
+    expect(revokedShown()).toEqual([]);
+    expect(controlledBy(button)).toContainElement(list);
+    const last = (await section()).lastElementChild;
+    expect(last).toContainElement(button);
+    expect(last).toContainElement(list);
+
+    await user.click(button);
+
+    expect(button).toHaveAttribute("aria-expanded", "true");
+    expect(list).toBeVisible();
+    expect(revokedShown()).toEqual(["Pear", "Fig", "Kiwi"]);
+    expect(button).toHaveFocus();
+
+    await user.click(button);
+
+    expect(button).toHaveAttribute("aria-expanded", "false");
+    expect(list).not.toBeVisible();
+    expect(revokedShown()).toEqual([]);
+    expect(button).toHaveFocus();
+  });
+
+  it("have a sign on their button, which a screen reader isn't told of, that points down while they are hidden and up while they are shown", async () => {
+    asAda(keyList([MANGO], 2, REVOKED));
+    const user = open("/account");
+    const button = await revokedButton();
+    const down = drawnBy(<ChevronDownIcon />);
+    const up = drawnBy(<ChevronUpIcon />);
+    // Two signs, each with a line: held against itself, a sign would show nothing.
+    expect(down).toHaveLength(1);
+    expect(up).toHaveLength(1);
+    expect(down).not.toEqual(up);
+
+    expect(signOn(button)).toEqual(down);
+    expect(button.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
+
+    await user.click(button);
+
+    expect(signOn(button)).toEqual(up);
+    expect(button.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
+
+    await user.click(button);
+
+    expect(signOn(button)).toEqual(down);
+  });
+
+  it("puts the keyboard on the button itself, where a click puts it nowhere", async () => {
+    asAda(keyList([MANGO], 2, REVOKED));
+    open("/account");
+    const button = await revokedButton();
+
+    // As WebKit clicks a button: the keyboard stays where it was.
+    heading().focus();
+    fireEvent.click(button);
+
+    expect(button).toHaveAttribute("aria-expanded", "true");
+    expect(button).toHaveFocus();
+
+    heading().focus();
+    fireEvent.click(button);
+
+    expect(button).toHaveAttribute("aria-expanded", "false");
+    expect(button).toHaveFocus();
+  });
+
+  it("are listed in the API's order", async () => {
+    asAda(keyList([], 2, REVOKED));
+    const user = open("/account");
+
+    await user.click(await revokedButton());
+
+    expect(revokedShown()).toEqual(["Pear", "Fig", "Kiwi"]);
+  });
+
+  it("say each its name, its prefix, when it was made, last used and revoked, and what it had spent, with nothing to do", async () => {
+    clockAt(); // noon, on the day PEAR was last used and revoked
+    asAda(keyList([], 2, REVOKED));
+    const user = open("/account");
+
+    await user.click(await revokedButton());
+
+    const list = screen.getByRole("list", { name: "Your revoked API keys" });
+    expect(within(list).getAllByRole("listitem").map(linesOf)).toEqual([
+      [
+        "Pear",
+        `${PEAR.prefix}…`,
+        "Made on May 20, 2025",
+        "Last used today at 8:45 AM",
+        "Revoked today at 9:00 AM",
+        "Spent 9 credits in 2 answered requests",
+      ],
+      [
+        "Fig",
+        `${FIG.prefix}…`,
+        "Made on Feb 10, 2024",
+        "Never used",
+        "Revoked on Mar 3, 2025",
+        "Spent nothing",
+      ],
+      [
+        "Kiwi",
+        `${KIWI.prefix}…`,
+        "Made on Jun 1, 2026",
+        "Last used on Nov 9, 2026",
+        "Revoked on Nov 9, 2026",
+        "Spent nothing in 3 answered requests",
+      ],
+    ]);
+    // None can be revoked again, or brought back.
+    expect(within(list).queryByRole("button")).not.toBeInTheDocument();
+  });
+
+  it("say, after the rows and inside what the button shows, that the keys revoked before them aren't listed, where there are more", async () => {
+    asAda(keyList([], 2, REVOKED, true));
+    const user = open("/account");
+    const button = await revokedButton();
+
+    const sentence = screen.getByText(
+      "The keys you revoked before these aren’t listed.",
+    );
+    expect(sentence).not.toBeVisible();
+    expect(controlledBy(button)).toContainElement(sentence);
+
+    await user.click(button);
+
+    expect(sentence).toBeVisible();
+    // After the list, and not inside it.
+    const list = revokedList();
+    expect(list).not.toBeNull();
+    expect(list?.compareDocumentPosition(sentence)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+  });
+
+  it("say nothing of keys revoked before them where there are none", async () => {
+    asAda(keyList([], 2, REVOKED, false));
+    const user = open("/account");
+
+    await user.click(await revokedButton());
+
+    expect(revokedShown()).toEqual(["Pear", "Fig", "Kiwi"]);
+    expect(screen.queryByText(/aren’t listed/)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["one revoked key", [FIG], false],
+    ["several, and more", REVOKED, true],
+  ])(
+    "have a button whose name has no number, with %s",
+    async (_, revoked, more) => {
+      asAda(keyList([MANGO], 2, revoked, more));
+
+      open("/account");
+
+      const button = await screen.findByRole("button", {
+        name: /^Revoked keys/,
+      });
+      expect(button).toHaveAccessibleName("Revoked keys");
+      expect(button.textContent).not.toMatch(/\d/);
+    },
+  );
 });
 
 describe("making a key", () => {
@@ -1149,6 +1493,138 @@ describe("revoking a key", () => {
         screen.getByRole("button", { name: "Revoke “Apple”" }),
       ).toHaveFocus();
     });
+  });
+});
+
+describe("revoking a key, and the revoked keys", () => {
+  /** APPLE, as the list says it once it is revoked. */
+  const APPLE_REVOKED = revokedKey({ ...APPLE, revoked_at: NOON });
+
+  /** The fake API of an account with THREE keys and PEAR revoked, which revokes APPLE:
+   * the reading after it, held until the test releases it, lists APPLE among the
+   * revoked, first. */
+  function revokingApple() {
+    const reading = later(() =>
+      json(200, keyList([MANGO, ZEBRA], 3, [APPLE_REVOKED, PEAR])),
+    );
+    const api = fakeApi()
+      .on(SESSION, () => json(200, ADA))
+      .on(KEYS, () => json(200, keyList(THREE, 3, [PEAR])), reading.answer)
+      .on(REVOKE, done);
+    return { api, reading };
+  }
+
+  it("lists the key among the revoked once the reading after it says so, first, and leaves them hidden meanwhile", async () => {
+    const { api, reading } = revokingApple();
+    const user = open("/account");
+    const button = await revokedButton();
+    await user.click(screen.getByRole("button", { name: "Revoke “Apple”" }));
+
+    await user.click(screen.getByRole("button", { name: "Revoke" }));
+
+    await waitFor(() => {
+      expect(api.to(KEYS)).toHaveLength(2);
+    });
+    // Revoked on the server: the page shows it so once the list says so.
+    expect(namesListed()).toEqual(["Mango", "Apple", "Zebra"]);
+    expect(revokedOnThePage()).toEqual(["Pear"]);
+
+    reading.release();
+
+    await waitFor(() => {
+      expect(namesListed()).toEqual(["Mango", "Zebra"]);
+    });
+    expect(
+      screen.getByRole("button", { name: "Revoke “Zebra”" }),
+    ).toHaveFocus();
+    expect(button).toHaveAttribute("aria-expanded", "false");
+    expect(revokedShown()).toEqual([]);
+
+    await user.click(button);
+
+    expect(revokedShown()).toEqual(["Apple", "Pear"]);
+  });
+
+  it("keeps the revoked keys shown through the reading after a revoking, with the key among them", async () => {
+    const { reading } = revokingApple();
+    const user = open("/account");
+    const button = await revokedButton();
+    await user.click(button);
+    expect(revokedShown()).toEqual(["Pear"]);
+    await user.click(screen.getByRole("button", { name: "Revoke “Apple”" }));
+    await user.click(screen.getByRole("button", { name: "Revoke" }));
+
+    reading.release();
+
+    await waitFor(() => {
+      expect(namesListed()).toEqual(["Mango", "Zebra"]);
+    });
+    expect(button).toHaveAttribute("aria-expanded", "true");
+    expect(revokedShown()).toEqual(["Apple", "Pear"]);
+    // The keyboard goes where it goes after any revoking.
+    expect(
+      screen.getByRole("button", { name: "Revoke “Zebra”" }),
+    ).toHaveFocus();
+  });
+
+  it("brings the button, hidden, with the reading that lists the first key revoked, and puts the keyboard on the heading when no key is left", async () => {
+    const reading = later(() =>
+      json(200, keyList([], 2, [revokedKey({ ...MANGO, revoked_at: NOON })])),
+    );
+    const api = fakeApi()
+      .on(SESSION, () => json(200, ADA))
+      .on(KEYS, () => json(200, keyList([MANGO], 2)), reading.answer)
+      .on(REVOKE, done);
+    const user = open("/account");
+    await user.click(
+      await screen.findByRole("button", { name: "Revoke “Mango”" }),
+    );
+    await user.click(screen.getByRole("button", { name: "Revoke" }));
+    await waitFor(() => {
+      expect(api.to(KEYS)).toHaveLength(2);
+    });
+    expect(
+      screen.queryByRole("button", { name: "Revoked keys", hidden: true }),
+    ).not.toBeInTheDocument();
+
+    reading.release();
+
+    await waitFor(() => {
+      expect(namesListed()).toEqual([]);
+    });
+    const button = screen.getByRole("button", { name: "Revoked keys" });
+    expect(button).toHaveAttribute("aria-expanded", "false");
+    expect(revokedShown()).toEqual([]);
+    expect(heading()).toHaveFocus();
+
+    await user.click(button);
+
+    expect(revokedShown()).toEqual(["Mango"]);
+  });
+
+  it("keeps the revoked keys as read before, shown, when the keys can't be read after a revoking", async () => {
+    asAda()
+      .on(
+        KEYS,
+        () => json(200, keyList(THREE, 3, [PEAR, FIG])),
+        () => {
+          throw new TypeError("fetch failed");
+        },
+      )
+      .on(REVOKE, done);
+    const user = open("/account");
+    const button = await revokedButton();
+    await user.click(button);
+    await user.click(screen.getByRole("button", { name: "Revoke “Apple”" }));
+
+    await user.click(screen.getByRole("button", { name: "Revoke" }));
+
+    expect(
+      await screen.findByText(/Actio's server can't be reached/),
+    ).toBeInTheDocument();
+    expect(namesListed()).toEqual(["Mango", "Apple", "Zebra"]);
+    expect(button).toHaveAttribute("aria-expanded", "true");
+    expect(revokedShown()).toEqual(["Pear", "Fig"]);
   });
 });
 

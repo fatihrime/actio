@@ -1,18 +1,21 @@
-// An account's API keys, as the API last listed them (ADR 0033, revision "an account's
-// keys in its place on the page").
+// An account's API keys, as the API last listed them, and what each has spent, in words
+// (ADR 0033, revisions "an account's keys in its place on the page" and "the page says
+// what each key spent, and lists the revoked keys").
 //
 // The server is the truth about them, as about the list of conversations: after
 // anything that may have changed them, the page reads them again, and shows what it
-// read. It never inserts, takes out or sorts a key itself.
+// read. It never inserts, takes out or sorts a key itself, and adds up nothing of what
+// they spent.
 import { useCallback } from "react";
 import useSWR from "swr";
 
 import { listKeys } from "@/lib/api/client";
-import type { KeyList } from "@/lib/api/client";
+import type { KeyList, KeySpent } from "@/lib/api/client";
+import { WHOLE } from "@/lib/chat/figures";
 
 export interface ApiKeys {
-  /** The account's keys and how many its plan allows, as the API last said. Nothing
-   * until it has. */
+  /** The account's keys and how many its plan allows, and the keys it revoked, as the
+   * API last said. Nothing until it has. */
   read: KeyList | null;
   /** What went wrong the last time they were read, if anything did. */
   error: unknown;
@@ -38,4 +41,20 @@ export function useApiKeys(holder: string | null): ApiKeys {
   const refresh = useCallback(async () => (await mutate()) ?? null, [mutate]);
 
   return { read: data ?? null, error: error ?? null, refresh };
+}
+
+/** What a key has spent, as the API said it, in words: "Spent nothing"; "Spent nothing in
+ * 3 answered requests", of requests a model answered for nothing; and otherwise "Spent 9
+ * credits in 2 answered requests". The requests are the ones counted, which a model
+ * answered: one that was refused, or whose model failed, cost nothing and isn't among
+ * them. */
+export function spentInWords({ credits, requests }: KeySpent): string {
+  if (credits === 0 && requests === 0) {
+    return "Spent nothing";
+  }
+  const answered = `${WHOLE.format(requests)} answered ${requests === 1 ? "request" : "requests"}`;
+  if (credits === 0) {
+    return `Spent nothing in ${answered}`;
+  }
+  return `Spent ${WHOLE.format(credits)} ${credits === 1 ? "credit" : "credits"} in ${answered}`;
 }
