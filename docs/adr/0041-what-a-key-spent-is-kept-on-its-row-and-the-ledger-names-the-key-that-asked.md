@@ -205,3 +205,7 @@ The same goes for three more places of this record:
 ### 2026-11-30: the page says what each key spent
 
 "The page says nothing of it yet: the account's place lists its keys as before", under "What it leaves", no longer holds. Each key's row in the account's place says what the key has spent, as its last line, "Spent 9 credits in 2 answered requests", from `spent` as the API says it, and so does each row of the keys the account revoked ([ADR 0033](0033-api-keys-kept-as-their-hashes.md), revision "the page says what each key spent, and lists the revoked keys"). The API didn't change.
+
+### 2026-11-30: a failure its sender can bring about is counted
+
+Decision 10, "a refusal and a failure count for nothing", and decision 7's "one that was refused, or whose model failed, cost nothing and isn't among them", no longer hold for two failures, the ones whoever sends the request can bring about: a call of a tool required and not made, and an answer its model's server refused for its use of tools ([ADR 0037](0037-a-chat-completions-model-may-call-its-programs-tools.md), revision "an answer its sender can make fail is counted"). Such a request that wrote something has its row of the ledger, which names its key, and adds its credits and one request to that key's sums, in the same transaction, as an answered one does. So `spent_requests` is still the number of the key's rows, and `spent_credits` the sum of their credits: what changed is which requests have a row. A refusal, and every other failure, still cost nothing and leave none.
