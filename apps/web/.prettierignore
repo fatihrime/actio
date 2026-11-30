@@ -4,3 +4,9 @@ next-env.d.ts
 
 # Generated from the API's description: `make openapi`
 lib/api/schema.d.ts
+
+# Written by Playwright: `make e2e`. The repository's .gitignore names them, which
+# Prettier doesn't read from here.
+test-results/
+playwright-report/
+blob-report/
