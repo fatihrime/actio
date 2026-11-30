@@ -14,7 +14,7 @@ its 503, the Gemini API's 403, and the 500 and the 502 of a server's other error
 are the bodies that are broken on purpose. A request the fake
 doesn't expect fails the test, and a test that must see no request at all gives it a
 fake that fails at any. What a run prints is read for the facts in its lines, not for
-their wording.
+their wording, but for its last line, which one test reads whole.
 
 Each run reads a models file that its test wrote under its own tmp_path and named, by
 default one without a table at either provider, as the shipped one is: each provider is
@@ -26,6 +26,7 @@ file's own, and the test of the default path changes directory to its own folder
 
 import io
 import json
+import os
 import re
 import time
 import unicodedata
@@ -39,6 +40,7 @@ import pytest
 from scripts import preflight
 
 from actio.catalog import LIMITS, CatalogError, read_file
+from actio.core.settings import Settings
 
 # Two keys that share no piece as long as the pieces the script hides, so that one
 # sent to the other provider, or hidden in its text, would show.
@@ -1398,6 +1400,37 @@ def test_a_size_that_isnt_a_number_is_not_checked_and_fails_nothing() -> None:
         assert fact in unchecked, unchecked
 
 
+def test_a_size_not_stated_is_read_on_its_providers_own_page_of_models() -> None:
+    # Pages that answered 200 themselves on 2026-11-30: the one named before for the
+    # Gemini API, at ai.google.dev, answered with a redirect to its page here.
+    providers = Providers()
+    described = {
+        member: value
+        for member, value in gemini_model("gemini-3.6-flash").items()
+        if member != "outputTokenLimit"
+    }
+    providers.answers["gemini describe gemini-3.6-flash"] = lambda _request: httpx2.Response(
+        200, json=described
+    )
+    models = models_file(
+        GROQ_TABLE,
+        GEMINI_TABLE,
+        # Its entry in the fake's list has no longest answer.
+        model_table("small", "groq", "openai/gpt-oss-20b"),
+        model_table("flash", "gemini", "gemini-3.6-flash"),
+    )
+
+    status, printed = run(models=models, providers=providers)
+
+    assert status == 0
+    groq = line_of(under(printed, "openai/gpt-oss-20b"), "max_output_tokens")
+    gemini = line_of(under(printed, "gemini-3.6-flash"), "max_output_tokens")
+    assert "not checked" in groq
+    assert groq.endswith("Read it at https://console.groq.com/docs/models")
+    assert "not checked" in gemini
+    assert gemini.endswith("Read it at https://aistudio.google.com/docs/models")
+
+
 def test_the_limits_of_an_id_two_models_share_are_said_once_for_both() -> None:
     limits = {"requests_a_minute": 30, "requests_a_day": 1000}
     models = models_file(
@@ -1494,6 +1527,57 @@ def test_the_models_file_is_the_arguments_or_else_the_environments_or_else_the_a
         # Said before anything about a provider.
         named = lines.index(line_of(printed, read))
         assert named < min(at for at, line in enumerate(lines) if "Groq" in line)
+
+
+@pytest.mark.parametrize("variable", ["actio_models_file", "Actio_Models_File"])
+def test_the_models_files_variable_is_read_by_its_name_in_any_case(
+    variable: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # As the API's settings read it. No default file is there to be read in its place.
+    monkeypatch.chdir(tmp_path)
+    for path, model in [
+        ("argument.toml", "llama-3.1-8b-instant"),
+        ("environment.toml", "openai/gpt-oss-20b"),
+    ]:
+        (tmp_path / path).write_text(models_file(GROQ_TABLE, model_table("big", "groq", model)))
+    environ = {"GROQ_API_KEY": GROQ_KEY, variable: str(tmp_path / "environment.toml")}
+
+    for arguments, model in [
+        ([], "openai/gpt-oss-20b"),
+        # The command line still goes first.
+        (["--models-file", str(tmp_path / "argument.toml")], "llama-3.1-8b-instant"),
+    ]:
+        providers = Providers()
+
+        status, printed = run("groq", *arguments, environ=environ, models=None, providers=providers)
+
+        assert status == 0, printed
+        assert providers.asked("groq") == [model]
+
+
+@pytest.mark.parametrize(
+    "spellings",
+    [("ACTIO_MODELS_FILE", "actio_models_file"), ("actio_models_file", "ACTIO_MODELS_FILE")],
+    ids=["capitals-first", "capitals-last"],
+)
+def test_of_two_spellings_set_the_models_file_is_the_one_the_apis_settings_read(
+    spellings: tuple[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The settings put every name of the environment in lower case into one mapping, so
+    # the spelling the environment gives last is read. One set again keeps its place, so
+    # every spelling that is set is taken away first.
+    for name in [name for name in os.environ if name.lower() == "actio_models_file"]:
+        monkeypatch.delenv(name)
+    # What the settings require, and nothing reads here.
+    monkeypatch.setenv("ACTIO_DATABASE_URL", "postgresql://actio@127.0.0.1:5432/actio")
+    monkeypatch.setenv("ACTIO_VALKEY_URL", "valkey://127.0.0.1:6379/0")
+    for name in spellings:
+        monkeypatch.setenv(name, str(tmp_path / f"{name}.toml"))
+
+    read = preflight.models_file(preflight.chosen([]), os.environ)
+
+    assert read == Settings().models_file
+    assert read == tmp_path / f"{spellings[-1]}.toml"
 
 
 @pytest.mark.parametrize("value", ["", " "])
@@ -1850,6 +1934,42 @@ def test_the_last_line_counts_what_a_check_didnt_check_and_fails_one_with_a_figu
     assert summary(printed, "Gemini (providers.gemini)") == "Gemini (providers.gemini) failed"
 
 
+def test_the_last_line_says_each_check_with_both_its_counts() -> None:
+    providers = Providers()
+    # Both of Groq's models too busy, as its server would say it; one of the Gemini API's.
+    providers.answers["groq ask"] = lambda _request: httpx2.Response(
+        503, json={"error": {"message": "Service unavailable", "type": "service_unavailable"}}
+    )
+    providers.answers["gemini ask gemini-3.6-flash"] = too_busy
+    models = models_file(
+        GROQ_TABLE,
+        GEMINI_TABLE,
+        # Not checked: the three limits, two of them as no answer came, and the second
+        # model's longest answer, which the fake's list leaves out of its entry.
+        model_table(
+            "big",
+            "groq",
+            "openai/gpt-oss-120b",
+            requests_a_day=1000,
+            tokens_a_minute=8000,
+            requests_a_minute=30,
+        ),
+        model_table("small", "groq", "openai/gpt-oss-20b"),
+        # Not checked: the one limit, which the Gemini API never states.
+        model_table("flash", "gemini", "gemini-3.6-flash", requests_a_day=20),
+        model_table("lite", "gemini", "gemini-3.5-flash-lite"),
+    )
+
+    status, printed = run(models=models, providers=providers)
+
+    assert status == 0
+    assert printed.splitlines()[-1] == (
+        "Groq (providers.groq) passed, with 2 models too busy to answer and 4 figures of the "
+        "models file not checked; Gemini (providers.gemini) passed, with 1 model too busy to "
+        "answer and 1 figure of the models file not checked."
+    )
+
+
 ROOT = Path(__file__).resolve().parents[2]
 EXAMPLE = ROOT / "config" / "examples" / "free-cloud" / "models.toml"
 SHIPPED = ROOT / "config" / "models.toml"
@@ -1956,10 +2076,17 @@ def test_questions_go_to_the_scripts_own_address_whatever_the_tables_url(
         assert GROQ_URL not in printed
 
 
-def test_a_tables_url_is_printed_without_its_key_and_without_escape_sequences() -> None:
-    # A url may carry a key, as the Gemini API's own surface takes one in an address.
-    # The escape sequence is written as TOML writes a control character in a string.
-    url = f"https://api.groq.com/openai/v1?key={GROQ_KEY}&more=\\u001b[2Jodd"
+def test_of_a_tables_url_only_its_scheme_host_port_and_path_are_printed_without_its_key() -> None:
+    # A url may carry a secret: a user's name and a password before its host, a key in
+    # its query, as the Gemini API's own surface takes one, or in its path, and its
+    # fragment holds what nobody asked for. Each part that is printed, the port and the
+    # path, holds an escape sequence too, and so do those that aren't. They are written
+    # as TOML writes a control character in a string, and none in the host's part of
+    # the address, where a bracket would make it no url at either provider's host.
+    url = (
+        "https://some\\u0007user:pa55\\u001bMword@api.groq.com:84\\u001bM43"
+        f"/openai/{GROQ_KEY}/v1\\u001b[2J?t0ken=value\\u001b[2J&more=odd#anchor\\u001b[2J"
+    )
     models = models_file(
         provider_table("groq", url, "GROQ_API_KEY"),
         model_table("big", "groq", "openai/gpt-oss-120b"),
@@ -1968,9 +2095,12 @@ def test_a_tables_url_is_printed_without_its_key_and_without_escape_sequences() 
     status, printed = run("groq", models=models)
 
     assert status == 0
-    said = line_of(printed, "api.groq.com/openai/v1?key=")
-    assert preflight.HIDDEN in said
-    assert "more=odd" in said
+    said = line_of(printed, "providers.groq's url")
+    hidden = preflight.HIDDEN
+    assert f"https://{hidden}@api.groq.com:8443/openai/{hidden}/v1?{hidden}#{hidden}," in said
+    # Each as it would be printed without its control characters.
+    for secret in ["someuser", "pa55word", "t0ken=value", "more=odd", "anchor"]:
+        assert secret not in printed, secret
     for start in range(len(GROQ_KEY) - preflight.KEY_PIECE + 1):
         assert GROQ_KEY[start : start + preflight.KEY_PIECE] not in printed
     assert all(char == "\n" or unicodedata.category(char) not in {"Cc", "Cf"} for char in printed)

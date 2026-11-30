@@ -11,12 +11,13 @@ The models file is read with the API's own reader, so that a file the API would 
 is refused here in the same words: the one `--models-file` names, or else the one
 ACTIO_MODELS_FILE names, or else the API's default, config/models.toml, seen from the
 directory the script is run in. The variable is taken as the API takes it, whenever it
-is set: set and empty, it names no file, here as there. A file that can't be read is one
-line, and nothing is asked. Each `[providers.<name>]` table of the file whose url is at Groq's host or the
-Gemini API's is one check of that provider, with the key in the variable the table
-names (`api_key_env`): the figures are an account's, and the account is the key's. A
-provider the file has no table of is checked as itself, with its own variable and its
-own models. Each check finds:
+is set, by its name in any case of its letters: set and empty, it names no file, here as
+there. A file that can't be read is one line, and nothing is asked. Each
+`[providers.<name>]` table of the file whose url is at Groq's host or the Gemini API's
+is one check of that provider, with the key in the variable the table names
+(`api_key_env`): the figures are an account's, and the account is the key's. A provider
+the file has no table of is checked as itself, with its own variable and its own
+models. Each check finds:
 
 - that the provider takes the key;
 - that each model of the file on that table, each id once, or each of the provider's
@@ -63,8 +64,10 @@ Of a provider's own text, such as an error's message, the whole key and any piec
 KEY_PIECE characters long or longer are hidden before it is printed, and so are the
 control characters a terminal would act on: a shorter piece that a provider quotes is
 printed as it is. What the models file holds is printed without those control
-characters too, a model's id above all, and a table's url with the key hidden in it as
-in a provider's text: a url may carry one.
+characters too, a model's id above all. Of a table's url only its scheme, host, port and
+path are printed, with the key hidden in them as in a provider's text: what stands
+before its host's `@`, its query and its fragment are each printed as HIDDEN, since a
+url may carry a secret.
 
 Exit status: 0 when every check that had a key passed, a model too busy to answer
 failing nothing; 1 when one failed, a figure too large included, when none had a key,
@@ -106,9 +109,10 @@ GEMINI_API = "https://generativelanguage.googleapis.com/v1beta"
 GEMINI_PAGE = 1000
 MOST_PAGES = 20
 
-# The variable that names the models file, as the API reads it, and the file the API
-# reads when it names none: the API's own default, taken from its settings so that it is
-# written once, and seen from the directory the script is run in.
+# The variable that names the models file, as the API reads it, by its name in any case
+# of its letters, and the file the API reads when it names none: the API's own default,
+# taken from its settings so that it is written once, and seen from the directory the
+# script is run in.
 MODELS_FILE_VARIABLE = "ACTIO_MODELS_FILE"
 DEFAULT_MODELS_FILE: Path = Settings.model_fields["models_file"].default
 
@@ -575,7 +579,7 @@ GEMINI = Provider(
     key_variable="GEMINI_API_KEY",
     keys_at="https://aistudio.google.com/apikey",
     limits_at="https://aistudio.google.com/rate-limit",
-    models_at="https://ai.google.dev/gemini-api/docs/models",
+    models_at="https://aistudio.google.com/docs/models",
     # Seen on 2026-11-25, no answer of the API carried a header about limits, and its
     # documentation names no endpoint for them: an answer that states none says where to
     # read them.
@@ -784,6 +788,24 @@ def address(url: str) -> tuple[str, ...]:
     return (parts.scheme.lower(), parts.netloc.lower(), path, parts.query, parts.fragment)
 
 
+def shown_url(url: str, key: str) -> str:
+    """A table's url as the run prints it: its scheme, host, port and path, without
+    control characters, and HIDDEN in the place of each of three parts that is there,
+    what stands before the host's `@`, the query and the fragment, as any of them may
+    hold a secret. So the reader still sees that the url differs, and where. `key` is
+    hidden in what is left, whole or in part, as in a provider's text. The url is split
+    as it is written, as the API sends requests to it, before anything is taken out."""
+    parts = urlsplit(url)
+    _, at, host = parts.netloc.rpartition("@")
+    shown = f"{plain(parts.scheme)}:" if parts.scheme else ""
+    shown += "//" + (f"{HIDDEN}@" if at else "") + plain(host) + plain(parts.path)
+    if parts.query:
+        shown += f"?{HIDDEN}"
+    if parts.fragment:
+        shown += f"#{HIDDEN}"
+    return hidden(shown, key)
+
+
 def provider_at(table: ProviderEntry) -> Provider | None:
     """The provider whose host a table's url names, the whole host in any case, or None
     for a table at any other server."""
@@ -827,8 +849,8 @@ class Check:
 
     def notes(self, key: str) -> list[str]:
         """What is said of the check before anything is asked. A table's url is printed
-        with `key` hidden in it, whole or in part: a url may carry one, as the Gemini
-        API's own surface takes a key in an address."""
+        as `shown_url` shows it: a url may carry a secret, as the Gemini API's own
+        surface takes a key in an address."""
         name = self.provider.name
         if self.entry is None:
             return [f"The models file offers none of {name}'s models: no figure of it is compared"]
@@ -836,7 +858,7 @@ class Check:
         url = self.entry.url
         if url is not None and address(url) != address(self.provider.openai_at):
             notes.append(
-                f"providers.{self.table}'s url, {hidden(plain(url), key)}, isn't {name}'s "
+                f"providers.{self.table}'s url, {shown_url(url, key)}, isn't {name}'s "
                 f"OpenAI-compatible address, {self.provider.openai_at}, which is the one asked"
             )
         if not self.held:
@@ -1026,12 +1048,12 @@ def chosen(arguments: Sequence[str]) -> Options:
         ),
         epilog=(
             "The models file is read as the API reads it: the one --models-file names, or\n"
-            f"else {MODELS_FILE_VARIABLE}, or else {DEFAULT_MODELS_FILE}. Each of its\n"
-            "[providers.<name>] tables at Groq's host or the Gemini API's is checked, with\n"
-            "the key in the variable it names (api_key_env), and the file's models on it\n"
-            "are asked. A provider the file has no table of is checked as itself: the\n"
-            "providers, the variable that holds each one's key then, and the models it is\n"
-            "asked about:\n"
+            f"else {MODELS_FILE_VARIABLE}, its name in any case of its letters, or else\n"
+            f"{DEFAULT_MODELS_FILE}. Each of its [providers.<name>] tables at Groq's host\n"
+            "or the Gemini API's is checked, with the key in the variable it names\n"
+            "(api_key_env), and the file's models on it are asked. A provider the file has\n"
+            "no table of is checked as itself: the providers, the variable that holds each\n"
+            "one's key then, and the models it is asked about:\n"
             f"{table}\n\n"
             "For each model of the file that answered, its window, its longest answer and\n"
             "Groq's requests a day and tokens a minute are held against what the provider\n"
@@ -1087,12 +1109,18 @@ def chosen(arguments: Sequence[str]) -> Options:
 
 def models_file(options: Options, environ: Mapping[str, str]) -> Path:
     """The models file to read: the one the command line names, or else the one
-    ACTIO_MODELS_FILE names, or else the API's default. The variable is taken as the API
-    takes it, whenever it is set: set and empty, it names the directory the script is
-    run in, which is no file, and the API wouldn't start with it either."""
+    ACTIO_MODELS_FILE names, or else the API's default. The variable is found as the
+    API's settings find it, whenever it is set: by its name in any case of its letters,
+    and of several spellings, the one `environ` gives last, since they put every name of
+    the environment in lower case into one mapping. Set and empty, it names the directory
+    the script is run in, which is no file, and the API wouldn't start with it either."""
     if options.models_file is not None:
         return options.models_file
-    if (path := environ.get(MODELS_FILE_VARIABLE)) is not None:
+    path = None
+    for name, value in environ.items():
+        if name.lower() == MODELS_FILE_VARIABLE.lower():
+            path = value
+    if path is not None:
         return Path(path)
     return DEFAULT_MODELS_FILE
 
