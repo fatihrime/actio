@@ -563,3 +563,7 @@ The ledger gains `key_id` (migration 0017): the API key that asked, by its id al
 ### 2026-11-29: a revoked key's row is kept
 
 "Revoking a key deletes its row", the reason the revision above gives for `key_id` being no foreign key, no longer holds: revoking keeps the key's row, without its hash ([ADR 0042](0042-a-revoked-keys-row-is-kept-without-its-hash.md)). `key_id` is still no foreign key, for the reason `user_id` isn't one: the ledger's rows outlive what they name. A key revoked before migration 0018 left no row, and a key's row goes with its account, while the rows here that name it stay. The ledger is as it was.
+
+### 2026-11-30: a number of the plans file is taken only as TOML writes it
+
+Every number of the plans file, a plan's, a price's and the file's own `session_hours` and `min_answer_tokens`, took a number written in quotes, `key_requests_a_minute = "60"`, or a whole number written with a fraction, `60.0`, as the number it reads as, and `true` as 1. Each of those is now a mistake, which stops the start with one line that names the key, as for the models file: why it was left until now, and what it costs, are in [ADR 0013](0013-the-models-on-offer-are-a-file.md)'s revision of the same day.

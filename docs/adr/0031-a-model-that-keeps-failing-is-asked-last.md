@@ -215,3 +215,12 @@ On the tree as it was committed, 68, with one more test's two lines among them: 
 ### 2026-11-29: an answer its provider refused for its use of tools is no failed call
 
 A model's server may refuse an answer for what it did with the request's tools once the answer is written, as Groq's layer does at the end of its stream: no call where one was required, a call where no tool was offered, or a call the tool's schema doesn't take. Until today the model client read that as an answer that broke off, which is in `FOR_NOW`, so each such try was a failed one. Now it is a kind of its own, `ToolUseFailedError`, outside `FOR_NOW` ([ADR 0037](0037-a-chat-completions-model-may-call-its-programs-tools.md), revision "a provider's refusal of an answer for its use of tools is read where it comes"), and the breaker's rule as it stands does the rest, with nothing changed in its code: such a try is answered when something was handed on, as every one seen was, a thought at least, and has nothing to say when nothing was. The kind is kept out of `FOR_NOW` because anyone with a key can cause it, by the tools and the `tool_choice` the request sends: counted as failures, a program's requests would have a model every account shares asked last.
+
+### 2026-11-30: the breaker's lines hold for a model nothing stands in for
+
+The two lines of the decision's log, said when a breaker opens and when it opens again, promised an order that a model alone in its chain doesn't have: "…, and for 30 s it is asked after models that aren't failing". A breaker is one model's on one provider, whatever chains it is in, so its line can't know whether anything stands in for it. Now:
+
+- `model groq-large: 5 of its last 5 requests failed, and for 30 s it counts as failing: where a chain has models that aren't, it is asked after them`;
+- `model groq-large: it failed again, and for 60 s more it counts as failing: where a chain has models that aren't, it is asked after them`.
+
+The line of a breaker that closes is as it was, and so are the lines a turn, a chat completion and a title say of a model they moved, which are said only when one was. Nothing else changes. Left until now as words alone, it is done in the backlog's first sweep, in which the maintainer asked for every thing named and left to be fixed. The lines the decision and "Measured" quote stay as they were written: a search of the log for them finds none from today. **Tests:** those that hold the lines, in `test_catalog.py`, `test_turns_breaker_api.py` and `test_titles.py`.
