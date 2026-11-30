@@ -21,8 +21,9 @@ class UsageEntry(Base):
 
     `user_id` is not a foreign key. A guest's account is deleted a day after it was
     created, and its rows here stay: they then name an id that belongs to nobody. Nor is
-    `key_id`, for the same reason: revoking an API key deletes its row, and the rows here
-    that name it stay.
+    `key_id`, for the same reason: the rows here outlive the keys they name. An API key's
+    row goes with its account, and a key revoked before migration 0018 left none, while
+    the rows here that name it stay.
     """
 
     __tablename__ = "usage_ledger"

@@ -1,8 +1,9 @@
 """Routes for API keys.
 
 - `POST /api/keys`: make a key, shown whole in this answer alone;
-- `GET /api/keys`: the account's keys, and how many its plan allows;
-- `DELETE /api/keys/{key_id}`: revoke one;
+- `GET /api/keys`: the account's keys, how many its plan allows, and the keys it
+  revoked last;
+- `DELETE /api/keys/{key_id}`: revoke one, whose row is kept, without its hash;
 - `GET /api/key`: what the key a request carries is, whose, and on which plan.
 
 The first three take a session, never a key: a key can't make, list or revoke keys. The
@@ -10,7 +11,7 @@ fourth takes a key, and ignores a session's cookie (`CurrentKey`). How many keys
 account may have is its plan's to say, asked when a key is made and at every use of
 one: a guest has none, whatever its plan says (ADR 0033). Each key says what the
 requests asked with it have cost, and how many were counted, as its row has them
-(ADR 0041).
+(ADR 0041), a revoked one too, which the list says apart (ADR 0042).
 """
 
 import uuid
@@ -44,6 +45,10 @@ router = APIRouter(tags=["keys"])
 NAME_MAX = 64
 """The longest name a key may have, in characters."""
 
+REVOKED_LISTED = 50
+"""How many of an account's revoked keys `GET /api/keys` lists at the most, the one
+revoked last first. Those revoked before them are kept, and not listed."""
+
 
 class KeySpent(Described):
     """What the requests asked with a key have cost, added up as each was counted. The sum
@@ -64,7 +69,8 @@ class KeyOut(Described):
     """An API key, as its account sees it in a list: never the key itself."""
 
     id: uuid.UUID
-    """The id to revoke it by: `DELETE /api/keys/{key_id}`."""
+    """The key's id, which `DELETE /api/keys/{key_id}` revokes it by, unless it is
+    revoked already."""
     name: str
     """What its account called it when it was made."""
     prefix: str
@@ -72,9 +78,9 @@ class KeyOut(Described):
     holds the key to tell which one it is, and not enough to use it."""
     created_at: datetime
     last_used_at: datetime | None
-    """When a request last carried the key, written at most once a minute: used again
-    within the minute, it keeps the time of the use before. Empty until a request
-    has carried it."""
+    """When a request last carried the key while it worked, written at most once a
+    minute: used again within the minute, it keeps the time of the use before. Empty
+    if no request has."""
     spent: KeySpent
     """What the key's requests have cost so far, and how many were counted."""
 
@@ -99,13 +105,34 @@ class NewKey(KeyOut):
     can't show it again. Keep it as a password is kept."""
 
 
+class RevokedKey(KeyOut):
+    """A key you revoked: a request that carries it is refused from then on, as a key
+    that never was, and it can't be brought back. `spent` is what its requests cost: a
+    request that was under way when it was revoked is added once it ends."""
+
+    revoked_at: datetime
+    """When it was revoked."""
+
+    @classmethod
+    def of(cls, key: ApiKey) -> "RevokedKey":
+        assert key.revoked_at is not None  # noqa: S101 - the list's split is by it, fresh
+        return cls(**KeyOut.of(key).model_dump(), revoked_at=key.revoked_at)
+
+
 class KeyList(Described):
     keys: list[KeyOut]
-    """Your keys, oldest first."""
+    """Your keys that aren't revoked, oldest first: those that count against
+    `at_most`."""
     at_most: int
     """How many keys your plan lets you have at once: 0 for a guest, and for a plan that
     allows none. A key of an account whose plan allows none stops working, and is
     still listed, to be revoked."""
+    revoked: list[RevokedKey]
+    """The keys you revoked, the one revoked last first, 50 at the most, each with what
+    it had spent. None of them works, and none can be brought back."""
+    more_revoked: bool
+    """Whether you have revoked more keys than `revoked` lists: the ones revoked before
+    them are kept all the same, and aren't listed here."""
 
 
 class KeyAccount(Described):
@@ -179,23 +206,35 @@ async def make_key(
 
 @router.get("/api/keys", responses=NO_SESSION)
 async def list_keys(principal: CurrentPrincipal, db: Database, usage: Usage) -> KeyList:
-    """Your API keys, oldest first, each by its prefix and never whole, and how many
-    your plan lets you have."""
+    """Your API keys that aren't revoked, oldest first, each by its prefix and never
+    whole, and how many your plan lets you have; and apart from them the keys you
+    revoked, the one revoked last first, each with what it had spent."""
     _, at_most = keys_allowed(usage.plans, is_guest=principal.is_guest, own_plan=principal.own_plan)
-    found = await keys.of_account(db, principal.user_id)
-    return KeyList(keys=[KeyOut.of(key) for key in found], at_most=at_most)
+    found = await keys.listed(db, principal.user_id, revoked_at_most=REVOKED_LISTED)
+    return KeyList(
+        keys=[KeyOut.of(key) for key in found.not_revoked],
+        at_most=at_most,
+        revoked=[RevokedKey.of(key) for key in found.revoked],
+        more_revoked=found.more_revoked,
+    )
 
 
 @router.delete(
     "/api/keys/{key_id}",
     status_code=204,
-    responses={**NO_SESSION, 404: {"description": "You have no API key with this id."}},
+    responses={
+        **NO_SESSION,
+        404: {"description": "You have no API key with this id, or it is revoked already."},
+    },
 )
-async def revoke_key(key_id: uuid.UUID, principal: CurrentPrincipal, db: Database) -> None:
-    """Revoke an API key: from the next request it is answered as one that never was.
-    There is no way back."""
-    if not await keys.revoke(db, key_id=key_id, user_id=principal.user_id):
-        raise Problem(404, "You have no API key with this id.")
+async def revoke_key(
+    key_id: uuid.UUID, principal: CurrentPrincipal, db: Database, now: Now
+) -> None:
+    """Revoke an API key: from the next request it is answered as one that never was,
+    and `GET /api/keys` lists it under `revoked`, with what it had spent. There is no
+    way back."""
+    if not await keys.revoke(db, key_id=key_id, user_id=principal.user_id, now=now):
+        raise Problem(404, "You have no API key with this id, or it is revoked already.")
     await db.commit()
 
 

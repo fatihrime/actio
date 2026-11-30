@@ -1,12 +1,12 @@
 // The developer gateway through the whole stack (ADR 0034, ADR 0035, ADR 0036, ADR 0037,
-// ADR 0039, ADR 0040, ADR 0041): a key made in the account's place on the page lists the
-// models with OpenAI's own JavaScript SDK, pointed at the stack's address with /v1 and
-// trying nothing twice, and is given answers by the fake model, whole and streamed
-// through the proxy as they are written, which the account's usage counts, and so does
-// the key itself, and the fake's calls of the program's own tools, as often as its pace
-// allows and as many at once as it may have under way; and the gateway's refusals are
-// OpenAI's errors, which the SDK reads, the proxy's refusal of a body too large among
-// them. What each route answers, member by member, is the API's tests'
+// ADR 0039, ADR 0040, ADR 0041, ADR 0042): a key made in the account's place on the page
+// lists the models with OpenAI's own JavaScript SDK, pointed at the stack's address with
+// /v1 and trying nothing twice, and is given answers by the fake model, whole and
+// streamed through the proxy as they are written, which the account's usage counts, and
+// so does the key itself, revoked too, and the fake's calls of the program's own tools,
+// as often as its pace allows and as many at once as it may have under way; and the
+// gateway's refusals are OpenAI's errors, which the SDK reads, the proxy's refusal of a
+// body too large among them. What each route answers, member by member, is the API's tests'
 // (apps/api/tests/test_gateway_api.py, apps/api/tests/test_gateway_pace_api.py,
 // apps/api/tests/test_gateway_at_once_api.py).
 import { randomInt } from "node:crypto";
@@ -206,7 +206,7 @@ async function session(
   return { used: found.used, reserved: found.reserved };
 }
 
-test("each key says what its chat completions spent, in the account's list and at GET /api/key, and the account's usage counts them", async ({
+test("each key says what its chat completions spent, in the account's list and at GET /api/key, and the account's usage counts them, and a revoked key goes on saying it in the list", async ({
   chat,
   page,
   baseURL,
@@ -232,7 +232,7 @@ test("each key says what its chat completions spent, in the account's list and a
   const listed = await page.request.get("/api/keys");
   expect(listed.status()).toBe(200);
   const { keys: spent } = (await listed.json()) as {
-    keys: { name: string; spent: unknown }[];
+    keys: { id: string; name: string; spent: unknown }[];
   };
   expect(spent.map((key) => ({ name: key.name, spent: key.spent }))).toEqual([
     { name: "First", spent: { credits: 9, requests: 2 } },
@@ -248,6 +248,37 @@ test("each key says what its chat completions spent, in the account's list and a
     credits: 9,
     requests: 2,
   });
+
+  // Revoked with the page's session, the first key is listed apart from the keys that
+  // count, saying what it spent and when it was revoked, and is refused from then on.
+  const firstId = spent.find((key) => key.name === "First")?.id ?? "";
+  const revoking = await page.request.delete(`/api/keys/${firstId}`);
+  expect(revoking.status()).toBe(204);
+  const relisted = await page.request.get("/api/keys");
+  expect(relisted.status()).toBe(200);
+  const afterRevoking = (await relisted.json()) as {
+    keys: { name: string }[];
+    revoked: { id: string; name: string; spent: unknown; revoked_at: string }[];
+    more_revoked: boolean;
+  };
+  expect(afterRevoking.keys.map((key) => key.name)).toEqual(["Second"]);
+  expect(
+    afterRevoking.revoked.map((key) => ({
+      id: key.id,
+      name: key.name,
+      spent: key.spent,
+    })),
+  ).toEqual([
+    { id: firstId, name: "First", spent: { credits: 9, requests: 2 } },
+  ]);
+  for (const key of afterRevoking.revoked) {
+    expect(Date.parse(key.revoked_at)).not.toBeNaN();
+  }
+  expect(afterRevoking.more_revoked).toBe(false);
+  const refused = await request.get("/api/key", {
+    headers: { Authorization: `Bearer ${first}` },
+  });
+  expect(refused.status()).toBe(401);
 });
 
 test("a streamed answer arrives through the proxy as it is written, as an event stream, with its usage, which the account's usage counts", async ({

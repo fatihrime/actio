@@ -1,6 +1,6 @@
 """API keys below the API, against a real Postgres: making one, an account's keys,
-revoking one, recognizing one, and what one has spent. No key is written in this file:
-each is made when the test runs."""
+revoking one, an account's revoked keys, recognizing one, and what one has spent. No key
+is written in this file: each is made when the test runs."""
 
 import asyncio
 import hashlib
@@ -221,45 +221,383 @@ async def test_another_accounts_keys_dont_count_against_an_account(db: AsyncSess
 
     await made(db, deniz, at_most=1)
 
-    assert [len(await keys.of_account(db, who)) for who in (deniz, ece)] == [1, 2]
+    assert [
+        len((await keys.listed(db, who, revoked_at_most=10)).not_revoked) for who in (deniz, ece)
+    ] == [1, 2]
 
 
 async def test_an_accounts_keys_are_its_own_and_oldest_first(db: AsyncSession) -> None:
     """Oldest by when each was made: here the newer one is written first, and has the
-    smaller id."""
+    smaller id, which the test gives it: two ids made within a millisecond are in either
+    order."""
     deniz = await an_account(db)
     ece = await an_account(db, "ece@example.com")
     _, newer = await keys.make(
-        db, user_id=deniz, name="Script", at_most=10, key_id=new_id(), now=NOON + timedelta(days=1)
+        db,
+        user_id=deniz,
+        name="Script",
+        at_most=10,
+        key_id=new_id(at_ms=1),
+        now=NOON + timedelta(days=1),
     )
     await made(db, ece, "Ece's")
     _, older = await keys.make(
-        db, user_id=deniz, name="Script", at_most=10, key_id=new_id(), now=NOON
+        db, user_id=deniz, name="Script", at_most=10, key_id=new_id(at_ms=2), now=NOON
     )
 
-    listed = await keys.of_account(db, deniz)
+    listed = (await keys.listed(db, deniz, revoked_at_most=10)).not_revoked
 
     assert newer.id < older.id
     assert [key.id for key in listed] == [older.id, newer.id]
     assert [key.name for key in listed] == ["Script", "Script"]  # two may share a name
 
 
-async def test_revoking_deletes_the_key_and_only_the_accounts_own(db: AsyncSession) -> None:
+async def made_with_id(
+    db: AsyncSession, user_id: uuid.UUID, name: str, *, at_ms: int, now: datetime = NOON
+) -> ApiKey:
+    """A key whose id holds the time `at_ms`: an id's time is to the millisecond, and
+    what follows it random, so that two ids made within one millisecond are in either
+    order."""
+    _, row = await keys.make(
+        db, user_id=user_id, name=name, at_most=10, key_id=new_id(at_ms=at_ms), now=now
+    )
+    return row
+
+
+async def as_stored(db: AsyncSession, key_id: uuid.UUID) -> ApiKey | None:
+    """The key's row as the database has it now, never as the session's object held it."""
+    found = await db.scalar(
+        select(ApiKey).where(ApiKey.id == key_id).execution_options(populate_existing=True)
+    )
+    await db.commit()  # the next look starts from what the database has then
+    return found
+
+
+def kept(row: ApiKey) -> tuple[object, ...]:
+    """What revoking leaves as it was: all of a row but its id, its hash and when it was
+    revoked."""
+    return (
+        row.user_id,
+        row.name,
+        row.prefix,
+        row.created_at,
+        row.last_used_at,
+        row.spent_credits,
+        row.spent_requests,
+    )
+
+
+async def test_revoking_keeps_the_row_dated_and_without_its_hash_and_only_the_accounts_own(
+    db: AsyncSession,
+) -> None:
+    """Whatever the key was: here it was used, and has spent something. Another account
+    revokes nothing by its id, and a second revoking finds nothing to revoke, and leaves
+    the time of the first."""
     deniz = await an_account(db)
     ece = await an_account(db, "ece@example.com")
-    key, row = await made(db, deniz)
+    key, row = await made(db, deniz, "Nightly export")
     others, other_row = await made(db, ece)
     await db.commit()
-
-    by_another = await keys.revoke(db, key_id=row.id, user_id=ece)
-    revoked = await keys.revoke(db, key_id=row.id, user_id=deniz)
-    again = await keys.revoke(db, key_id=row.id, user_id=deniz)
+    await keys.recognize(db, key, now=NOON + timedelta(minutes=10))
+    await keys.spent(db, key_id=row.id, credits=40)
     await db.commit()
+    before = await as_stored(db, row.id)
+    assert before is not None
+    as_it_was = kept(before)
+
+    by_another = await keys.revoke(db, key_id=row.id, user_id=ece, now=NOON + timedelta(hours=1))
+    revoked = await keys.revoke(db, key_id=row.id, user_id=deniz, now=NOON + timedelta(hours=2))
+    again = await keys.revoke(db, key_id=row.id, user_id=deniz, now=NOON + timedelta(hours=3))
+    await db.commit()
+    after = await as_stored(db, row.id)
 
     assert (by_another, revoked, again) == (False, True, False)
-    assert await keys.recognize(db, key, now=NOON) is None
-    assert await keys.recognize(db, others, now=NOON) is not None
-    assert [key.id for key in await keys.of_account(db, ece)] == [other_row.id]
+    assert after is not None
+    assert after.revoked_at == NOON + timedelta(hours=2)
+    assert after.key_hash is None
+    assert kept(after) == as_it_was
+    assert as_it_was[1:] == (
+        "Nightly export",
+        key[:12],
+        NOON,
+        NOON + timedelta(minutes=10),
+        40,
+        1,
+    )
+    others_row = await as_stored(db, other_row.id)
+    assert others_row is not None
+    assert (others_row.revoked_at, others_row.key_hash) == (None, keys.hash_key(others))
+
+
+async def test_a_revoked_key_is_nobodys_with_its_row_there(db: AsyncSession) -> None:
+    """Found by its hash alone, which its row no longer has: the account's other key is
+    recognized as ever."""
+    user_id = await an_account(db)
+    key, row = await made(db, user_id)
+    other, _ = await made(db, user_id)
+    await db.commit()
+    assert await keys.revoke(db, key_id=row.id, user_id=user_id, now=NOON)
+    await db.commit()
+
+    revoked = await keys.recognize(db, key, now=NOON + timedelta(minutes=1))
+    working = await keys.recognize(db, other, now=NOON + timedelta(minutes=1))
+
+    assert revoked is None
+    assert working is not None
+    assert await as_stored(db, row.id) is not None
+    assert await count(db) == 2
+
+
+async def test_of_two_revokings_at_once_the_second_finds_the_key_revoked(
+    db: AsyncSession, migrated: str
+) -> None:
+    """The first has revoked the key and not yet committed, and holds its row; the
+    second, of the same key at a later time, waits for it, and once the first is
+    committed finds the key revoked: it revokes nothing, and the row keeps the first
+    one's time. A row read and written back would have the second find the key not
+    revoked yet, and write its own time over the first's."""
+    user_id = await an_account(db)
+    _, row = await made(db, user_id)
+    await db.commit()
+    engine = create_engine(migrated)
+    try:
+        open_session = create_session_factory(engine)
+        async with open_session() as first, open_session() as second:
+            assert await keys.revoke(
+                first, key_id=row.id, user_id=user_id, now=NOON + timedelta(hours=1)
+            )
+            revoking = asyncio.create_task(
+                keys.revoke(second, key_id=row.id, user_id=user_id, now=NOON + timedelta(hours=2))
+            )
+            try:
+                await until_one_waits_for_a_lock(db)
+                waited = not revoking.done()
+                await first.commit()
+                async with asyncio.timeout(PATIENCE_S):
+                    again = await revoking
+                await second.commit()
+            finally:
+                revoking.cancel()  # whatever happened: nothing is left waiting
+                await first.rollback()
+                await second.rollback()
+    finally:
+        await engine.dispose()
+    stored = await as_stored(db, row.id)
+
+    assert waited
+    assert again is False
+    assert stored is not None
+    assert stored.revoked_at == NOON + timedelta(hours=1)
+
+
+async def test_only_the_keys_not_revoked_count_against_an_account(db: AsyncSession) -> None:
+    """An account at its number revokes one and makes another; with more revoked keys than
+    its number, it still makes as many as the number; and a refusal counts the keys that
+    aren't revoked."""
+    user_id = await an_account(db)
+    _, first = await made(db, user_id, at_most=2)
+    _, second = await made(db, user_id, at_most=2)
+    assert await keys.revoke(db, key_id=first.id, user_id=user_id, now=NOON)
+    _, third = await made(db, user_id, at_most=2)
+    for row in (second, third):
+        assert await keys.revoke(db, key_id=row.id, user_id=user_id, now=NOON)
+    await made(db, user_id, at_most=2)
+    await made(db, user_id, at_most=2)
+
+    with pytest.raises(keys.TooManyKeysError) as refused:
+        await made(db, user_id, at_most=2)
+
+    assert (refused.value.held, refused.value.at_most) == (2, 2)
+    assert await count(db) == 5  # three revoked, two that count
+
+
+async def test_the_keys_that_count_and_the_revoked_are_listed_apart_each_accounts_own(
+    db: AsyncSession,
+) -> None:
+    """Made at one moment, the keys that count are in the order of their ids, which the
+    test gives them, and writes them in another order than: the list's order is no order
+    of arrival."""
+    deniz = await an_account(db)
+    ece = await an_account(db, "ece@example.com")
+    rows = {
+        name: await made_with_id(db, deniz, name, at_ms=ms)
+        for name, ms in (("C", 3), ("A", 1), ("D", 4), ("B", 2))
+    }
+    ece_rows = {
+        name: await made_with_id(db, ece, name, at_ms=ms)
+        for ms, name in enumerate(("E", "F"), start=5)
+    }
+    for name, hours in (("B", 1), ("D", 2)):
+        assert await keys.revoke(
+            db, key_id=rows[name].id, user_id=deniz, now=NOON + timedelta(hours=hours)
+        )
+    assert await keys.revoke(db, key_id=ece_rows["F"].id, user_id=ece, now=NOON)
+    await db.commit()
+
+    found = {who: await keys.listed(db, who, revoked_at_most=10) for who in (deniz, ece)}
+
+    assert [key.name for key in found[deniz].not_revoked] == ["A", "C"]
+    assert [key.name for key in found[ece].not_revoked] == ["E"]
+    assert [key.name for key in found[deniz].revoked] == ["D", "B"]
+    assert [key.name for key in found[ece].revoked] == ["F"]
+    assert [each.more_revoked for each in found.values()] == [False, False]
+
+
+async def test_a_key_revoked_since_the_sessions_last_read_is_listed_as_the_database_has_it(
+    db: AsyncSession, migrated: str
+) -> None:
+    """The session holds the key's object from the list it read before, and another
+    session revokes the key and commits: the next read lists it among the revoked, with
+    its time, as its row is now, and not among the others, as the session held it."""
+    user_id = await an_account(db)
+    _, row = await made(db, user_id)
+    await db.commit()
+    before = await keys.listed(db, user_id, revoked_at_most=10)
+    engine = create_engine(migrated)
+    try:
+        async with create_session_factory(engine)() as other:
+            revoked = await keys.revoke(
+                other, key_id=row.id, user_id=user_id, now=NOON + timedelta(hours=1)
+            )
+            await other.commit()
+    finally:
+        await engine.dispose()
+
+    after = await keys.listed(db, user_id, revoked_at_most=10)
+
+    assert revoked
+    assert [key.id for key in before.not_revoked] == [row.id]
+    assert after.not_revoked == []
+    assert [(key.id, key.revoked_at, key.key_hash) for key in after.revoked] == [
+        (row.id, NOON + timedelta(hours=1), None)
+    ]
+
+
+async def test_the_revoked_are_listed_the_one_revoked_last_first_whenever_each_was_made(
+    db: AsyncSession,
+) -> None:
+    """Revoked in another order than they were made: by when each was made, newest or
+    oldest first, the order would be another."""
+    user_id = await an_account(db)
+    rows = {}
+    for name, days in (("First", 0), ("Second", 1), ("Third", 2)):
+        _, rows[name] = await keys.make(
+            db,
+            user_id=user_id,
+            name=name,
+            at_most=10,
+            key_id=new_id(),
+            now=NOON + timedelta(days=days),
+        )
+    for name, days in (("Third", 3), ("First", 4), ("Second", 5)):
+        assert await keys.revoke(
+            db, key_id=rows[name].id, user_id=user_id, now=NOON + timedelta(days=days)
+        )
+    await db.commit()
+
+    found = await keys.listed(db, user_id, revoked_at_most=10)
+
+    assert [key.name for key in found.revoked] == ["Second", "First", "Third"]
+    assert found.more_revoked is False
+
+
+async def test_keys_revoked_at_one_moment_are_in_the_order_of_their_ids_at_every_read(
+    db: AsyncSession,
+) -> None:
+    """The larger id first. The test gives the ids, writes the keys in an order that is
+    neither that of the ids nor its reverse, and makes them at times of which the same
+    holds: as they were written, by when each was made, oldest or newest first, or by id
+    the smaller first, the order would be another."""
+    user_id = await an_account(db)
+    rows = [
+        await made_with_id(db, user_id, name, at_ms=ms, now=NOON + timedelta(days=days))
+        for ms, name, days in ((2, "Y", 0), (1, "X", 2), (3, "Z", 1))
+    ]
+    for row in rows:
+        assert await keys.revoke(db, key_id=row.id, user_id=user_id, now=NOON + timedelta(days=3))
+    await db.commit()
+
+    reads = [(await keys.listed(db, user_id, revoked_at_most=10)).revoked for _ in range(3)]
+
+    assert [[key.name for key in read] for read in reads] == [["Z", "Y", "X"]] * 3
+
+
+async def test_so_many_revoked_are_listed_at_the_most_and_whether_there_are_more(
+    db: AsyncSession,
+) -> None:
+    """One more than asked for: the one revoked first is left out, and there are more.
+    Exactly as many: all of them, and no more."""
+    user_id = await an_account(db)
+    for hours, name in enumerate(("Oldest", "Middle", "Newest")):
+        _, row = await made(db, user_id, name)
+        assert await keys.revoke(
+            db, key_id=row.id, user_id=user_id, now=NOON + timedelta(hours=hours)
+        )
+    await db.commit()
+
+    fewer = await keys.listed(db, user_id, revoked_at_most=2)
+    exactly = await keys.listed(db, user_id, revoked_at_most=3)
+
+    assert ([key.name for key in fewer.revoked], fewer.more_revoked) == (
+        ["Newest", "Middle"],
+        True,
+    )
+    assert ([key.name for key in exactly.revoked], exactly.more_revoked) == (
+        ["Newest", "Middle", "Oldest"],
+        False,
+    )
+
+
+async def test_of_more_revoked_keys_than_are_listed_the_ones_revoked_last_are(
+    db: AsyncSession,
+) -> None:
+    """Two more revoked than are asked for: the statement leaves one out before the list
+    is put in its order, so which are listed is the statement's to decide. The keys are
+    written, and given their ids, in another order than they are revoked in: as they
+    were written, or by their ids, the two listed would be others."""
+    user_id = await an_account(db)
+    for ms, (name, hours) in enumerate(
+        (("Last", 3), ("First", 0), ("Second", 1), ("Third", 2)), start=1
+    ):
+        row = await made_with_id(db, user_id, name, at_ms=ms)
+        assert await keys.revoke(
+            db, key_id=row.id, user_id=user_id, now=NOON + timedelta(hours=hours)
+        )
+    await db.commit()
+
+    found = await keys.listed(db, user_id, revoked_at_most=2)
+
+    assert ([key.name for key in found.revoked], found.more_revoked) == (["Last", "Third"], True)
+
+
+async def test_of_keys_revoked_at_one_moment_the_one_listed_has_the_largest_id(
+    db: AsyncSession,
+) -> None:
+    """Three revoked at one moment, and one listed: the statement leaves keys out by
+    their ids too, as the list orders them, so the one listed has the largest id,
+    wherever it stands among the rows as they were written. Three accounts write theirs
+    in three orders, the largest id last, in the middle and first: leaving out by the
+    moment alone, the statement would choose among the three by itself."""
+    ids = {"Smallest": 1, "Middle": 2, "Largest": 3}
+    listed = {}
+    for account, written in enumerate(
+        (
+            ("Smallest", "Middle", "Largest"),
+            ("Middle", "Largest", "Smallest"),
+            ("Largest", "Smallest", "Middle"),
+        )
+    ):
+        user_id = await an_account(db, f"account{account}@example.com")
+        for name in written:
+            row = await made_with_id(db, user_id, name, at_ms=10 * (account + 1) + ids[name])
+            assert await keys.revoke(
+                db, key_id=row.id, user_id=user_id, now=NOON + timedelta(hours=1)
+            )
+        await db.commit()
+        found = await keys.listed(db, user_id, revoked_at_most=1)
+        listed[written] = ([key.name for key in found.revoked], found.more_revoked)
+
+    assert listed == dict.fromkeys(listed, (["Largest"], True))
 
 
 async def test_the_database_refuses_two_keys_with_one_hash(db: AsyncSession) -> None:
@@ -281,11 +619,45 @@ async def test_the_database_refuses_two_keys_with_one_hash(db: AsyncSession) -> 
         await db.flush()
 
 
+async def test_the_database_holds_a_hash_and_its_revoking_together(db: AsyncSession) -> None:
+    """On the migrated database, by its check constraint, whatever code writes the row:
+    a key revoked with its hash kept is refused, and so is a hash emptied while the key
+    isn't revoked. Any number of revoked keys, each without a hash, are taken: no two of
+    their empty hashes are held against each other."""
+    user_id = await an_account(db)
+    _, row = await made(db, user_id)
+    key_id = row.id  # a rollback leaves the row's object to be read again
+    await db.commit()
+
+    for changed in (
+        "UPDATE api_keys SET revoked_at = :now WHERE id = :id",
+        "UPDATE api_keys SET key_hash = NULL WHERE id = :id",
+    ):
+        with pytest.raises(IntegrityError, match="ck_api_keys_hash_until_revoked"):
+            await db.execute(text(changed), {"now": NOON, "id": key_id})
+        await db.rollback()
+    revoked = [key_id]
+    for _ in range(3):
+        _, another = await made(db, user_id)
+        revoked.append(another.id)
+    for each in revoked:
+        assert await keys.revoke(db, key_id=each, user_id=user_id, now=NOON)
+    await db.commit()
+
+    stored = await db.execute(select(ApiKey.key_hash, ApiKey.revoked_at))
+    assert [tuple(found) for found in stored] == [(None, NOON)] * 4
+
+
 async def test_deleting_an_account_deletes_its_keys(db: AsyncSession) -> None:
-    """The database enforces it, so no code path can leave a key without an account."""
+    """The database enforces it, so no code path can leave a key without an account: a
+    revoked one's row goes with it too."""
     user_id = await an_account(db)
     key, _ = await made(db, user_id)
+    _, revoked = await made(db, user_id)
     await db.commit()
+    assert await keys.revoke(db, key_id=revoked.id, user_id=user_id, now=NOON)
+    await db.commit()
+    assert await count(db) == 2
 
     await db.execute(text("DELETE FROM users WHERE id = :id"), {"id": user_id})
     await db.commit()
@@ -337,20 +709,34 @@ async def test_what_a_key_spent_is_kept_by_its_callers_transaction(db: AsyncSess
     assert await sums(db) == {key_id: (0, 0)}
 
 
-async def test_a_key_whose_row_is_gone_has_nothing_added_and_nothing_is_raised(
-    db: AsyncSession,
-) -> None:
-    """Revoked while its request was under way: no row is left, and none is made."""
+async def test_a_revoked_keys_row_takes_what_its_request_cost(db: AsyncSession) -> None:
+    """Revoked while its request was under way: its row is there, and the request is
+    added to it when it ends."""
     user_id = await an_account(db)
     _, row = await made(db, user_id)
     await db.commit()
-    assert await keys.revoke(db, key_id=row.id, user_id=user_id)
+    assert await keys.revoke(db, key_id=row.id, user_id=user_id, now=NOON)
     await db.commit()
 
     await keys.spent(db, key_id=row.id, credits=40)
     await db.commit()
 
-    assert await sums(db) == {}
+    assert await sums(db) == {row.id: (40, 1)}
+
+
+async def test_an_id_no_row_has_has_nothing_added_and_nothing_is_raised(
+    db: AsyncSession,
+) -> None:
+    """As a key revoked before migration 0018 left, whose rows of the ledger name it
+    still: no row is changed, and none is made."""
+    user_id = await an_account(db)
+    _, row = await made(db, user_id)
+    await db.commit()
+
+    await keys.spent(db, key_id=new_id(), credits=40)
+    await db.commit()
+
+    assert await sums(db) == {row.id: (0, 0)}
 
 
 async def until_one_waits_for_a_lock(db: AsyncSession) -> None:

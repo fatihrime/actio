@@ -584,9 +584,10 @@ export function listedKey(changes: Partial<ApiKey> = {}): ApiKey {
 }
 
 /** What `GET /api/keys` answers: these keys, in this order, and how many the plan
- * allows at once. An account with none, on a plan that allows none, without either. */
+ * allows at once, and no key revoked, which the page doesn't read. An account with
+ * none, on a plan that allows none, without either. */
 export function keyList(keys: ApiKey[] = [], atMost = 0): KeyList {
-  return { keys, at_most: atMost };
+  return { keys, at_most: atMost, revoked: [], more_revoked: false };
 }
 
 /** What `POST /api/keys` answers: a key just made, with the whole of it, of a key's

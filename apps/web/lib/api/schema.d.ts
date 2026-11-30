@@ -199,8 +199,9 @@ export interface paths {
         };
         /**
          * List Keys
-         * @description Your API keys, oldest first, each by its prefix and never whole, and how many
-         *     your plan lets you have.
+         * @description Your API keys that aren't revoked, oldest first, each by its prefix and never
+         *     whole, and how many your plan lets you have; and apart from them the keys you
+         *     revoked, the one revoked last first, each with what it had spent.
          */
         get: operations["list_keys"];
         put?: never;
@@ -231,8 +232,9 @@ export interface paths {
         post?: never;
         /**
          * Revoke Key
-         * @description Revoke an API key: from the next request it is answered as one that never was.
-         *     There is no way back.
+         * @description Revoke an API key: from the next request it is answered as one that never was,
+         *     and `GET /api/keys` lists it under `revoked`, with what it had spent. There is no
+         *     way back.
          */
         delete: operations["revoke_key"];
         options?: never;
@@ -1259,7 +1261,8 @@ export interface components {
             /**
              * Id
              * Format: uuid
-             * @description The id to revoke it by: `DELETE /api/keys/{key_id}`.
+             * @description The key's id, which `DELETE /api/keys/{key_id}` revokes it by, unless it is
+             *     revoked already.
              */
             id: string;
             /**
@@ -1280,9 +1283,9 @@ export interface components {
             created_at: string;
             /**
              * Last Used At
-             * @description When a request last carried the key, written at most once a minute: used again
-             *     within the minute, it keeps the time of the use before. Empty until a request
-             *     has carried it.
+             * @description When a request last carried the key while it worked, written at most once a
+             *     minute: used again within the minute, it keeps the time of the use before. Empty
+             *     if no request has.
              */
             last_used_at: string | null;
             /** @description What the key's requests have cost so far, and how many were counted. */
@@ -1295,7 +1298,8 @@ export interface components {
         KeyList: {
             /**
              * Keys
-             * @description Your keys, oldest first.
+             * @description Your keys that aren't revoked, oldest first: those that count against
+             *     `at_most`.
              */
             keys: components["schemas"]["KeyOut"][];
             /**
@@ -1305,6 +1309,18 @@ export interface components {
              *     still listed, to be revoked.
              */
             at_most: number;
+            /**
+             * Revoked
+             * @description The keys you revoked, the one revoked last first, 50 at the most, each with what
+             *     it had spent. None of them works, and none can be brought back.
+             */
+            revoked: components["schemas"]["RevokedKey"][];
+            /**
+             * More Revoked
+             * @description Whether you have revoked more keys than `revoked` lists: the ones revoked before
+             *     them are kept all the same, and aren't listed here.
+             */
+            more_revoked: boolean;
         };
         /**
          * KeyOut
@@ -1314,7 +1330,8 @@ export interface components {
             /**
              * Id
              * Format: uuid
-             * @description The id to revoke it by: `DELETE /api/keys/{key_id}`.
+             * @description The key's id, which `DELETE /api/keys/{key_id}` revokes it by, unless it is
+             *     revoked already.
              */
             id: string;
             /**
@@ -1335,9 +1352,9 @@ export interface components {
             created_at: string;
             /**
              * Last Used At
-             * @description When a request last carried the key, written at most once a minute: used again
-             *     within the minute, it keeps the time of the use before. Empty until a request
-             *     has carried it.
+             * @description When a request last carried the key while it worked, written at most once a
+             *     minute: used again within the minute, it keeps the time of the use before. Empty
+             *     if no request has.
              */
             last_used_at: string | null;
             /** @description What the key's requests have cost so far, and how many were counted. */
@@ -1564,7 +1581,8 @@ export interface components {
             /**
              * Id
              * Format: uuid
-             * @description The id to revoke it by: `DELETE /api/keys/{key_id}`.
+             * @description The key's id, which `DELETE /api/keys/{key_id}` revokes it by, unless it is
+             *     revoked already.
              */
             id: string;
             /**
@@ -1585,9 +1603,9 @@ export interface components {
             created_at: string;
             /**
              * Last Used At
-             * @description When a request last carried the key, written at most once a minute: used again
-             *     within the minute, it keeps the time of the use before. Empty until a request
-             *     has carried it.
+             * @description When a request last carried the key while it worked, written at most once a
+             *     minute: used again within the minute, it keeps the time of the use before. Empty
+             *     if no request has.
              */
             last_used_at: string | null;
             /** @description What the key's requests have cost so far, and how many were counted. */
@@ -1761,6 +1779,52 @@ export interface components {
         Rename: {
             /** Title */
             title: string;
+        };
+        /**
+         * RevokedKey
+         * @description A key you revoked: a request that carries it is refused from then on, as a key
+         *     that never was, and it can't be brought back. `spent` is what its requests cost: a
+         *     request that was under way when it was revoked is added once it ends.
+         */
+        RevokedKey: {
+            /**
+             * Id
+             * Format: uuid
+             * @description The key's id, which `DELETE /api/keys/{key_id}` revokes it by, unless it is
+             *     revoked already.
+             */
+            id: string;
+            /**
+             * Name
+             * @description What its account called it when it was made.
+             */
+            name: string;
+            /**
+             * Prefix
+             * @description The key's first twelve characters, such as `act_7Qm2xZp9`: enough for whoever
+             *     holds the key to tell which one it is, and not enough to use it.
+             */
+            prefix: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Last Used At
+             * @description When a request last carried the key while it worked, written at most once a
+             *     minute: used again within the minute, it keeps the time of the use before. Empty
+             *     if no request has.
+             */
+            last_used_at: string | null;
+            /** @description What the key's requests have cost so far, and how many were counted. */
+            spent: components["schemas"]["KeySpent"];
+            /**
+             * Revoked At
+             * Format: date-time
+             * @description When it was revoked.
+             */
+            revoked_at: string;
         };
         /** ShowBranch */
         ShowBranch: {
@@ -2680,7 +2744,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description You have no API key with this id. */
+            /** @description You have no API key with this id, or it is revoked already. */
             404: {
                 headers: {
                     [name: string]: unknown;

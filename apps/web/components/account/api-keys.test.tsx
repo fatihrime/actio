@@ -976,7 +976,11 @@ describe("revoking a key", () => {
   it("takes a key that was revoked already for one revoked now, and says nothing of it", async () => {
     const api = asAda(keyList(THREE, 3), keyList([MANGO, ZEBRA], 3)).on(
       REVOKE,
-      () => problem(404, "You have no API key with this id."),
+      () =>
+        problem(
+          404,
+          "You have no API key with this id, or it is revoked already.",
+        ),
     );
     const user = open("/account");
     await user.click(
@@ -990,7 +994,9 @@ describe("revoking a key", () => {
     });
     expect(api.to(KEYS)).toHaveLength(2);
     expect(
-      screen.queryByText("You have no API key with this id."),
+      screen.queryByText(
+        "You have no API key with this id, or it is revoked already.",
+      ),
     ).not.toBeInTheDocument();
     expect(
       within(await section()).queryByRole("status"),
@@ -1009,7 +1015,12 @@ describe("revoking a key", () => {
           throw new TypeError("fetch failed");
         },
       )
-      .on(REVOKE, () => problem(404, "You have no API key with this id."));
+      .on(REVOKE, () =>
+        problem(
+          404,
+          "You have no API key with this id, or it is revoked already.",
+        ),
+      );
     const user = open("/account");
     await user.click(
       await screen.findByRole("button", { name: "Revoke “Apple”" }),
@@ -1022,7 +1033,9 @@ describe("revoking a key", () => {
       await screen.findByText(/Actio's server can't be reached/),
     ).toBeInTheDocument();
     expect(
-      screen.queryByText("You have no API key with this id."),
+      screen.queryByText(
+        "You have no API key with this id, or it is revoked already.",
+      ),
     ).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Try again" })).toBeVisible();
   });

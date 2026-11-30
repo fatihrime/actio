@@ -417,7 +417,7 @@
           "keys"
         ],
         "summary": "List Keys",
-        "description": "Your API keys, oldest first, each by its prefix and never whole, and how many\nyour plan lets you have.",
+        "description": "Your API keys that aren't revoked, oldest first, each by its prefix and never\nwhole, and how many your plan lets you have; and apart from them the keys you\nrevoked, the one revoked last first, each with what it had spent.",
         "operationId": "list_keys",
         "responses": {
           "200": {
@@ -519,7 +519,7 @@
           "keys"
         ],
         "summary": "Revoke Key",
-        "description": "Revoke an API key: from the next request it is answered as one that never was.\nThere is no way back.",
+        "description": "Revoke an API key: from the next request it is answered as one that never was,\nand `GET /api/keys` lists it under `revoked`, with what it had spent. There is no\nway back.",
         "operationId": "revoke_key",
         "parameters": [
           {
@@ -548,7 +548,7 @@
             }
           },
           "404": {
-            "description": "You have no API key with this id.",
+            "description": "You have no API key with this id, or it is revoked already.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2695,7 +2695,7 @@
             "type": "string",
             "format": "uuid",
             "title": "Id",
-            "description": "The id to revoke it by: `DELETE /api/keys/{key_id}`."
+            "description": "The key's id, which `DELETE /api/keys/{key_id}` revokes it by, unless it is\nrevoked already."
           },
           "name": {
             "type": "string",
@@ -2723,7 +2723,7 @@
               }
             ],
             "title": "Last Used At",
-            "description": "When a request last carried the key, written at most once a minute: used again\nwithin the minute, it keeps the time of the use before. Empty until a request\nhas carried it."
+            "description": "When a request last carried the key while it worked, written at most once a\nminute: used again within the minute, it keeps the time of the use before. Empty\nif no request has."
           },
           "spent": {
             "$ref": "#/components/schemas/KeySpent",
@@ -2759,18 +2759,33 @@
             },
             "type": "array",
             "title": "Keys",
-            "description": "Your keys, oldest first."
+            "description": "Your keys that aren't revoked, oldest first: those that count against\n`at_most`."
           },
           "at_most": {
             "type": "integer",
             "title": "At Most",
             "description": "How many keys your plan lets you have at once: 0 for a guest, and for a plan that\nallows none. A key of an account whose plan allows none stops working, and is\nstill listed, to be revoked."
+          },
+          "revoked": {
+            "items": {
+              "$ref": "#/components/schemas/RevokedKey"
+            },
+            "type": "array",
+            "title": "Revoked",
+            "description": "The keys you revoked, the one revoked last first, 50 at the most, each with what\nit had spent. None of them works, and none can be brought back."
+          },
+          "more_revoked": {
+            "type": "boolean",
+            "title": "More Revoked",
+            "description": "Whether you have revoked more keys than `revoked` lists: the ones revoked before\nthem are kept all the same, and aren't listed here."
           }
         },
         "type": "object",
         "required": [
           "keys",
-          "at_most"
+          "at_most",
+          "revoked",
+          "more_revoked"
         ],
         "title": "KeyList"
       },
@@ -2780,7 +2795,7 @@
             "type": "string",
             "format": "uuid",
             "title": "Id",
-            "description": "The id to revoke it by: `DELETE /api/keys/{key_id}`."
+            "description": "The key's id, which `DELETE /api/keys/{key_id}` revokes it by, unless it is\nrevoked already."
           },
           "name": {
             "type": "string",
@@ -2808,7 +2823,7 @@
               }
             ],
             "title": "Last Used At",
-            "description": "When a request last carried the key, written at most once a minute: used again\nwithin the minute, it keeps the time of the use before. Empty until a request\nhas carried it."
+            "description": "When a request last carried the key while it worked, written at most once a\nminute: used again within the minute, it keeps the time of the use before. Empty\nif no request has."
           },
           "spent": {
             "$ref": "#/components/schemas/KeySpent",
@@ -3165,7 +3180,7 @@
             "type": "string",
             "format": "uuid",
             "title": "Id",
-            "description": "The id to revoke it by: `DELETE /api/keys/{key_id}`."
+            "description": "The key's id, which `DELETE /api/keys/{key_id}` revokes it by, unless it is\nrevoked already."
           },
           "name": {
             "type": "string",
@@ -3193,7 +3208,7 @@
               }
             ],
             "title": "Last Used At",
-            "description": "When a request last carried the key, written at most once a minute: used again\nwithin the minute, it keeps the time of the use before. Empty until a request\nhas carried it."
+            "description": "When a request last carried the key while it worked, written at most once a\nminute: used again within the minute, it keeps the time of the use before. Empty\nif no request has."
           },
           "spent": {
             "$ref": "#/components/schemas/KeySpent",
@@ -3494,6 +3509,66 @@
           "title"
         ],
         "title": "Rename"
+      },
+      "RevokedKey": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id",
+            "description": "The key's id, which `DELETE /api/keys/{key_id}` revokes it by, unless it is\nrevoked already."
+          },
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "What its account called it when it was made."
+          },
+          "prefix": {
+            "type": "string",
+            "title": "Prefix",
+            "description": "The key's first twelve characters, such as `act_7Qm2xZp9`: enough for whoever\nholds the key to tell which one it is, and not enough to use it."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "last_used_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Used At",
+            "description": "When a request last carried the key while it worked, written at most once a\nminute: used again within the minute, it keeps the time of the use before. Empty\nif no request has."
+          },
+          "spent": {
+            "$ref": "#/components/schemas/KeySpent",
+            "description": "What the key's requests have cost so far, and how many were counted."
+          },
+          "revoked_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Revoked At",
+            "description": "When it was revoked."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "prefix",
+          "created_at",
+          "last_used_at",
+          "spent",
+          "revoked_at"
+        ],
+        "title": "RevokedKey",
+        "description": "A key you revoked: a request that carries it is refused from then on, as a key\nthat never was, and it can't be brought back. `spent` is what its requests cost: a\nrequest that was under way when it was revoked is added once it ends."
       },
       "ShowBranch": {
         "properties": {

@@ -10,13 +10,17 @@ import secrets
 import string
 import uuid
 from collections.abc import Callable
+from datetime import timedelta
 from typing import Any
 
 import httpx
+import psycopg
 import pytest
-from sqlalchemy import func, select, text
+from sqlalchemy import event, func, select, text
+from sqlalchemy.engine import Engine
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from actio.api.keys import REVOKED_LISTED
 from actio.core.database import create_engine, create_session_factory
 from actio.core.ids import new_id
 from actio.core.settings import Settings
@@ -47,6 +51,7 @@ TWO_KEYS = (
     "This request carries two different API keys, one in Authorization and one in"
     " x-api-key. Send one of them."
 )
+NO_SUCH_KEY = "You have no API key with this id, or it is revoked already."
 
 
 def never_made() -> str:
@@ -157,7 +162,7 @@ async def test_a_key_is_made_and_shown_whole_this_once(
         }
     )
     assert clock.now.isoformat() == "2026-11-10T12:00:00+00:00"
-    assert listed == {"keys": [made], "at_most": 2}
+    assert listed == {"keys": [made], "at_most": 2, "revoked": [], "more_revoked": False}
     assert key[12:] not in str(listed)
 
 
@@ -190,24 +195,36 @@ async def test_a_key_needs_a_name_of_1_to_64_characters(lot: Keys, name: object)
 
 
 async def test_a_revoked_key_is_answered_as_one_that_never_was(lot: Keys) -> None:
+    """At `GET /api/key` and at the gateway, in the same words and with the same header,
+    though its row is kept: the list says it under `revoked`. Revoked a second time, it is
+    the 404 of a key the account doesn't have."""
     browser = await lot.account()
     made = await lot.made(browser)
     worked = await lot.use(made["key"])
+    program = await lot.browser()
 
     revoked = await browser.delete(f"/api/keys/{made['id']}")
     after = await lot.use(made["key"])
     never = await lot.use(never_made())
+    at_the_gateway, never_at_the_gateway = [
+        await program.get("/v1/models", headers={"Authorization": f"Bearer {key}"})
+        for key in (made["key"], never_made())
+    ]
     again = await browser.delete(f"/api/keys/{made['id']}")
+    listed = await lot.listed(browser)
 
     assert worked.status_code == 200
     assert revoked.status_code == 204
     assert (after.status_code, after.json()["detail"]) == (401, UNKNOWN)
     assert after.json() == never.json()
-    assert (again.status_code, again.json()["detail"]) == (
-        404,
-        "You have no API key with this id.",
-    )
-    assert (await lot.listed(browser))["keys"] == []
+    assert after.headers["www-authenticate"] == "Bearer"
+    assert at_the_gateway.status_code == 401
+    assert at_the_gateway.headers["www-authenticate"] == "Bearer"
+    assert at_the_gateway.json()["error"]["message"] == UNKNOWN
+    assert at_the_gateway.json() == never_at_the_gateway.json()
+    assert (again.status_code, again.json()["detail"]) == (404, NO_SUCH_KEY)
+    assert listed["keys"] == []
+    assert [key["id"] for key in listed["revoked"]] == [made["id"]]
 
 
 async def test_another_accounts_key_is_not_revoked_and_still_works(lot: Keys) -> None:
@@ -219,9 +236,220 @@ async def test_another_accounts_key_is_not_revoked_and_still_works(lot: Keys) ->
     still = await lot.use(made["key"])
 
     assert (refused.status_code, refused.headers["content-type"]) == (404, PROBLEM)
+    assert refused.json()["detail"] == NO_SUCH_KEY
     assert still.status_code == 200
-    assert (await lot.listed(ece))["keys"] == []
-    assert [key["id"] for key in (await lot.listed(deniz))["keys"]] == [made["id"]]
+    ece_listed, deniz_listed = await lot.listed(ece), await lot.listed(deniz)
+    assert (ece_listed["keys"], ece_listed["revoked"]) == ([], [])
+    assert [key["id"] for key in deniz_listed["keys"]] == [made["id"]]
+    assert deniz_listed["revoked"] == []
+
+
+async def test_a_revoked_key_is_listed_with_every_member_by_the_tests_clock(
+    lot: Keys, clock: Any
+) -> None:
+    """When it was revoked is the time of the request that revoked it, after it was made
+    and last used; and the rest is as the key was."""
+    browser = await lot.account()
+    made = await lot.made(browser, "Nightly export")
+    clock.advance(minutes=10)
+    assert (await lot.use(made["key"])).status_code == 200
+    await keys.spent(lot.db, key_id=uuid.UUID(made["id"]), credits=9)
+    await lot.db.commit()
+    clock.advance(hours=1)
+    revoked = await browser.delete(f"/api/keys/{made['id']}")
+    clock.advance(hours=1)
+
+    listed = await lot.listed(browser)
+
+    assert revoked.status_code == 204
+    assert listed == {
+        "keys": [],
+        "at_most": 2,
+        "revoked": [
+            {
+                "id": made["id"],
+                "name": "Nightly export",
+                "prefix": made["key"][:12],
+                "created_at": "2026-11-10T12:00:00Z",
+                "last_used_at": "2026-11-10T12:10:00Z",
+                "spent": {"credits": 9, "requests": 1},
+                "revoked_at": "2026-11-10T13:10:00Z",
+            }
+        ],
+        "more_revoked": False,
+    }
+
+
+async def test_a_key_never_used_is_kept_and_listed_when_revoked(lot: Keys) -> None:
+    browser = await lot.account()
+    made = await lot.made(browser)
+
+    revoked = await browser.delete(f"/api/keys/{made['id']}")
+    listed = await lot.listed(browser)
+
+    assert revoked.status_code == 204
+    assert listed["keys"] == []
+    [kept] = listed["revoked"]
+    assert (kept["id"], kept["last_used_at"], kept["spent"]) == (
+        made["id"],
+        None,
+        {"credits": 0, "requests": 0},
+    )
+
+
+async def test_a_revoked_key_counts_for_nothing_against_the_plans_number(lot: Keys) -> None:
+    """Of a plan of two: at the number, a key revoked makes room for another; with more
+    revoked than the number, two more are made, and a third is refused, counting two."""
+    browser = await lot.account()
+    first, second = await lot.made(browser, "First"), await lot.made(browser, "Second")
+    assert (await browser.delete(f"/api/keys/{first['id']}")).status_code == 204
+    third = await lot.made(browser, "Third")
+    for made in (second, third):
+        assert (await browser.delete(f"/api/keys/{made['id']}")).status_code == 204
+    await lot.made(browser, "Fourth")
+    await lot.made(browser, "Fifth")
+
+    refused = await browser.post("/api/keys", json={"name": "Sixth"})
+    listed = await lot.listed(browser)
+
+    assert (refused.status_code, refused.json()["detail"]) == (
+        409,
+        'You have 2 API keys, as many as your plan, "Developer", allows. Revoke one to make'
+        " another.",
+    )
+    assert [key["name"] for key in listed["keys"]] == ["Fourth", "Fifth"]
+    assert sorted(key["name"] for key in listed["revoked"]) == ["First", "Second", "Third"]
+
+
+async def test_the_list_says_the_keys_revoked_last_up_to_its_number_and_whether_there_are_more(
+    lot: Keys, clock: Any
+) -> None:
+    """`REVOKED_LISTED` of them, 50, the one revoked last first: with as many revoked, all
+    of them and no more; with one more, the one revoked first is left out. The keys are
+    made and revoked by the rule, a minute apart, which is quicker than by the routes."""
+    browser = await lot.account()
+    me = uuid.UUID((await browser.get("/api/me")).json()["id"])
+
+    async def revoked_one(minutes: int) -> str:
+        _, row = await keys.make(
+            lot.db, user_id=me, name="Script", at_most=1, key_id=new_id(), now=clock.now
+        )
+        revoking_at = clock.now + timedelta(minutes=minutes)
+        assert await keys.revoke(lot.db, key_id=row.id, user_id=me, now=revoking_at)
+        await lot.db.commit()
+        return str(row.id)
+
+    first = [await revoked_one(minutes) for minutes in range(REVOKED_LISTED)]
+    as_many = await lot.listed(browser)
+    one_more = await revoked_one(REVOKED_LISTED)
+    past = await lot.listed(browser)
+
+    assert REVOKED_LISTED == 50
+    assert [key["id"] for key in as_many["revoked"]] == first[::-1]
+    assert as_many["more_revoked"] is False
+    assert [key["id"] for key in past["revoked"]] == [one_more, *first[:0:-1]]
+    assert past["more_revoked"] is True
+    assert past["keys"] == []
+
+
+async def test_a_key_revoked_between_its_read_and_the_write_of_its_last_use_is_answered(
+    lot: Keys, clock: Any, migrated: str
+) -> None:
+    """The request has read the key's row, and waits to write when the key was last used,
+    while a revoking holds the row; once that is committed, the request writes to the
+    row, which is there, and is answered as one that read its key before the revoking.
+    The program's client lets a mistake of the app's out as the response a program would
+    get, instead of raising it into the test: with the row deleted, as revoking did before
+    ADR 0042, the write finds no row, and the answer is a 500. The key's next request is
+    refused."""
+    browser = await lot.account()
+    made = await lot.made(browser)  # never used: the request writes when it was
+    key_id = uuid.UUID(made["id"])
+    me = uuid.UUID((await browser.get("/api/me")).json()["id"])
+    opened = (await lot.browser())._transport
+    assert isinstance(opened, httpx.ASGITransport)
+    program = httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=opened.app, raise_app_exceptions=False),
+        base_url=lot.settings.public_url,
+    )
+    revoking_at = clock.now + timedelta(seconds=1)
+    engine = create_engine(migrated)
+    try:
+        async with create_session_factory(engine)() as revoking, program:
+            assert await keys.revoke(revoking, key_id=key_id, user_id=me, now=revoking_at)
+            asking = asyncio.create_task(
+                program.get("/api/key", headers={"Authorization": f"Bearer {made['key']}"})
+            )
+            try:
+                await until_waiting_for_a_lock(lot.db, 1)
+                waited = not asking.done()
+                await revoking.commit()
+                async with asyncio.timeout(PATIENCE_S):
+                    answered = await asking
+            finally:
+                asking.cancel()  # whatever happened: nothing is left waiting
+                await revoking.rollback()
+    finally:
+        await engine.dispose()
+    row = await lot.db.scalar(
+        select(ApiKey).where(ApiKey.id == key_id).execution_options(populate_existing=True)
+    )
+    await lot.db.commit()
+    after = await lot.use(made["key"])
+
+    assert waited
+    assert answered.status_code == 200, answered.text
+    assert answered.json()["id"] == made["id"]
+    assert row is not None
+    assert (row.revoked_at, row.key_hash, row.last_used_at) == (revoking_at, None, clock.now)
+    assert (after.status_code, after.json()["detail"]) == (401, UNKNOWN)
+
+
+async def test_the_list_beside_a_revoking_says_each_key_once(
+    lot: Keys, clock: Any, migrated: str
+) -> None:
+    """A revoking is committed, from a connection of its own, right after the list's
+    first statement that reads the keys' table, before anything else of the request
+    runs. The list is of one moment, and says the key once, under `keys` or under
+    `revoked`; the next one says it revoked. Read in two statements, the second found the
+    key revoked while the session handed back its object from the first as it was. The
+    browser's client lets a mistake of the app's out as the response a browser would
+    get, instead of raising it into the test."""
+    browser = await lot.account()
+    made = await lot.made(browser)
+    opened = browser._transport
+    assert isinstance(opened, httpx.ASGITransport)
+    beside = httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=opened.app, raise_app_exceptions=False),
+        base_url=lot.settings.public_url,
+        cookies=browser.cookies,
+    )
+    revoked_after: list[str] = []
+
+    def revoking_after_the_first_read(**executed: Any) -> None:
+        statement = str(executed["statement"])
+        if revoked_after or "FROM api_keys" not in statement:
+            return
+        with psycopg.connect(migrated) as revoking:  # committed as the block ends
+            revoking.execute(
+                "UPDATE api_keys SET revoked_at = %s, key_hash = NULL WHERE id = %s",
+                (clock.now, uuid.UUID(made["id"])),
+            )
+        revoked_after.append(statement)
+
+    event.listen(Engine, "after_cursor_execute", revoking_after_the_first_read, named=True)
+    try:
+        async with beside, asyncio.timeout(PATIENCE_S):
+            answered = await beside.get("/api/keys")
+    finally:
+        event.remove(Engine, "after_cursor_execute", revoking_after_the_first_read)
+    after = await lot.listed(browser)
+
+    assert len(revoked_after) == 1
+    assert answered.status_code == 200, answered.text
+    listed = answered.json()
+    assert [key["id"] for key in [*listed["keys"], *listed["revoked"]]] == [made["id"]]
+    assert (after["keys"], [key["id"] for key in after["revoked"]]) == ([], [made["id"]])
 
 
 # --- Recognizing a key ----------------------------------------------------------------
@@ -447,7 +675,7 @@ async def test_a_guest_has_no_keys_and_cannot_make_one(
         403,
         "A guest can't make API keys. Sign up first, with POST /api/account.",
     )
-    assert listed == {"keys": [], "at_most": 0}
+    assert listed == {"keys": [], "at_most": 0, "revoked": [], "more_revoked": False}
     assert await lot.count() == 0
 
 
@@ -486,7 +714,7 @@ async def test_an_account_whose_plan_allows_none_cannot_make_one(lot: Keys) -> N
         403,
         'Your plan, "Member", allows no API keys.',
     )
-    assert listed == {"keys": [], "at_most": 0}
+    assert listed == {"keys": [], "at_most": 0, "revoked": [], "more_revoked": False}
     assert await lot.count() == 0
 
 
@@ -603,9 +831,9 @@ async def test_an_account_on_a_plan_the_file_does_not_have_is_held_to_the_accoun
     assert (await lot.listed(browser))["at_most"] == 0
 
 
-async def until_two_wait_for_a_lock(db: AsyncSession) -> None:
-    """Until two transactions on this test's database wait for a lock another holds, as
-    Postgres says. With a time limit: the test fails if they never do."""
+async def until_waiting_for_a_lock(db: AsyncSession, transactions: int) -> None:
+    """Until `transactions` transactions on this test's database wait for a lock another
+    holds, as Postgres says. With a time limit: the test fails if they never do."""
     async with asyncio.timeout(PATIENCE_S):
         while True:
             waiting = await db.scalar(
@@ -615,7 +843,7 @@ async def until_two_wait_for_a_lock(db: AsyncSession) -> None:
                 )
             )
             await db.commit()  # the next look starts from what the database has then
-            if waiting == 2:
+            if waiting == transactions:
                 return
             await asyncio.sleep(0.01)
 
@@ -639,7 +867,7 @@ async def test_two_keys_made_at_once_one_short_of_the_plans_number_make_one(
                 for name in ("Second", "Also second")
             ]
             try:
-                await until_two_wait_for_a_lock(lot.db)
+                await until_waiting_for_a_lock(lot.db, 2)
                 assert not any(task.done() for task in asked)
             finally:
                 await holder.rollback()  # whatever happened: the row is let go
@@ -737,3 +965,21 @@ async def test_the_routes_are_in_the_api_description(client: httpx.AsyncClient) 
     assert "part of what" not in spent["credits"]["description"]
     assert "One that was refused, or whose model" in spent["requests"]["description"]
     assert "since the key was made" not in kept + str(spent)
+    # The revoked keys are listed apart from those that count, up to the route's number,
+    # and a revoked key is no key to revoke: no description inherited says it is.
+    schemas = description["components"]["schemas"]
+
+    def said(where: dict[str, Any]) -> str:
+        """A description, on one line."""
+        return " ".join(str(where["description"]).split())
+
+    listed = schemas["KeyList"]["properties"]
+    assert "Your keys that aren't revoked" in said(listed["keys"])
+    assert f"{REVOKED_LISTED} at the most" in said(listed["revoked"])
+    assert "none can be brought back" in said(listed["revoked"])
+    assert "kept all the same" in said(listed["more_revoked"])
+    assert "under way when it was revoked is added" in said(schemas["RevokedKey"])
+    for name in ("KeyOut", "RevokedKey"):
+        assert "unless it is revoked already" in said(schemas[name]["properties"]["id"])
+        assert "while it worked" in said(schemas[name]["properties"]["last_used_at"])
+    assert "revoked already" in said(paths["/api/keys/{key_id}"]["delete"]["responses"]["404"])

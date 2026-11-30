@@ -5873,15 +5873,16 @@ async def test_a_row_the_database_refuses_takes_what_was_added_to_its_key_back_w
     ]
 
 
-async def test_a_key_revoked_while_its_request_is_under_way_is_named_by_its_row_all_the_same(
+async def test_a_key_revoked_while_its_request_is_under_way_has_what_the_request_cost(
     gateway: Gateway,
     lineup: Any,
     server_ids: Any,
     db: AsyncSession,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """The answer is given and counted, and its row names the key, which no row of keys
-    has any more: nothing is added to a key, none is made, and nothing is said."""
+    """The answer is given and counted, and its row names the key, whose row is kept: it
+    takes what the request cost, and the account's list says it under the revoked keys.
+    Nothing is said."""
     hold = asyncio.Event()
     model = lineup.add("standard", TextDelta("Half "), hold, TextDelta("and the rest."), DONE)
     catalog = lineup.catalog()
@@ -5902,7 +5903,12 @@ async def test_a_key_revoked_while_its_request_is_under_way_is_named_by_its_row_
     assert response.json()["choices"][0]["message"]["content"] == "Half and the rest."
     [entry] = await ledger(db)
     assert (entry.reservation_id, entry.key_id, entry.credits) == (request_id, key_id, 17)
-    assert await count(db, ApiKey) == 0
+    assert await sums(db) == {key_id: (17, 1)}
+    listed = (await opened.browser.get("/api/keys")).json()
+    assert listed["keys"] == []
+    assert [(key["id"], key["spent"]) for key in listed["revoked"]] == [
+        (str(key_id), {"credits": 17, "requests": 1})
+    ]
     assert told(caplog, request_id) == []
 
 

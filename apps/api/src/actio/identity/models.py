@@ -65,9 +65,16 @@ class BrowserSession(Base):
 
 class ApiKey(Base):
     """A key that an account made, by which a request says it is that account, until
-    the account revokes it: revoking deletes the row."""
+    the account revokes it. Revoking keeps the row, dated and without its hash
+    (ADR 0042): nothing can recognize the key by it any more, and the row goes on saying
+    what the key spent. The row goes with its account alone."""
 
     __tablename__ = "api_keys"
+    __table_args__ = (
+        # A row is a key that can be recognized, or a revoked one that can't, whatever
+        # code writes it.
+        CheckConstraint("(revoked_at IS NULL) = (key_hash IS NOT NULL)", name="hash_until_revoked"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
     user_id: Mapped[uuid.UUID] = mapped_column(
@@ -78,9 +85,11 @@ class ApiKey(Base):
     prefix: Mapped[str]
     """The key's first twelve characters, `act_` and eight more: what a list shows, so
     that whoever holds the key can tell which row it is. No secret, and not unique."""
-    key_hash: Mapped[bytes] = mapped_column(LargeBinary(32), unique=True)
+    key_hash: Mapped[bytes | None] = mapped_column(LargeBinary(32), unique=True)
     """SHA-256 of the whole key. The key itself was shown once, when it was made, so a
-    copy of this table can't be used as anyone."""
+    copy of this table can't be used as anyone. Emptied when the key is revoked: a key
+    is found by its hash alone, so a revoked one is never found, and nothing is kept
+    that it could be recognized by."""
     created_at: Mapped[datetime]
     last_used_at: Mapped[datetime | None]
     """When a request last carried it, written at most once a minute, so that using a
@@ -93,3 +102,6 @@ class ApiKey(Base):
     """How many requests asked with the key are in the usage ledger: those its model
     answered for nothing among them, and none that was refused or whose model failed,
     which cost nothing and have no row."""
+    revoked_at: Mapped[datetime | None]
+    """When the account revoked the key, which has had no hash since. Empty until then. A
+    key revoked before migration 0018 left no row."""

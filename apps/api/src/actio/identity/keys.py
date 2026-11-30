@@ -1,5 +1,5 @@
-"""API keys: making one, an account's keys, revoking one, recognizing one, and what one
-has spent.
+"""API keys: making one, an account's keys and its revoked ones, revoking one,
+recognizing one, and what one has spent.
 
 A key is `act_`, eight characters, `_`, and 43 more, 56 in all: digits and ASCII
 letters, drawn with `secrets`. The 43 are a little over 256 bits. With no other sign in
@@ -9,9 +9,13 @@ is enough, since a random key leaves nothing to guess faster (ADR 0033). Its fir
 twelve characters, `act_` and the eight, are its prefix, which a list shows so that
 whoever holds the key can tell which row it is: no secret, and not unique.
 
-Revoking a key deletes its row: from the next request it is answered as a key that
-never was. How many keys an account may have is its plan's to say, which the caller
-asks: nothing here reads the plans.
+Revoking a key keeps its row, dated and without its hash (ADR 0042): a key is found by
+its hash alone, so from the next request that reads it a revoked key is answered as a
+key that never was, and nothing at a use asks whether a key is revoked. The row goes on
+saying what the key spent, and the account's list says it apart from the keys that
+count. Nothing here deletes a row. How many keys an account may have is its plan's to
+say, which the caller asks: nothing here reads the plans. The keys that count against it
+are those not revoked.
 
 A key's row says what the requests asked with it have cost, and how many there were:
 the sums of its rows of the usage ledger, each added in the transaction that writes the
@@ -29,7 +33,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import func, select, union_all, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from actio.identity.models import ApiKey, User
@@ -112,14 +116,17 @@ async def make(
 ) -> tuple[str, ApiKey]:
     """Make a key called `name` for the account `user_id`, which may have `at_most`
     keys. Returns the key, shown this once, and its row. Raises `TooManyKeysError` when
-    the account has `at_most` keys already, or more.
+    the account has `at_most` keys already, or more: its keys that aren't revoked, since
+    a revoked key counts for nothing.
 
     The account's row is held until the transaction ends, before its keys are counted:
     two keys made at once are counted one after the other, and the second sees the
     first."""
     await db.execute(select(User.id).where(User.id == user_id).with_for_update())
     held = await db.scalar(
-        select(func.count()).select_from(ApiKey).where(ApiKey.user_id == user_id)
+        select(func.count())
+        .select_from(ApiKey)
+        .where(ApiKey.user_id == user_id, ApiKey.revoked_at.is_(None))
     )
     if (held or 0) >= at_most:
         raise TooManyKeysError(held or 0, at_most)
@@ -142,18 +149,79 @@ async def make(
     return text, key
 
 
-async def of_account(db: AsyncSession, user_id: uuid.UUID) -> list[ApiKey]:
-    """The account's keys, oldest first."""
-    found = select(ApiKey).where(ApiKey.user_id == user_id).order_by(ApiKey.created_at, ApiKey.id)
-    return list((await db.scalars(found)).all())
+@dataclass(frozen=True, slots=True)
+class Listed:
+    """An account's keys, as one statement read them, at one moment."""
+
+    not_revoked: list[ApiKey]
+    """Its keys that aren't revoked, oldest first: those that count against what its
+    plan allows."""
+    revoked: list[ApiKey]
+    """Its revoked keys, the one revoked last first, as many as were asked for at the
+    most."""
+    more_revoked: bool
+    """Whether it has revoked more keys than `revoked` holds."""
 
 
-async def revoke(db: AsyncSession, *, key_id: uuid.UUID, user_id: uuid.UUID) -> bool:
-    """Revoke the account's key `key_id`: its row is deleted, and it stops working at
-    the next request. Whether the account had such a key: another account's is left
-    alone, as one that isn't there."""
+async def listed(db: AsyncSession, user_id: uuid.UUID, *, revoked_at_most: int) -> Listed:
+    """The account's keys: those that aren't revoked, oldest first, and apart from them
+    its revoked ones, the one revoked last first, `revoked_at_most` of them, and whether
+    it has revoked more. Two made at one moment are in the order of their ids, the
+    smaller first, and two revoked at one moment the larger first, so that every read
+    has them in the same order.
+
+    One statement, the union of the two parts, so that both are of one moment: read in
+    two, a key revoked between them was read again by the second, which the session
+    answered with the object it held from the first, as it was (ADR 0042). It carries
+    `populate_existing`, so that each row is as the database has it whatever the session
+    held from an earlier read, and a key is in one part by its row's `revoked_at`, never
+    in both and never in neither. The revoked part asks for one row more than it lists:
+    never a count of them, which would grow with every key the account ever revoked."""
+    not_revoked = select(ApiKey).where(ApiKey.user_id == user_id, ApiKey.revoked_at.is_(None))
+    revoked = (
+        select(ApiKey)
+        .where(ApiKey.user_id == user_id, ApiKey.revoked_at.is_not(None))
+        .order_by(ApiKey.revoked_at.desc(), ApiKey.id.desc())
+        .limit(revoked_at_most + 1)
+    )
+    both = (
+        select(ApiKey)
+        .from_statement(union_all(not_revoked, revoked))
+        .execution_options(populate_existing=True)
+    )
+    rows = (await db.scalars(both)).all()
+    # No order is promised for a union's rows: each part is put in its own here, the
+    # revoked by the columns the statement cut them by.
+    gone = sorted(
+        (row for row in rows if row.revoked_at is not None),
+        key=lambda row: (row.revoked_at, row.id),
+        reverse=True,
+    )
+    return Listed(
+        not_revoked=sorted(
+            (row for row in rows if row.revoked_at is None),
+            key=lambda row: (row.created_at, row.id),
+        ),
+        revoked=gone[:revoked_at_most],
+        more_revoked=len(gone) > revoked_at_most,
+    )
+
+
+async def revoke(db: AsyncSession, *, key_id: uuid.UUID, user_id: uuid.UUID, now: datetime) -> bool:
+    """Revoke the account's key `key_id` at `now`: its row is kept, dated, and its hash
+    emptied, so that from the next request that reads it the key is found by nobody.
+    Whether the account had such a key, not revoked yet: another account's is left
+    alone, as one that isn't there, and a key revoked already keeps the time it was
+    revoked at.
+
+    One statement, by the key's id, the account's id and the key not being revoked yet,
+    never a row read and written back. A request that read the key a moment before
+    still writes when it was last used, and what it cost, to the row, which is there."""
     revoked = await db.scalar(
-        delete(ApiKey).where(ApiKey.id == key_id, ApiKey.user_id == user_id).returning(ApiKey.id)
+        update(ApiKey)
+        .where(ApiKey.id == key_id, ApiKey.user_id == user_id, ApiKey.revoked_at.is_(None))
+        .values(revoked_at=now, key_hash=None)
+        .returning(ApiKey.id)
     )
     return revoked is not None
 
@@ -204,9 +272,11 @@ async def spent(db: AsyncSession, *, key_id: uuid.UUID, credits: int) -> None:
 
     Added in the database, by one statement that adds to the columns themselves, never
     by a row read here and written back: two requests of the key recorded at once each
-    add theirs, the second once the first is committed, to what it left. A key whose row
-    is gone, revoked while its request was under way, changes nothing, and nothing is
-    raised: its request's row of the ledger names it all the same."""
+    add theirs, the second once the first is committed, to what it left. A key revoked
+    while its request was under way has its row still, which takes what the request
+    cost. An id that no row has, as a key revoked before migration 0018 left, changes
+    nothing, and nothing is raised: its request's row of the ledger names it all the
+    same."""
     await db.execute(
         update(ApiKey)
         .where(ApiKey.id == key_id)

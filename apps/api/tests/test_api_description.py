@@ -314,6 +314,36 @@ async def test_what_a_key_spent_is_in_every_answer_that_says_a_key(
         assert about["description"], member
 
 
+async def test_the_list_of_keys_says_the_revoked_ones_apart(description: dict[str, Any]) -> None:
+    """Beside the keys that count, always, both members required: the revoked keys, each
+    a key as the list says one, with what it spent and when it was revoked, and whether
+    there are more (ADR 0042). Every member of a revoked key is described but
+    `created_at`, which says itself there as in a key of the list."""
+    schemas = description["components"]["schemas"]
+    listed = schemas["KeyList"]
+    revoked = schemas["RevokedKey"]
+
+    assert set(listed["required"]) == {"keys", "at_most", "revoked", "more_revoked"}
+    assert listed["properties"]["revoked"]["type"] == "array"
+    assert listed["properties"]["revoked"]["items"] == {"$ref": "#/components/schemas/RevokedKey"}
+    assert listed["properties"]["more_revoked"]["type"] == "boolean"
+    for member in ("revoked", "more_revoked"):
+        assert listed["properties"][member]["description"], member
+    assert list(revoked["properties"]) == [*schemas["KeyOut"]["properties"], "revoked_at"]
+    assert revoked["required"] == [*schemas["KeyOut"]["required"], "revoked_at"]
+    assert revoked["properties"]["revoked_at"] == {
+        "type": "string",
+        "format": "date-time",
+        "title": "Revoked At",
+        "description": "When it was revoked.",
+    }
+    assert revoked["properties"]["spent"]["$ref"] == "#/components/schemas/KeySpent"
+    assert revoked["description"]
+    for member, about in revoked["properties"].items():
+        if member != "created_at":
+            assert about.get("description"), member
+
+
 async def test_no_operation_of_the_gateway_claims_a_422(description: dict[str, Any]) -> None:
     """The framework describes one for a route with a path parameter, or a body. No
     route under `/v1/` answers one: a body that isn't of the expected form is a 400

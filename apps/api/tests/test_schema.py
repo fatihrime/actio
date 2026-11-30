@@ -5,13 +5,16 @@ import importlib.resources
 import os
 import subprocess
 import sys
+import uuid
+from datetime import UTC, datetime
 
 import psycopg
 import pytest
 from sqlalchemy.exc import OperationalError
 
 from actio.core import schema
-from actio.core.database import create_engine
+from actio.core.database import create_engine, create_session_factory
+from actio.identity import keys
 
 VALKEY = "valkey://127.0.0.1:1/0"  # required by the settings; a migrator never connects to it
 
@@ -233,6 +236,85 @@ def test_the_keys_there_were_have_spent_nothing_and_the_rows_there_were_name_no_
         spent = connection.execute("SELECT spent_credits, spent_requests FROM api_keys")
         assert spent.fetchall() == [(0, 0)]
         assert connection.execute("SELECT key_id FROM usage_ledger").fetchall() == [(None,)]
+
+
+KEY_ROWS = "SELECT name, key_hash IS NOT NULL, revoked_at IS NOT NULL FROM api_keys ORDER BY name"
+"""Each key's row: its name, whether it has its hash, and whether it is revoked."""
+
+DENIZ_ID = uuid.UUID("01900000-0000-7000-8000-000000000001")
+REVOKED_ID = uuid.UUID("01900000-0000-7000-8000-000000000003")
+
+
+async def revoked_as_the_code_revokes(database_url: str) -> None:
+    engine = create_engine(database_url)
+    try:
+        async with create_session_factory(engine)() as db:
+            revoked = await keys.revoke(
+                db,
+                key_id=REVOKED_ID,
+                user_id=DENIZ_ID,
+                now=datetime(2026, 11, 29, 12, tzinfo=UTC),
+            )
+            await db.commit()
+    finally:
+        await engine.dispose()
+    assert revoked
+
+
+def test_a_revoked_keys_row_is_kept_and_going_back_deletes_it(database_url: str) -> None:
+    """Migration 0018 keeps a revoked key's row, dated and without its hash. The keys
+    that were there keep their hashes, and none is revoked. Of two, one is then revoked
+    as the code revokes one: going back deletes its row, as revoking did before, and keeps
+    the other, whose hash is required again. Going forward again holds the hash and the
+    revoking together again."""
+    schema.upgrade(database_url)
+    schema.downgrade(database_url, "0017")
+    with psycopg.connect(database_url) as connection:
+        connection.execute(
+            "INSERT INTO users (id, is_guest, created_at, email, password_hash)"
+            " VALUES (%s, false, now(), 'deniz@example.com', 'a hash')",
+            (DENIZ_ID,),
+        )
+        for key_id, name, drawn in (
+            ("01900000-0000-7000-8000-000000000002", "Kept", "ab"),
+            (str(REVOKED_ID), "Revoked", "cd"),
+        ):
+            connection.execute(
+                "INSERT INTO api_keys (id, user_id, name, prefix, key_hash, created_at)"
+                " VALUES (%s, %s, %s, 'act_abcdefgh', decode(repeat(%s, 32), 'hex'), now())",
+                (key_id, DENIZ_ID, name, drawn),
+            )
+
+    schema.upgrade(database_url)
+
+    with psycopg.connect(database_url) as connection:
+        assert connection.execute(KEY_ROWS).fetchall() == [
+            ("Kept", True, False),
+            ("Revoked", True, False),
+        ]
+    asyncio.run(revoked_as_the_code_revokes(database_url))
+    with psycopg.connect(database_url) as connection:
+        assert connection.execute(KEY_ROWS).fetchall() == [
+            ("Kept", True, False),
+            ("Revoked", False, True),
+        ]
+    schema.downgrade(database_url, "0017")
+    with psycopg.connect(database_url) as connection:
+        assert connection.execute("SELECT name FROM api_keys").fetchall() == [("Kept",)]
+        columns = connection.execute(
+            "SELECT column_name FROM information_schema.columns"
+            " WHERE table_name = 'api_keys' AND column_name = 'revoked_at'"
+        )
+        assert columns.fetchall() == []
+        with pytest.raises(psycopg.errors.NotNullViolation, match="key_hash"):
+            connection.execute("UPDATE api_keys SET key_hash = NULL")
+        connection.rollback()
+    assert schema.upgrade(database_url) == schema.head()
+    with psycopg.connect(database_url) as connection:
+        assert connection.execute(KEY_ROWS).fetchall() == [("Kept", True, False)]
+        with pytest.raises(psycopg.errors.CheckViolation, match="hash_until_revoked"):
+            connection.execute("UPDATE api_keys SET key_hash = NULL")
+        connection.rollback()
 
 
 def test_the_models_and_the_migrations_agree(database_url: str) -> None:
