@@ -42,7 +42,7 @@ Put directives in the last user message to change what the fake does. They are l
 | `[[say: Flat tyres]]` | For `fake-quiet`: reply with this text. Several are joined by a space, in order. `fake-chat` echoes as ever. A request that quotes the question, such as one for a conversation's title, carries the question's directives with it, so a test names its conversation by typing |
 
 ```sh
-curl -s http://127.0.0.1:8100/v1/chat/completions -H 'content-type: application/json' -d '{
+curl -s -w '\n' http://127.0.0.1:8100/v1/chat/completions -H 'content-type: application/json' -d '{
   "model": "fake-chat",
   "messages": [{"role": "user", "content": "[[think: two plus two]] What is 2+2?"}]
 }'

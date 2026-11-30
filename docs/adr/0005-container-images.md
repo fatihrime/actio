@@ -100,3 +100,19 @@ The worker asks a model for a conversation's title ([ADR 0025](0025-titles-writt
 
 - **`models`,** a network that isn't internal, joins the API and the worker. The worker stays off `edge` and publishes no port: nothing reaches it still, and `models` is its one way out. The data services stay on `backend` alone, and can't reach the internet.
 - **The rules above hold,** and the tests in `deploy/tests/` check them as for every container. The ones about the worker's networks changed on purpose; what changed, and why, is in [ADR 0024](0024-background-jobs-in-a-queue-in-postgres.md), revision of the same day.
+
+### 2026-11-30: the proxy's two folders in memory are its user's own
+
+The revision "a fourth image, the proxy with its config" runs the proxy as a non-root user, "with its two folders in memory". It could write in neither, and every start of it said three lines:
+
+- a warning, of the logger `tls`: `unable to get instance ID; storage clean stamps will be incomplete`, `mkdir /data/caddy: permission denied`;
+- an error, of the logger `tls`: `could not clean default/global storage`, `unable to acquire storage_clean lock: creating lock file: open /data/caddy/locks/storage_clean.lock: no such file or directory`;
+- an error: `unable to create folder for config autosave`, `mkdir /config/caddy: permission denied`.
+
+**Why.** The two `tmpfs` mounts, `/config` and `/data`, were root's, mode 755, and they hid the image's own `/config/caddy` and `/data/caddy`, which are mode 1777: the proxy's user, 1000:1000, could write in neither. Measured on 2026-11-30, on the running stack and in throwaway containers of its image, Caddy 2.11.9.
+
+- **Now each is that user's own:** `tmpfs` with `uid=1000,gid=1000,mode=700`. With everything else as the service has it, read-only, without capabilities, with `no-new-privileges` and as user 1000:1000, none of the three lines was said, and Caddy wrote its instance's id, its storage's locks and a copy of its config there: `/config/caddy/autosave.json`, `/data/caddy/instance.uuid`, `/data/caddy/last_clean.json` and `/data/caddy/locks/`. Nothing of it is worth keeping. Compose 5.7.1 takes the short form with options, and hands it on as written.
+- **Not the other way that worked,** the two mounts at `/config/caddy` and `/data/caddy`: it rests on the modes the image happens to give those folders.
+- **Five warnings stay, on purpose:** `admin endpoint disabled`, and for each of the two listeners, `:8080` and `127.0.0.1:2020`, `HTTP/2 skipped because it requires TLS` and `HTTP/3 skipped because it requires TLS`. Each says a choice of the config: `admin off`, and no TLS (`auto_https off`). The servers' option `protocols h1` in the global options took the four of HTTP away (tried). It isn't taken: an installation that puts TLS on this Caddyfile would be kept to HTTP/1.1 by a line it didn't write, without a word. A comment at the Caddyfile's global options says so.
+- **Why only now.** The lines were named at Phase 1's end as "two harmless errors", and never looked at. They were harmless: Caddy serves without its storage and its autosave. They are fixed in the backlog's first sweep, in which the maintainer asked for every thing named and left to be fixed.
+- **Tests:** in `deploy/tests/test_compose_policy.py`, the proxy's two folders in memory and its user's own: for each of `/config` and `/data`, one `tmpfs` entry, whose options state the `uid` and the `gid` of the service's `user`, and `mode=700`. The end-to-end stack's proxy is held to be this one already.

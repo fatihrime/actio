@@ -33,7 +33,7 @@ The rules the assistant works under live in the repository: [`AGENTS.md`](https:
 - **Rules as tests.** The containers' security rules are tests that fail when someone weakens them.
 - **Written decisions.** Each decision record lists the options weighed and the evidence behind the choice.
 - **Measured speed.** A phase ends with a [performance run](performance.md) in three browser engines, against numbers the project holds itself to. Phase 1 was the first that did. That page says what a run found, what was fixed, and what is still open.
-- **Secrets and private names.** gitleaks and a private denylist run on every commit, and CI scans the full history.
+- **Secrets and private names.** gitleaks and a private denylist run on every commit, `make lint` reads what isn't committed yet for both, and CI scans the full history.
 
 ## Examples from Phase 0
 

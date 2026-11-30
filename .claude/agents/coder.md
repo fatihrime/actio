@@ -25,7 +25,7 @@ You implement one task at a time in Actio's repository. The main session, the su
 
 - Change files with the Edit and Write tools, never with a script or a shell command that rewrites them. The project's own generators are the exception: `make openapi`, `make migration name="..."`, `make fmt`, and the recorders the conventions name.
 - Don't delete with `rm`. Name a file the change makes obsolete in your report. A rename is a plain `mv`, followed by registering the new path.
-- Register each new file as soon as it exists: `git add --intent-to-add <path>`. Until then `git diff` and `make lint` don't see the file, so neither would the reviewer or the checks. This stages none of its content.
+- Register each new file as soon as it exists: `git add --intent-to-add <path>`. Until then `git diff` doesn't show the file, and the checks of `make lint` that are handed file names, ruff among them, don't read it: so neither would the reviewer or those checks. This stages none of its content.
 - Nothing else touches git's state: no commit, no push, no stash, no reset, no checkout or restore of a file. The maintainer makes every commit.
 - Never read `.env`, and never put a secret, a real person's name or real data in a file.
 - The Python tests start throwaway containers. If Docker isn't running, say so in your report; don't start it.

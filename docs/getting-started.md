@@ -65,7 +65,7 @@ The page is built on the API, which you can also use directly. To ask the model 
 
 ```sh
 jar=$(mktemp)
-curl --silent --cookie-jar "$jar" --request POST http://localhost:8080/api/session/guest
+curl --silent --write-out '\n' --cookie-jar "$jar" --request POST http://localhost:8080/api/session/guest
 curl --no-buffer --cookie "$jar" --header 'Content-Type: application/json' \
   --data "{\"message\": {\"id\": \"$(uuidgen)\", \"parts\": [{\"type\": \"text\", \"text\": \"What is a derailleur?\"}]}}" \
   "http://localhost:8080/api/conversations/$(uuidgen)/turns"
@@ -137,7 +137,7 @@ An answer costs credits, and everyone has only so many: per session, which opens
 - **The API says the same.** With the session from the commands above:
 
     ```sh
-    curl --silent --cookie "$jar" http://localhost:8080/api/usage
+    curl --silent --write-out '\n' --cookie "$jar" http://localhost:8080/api/usage
     ```
 
     It answers with your plan, and for each limit how much is used and when it starts over. The page shows exactly this, and counts nothing itself ([ADR 0021](adr/0021-usage-limits-in-the-page.md)).
@@ -156,7 +156,7 @@ make plan email=ada@example.com plan=dev           # put it on dev
 make plan email=ada@example.com args=--default     # back on the plan for accounts
 ```
 
-Each says in one line which plan the account is on now, and after a change which it was on before. Under `make up` it runs in the API's container, with the plans file the container reads; under `make dev` beside the API, on the same database and plans file. Without `make`, that is `docker compose exec api python -m actio plan ada@example.com dev` and `./scripts/with-dev-env.sh uv run actio plan ada@example.com dev`. The change holds from the account's next question, with no restart, and what it has used in a session or a week that is still open is kept: put back on a smaller plan, an account that used more than that allows waits until the window starts over. A page that was told of a limit before the change says so until its wait is over, or until it is loaded again. An account whose plan the file no longer has gets the plan for accounts, and the API's log says so once.
+Each says in one line which plan the account is on now, and after a change which it was on before. Under `make up` it runs in the API's container, with the plans file the container reads, and with the code the container was built from: after an update of the repository, run `make up` again first, since a container built before this command answers with the roles' usage line and "unrecognized arguments: plan …". Under `make dev` it runs beside the API, on the same database and plans file. Without `make`, that is `docker compose exec api python -m actio plan ada@example.com dev` and `./scripts/with-dev-env.sh uv run actio plan ada@example.com dev`. The change holds from the account's next question, with no restart, and what it has used in a session or a week that is still open is kept: put back on a smaller plan, an account that used more than that allows waits until the window starts over. A page that was told of a limit before the change says so until its wait is over, or until it is loaded again. An account whose plan the file no longer has gets the plan for accounts, and the API's log says so once.
 
 What was used is kept in the database, in a ledger that only ever grows. See [ADR 0020](adr/0020-usage-limits-on-turns.md).
 
@@ -174,7 +174,7 @@ From a shell, with the stack running: sign up, put the account on `dev`, and mak
 
 ```sh
 jar=$(mktemp)
-curl --silent --cookie-jar "$jar" --header 'Content-Type: application/json' \
+curl --silent --write-out '\n' --cookie-jar "$jar" --header 'Content-Type: application/json' \
   --data '{"email": "ada@example.com", "password": "a long password"}' \
   http://localhost:8080/api/account
 make plan email=ada@example.com plan=dev
@@ -188,14 +188,14 @@ id=$(echo "$made" | sed -E 's/.*"id":"([^"]+)".*/\1/')
 The answer holds the whole key, `key`, beside its `id`, `name` and `prefix`, and no other answer ever will. A program sends it in either of two headers:
 
 ```sh
-curl --silent --header "Authorization: Bearer $key" http://localhost:8080/api/key
-curl --silent --header "x-api-key: $key" http://localhost:8080/api/key
+curl --silent --write-out '\n' --header "Authorization: Bearer $key" http://localhost:8080/api/key
+curl --silent --write-out '\n' --header "x-api-key: $key" http://localhost:8080/api/key
 ```
 
 Each says which key it is, whose, and on which plan. Without a key, with one that is mistyped or revoked, or with two different ones, the answer is 401; when the account's plan allows no keys, 403. The account's keys, with how many its plan allows, and revoking one:
 
 ```sh
-curl --silent --cookie "$jar" http://localhost:8080/api/keys
+curl --silent --write-out '\n' --cookie "$jar" http://localhost:8080/api/keys
 curl --silent --cookie "$jar" --request DELETE "http://localhost:8080/api/keys/$id"
 ```
 
@@ -208,8 +208,8 @@ In a browser that is logged in to Actio, <http://localhost:8080/api/docs> does t
 With a key that works, made again if you revoked the one above, the developer gateway lists the models on offer, by the names a request asks for them by, in the models file's order, as OpenAI's API lists its own; and one of them by its name:
 
 ```sh
-curl --silent --header "Authorization: Bearer $key" http://localhost:8080/v1/models
-curl --silent --header "Authorization: Bearer $key" http://localhost:8080/v1/models/standard
+curl --silent --write-out '\n' --header "Authorization: Bearer $key" http://localhost:8080/v1/models
+curl --silent --write-out '\n' --header "Authorization: Bearer $key" http://localhost:8080/v1/models/standard
 ```
 
 Each model is `{"id": "standard", "object": "model", "created": 0, "owned_by": "actio"}`: `created` is always 0, since nothing keeps when a model was made. The list doesn't say whether a model can answer right now, and asks no model's server: `GET /api/models` says that. Every error under `/v1/` is OpenAI's, `{"error": {"message": …, "type": …, "param": …, "code": …}}`: a key that is missing or isn't known is 401 with `"code": "invalid_api_key"`, a plan that allows no keys 403, and a model nobody offers 404 with `"code": "model_not_found"`. So OpenAI's own SDKs read it, here the Python one, the `openai` package, with your key where `act_…` stands:
@@ -229,7 +229,7 @@ A refusal is the SDK's own exception for its status, `AuthenticationError`, `Per
 With the same key, `POST /v1/chat/completions` answers a conversation's messages with one answer, a chat completion, whole or streamed, as OpenAI's API gives one. It is asked as a question in the chat is: of the model named, or of one that stands in for it, at the named model's price, out of the usage limits of the key's account, which `GET /api/usage` says with the account's session ([ADR 0035](adr/0035-a-chat-completion-is-asked-as-a-turn-is.md)):
 
 ```sh
-curl --silent --header "Authorization: Bearer $key" --header 'Content-Type: application/json' \
+curl --silent --write-out '\n' --header "Authorization: Bearer $key" --header 'Content-Type: application/json' \
   --data '{"model": "standard", "messages": [{"role": "user", "content": "Name a bike part."}]}' \
   http://localhost:8080/v1/chat/completions
 ```
@@ -284,6 +284,7 @@ A stream begins with the model's first piece. Until then, a refusal or a model t
 - **A usage limit reached** is a 429 with `"code": "insufficient_quota"` and `x-should-retry: false`, which OpenAI's SDKs heed: they don't ask again. **A request no model can take right now,** the providers' limits being reached, is a 429 with `"code": "rate_limit_exceeded"` and a `Retry-After`, which the SDKs wait out by themselves when it is short: up to a minute in JavaScript's, and two in Python's. Past two minutes it carries `x-should-retry: false` too, and neither tries it again; between one and two, JavaScript's still tries it twice more after short pauses of its own, and is refused each time.
 - **A model that can't answer** is a 503, one whose answer broke off a 502, and one that took too long a 504: in a stream that has begun, the same error is its last event. None of them costs anything, but for two 502s a program can bring about with its tools, a call required and not made, and an answer the provider refused for what the model did with the tools: what the model wrote for those is counted, which the error says, and the 502 carries `x-should-retry: false` (see "A program's own tools", below).
 - **A program that closes its connection** before the answer is whole stops the model, streamed or not: what it had written is counted.
+- **OpenAI's SDKs' `stream()` helpers,** which make one answer of a stream's chunks, make two things of their own of it, with any server. Of a thought, JavaScript's `finalChatCompletion()` gives the message's `reasoning` as its last piece alone, where Python's helper has all of it, as the chunks' `delta.reasoning` do: a program that wants the whole thought reads it from the chunks. Of an answer cut for its length, Python's helper gives the words whole in its events, and then raises `LengthFinishReasonError`, with tools or without: at `get_final_completion()`, after every event, `content.done` among them, or, when a tool of the request is marked `strict`, already while the events are read, at the last chunk. A program that reads a cut answer by it takes the words from the events, or from the error's `completion`. `create(stream=True)` raises nothing, and its last chunk says `length`. JavaScript's `finalChatCompletion()` gives the answer with `finish_reason` `length`, and throws its own `LengthFinishReasonError` only when a tool of the request is marked `strict`.
 
 ### A program's own tools
 
