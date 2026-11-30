@@ -14,6 +14,7 @@
 // In Node, as a program runs: in the simulated page the SDK refuses to run, taking it for
 // a browser.
 import OpenAI, { APIError } from "openai";
+import { LengthFinishReasonError } from "openai/core/error";
 import type { CompletionUsage } from "openai/resources/completions";
 import { describe, expect, it } from "vitest";
 
@@ -249,6 +250,52 @@ it("the helper makes of a stream with its usage what the same answer asked whole
     expect(answered.usage).toEqual(USAGE);
   }
   expect(final.id).toBe(whole.id);
+});
+
+it("the helper's final message has a thought's last piece alone, and the chunks all of it", async () => {
+  // The SDK assigns a member it doesn't know, as `reasoning` is to it, from each chunk in
+  // turn. The getting-started page says so, and that a program reads the whole thought
+  // from the chunks: this fails when a newer SDK does otherwise. The Python SDK's helper
+  // has all of it (`apps/api/tests/test_gateway_sdk.py`).
+  const final = await replaying("thought.sse")
+    .chat.completions.stream({ model: "standard", messages: QUESTION })
+    .finalChatCompletion();
+  const { reasoning } = (final.choices[0]?.message ?? {}) as {
+    reasoning?: string;
+  };
+
+  expect((await read("thought.sse")).thought).toBe("Two and two.");
+  expect(reasoning).toBe("and two.");
+});
+
+it("the helper gives a cut answer as it is, and throws for one only with a tool marked strict", async () => {
+  // What the getting-started page says of this SDK, beside the Python one's helper, which
+  // raises for every answer cut for its length.
+  const cut = () => replaying("cut_off.sse").chat.completions;
+  const strict = {
+    ...WEATHER,
+    function: {
+      ...WEATHER.function,
+      strict: true,
+      parameters: {
+        ...WEATHER.function.parameters,
+        additionalProperties: false,
+      },
+    },
+  };
+
+  for (const tools of [undefined, [WEATHER]]) {
+    const final = await cut()
+      .stream({ model: "standard", messages: QUESTION, tools })
+      .finalChatCompletion();
+    expect(final.choices[0]?.finish_reason).toBe("length");
+    expect(final.choices[0]?.message.content).toBe("One, two, three");
+  }
+  await expect(
+    cut()
+      .stream({ model: "standard", messages: QUESTION, tools: [strict] })
+      .finalChatCompletion(),
+  ).rejects.toBeInstanceOf(LengthFinishReasonError);
 });
 
 it("the helper makes of a stream with a call the message the same answer asked whole has", async () => {

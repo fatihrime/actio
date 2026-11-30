@@ -33,6 +33,7 @@ from openai import (
     AuthenticationError,
     BadRequestError,
     InternalServerError,
+    LengthFinishReasonError,
     NotFoundError,
     PermissionDeniedError,
     RateLimitError,
@@ -886,6 +887,83 @@ async def test_the_sdks_helper_makes_the_whole_answer_of_a_stream_with_its_usage
             "prompt_tokens_details": {"cached_tokens": 0},
         }
     assert final.id == whole.id
+
+
+async def test_the_sdks_helper_has_the_whole_thought_in_its_final_message() -> None:
+    """`stream()`, from the recorded stream of a thought in two pieces: the final message's
+    `reasoning`, a member the SDK doesn't know, is all of it. The getting-started page
+    says so beside what the JavaScript SDK's helper does, which keeps the last piece
+    alone (`apps/web/tests/contract/gateway-stream.test.ts`): this fails when a newer
+    SDK does otherwise."""
+    async with (
+        replaying("thought.sse") as sdk,
+        sdk.chat.completions.stream(model="standard", messages=question()) as stream,
+    ):
+        async for _ in stream:
+            pass
+        final = await stream.get_final_completion()
+
+    [choice] = final.choices
+    assert choice.message.to_dict()["reasoning"] == "Two and two."
+    assert choice.message.content == "Four."
+
+
+STRICT_WEATHER: Any = {
+    "type": "function",
+    "function": WEATHER["function"]
+    | {
+        "strict": True,
+        "parameters": WEATHER["function"]["parameters"] | {"additionalProperties": False},
+    },
+}
+"""`WEATHER` as a program marks a tool whose arguments it wants held to the schema."""
+
+
+READ_TO_ITS_END = "the stream was read to its end"
+
+
+@pytest.mark.parametrize(
+    ("asked", "raised_after"),
+    [
+        pytest.param({}, ["content.done", READ_TO_ITS_END], id="no-tools"),
+        pytest.param({"tools": [WEATHER]}, ["content.done", READ_TO_ITS_END], id="a-tool"),
+        pytest.param({"tools": [STRICT_WEATHER]}, [], id="a-strict-tool"),
+    ],
+)
+async def test_the_sdks_helper_gives_a_cut_answers_words_and_then_raises(
+    asked: dict[str, Any], raised_after: list[str]
+) -> None:
+    """`stream()`, from the recorded stream of an answer cut at its longest: the words
+    come whole in its events, and then it raises the SDK's own `LengthFinishReasonError`,
+    whose completion has the words. With no tools, and with a tool, every event comes
+    first, and `get_final_completion()` raises; with a tool marked `strict`, the reading
+    of the events raises already, at the last chunk, the one with the reason. The SDK's
+    doing, with any server: the getting-started page says so, and this fails when a newer
+    SDK does otherwise. `create(stream=True)` raises nothing for the same file, and its
+    last chunk says `length` (`RECORDED_STREAMS`)."""
+    words: list[str] = []
+    told: list[str] = []
+
+    async def read() -> None:
+        async with (
+            replaying("cut_off.sse") as sdk,
+            sdk.chat.completions.stream(model="standard", messages=question(), **asked) as stream,
+        ):
+            async for event in stream:
+                if event.type == "content.delta":
+                    words.append(event.delta)
+                if event.type != "chunk":
+                    told.append(event.type)
+            told.append(READ_TO_ITS_END)
+            await stream.get_final_completion()
+
+    with pytest.raises(LengthFinishReasonError) as raised:
+        await read()
+
+    assert "".join(words) == "One, two, three"
+    assert told == ["content.delta"] * 3 + raised_after
+    [choice] = raised.value.completion.choices
+    assert (choice.message.content, choice.finish_reason) == ("One, two, three", "length")
 
 
 async def test_the_sdks_helper_makes_of_a_stream_with_a_call_the_message_the_whole_answer_has() -> (
