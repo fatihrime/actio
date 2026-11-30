@@ -66,7 +66,7 @@ export function timeLeft(ms: number): string {
   if (seconds < 60) {
     return count(seconds, "second");
   }
-  const minutes = Math.ceil(seconds / 60);
+  const minutes = minutesLeft(ms);
   if (minutes < 60) {
     return count(minutes, "minute");
   }
@@ -75,6 +75,18 @@ export function timeLeft(ms: number): string {
   }
   const hours = Math.ceil(minutes / 60);
   return both(Math.floor(hours / 24), "day", hours % 24, "hour");
+}
+
+/** Whether `timeLeft` says a wait of `ms` milliseconds in hours or days, and not in
+ * minutes or seconds: from 59 minutes and a second on, which it rounds up to "1 hour". */
+export function saidInHours(ms: number): boolean {
+  return minutesLeft(ms) >= 60;
+}
+
+/** How many minutes a wait of `ms` milliseconds is, rounded up as `timeLeft` rounds it:
+ * from the whole seconds up. */
+function minutesLeft(ms: number): number {
+  return Math.ceil(Math.max(1, Math.ceil(ms / 1000)) / 60);
 }
 
 /** How long a wait of `ms` milliseconds is, roughly: for a wait that is said once, as it

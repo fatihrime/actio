@@ -35,10 +35,13 @@ const FAILURES: Record<string, string> = {
  * single answer may be (`length`), or the longest it may take, which its model's server
  * is given (`time_limit`, ADR 0028, revision "the longest an answer may take").
  *
- * The window that was filled is the one of the model that answered. When that was a
- * model asked in the place of the one asked, the page says so, and another try is
- * offered: the model asked may answer it (ADR 0028, revision "a turn says which model
- * answered, and the page says so"). */
+ * The limit that was reached is the one of the model that answered. When that was a
+ * model asked in the place of the one asked, the page says so: the model asked may
+ * have more room, or be given longer (ADR 0028, revision "a turn says which model
+ * answered, and the page says so"). At the end of its window another try is offered,
+ * which the model asked may answer; at the other two limits, as for an answer of the
+ * model asked: only where no words came. A usage limit that left an answer no more
+ * room is said as it is, whoever answered. */
 export function outcomeOf(turn: Turn, answered: boolean): string | null {
   switch (turn.status) {
     case "failed":
@@ -71,6 +74,15 @@ function completedWith(turn: Turn, answered: boolean): string | null {
       ? "The conversation has filled the model's context window, and the answer stops here. Start a new chat to go on."
       : "The conversation has filled the model's context window, and the model wrote no answer. Start a new chat to go on.";
   }
+  if (turn.finish_reason === "time_limit" && answeredInPlace(turn)) {
+    // The time its own server is given, which the model asked may be given longer.
+    if (answered) {
+      return "Another model answered in place of the one you asked, and took the longest an answer of its own may take: the answer stops here.";
+    }
+    return turn.thinking
+      ? "Another model answered in place of the one you asked, and was still thinking after the longest an answer of its own may take: it wrote no answer. Try again, or turn off “Think before answering” first."
+      : "Another model answered in place of the one you asked, and took the longest an answer of its own may take: it wrote no answer.";
+  }
   if (turn.finish_reason === "time_limit") {
     if (answered) {
       return "The answer took the longest a single answer may take, and stops here.";
@@ -84,9 +96,19 @@ function completedWith(turn: Turn, answered: boolean): string | null {
     return answered ? null : "The model gave no answer.";
   }
   // Near a usage limit an answer is given less room than the model allows (ADR 0020).
-  // When it ran out of that, the limit is why it stops.
+  // When it ran out of that, the limit is why it stops, whoever answered: the credits
+  // were held for the model asked.
   if (turn.capped_by_usage) {
     return "This answer stops here: your usage limit left no room for more of it.";
+  }
+  if (answeredInPlace(turn)) {
+    // Its own longest answer, which the model asked may write longer than.
+    if (answered) {
+      return "Another model answered in place of the one you asked, and reached the longest an answer of its own may be: the answer stops here.";
+    }
+    return turn.thinking
+      ? "Another model answered in place of the one you asked, and was still thinking when it reached the longest an answer of its own may be: it wrote no answer. Try again, or turn off “Think before answering” first."
+      : "Another model answered in place of the one you asked, and reached the longest an answer of its own may be: it wrote no answer.";
   }
   if (answered) {
     return "The answer reached the longest a single answer may be, and stops here.";

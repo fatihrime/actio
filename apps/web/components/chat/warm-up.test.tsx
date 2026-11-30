@@ -259,7 +259,7 @@ describe("a model that is asked to be loaded", () => {
       expect(
         screen.getByRole("menuitemradio", { name: "Local" }),
       ).toHaveAccessibleDescription(
-        "At its provider's limit for about 9 minutes Free",
+        "At its provider's limit for about 9 minutes. Free",
       );
     });
     expect(loaded(api.to(WARM_UP))).toEqual([`POST ${STANDARD}`]);

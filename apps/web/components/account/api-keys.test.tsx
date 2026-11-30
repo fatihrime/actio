@@ -1,7 +1,13 @@
 // An account's API keys, in its place on the page, driven as a person would: through
 // the whole page, against the fake API (tests/fake-api.ts). No whole key is written
 // here: each is drawn as the test runs (`madeKey`).
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -23,6 +29,7 @@ import {
   problem,
   revokedKey,
 } from "@/tests/fake-api";
+import { holdFrames } from "@/tests/frames";
 import { narrowWindow, open } from "@/tests/open";
 
 const SESSION = "POST /api/session/guest";
@@ -194,6 +201,26 @@ function stored(): string[] {
       const name = storage.key(at) ?? "";
       return `${name}=${storage.getItem(name) ?? ""}`;
     }),
+  );
+}
+
+/** The form a button sends. */
+function formOf(button: HTMLElement): HTMLFormElement {
+  const form = button.closest("form");
+  if (form === null) {
+    throw new Error("The button is in no form.");
+  }
+  return form;
+}
+
+/** Give the page a moment, when nothing is to change: whatever it does takes it
+ * milliseconds. */
+async function afterAMoment(): Promise<void> {
+  await act(
+    () =>
+      new Promise<void>((resolve) => {
+        setTimeout(resolve, 100);
+      }),
   );
 }
 
@@ -852,6 +879,65 @@ describe("making a key", () => {
     });
   });
 
+  it.each([
+    { how: "kept in the back/forward cache", persisted: true },
+    { how: "unloaded", persisted: false },
+  ])(
+    "takes the key off the page before the page is put away, $how, and puts the keyboard where Done puts it",
+    async ({ persisted }) => {
+      const made = madeKey({ name: "Deploy script" });
+      asAda(keyList([], 2), keyList([asListed(made)], 2)).on(MAKE, () =>
+        json(201, made),
+      );
+      const user = open("/account");
+      await make(user, "Deploy script");
+      await newKeyBox("Deploy script");
+      await waitFor(() => {
+        expect(namesListed()).toEqual(["Deploy script"]);
+      });
+
+      // Looked at before anything else can run: inside the same task as the event,
+      // before React's own work at its end (`act`) and before the browser could put
+      // the page away.
+      act(() => {
+        window.dispatchEvent(
+          new PageTransitionEvent("pagehide", { persisted }),
+        );
+
+        expect(
+          screen.queryByRole("textbox", { name: /Your new key/ }),
+        ).not.toBeInTheDocument();
+        expect(document.documentElement.outerHTML).not.toContain(made.key);
+        expect(screen.getByLabelText("Name")).toHaveFocus();
+      });
+      expect(stored().join("\n")).not.toContain(made.key);
+    },
+  );
+
+  it("changes nothing when the page is put away with no key shown", async () => {
+    asAda(keyList([MANGO], 2));
+    const user = open("/account");
+    await waitFor(() => {
+      expect(namesListed()).toEqual(["Mango"]);
+    });
+    const box = await screen.findByLabelText("Name");
+    await user.type(box, "Deploy");
+    const revoke = screen.getByRole("button", { name: "Revoke “Mango”" });
+    act(() => {
+      revoke.focus();
+    });
+
+    act(() => {
+      window.dispatchEvent(
+        new PageTransitionEvent("pagehide", { persisted: true }),
+      );
+    });
+
+    expect(box).toHaveValue("Deploy");
+    expect(revoke).toHaveFocus();
+    expect(namesListed()).toEqual(["Mango"]);
+  });
+
   it("shows the key all the same when the keys can't be read after it", async () => {
     const made = madeKey({ name: "Deploy script" });
     asAda(keyList([], 2))
@@ -919,6 +1005,63 @@ describe("copying a key", () => {
     expect(await screen.findByText("Copied.")).toBeInTheDocument();
     expect(await navigator.clipboard.readText()).toBe(key);
     expect(copy).toHaveFocus();
+  });
+
+  it("says every press anew: the line is emptied at once, and says what became of the copy once a frame has painted it empty", async () => {
+    const { user, box } = await aKeyShown();
+    const copy = screen.getByRole("button", { name: "Copy" });
+    const line = within(await section()).getByRole("status");
+    await user.click(copy);
+    await waitFor(() => {
+      expect(line).toHaveTextContent(/^Copied\.$/);
+    });
+    act(() => {
+      box.focus();
+    });
+    const nextFrame = holdFrames();
+
+    // A second press, as WebKit clicks a button, with the keyboard elsewhere.
+    fireEvent.click(copy);
+
+    // The keyboard is put on the button as soon as the copy is made, without waiting
+    // for a frame; the line is empty until one has come.
+    await waitFor(() => {
+      expect(copy).toHaveFocus();
+    });
+    expect(line).toBeEmptyDOMElement();
+    await afterAMoment();
+    expect(line).toBeEmptyDOMElement();
+
+    act(() => {
+      nextFrame();
+    });
+
+    await waitFor(() => {
+      expect(line).toHaveTextContent(/^Copied\.$/);
+    });
+  });
+
+  it("leaves nothing behind when the key is taken away between a press and the frame", async () => {
+    const { user } = await aKeyShown();
+    const nextFrame = holdFrames();
+    const asked = vi.spyOn(globalThis, "requestAnimationFrame");
+    const calledOff = vi.spyOn(globalThis, "cancelAnimationFrame");
+    await user.click(screen.getByRole("button", { name: "Copy" }));
+    // What became of it waits for a frame.
+    await waitFor(() => {
+      expect(asked).toHaveBeenCalled();
+    });
+    const frame: unknown = asked.mock.results.at(-1)?.value;
+
+    await user.click(screen.getByRole("button", { name: "Done" }));
+
+    expect(calledOff).toHaveBeenCalledWith(frame);
+    act(() => {
+      nextFrame();
+    });
+    await afterAMoment();
+    expect(screen.queryByText("Copied.")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Name")).toHaveFocus();
   });
 
   it.each([
@@ -1131,6 +1274,24 @@ describe("making a key that goes wrong", () => {
     expect(api.to(MAKE)).toHaveLength(1);
     answer.release();
     expect(await newKeyBox("Deploy script")).toHaveValue(made.key);
+    expect(api.to(MAKE)).toHaveLength(1);
+  });
+
+  it("is sent once when a script sends its form again meanwhile, past the button", async () => {
+    const made = madeKey({ name: "Deploy script" });
+    const answer = later(() => json(201, made));
+    const api = asAda(keyList([], 2)).on(MAKE, answer.answer);
+    const user = open("/account");
+    await make(user, "Deploy script");
+    const busy = await screen.findByRole("button", { name: "Making…" });
+
+    // As a browser's extension may: a `submit` sent to the form itself, which no
+    // disabled button holds back. The form's own guard does.
+    fireEvent.submit(formOf(busy));
+    answer.release();
+
+    expect(await newKeyBox("Deploy script")).toHaveValue(made.key);
+    await afterAMoment();
     expect(api.to(MAKE)).toHaveLength(1);
   });
 
@@ -1654,8 +1815,14 @@ describe("reading the keys", () => {
       screen.queryByText(/Actio's server can't be reached/),
     ).not.toBeInTheDocument();
     expect(api.to(KEYS)).toHaveLength(2);
-    // The button went with its notice: the keyboard is on the heading.
+    // The button went with its notice: the keyboard is on the heading, which shows it
+    // where the browser says that it is to be shown, as a button does.
     expect(heading()).toHaveFocus();
+    expect(heading()).toHaveClass(
+      "focus-visible:outline-2",
+      "focus-visible:outline-offset-2",
+      "focus-visible:outline-ring",
+    );
   });
 
   it("reads them anew for the next session, and shows nothing of the last one's meanwhile", async () => {

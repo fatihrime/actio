@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 
-import { atTime, onDay, timeLeft, timeLeftRoughly, timeTaken } from "./time";
+import {
+  atTime,
+  onDay,
+  saidInHours,
+  timeLeft,
+  timeLeftRoughly,
+  timeTaken,
+} from "./time";
 
 // The tests' time zone is UTC (vitest.config.mts). Between a time and its "AM" or
 // "PM" the browser puts a space that doesn't break, which `\s` matches.
@@ -90,6 +97,29 @@ describe("timeLeft", () => {
   it("never says that no time is left", () => {
     expect(timeLeft(0)).toBe("1 second");
     expect(timeLeft(-5000)).toBe("1 second");
+  });
+});
+
+describe("saidInHours", () => {
+  const SECOND = 1000;
+  const MINUTE = 60 * SECOND;
+  const HOUR = 60 * MINUTE;
+
+  it.each([
+    [0, false],
+    [59 * SECOND, false],
+    [MINUTE, false],
+    [59 * MINUTE, false],
+    // Rounded up as `timeLeft` rounds it: "1 hour".
+    [59 * MINUTE + 1, true],
+    [59 * MINUTE + SECOND, true],
+    [HOUR, true],
+    [5 * HOUR - MINUTE, true],
+    [48 * HOUR, true],
+  ])("says of %d ms whether it is said in hours: %s", (ms, inHours) => {
+    expect(saidInHours(ms)).toBe(inHours);
+    // What `timeLeft` says, by its words.
+    expect(/hour|day/.test(timeLeft(ms))).toBe(inHours);
   });
 });
 

@@ -184,6 +184,7 @@ export function Chat({
   named,
   picker,
   models,
+  readModels,
   offers,
   usage,
   onExists,
@@ -212,6 +213,9 @@ export function Chat({
    * stands in for `model`. Until they are read, a stored conversation's own read says
    * the titles (`stored.models`), and nothing else. */
   models: readonly Model[] | null;
+  /** Read the models again, at once, waiting for nothing: one function for as long as
+   * whoever holds them is on the page. */
+  readModels: () => void;
   /** The models that cost nothing, to offer when a usage limit is reached. */
   offers: Model[];
   /** The usage limits of whoever has the session. */
@@ -445,6 +449,18 @@ export function Chat({
         if (until !== null) {
           setWait({ of: error, until });
         }
+        // A question refused because its model can't answer: the models as the page
+        // last read them may say otherwise, and they are read again at once, so that
+        // the notice of a model that isn't ready, and the reads that look until it is,
+        // follow the API's word. It is the 503 that names the model's status; no other
+        // does.
+        if (
+          error instanceof ApiProblem &&
+          error.status === 503 &&
+          typeof error.problem.model_status === "string"
+        ) {
+          readModels();
+        }
       }
     },
     onData: (part) => {
@@ -645,6 +661,9 @@ export function Chat({
     follow();
     setProblem(null);
     setOpen(null);
+    // The button goes with the notice of how the turn ended: the keyboard goes on the
+    // box, where the next question is written.
+    box.current?.focus();
     void regenerate({ body: options() });
   }
 
@@ -804,8 +823,7 @@ export function Chat({
                 </p>
                 {model !== null && (
                   <p className="mt-2 text-sm text-muted-foreground">
-                    Answered by {model.title}, a model running on this
-                    installation.
+                    Answered by {model.title}.
                   </p>
                 )}
               </div>
@@ -941,6 +959,9 @@ export function Chat({
                   <NoticeButton
                     onClick={() => {
                       setProblem(null);
+                      // The button goes with its notice: the keyboard goes on the
+                      // box, where a refused question waits.
+                      box.current?.focus();
                     }}
                   >
                     Dismiss

@@ -3,7 +3,7 @@
 import { useEffect, useEffectEvent, useRef } from "react";
 
 import { Notice, NoticeButton } from "@/components/notice";
-import { timeLeft, useNow } from "@/lib/time";
+import { atTime, saidInHours, timeLeft, useNow } from "@/lib/time";
 
 const SECOND_MS = 1000;
 
@@ -19,9 +19,12 @@ const SECOND_MS = 1000;
  * slept, the next look is right.
  *
  * A screen reader says the first sentence once, as a status. The time left is a timer
- * beside it, which it reads when asked for, and not at every second (ADR 0021). The
- * time of day isn't said: the wait is an estimate for one request, mostly seconds or
- * minutes. */
+ * beside it, which it reads when asked for, and not at every second (ADR 0021). While
+ * the time left is said in hours or days, as of a model with a budget for the day, the
+ * time of day stands before it, outside the timer, as at a usage limit: "Try again at
+ * 2:30 PM, in 4 hours 59 minutes." While it is said in minutes or seconds, the time of
+ * day isn't: "Try again in 12 minutes." The two change together (ADR 0021, revision of
+ * 2026-11-30). */
 export function RefusedForNow({
   until,
   onDismiss,
@@ -36,6 +39,7 @@ export function RefusedForNow({
 }) {
   const now = useNow(SECOND_MS);
   const over = now >= until;
+  const left = until - now;
   // `NoticeButton` takes no ref: whether the keyboard is on it is asked of what holds
   // the notice, in which it is the one thing that can have the keyboard.
   const here = useRef<HTMLDivElement>(null);
@@ -59,7 +63,9 @@ export function RefusedForNow({
         </p>
         <p>
           This installation has reached the limits of its models’ providers. Try
-          again <span role="timer">in {timeLeft(until - now)}</span>.
+          again{" "}
+          {saidInHours(left) && `${atTime(new Date(until), new Date(now))}, `}
+          <span role="timer">in {timeLeft(left)}</span>.
         </p>
       </Notice>
     </div>

@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
 
 import { ApiProblem } from "@/lib/api/client";
-import type { Model, Problem } from "@/lib/api/client";
-import { freeModel, model, secondModel } from "@/tests/fake-api";
+import type { Model, Problem, Turn } from "@/lib/api/client";
+import { freeModel, model, secondModel, turn } from "@/tests/fake-api";
 import { recorded } from "@/tests/recorded";
 
-import { meetsInShort, refusedForNow } from "./outcomes";
+import { canRetry, meetsInShort, outcomeOf, refusedForNow } from "./outcomes";
 
 const NOW = Date.parse("2026-11-10T12:00:00Z");
 
@@ -226,4 +226,134 @@ describe("meetsInShort", () => {
       "second answers for now",
     );
   });
+});
+
+describe("outcomeOf, of a limit that ended an answer", () => {
+  /** What the page says of a turn asked of the default model, and its other try. */
+  function said(
+    changes: Partial<Turn>,
+    answered: boolean,
+  ): { words: string | null; again: boolean } {
+    const ended = turn(changes);
+    return {
+      words: outcomeOf(ended, answered),
+      again: canRetry(ended, answered),
+    };
+  }
+
+  const ASKED_TO_THINK =
+    " Try again, or turn off “Think before answering” first.";
+
+  // A model asked in the place of the one asked reached a limit of its own: the model
+  // asked may write longer, or be given longer. Another try only where no words came,
+  // as for the model asked.
+  it.each<[string, Partial<Turn>, boolean, string, boolean]>([
+    [
+      "the longest answer of a model that stood in, after words",
+      { finish_reason: "length" },
+      true,
+      "Another model answered in place of the one you asked, and reached the longest an answer of its own may be: the answer stops here.",
+      false,
+    ],
+    [
+      "the longest answer of a model that stood in, while it was asked to think",
+      { finish_reason: "length", thinking: true },
+      false,
+      `Another model answered in place of the one you asked, and was still thinking when it reached the longest an answer of its own may be: it wrote no answer.${ASKED_TO_THINK}`,
+      true,
+    ],
+    [
+      "the longest answer of a model that stood in, before a word",
+      { finish_reason: "length" },
+      false,
+      "Another model answered in place of the one you asked, and reached the longest an answer of its own may be: it wrote no answer.",
+      true,
+    ],
+    [
+      "the time of a model that stood in, after words",
+      { finish_reason: "time_limit" },
+      true,
+      "Another model answered in place of the one you asked, and took the longest an answer of its own may take: the answer stops here.",
+      false,
+    ],
+    [
+      "the time of a model that stood in, while it was asked to think",
+      { finish_reason: "time_limit", thinking: true },
+      false,
+      `Another model answered in place of the one you asked, and was still thinking after the longest an answer of its own may take: it wrote no answer.${ASKED_TO_THINK}`,
+      true,
+    ],
+    [
+      "the time of a model that stood in, before a word",
+      { finish_reason: "time_limit" },
+      false,
+      "Another model answered in place of the one you asked, and took the longest an answer of its own may take: it wrote no answer.",
+      true,
+    ],
+  ])("says %s", (_, changes, answered, words, again) => {
+    expect(said({ ...changes, answered_by: "second" }, answered)).toEqual({
+      words,
+      again,
+    });
+  });
+
+  it.each([true, false])(
+    "says what a usage limit left an answer as it is, whoever answered it (with words: %s)",
+    (answered) => {
+      // The credits were held for the model asked.
+      const capped = {
+        finish_reason: "length",
+        capped_by_usage: true,
+      } as const;
+      const words =
+        "This answer stops here: your usage limit left no room for more of it.";
+
+      expect(said({ ...capped, answered_by: "second" }, answered)).toEqual({
+        words,
+        again: !answered,
+      });
+      expect(said(capped, answered)).toEqual({ words, again: !answered });
+    },
+  );
+
+  it.each<[string, Partial<Turn>]>([
+    ["the model asked wrote", {}],
+    ["names no model that answered", { answered_by: null }],
+  ])(
+    "says the limits of a turn whose record %s in the words of the model asked",
+    (_, whose) => {
+      expect(said({ finish_reason: "length", ...whose }, true)).toEqual({
+        words:
+          "The answer reached the longest a single answer may be, and stops here.",
+        again: false,
+      });
+      expect(
+        said({ finish_reason: "length", thinking: true, ...whose }, false),
+      ).toEqual({
+        words: `The model was still thinking when it reached the longest a single answer may be, and wrote no answer.${ASKED_TO_THINK}`,
+        again: true,
+      });
+      expect(said({ finish_reason: "length", ...whose }, false)).toEqual({
+        words:
+          "The model reached the longest a single answer may be, and wrote no answer.",
+        again: true,
+      });
+      expect(said({ finish_reason: "time_limit", ...whose }, true)).toEqual({
+        words:
+          "The answer took the longest a single answer may take, and stops here.",
+        again: false,
+      });
+      expect(
+        said({ finish_reason: "time_limit", thinking: true, ...whose }, false),
+      ).toEqual({
+        words: `The model was still thinking after the longest a single answer may take, and wrote no answer.${ASKED_TO_THINK}`,
+        again: true,
+      });
+      expect(said({ finish_reason: "time_limit", ...whose }, false)).toEqual({
+        words:
+          "The model took the longest a single answer may take, and wrote no answer.",
+        again: true,
+      });
+    },
+  );
 });

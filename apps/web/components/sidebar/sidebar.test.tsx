@@ -251,6 +251,72 @@ describe("the list of conversations", () => {
       await screen.findByRole("link", { name: "Flat tyres" }),
     ).toBeInTheDocument();
     expect(notice).not.toBeInTheDocument();
+    // The button went with its notice: the keyboard is on the list as a whole.
+    expect(theList()).toHaveFocus();
+  });
+
+  it("keeps the keyboard on Try again while the list still can't be read", async () => {
+    const reading = later((): Response => {
+      throw new TypeError("fetch failed");
+    });
+    const api = fakeApi().on(
+      LIST,
+      () => {
+        throw new TypeError("fetch failed");
+      },
+      reading.answer,
+      () => json(200, listed(THREE)),
+    );
+    const user = open();
+    await screen.findByText("The list couldn’t be read.");
+    const again = within(theList()).getByRole("button", { name: "Try again" });
+
+    await user.click(again);
+    // While it is read again, and once that has failed too, the notice and its button
+    // stay, with the keyboard.
+    expect(again).toHaveFocus();
+    reading.release();
+    await waitFor(() => {
+      expect(api.to(LIST)).toHaveLength(2);
+    });
+    await idle(100);
+    expect(screen.getByText("The list couldn’t be read.")).toBeInTheDocument();
+    expect(again).toHaveFocus();
+
+    // Read at the next try, the notice goes, and the keyboard is on the list.
+    await user.click(again);
+
+    expect(
+      await screen.findByRole("link", { name: "Flat tyres" }),
+    ).toBeInTheDocument();
+    expect(theList()).toHaveFocus();
+  });
+
+  it("leaves the keyboard where its reader put it while the list was read again", async () => {
+    const reading = later(() => json(200, listed(THREE)));
+    fakeApi().on(
+      LIST,
+      () => {
+        throw new TypeError("fetch failed");
+      },
+      reading.answer,
+    );
+    const user = open();
+    await screen.findByText("The list couldn’t be read.");
+
+    await user.click(
+      within(theList()).getByRole("button", { name: "Try again" }),
+    );
+    // The reader goes on to the question's box before the list is there.
+    await user.click(screen.getByLabelText("Message"));
+    reading.release();
+
+    expect(
+      await screen.findByRole("link", { name: "Flat tyres" }),
+    ).toBeInTheDocument();
+    // The notice went, and the keyboard wasn't on its button any more: the list takes
+    // it from nobody.
+    expect(screen.getByLabelText("Message")).toHaveFocus();
   });
 
   it("isn't there, nor its button, while there is no session", async () => {
@@ -846,6 +912,11 @@ describe("deleting a conversation", () => {
     expect(window.location.pathname).toBe("/");
     expect(screen.queryByRole("article")).not.toBeInTheDocument();
     expect(titles()).toEqual(["Flat tyres", "Bread without yeast"]);
+    // The keyboard is on the row that took its place, as after any delete: the new
+    // conversation takes it from nobody.
+    expect(
+      screen.getByRole("link", { name: "Bread without yeast" }),
+    ).toHaveFocus();
   });
 
   it("leaves it to the server to stop the answer that was being written in it", async () => {
@@ -929,6 +1000,14 @@ describe("deleting a conversation", () => {
     expect(
       within(theList()).queryByText(/can't be reached/),
     ).not.toBeInTheDocument();
+    // The button went with its notice: the keyboard is on the list as a whole, which
+    // shows it, inside its edge, where the browser says that it is to be shown.
+    expect(theList()).toHaveFocus();
+    expect(theList()).toHaveClass(
+      "focus-visible:outline-2",
+      "focus-visible:-outline-offset-2",
+      "focus-visible:outline-ring",
+    );
   });
 });
 

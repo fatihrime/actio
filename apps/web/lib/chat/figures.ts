@@ -3,8 +3,9 @@
 // another's. The server counts the tokens and the credits, notes the moments and names
 // the model; the page only divides, and words the numbers (ADR 0015, revision "an answer
 // says what it took"; ADR 0028, revision "a turn says which model answered, and the page
-// says so"; ADR 0032, revision "an answer says which model wrote it, where there is a
-// choice").
+// says so"; ADR 0032, revisions "an answer says which model wrote it, where there is a
+// choice" and "a conversation's read names the models on offer, and an answer's line
+// names its model from the first draw", from which `ModelTitle` comes).
 import type { ModelTitle, Turn } from "@/lib/api/client";
 import { timeTaken } from "@/lib/time";
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { InAppLink } from "@/components/in-app-link";
 import { Notice, NoticeButton } from "@/components/notice";
@@ -8,6 +8,7 @@ import { UsageMeter } from "@/components/usage/meter";
 import { ApiProblem } from "@/lib/api/client";
 import type { Conversations } from "@/lib/chat/list";
 import { explain } from "@/lib/chat/outcomes";
+import { keyboardLost } from "@/lib/keyboard";
 import { conversationPath, SIGNUP } from "@/lib/location";
 import type { UsageLimits } from "@/lib/usage";
 
@@ -57,6 +58,20 @@ export function Sidebar({
     }
   }, [takesFocus]);
 
+  // "Try again" goes with its notice once the list is read: the keyboard, which was on
+  // it, goes on the list's region. While the list still can't be read, the notice and
+  // its button stay, and so does the keyboard.
+  const triedAgain = useRef(false);
+  const unread = list.error !== null;
+  useLayoutEffect(() => {
+    if (!unread && triedAgain.current) {
+      triedAgain.current = false;
+      if (keyboardLost()) {
+        region.current?.focus();
+      }
+    }
+  }, [unread]);
+
   async function rename(id: string, title: string): Promise<boolean> {
     setProblem(null);
     try {
@@ -96,11 +111,14 @@ export function Sidebar({
 
   return (
     <>
+      {/* Its outline, inside its edge, which what is around it would cut off, shows
+          where the browser says that the keyboard is to be shown: after a key, not
+          after a press of the pointer. */}
       <nav
         ref={region}
         aria-labelledby="conversations-heading"
         tabIndex={-1}
-        className="flex min-h-0 flex-1 flex-col outline-none"
+        className="flex min-h-0 flex-1 flex-col focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
       >
         <h2
           id="conversations-heading"
@@ -116,6 +134,8 @@ export function Sidebar({
                 <NoticeButton
                   onClick={() => {
                     setProblem(null);
+                    // The button goes with its notice.
+                    region.current?.focus();
                   }}
                 >
                   Dismiss
@@ -129,7 +149,14 @@ export function Sidebar({
             <Notice
               tone="warning"
               actions={
-                <NoticeButton onClick={list.refresh}>Try again</NoticeButton>
+                <NoticeButton
+                  onClick={() => {
+                    triedAgain.current = true;
+                    list.refresh();
+                  }}
+                >
+                  Try again
+                </NoticeButton>
               }
             >
               <p className="font-medium">The list couldn’t be read.</p>

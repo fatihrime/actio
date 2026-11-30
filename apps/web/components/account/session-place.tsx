@@ -25,6 +25,7 @@ export function SessionPlace({
   hasConversations,
   onEntered,
   onLoggedOut,
+  keyboardToMain,
 }: {
   place: "login" | "signup" | "account";
   session: Session;
@@ -35,19 +36,23 @@ export function SessionPlace({
   onEntered: (me: Me) => void;
   /** Called when this browser's session has ended. */
   onLoggedOut: () => void;
+  /** Put the keyboard on the page's `main`, which this stands in. */
+  keyboardToMain: () => void;
 }) {
   const { me } = session;
   // Not before the API has said whose session this is. A form sent while a guest
   // session is still being started could be overtaken by it: the browser would end
   // up with the guest's cookie, after a login that had worked.
   if (session.starting) {
-    return <SessionStatus session={session} />;
+    return <SessionStatus session={session} keyboardToMain={keyboardToMain} />;
   }
   const guest = me?.is_guest === true;
 
   if (place === "account") {
     if (me === undefined) {
-      return <SessionStatus session={session} />;
+      return (
+        <SessionStatus session={session} keyboardToMain={keyboardToMain} />
+      );
     }
     return guest ? (
       <Panel title="Your account">

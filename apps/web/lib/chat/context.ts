@@ -2,10 +2,13 @@
 // words. The server says how many tokens of the window a conversation takes after each
 // turn (`context_tokens`): what goes back to a model with the next question, and what
 // doesn't, is its rule, and the page doesn't copy it. The page takes the newest figure
-// there is, divides it by the window, and adds up nothing (ADR 0015, revision "the page
-// says how full the model's window is"). The figure is the model's that answered its
-// turn, which may be one asked in the place of the one asked: so is the window (ADR
-// 0028, revision "a turn says which model answered, and the page says so").
+// there is, divides it by the model's room, and adds up nothing (ADR 0015, revision
+// "the page says how full the model's window is"). The room is what the list of models
+// says as `context_window`: the model's context window, or what its server takes from
+// this installation's account in a minute, when that is less (ADR 0029). The figure is
+// the model's that answered its turn, which may be one asked in the place of the one
+// asked: so is the room (ADR 0028, revision "a turn says which model answered, and the
+// page says so").
 import type { Model, Turn } from "@/lib/api/client";
 import { shareOf } from "@/lib/usage";
 
@@ -13,16 +16,16 @@ import { answeredBy, WHOLE } from "./figures";
 import { turnOf } from "./messages";
 import type { ChatMessage } from "./messages";
 
-/** From this share of the window on, the meter says that a new chat is due soon. */
+/** From this share of the room on, the meter says that a new chat is due soon. */
 export const NEARLY_FULL = 90;
 
 /** What the meter says of a conversation. */
 export interface ContextFill {
-  /** How full the window is, for a bar: from 0 to 100. */
+  /** How full the room is, for a bar: from 0 to 100. */
   percent: number;
   /** The same in words: "39% full", "under 1% full", never more than "100% full". */
   share: string;
-  /** The tokens the conversation takes, of those the window holds: "3,214 of 8,192
+  /** The tokens the conversation takes, of those the room holds: "3,214 of 8,192
    * tokens". */
   count: string;
   /** Whether the share is `NEARLY_FULL` or more. */
@@ -33,13 +36,13 @@ export interface ContextFill {
  * it ends with a question (the turn that last tried to answer it), for `model`, the
  * model that answers, among `models`, the models on offer.
  *
- * The newest figure is of the model that answered its turn (`answeredBy`), in that
- * model's own window. It is said when that model may answer the next question: the
- * model that answers, or one that stands in for it (`then`), whose window `models`
- * says. Nothing while no turn has a figure, before the models are known, or when the
- * newest figure is any other model's: those are another window's tokens, as when the
- * model that costs nothing answers at a usage limit. A turn that is running, was
- * stopped or failed has no figure, and the one before it stands. */
+ * The newest figure is of the model that answered its turn (`answeredBy`), over that
+ * model's own room. It is said when that model may answer the next question: the
+ * model that answers, or one that stands in for it (`then`), whose room `models` says.
+ * Nothing while no turn has a figure, before the models are known, or when the newest
+ * figure is any other model's: those are another window's tokens, as when the model
+ * that costs nothing answers at a usage limit. A turn that is running, was stopped or
+ * failed has no figure, and the one before it stands. */
 export function contextFill(
   messages: ChatMessage[],
   open: Turn | null,

@@ -1,6 +1,12 @@
 // Signing up, logging in, the account and logging out, driven as a person would:
 // through the whole page, against the fake API (tests/fake-api.ts).
-import { screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 
@@ -11,6 +17,7 @@ import {
   fakeApi,
   GUEST,
   json,
+  later,
   listed,
   problem,
   question,
@@ -69,6 +76,26 @@ async function fillIn(
       await user.type(await screen.findByLabelText(label), text);
     }
   }
+}
+
+/** The form a button sends. */
+function formOf(button: HTMLElement): HTMLFormElement {
+  const form = button.closest("form");
+  if (form === null) {
+    throw new Error("The button is in no form.");
+  }
+  return form;
+}
+
+/** Give the page a moment, when nothing is to change: whatever it does takes it
+ * milliseconds. */
+async function afterAMoment(): Promise<void> {
+  await act(
+    () =>
+      new Promise<void>((resolve) => {
+        setTimeout(resolve, 100);
+      }),
+  );
 }
 
 describe("signing up", () => {
@@ -284,6 +311,27 @@ describe("signing up", () => {
     expect(await screen.findByLabelText("Message")).toBeInTheDocument();
   });
 
+  it("is sent once when a script sends its form again meanwhile, past the button", async () => {
+    const answer = later(() => json(201, account({ id: GUEST.id })));
+    const api = fakeApi().on(SIGN_UP, answer.answer);
+    const user = open("/signup");
+    await fillIn(user, {
+      "Email address": "ada@example.com",
+      Password: GOOD_PASSWORD,
+    });
+    await user.click(screen.getByRole("button", { name: "Sign up" }));
+    const busy = await screen.findByRole("button", { name: "Signing up…" });
+
+    // As a browser's extension may: a `submit` sent to the form itself, which no
+    // disabled button holds back. The form's own guard does.
+    fireEvent.submit(formOf(busy));
+    answer.release();
+
+    expect(await screen.findByLabelText("Message")).toBeInTheDocument();
+    await afterAMoment();
+    expect(api.to(SIGN_UP)).toHaveLength(1);
+  });
+
   it("shows the password while it is typed, when asked", async () => {
     fakeApi();
     const user = open("/signup");
@@ -368,6 +416,28 @@ describe("logging in", () => {
     expect(screen.getByLabelText("Password")).toHaveValue("not the password");
     expect(screen.getByLabelText("Password")).toHaveFocus();
     expect(window.location.pathname).toBe("/login");
+    expect(api.to(LOG_IN)).toHaveLength(1);
+  });
+
+  it("is sent once when a script sends its form again meanwhile, past the button", async () => {
+    const answer = later(() => json(200, ADA));
+    const api = fakeApi().on(LOG_IN, answer.answer);
+    const user = open("/login");
+    await fillIn(user, {
+      "Email address": "ada@example.com",
+      Password: GOOD_PASSWORD,
+    });
+    await user.click(screen.getByRole("button", { name: "Log in" }));
+    const busy = await screen.findByRole("button", { name: "Logging in…" });
+    expect(busy).toBeDisabled();
+
+    // As a browser's extension may: a `submit` sent to the form itself, which no
+    // disabled button holds back. The form's own guard does.
+    fireEvent.submit(formOf(busy));
+    answer.release();
+
+    expect(await screen.findByLabelText("Message")).toBeInTheDocument();
+    await afterAMoment();
     expect(api.to(LOG_IN)).toHaveLength(1);
   });
 
@@ -570,6 +640,32 @@ describe("the account", () => {
     expect(window.location.pathname).toBe("/account");
   });
 
+  it("changes the password once when a script sends its form again meanwhile, past the button", async () => {
+    const answer = later(done);
+    const api = asAda().on(PASSWORD, answer.answer);
+    const user = open("/account");
+    await fillIn(user, {
+      "Current password": GOOD_PASSWORD,
+      "New password": "staple battery horse",
+    });
+    await user.click(screen.getByRole("button", { name: "Change password" }));
+    const busy = await screen.findByRole("button", { name: "Changing…" });
+    expect(busy).toBeDisabled();
+
+    // As a browser's extension may: a `submit` sent to the form itself, which no
+    // disabled button holds back. The form's own guard does.
+    fireEvent.submit(formOf(busy));
+    answer.release();
+
+    expect(
+      await screen.findByText(
+        "Your password is changed. Every other browser was logged out.",
+      ),
+    ).toBeInTheDocument();
+    await afterAMoment();
+    expect(api.to(PASSWORD)).toHaveLength(1);
+  });
+
   it("says so under the current password when it is wrong", async () => {
     asAda().on(PASSWORD, () => problem(403, "The current password is wrong."));
     const user = open("/account");
@@ -675,6 +771,8 @@ describe("logging out", () => {
     expect(screen.queryByRole("link", { name: "Flat tyres" })).toBeNull();
     expect(screen.queryByText(/ada@example.com/)).not.toBeInTheDocument();
     expect(screen.getByLabelText("Message")).toBeInTheDocument();
+    // The button went with the account's place: the keyboard is on what held it.
+    expect(main()).toHaveFocus();
   });
 
   it("shows nothing of the account while the next session is being started", async () => {

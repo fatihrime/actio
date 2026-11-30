@@ -260,12 +260,14 @@ test("the menu says under each model's title what it costs, and which model answ
   // ready, and that a question to it is given to the default model first, which its
   // row says before its cost. The default model's row says nothing before its cost:
   // its breaker, which Local shares, opens on three failed calls of five at the least,
-  // and one run of these tests has the fake fail two (e2e/turns.spec.ts).
+  // and one run of these tests has the fake fail two (e2e/turns.spec.ts). What a
+  // question would meet ends with a full stop that only a screen reader is given, so
+  // that the cost after it is a sentence of its own.
   const lines = {
     "Fake model": ["1 credit a token"],
     Local: ["Free"],
     Namer: ["1 credit a token written, 0.25 read"],
-    Away: ["Fake model answers for now", "1 credit a token"],
+    Away: ["Fake model answers for now.", "1 credit a token"],
   };
   for (const [title, said] of Object.entries(lines)) {
     const row = picker.row(title);
@@ -292,7 +294,7 @@ test("the menu says under each model's title what it costs, and which model answ
   // answers above what it costs.
   const away = picker.row("Away");
   const answers = await away
-    .getByText("Fake model answers for now", { exact: true })
+    .getByText("Fake model answers for now.", { exact: true })
     .boundingBox();
   const awayCost = await away
     .getByText("1 credit a token", { exact: true })
@@ -301,6 +303,35 @@ test("the menu says under each model's title what it costs, and which model answ
     throw new Error("Something of Away's row isn't drawn.");
   }
   expect(awayCost.y).toBeGreaterThanOrEqual(answers.y + answers.height - 1);
+  // Each line under a title is a line of its own letters, and its row as high as its
+  // lines and no higher: left to stand in a line of the title's larger letters, as
+  // either is without its own class when the other has its, it stood 3 px lower and
+  // made its row 4 px higher, which the checks above don't see (measured on 2026-11-30,
+  // the same in Chromium, Firefox and WebKit). By the lines' heights as the styles state
+  // them, and not by how high a line's own box is, which goes by its letters' font.
+  for (const [row, said] of [
+    [namer, ["Namer", "1 credit a token written, 0.25 read"]],
+    [away, ["Away", "Fake model answers for now.", "1 credit a token"]],
+  ] as const) {
+    let lines = 0;
+    for (const line of said) {
+      lines += await row
+        .getByText(line, { exact: true })
+        .evaluate((drawn) => parseFloat(getComputedStyle(drawn).lineHeight));
+    }
+    const high = await row.evaluate((drawn) => {
+      const style = getComputedStyle(drawn);
+      return {
+        row: drawn.getBoundingClientRect().height,
+        edges:
+          parseFloat(style.paddingTop) +
+          parseFloat(style.paddingBottom) +
+          parseFloat(style.borderTopWidth) +
+          parseFloat(style.borderBottomWidth),
+      };
+    });
+    expect(Math.abs(high.row - high.edges - lines)).toBeLessThan(0.5);
+  }
 });
 
 test("a model chosen and asked until it is at its provider's limit says so in its row, before its cost", async ({
@@ -310,9 +341,9 @@ test("a model chosen and asked until it is at its provider's limit says so in it
   const picker = pickerOf(page);
   /** What Rationed's row says while a question to it is refused for now: for a minute
    * at the most, which is said "about 1 minute", and in its last second "under a
-   * minute". */
+   * minute". The full stop is a screen reader's alone. */
   const atItsLimit =
-    /^At its provider's limit for (under a minute|about 1 minute) 1 credit a token$/;
+    /^At its provider's limit for (under a minute|about 1 minute)\. 1 credit a token$/;
   await chat.open();
   await picker.button.click();
   await picker.row("Rationed").click();

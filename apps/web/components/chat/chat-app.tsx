@@ -26,6 +26,7 @@ import { holdPlacesFor } from "@/lib/chat/places";
 import { warmUp } from "@/lib/chat/warm-up";
 import { LIST_HIDDEN_KEY, markListAway } from "@/lib/frame";
 import { newId } from "@/lib/ids";
+import { keyboardTo } from "@/lib/keyboard";
 import {
   ACCOUNT,
   conversationPath,
@@ -181,6 +182,21 @@ export function ChatApp() {
     go(conversationPath(id), { replace: true });
   }, [id]);
 
+  // Where the keyboard goes after a button of a notice that stands in the place of
+  // what the page shows, and goes with it: what stands there is replaced whole, by a
+  // status, by the notice again, or by the page, and `main` is the one element that is
+  // there through all of it. Put there at the press, not left to the button's going.
+  // `main` can take the keyboard only while it has it from here (`keyboardTo`): one
+  // that always could would take it at every press on what is in it.
+  const main = useRef<HTMLElement>(null);
+  const keyboardToMain = useCallback(() => {
+    if (main.current !== null) {
+      keyboardTo(main.current);
+    }
+  }, []);
+
+  // Moves no keyboard: "New chat", and a conversation deleted from the list, call it
+  // too, and the list has put the keyboard on a row by then.
   function startNew({ replace = false } = {}) {
     setFresh(newId());
     setOver(false);
@@ -189,10 +205,12 @@ export function ChatApp() {
 
   // A session that has ended can't be had back: a guest's is gone with the guest, and
   // an account's needs its password again. A new session starts as a guest, with a
-  // new conversation, and nothing of the one before.
+  // new conversation, and nothing of the one before. Whatever ends the session goes
+  // with what stood on the page.
   function startOver() {
     session.startOver();
     startNew({ replace: true });
+    keyboardToMain();
   }
 
   // After signing up or logging in: back to where the chat was left. A guest's
@@ -328,7 +346,15 @@ export function ChatApp() {
             )}
           </>
         )}
-        <main className="flex min-w-0 flex-1 flex-col">
+        {/* It takes the keyboard only while the page has put it there, and has no
+            `tabindex` of its own: `keyboardTo` gives it one and takes it away again,
+            and React, which owns no such attribute here, leaves it as that left it.
+            Its outline, inside its edge, which what is around it would cut off, shows
+            where the browser says that the keyboard is to be shown. */}
+        <main
+          ref={main}
+          className="flex min-w-0 flex-1 flex-col focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+        >
           {place.kind !== "chat" ? (
             <SessionPlace
               place={place.kind}
@@ -336,9 +362,10 @@ export function ChatApp() {
               hasConversations={(list.items?.length ?? 0) > 0}
               onEntered={enter}
               onLoggedOut={startOver}
+              keyboardToMain={keyboardToMain}
             />
           ) : me === undefined ? (
-            <SessionStatus session={session} />
+            <SessionStatus session={session} keyboardToMain={keyboardToMain} />
           ) : (
             <Current
               id={id}
@@ -351,6 +378,7 @@ export function ChatApp() {
               onActivity={list.refresh}
               onStartNew={startNew}
               onStartOver={startOver}
+              keyboardToMain={keyboardToMain}
             />
           )}
         </main>
@@ -426,6 +454,7 @@ function Current({
   onActivity,
   onStartNew,
   onStartOver,
+  keyboardToMain,
 }: {
   id: string;
   load: boolean;
@@ -436,6 +465,8 @@ function Current({
   onActivity: () => void;
   onStartNew: () => void;
   onStartOver: () => void;
+  /** Put the keyboard on the page's `main`. */
+  keyboardToMain: () => void;
 }) {
   // The reader's choice of the model that answers: this browser's, one for every
   // conversation, and so held here, above each (ADR 0032).
@@ -485,6 +516,8 @@ function Current({
     named,
     picker,
     models: models?.models ?? null,
+    // A question refused because its model can't answer has them read again.
+    readModels: readAgain,
     // The models that cost nothing, as far as this installation still offers them.
     offers: (usage.reached?.free ?? []).flatMap(
       (free) => models?.models.find((model) => model.id === free) ?? [],
@@ -497,7 +530,12 @@ function Current({
   // Keyed by the id: a conversation that is opened again is loaded again, and never
   // shown as it was the last time it was on the page.
   return load ? (
-    <StoredChat key={id} {...chat} onStartNew={onStartNew} />
+    <StoredChat
+      key={id}
+      {...chat}
+      onStartNew={onStartNew}
+      keyboardToMain={keyboardToMain}
+    />
   ) : (
     <Chat key={id} {...chat} stored={null} />
   );
@@ -511,12 +549,14 @@ function StoredChat({
   named,
   picker,
   models,
+  readModels,
   offers,
   usage,
   onExists,
   onActivity,
   onStartNew,
   onStartOver,
+  keyboardToMain,
 }: {
   id: string;
   holder: string | null;
@@ -524,12 +564,14 @@ function StoredChat({
   named: string | null;
   picker: ReactElement | null;
   models: readonly Model[] | null;
+  readModels: () => void;
   offers: Model[];
   usage: UsageLimits;
   onExists: () => void;
   onActivity: () => void;
   onStartNew: () => void;
   onStartOver: () => void;
+  keyboardToMain: () => void;
 }) {
   const loaded = useStored(id);
   // Its answers wait for the code that shows them as markdown, which is on its way by
@@ -552,13 +594,29 @@ function StoredChat({
   if (loaded.state === "failed") {
     return (
       <div className="mx-auto w-full max-w-3xl px-4 py-10">
+        {/* Each button goes with its notice, which the page, or the conversation's
+            loading, replaces. */}
         <Notice
           tone="warning"
           actions={
             loaded.missing ? (
-              <NoticeButton onClick={onStartNew}>Start a new chat</NoticeButton>
+              <NoticeButton
+                onClick={() => {
+                  onStartNew();
+                  keyboardToMain();
+                }}
+              >
+                Start a new chat
+              </NoticeButton>
             ) : (
-              <NoticeButton onClick={loaded.retry}>Try again</NoticeButton>
+              <NoticeButton
+                onClick={() => {
+                  loaded.retry();
+                  keyboardToMain();
+                }}
+              >
+                Try again
+              </NoticeButton>
             )
           }
         >
@@ -578,6 +636,7 @@ function StoredChat({
       named={named}
       picker={picker}
       models={models}
+      readModels={readModels}
       offers={offers}
       usage={usage}
       onExists={onExists}

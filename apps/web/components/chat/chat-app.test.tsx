@@ -124,6 +124,9 @@ describe("a first visit", () => {
     expect(await screen.findByLabelText("Message")).toBeInTheDocument();
     expect(api.to("POST /api/session/guest")).toHaveLength(1);
     expect(screen.getByText(/Answered by Qwen 3.5 4B/)).toBeInTheDocument();
+    // What holds the page takes the keyboard only while the page puts it there: a
+    // press on what is in it would put it there otherwise.
+    expect(screen.getByRole("main")).not.toHaveAttribute("tabindex");
   });
 
   it("keeps the header's buttons in their places, out of reach, until the session is known", async () => {
@@ -192,7 +195,26 @@ describe("a first visit", () => {
 
     await user.click(screen.getByRole("button", { name: "Try again" }));
 
+    // The button went with its notice, and "Starting…" stands there: the keyboard is
+    // on what holds them, and stays there when the chat comes.
+    const main = screen.getByRole("main");
+    expect(main).toHaveFocus();
+    expect(main).toHaveAttribute("tabindex", "-1");
     expect(await screen.findByLabelText("Message")).toBeInTheDocument();
+    expect(main).toHaveFocus();
+    // It shows where the browser says that the keyboard is to be shown, inside its
+    // own edge.
+    expect(main).toHaveClass(
+      "focus-visible:outline-2",
+      "focus-visible:-outline-offset-2",
+      "focus-visible:outline-ring",
+    );
+
+    // The keyboard goes on: from then on it can't take it, as before.
+    await user.tab();
+
+    expect(main).not.toHaveFocus();
+    expect(main).not.toHaveAttribute("tabindex");
   });
 
   it("says so when the server can't be reached", async () => {
@@ -454,6 +476,8 @@ describe("an answer that doesn't arrive whole", () => {
 
     await user.click(screen.getByRole("button", { name: "Try again" }));
 
+    // The button goes with its notice: the keyboard is on the box at the press.
+    expect(screen.getByLabelText("Message")).toHaveFocus();
     expect(
       await screen.findByText("Echo: Why is the sky blue?"),
     ).toBeInTheDocument();
@@ -462,6 +486,7 @@ describe("an answer that doesn't arrive whole", () => {
       thinking: false,
     });
     expect(screen.queryByText(/too busy/)).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Message")).toHaveFocus();
   });
 
   it("says when the model gave no answer, and asks it again when asked", async () => {
@@ -586,9 +611,10 @@ describe("an answer that doesn't arrive whole", () => {
     expect(screen.getAllByRole("article")).toHaveLength(1);
   });
 
-  // Two limits can end an answer, and the turn's record says which: the end of the
-  // model's context window, or the longest a single answer may be. Another try helps
-  // only where no words came, and never at the window's end, which it meets again.
+  // Three limits can end an answer, and the turn's record says which: the end of the
+  // model's context window, the longest a single answer may be, or the longest it may
+  // take. Another try helps only where no words came, and never at the window's end,
+  // which it meets again.
   it.each([
     {
       ending: "the end of the context window, after words",
@@ -698,6 +724,24 @@ describe("an answer that doesn't arrive whole", () => {
       by: { finish_reason: "time_limit" },
       left: "a thought",
       said: "The model took the longest a single answer may take, and wrote no answer.",
+      again: true,
+    },
+    // A model that stood in for the one asked reached a limit of its own, which the
+    // model asked may not have: said in words of their own, and another try offered
+    // as for the model asked.
+    {
+      ending: "the longest answer of a model that stood in, after words",
+      by: { finish_reason: "length", answered_by: "second" },
+      left: "words",
+      said: "Another model answered in place of the one you asked, and reached the longest an answer of its own may be: the answer stops here.",
+      again: false,
+    },
+    {
+      ending:
+        "the time of a model that stood in, after a thought it wasn't asked for",
+      by: { finish_reason: "time_limit", answered_by: "second" },
+      left: "a thought",
+      said: "Another model answered in place of the one you asked, and took the longest an answer of its own may take: it wrote no answer.",
       again: true,
     },
   ] as const)(
@@ -1239,6 +1283,8 @@ describe("a question the API refuses", () => {
     await user.click(screen.getByRole("button", { name: "Dismiss" }));
 
     expect(screen.queryByText(/Too many messages/)).not.toBeInTheDocument();
+    // The button went with its notice: the keyboard is where the question waits.
+    expect(screen.getByLabelText("Message")).toHaveFocus();
   });
 
   it("says so when the session has ended, and starts a new one when asked", async () => {
@@ -1261,12 +1307,16 @@ describe("a question the API refuses", () => {
       screen.getByRole("button", { name: "Start a new session" }),
     );
 
+    // The button goes with the page it was on: the keyboard is on what holds that.
+    expect(screen.getByRole("main")).toHaveFocus();
     await waitFor(() => {
       expect(api.to("POST /api/session/guest")).toHaveLength(2);
     });
     expect(
       screen.queryByText("Your session has ended."),
     ).not.toBeInTheDocument();
+    expect(await screen.findByLabelText("Message")).toBeInTheDocument();
+    expect(screen.getByRole("main")).toHaveFocus();
   });
 });
 
@@ -1303,6 +1353,61 @@ describe("a model that can't answer", () => {
       await screen.findByText("Qwen 3.5 4B can't be reached."),
     ).toBeInTheDocument();
     expect(screen.getByText(/Start Ollama/)).toBeInTheDocument();
+  });
+
+  it("is noticed at once when a question to it is refused for it, though the models were read as ready", async () => {
+    // Its server went away after the models were read. The question is refused with
+    // the 503 that names the model's status, and the models are read again at once:
+    // no focus of the window, and no wait.
+    const api = fakeApi()
+      .on(
+        "GET /api/models",
+        () => json(200, models()),
+        () => json(200, models({ status: "unreachable" })),
+      )
+      .on(TURNS, () =>
+        problem(503, "This model's server can't be reached.", {
+          model: "standard",
+          model_status: "unreachable",
+        }),
+      )
+      .on(CONVERSATION, () => problem(404, "No such conversation."));
+    const user = open();
+    await screen.findByText("Answered by Qwen 3.5 4B.");
+    expect(api.to("GET /api/models")).toHaveLength(1);
+
+    await ask(user, "Why is the sky blue?");
+
+    // The refusal, as ever, and the notice of the model, from the list read again.
+    expect(
+      await screen.findByText("This model's server can't be reached."),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByText("Qwen 3.5 4B can't be reached."),
+    ).toBeInTheDocument();
+    expect(api.to("GET /api/models")).toHaveLength(2);
+    expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+  });
+
+  it("is read again by no other refusal of a question", async () => {
+    // A 503 that names no model's status, as when the usage can't be counted.
+    const api = fakeApi()
+      .on(TURNS, () =>
+        problem(503, "This can't be done right now. Try again in a moment."),
+      )
+      .on(CONVERSATION, () => problem(404, "No such conversation."));
+    const user = open();
+    await screen.findByText("Answered by Qwen 3.5 4B.");
+
+    await ask(user, "Why is the sky blue?");
+
+    expect(
+      await screen.findByText(
+        "This can't be done right now. Try again in a moment.",
+      ),
+    ).toBeInTheDocument();
+    await afterAMoment();
+    expect(api.to("GET /api/models")).toHaveLength(1);
   });
 });
 
@@ -1451,6 +1556,20 @@ describe("a conversation's address", () => {
 
     expect(await screen.findByLabelText("Message")).toBeInTheDocument();
     expect(window.location.pathname).toBe("/");
+    // The button went with its notice: the keyboard is on what held it.
+    const main = screen.getByRole("main");
+    expect(main).toHaveFocus();
+
+    // A press on what is in it, as on its words: from then on it can't take the
+    // keyboard, and the press puts it where it did before, on nothing.
+    await user.pointer({
+      keys: "[MouseLeft]",
+      target: screen.getByText("What would you like to know?"),
+    });
+
+    expect(main).not.toHaveAttribute("tabindex");
+    expect(main).not.toHaveFocus();
+    expect(document.body).toHaveFocus();
   });
 
   it("can be tried again when loading it failed", async () => {
@@ -1468,9 +1587,13 @@ describe("a conversation's address", () => {
 
     await user.click(await screen.findByRole("button", { name: "Try again" }));
 
+    // The button went with its notice, and "Loading the conversation…" stands there:
+    // the keyboard is on what holds them, and stays there when the conversation comes.
+    expect(screen.getByRole("main")).toHaveFocus();
     expect(
       await screen.findByText("Echo: Why is the sky blue?"),
     ).toBeInTheDocument();
+    expect(screen.getByRole("main")).toHaveFocus();
   });
 });
 
@@ -1510,6 +1633,8 @@ describe("an answer that is being written, and that this page isn't reading", ()
     expect(
       await screen.findByText("What would you like to know?"),
     ).toBeInTheDocument();
+    // Its button keeps the keyboard: a new chat moves none.
+    expect(screen.getByRole("button", { name: "New chat" })).toHaveFocus();
     // The page stopped reading. It asked nobody to stop writing: a request for that
     // would have no answer here, and fail the test. Nor did it look again.
     expect(api.to(STREAM)[0]?.signal?.aborted).toBe(true);

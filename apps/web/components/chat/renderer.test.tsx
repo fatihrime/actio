@@ -30,7 +30,7 @@ import {
 } from "@/tests/fake-api";
 import type { FakeApi } from "@/tests/fake-api";
 import { holdFrames } from "@/tests/frames";
-import { RECORDED } from "@/tests/recorded";
+import { recorded, RECORDED } from "@/tests/recorded";
 
 import type * as MarkdownModule from "./markdown";
 
@@ -561,6 +561,54 @@ function askedIn(api: FakeApi): { conversation: string; question: string } {
   };
 }
 
+/** The recorded turn of an answer that waited its turn (`waited.sse`), without the two
+ * numbers after its first: it says that it waits behind two answers, and then its words
+ * come. Sent by hand, as `sentByHand` sends a recording: `send(count)` sends its next
+ * `count` events, and `end` the rest of them. For one request. */
+function waitsThenWords(): {
+  answer: () => Response;
+  send: (count?: number) => void;
+  end: () => void;
+} {
+  const all = recorded("waited.sse")
+    .split("\n\n")
+    .filter(
+      (event) =>
+        event.trim() !== "" &&
+        !event.includes('"behind":1') &&
+        !event.includes('"behind":0'),
+    );
+  let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+  const body = new ReadableStream<Uint8Array>({
+    start(given) {
+      controller = given;
+    },
+  });
+  let sent = 0;
+  function send(count = 1) {
+    for (const event of all.slice(sent, sent + count)) {
+      controller?.enqueue(new TextEncoder().encode(`${event}\n\n`));
+    }
+    sent += count;
+    if (sent >= all.length) {
+      controller?.close();
+    }
+  }
+  return {
+    answer: () =>
+      new Response(body, {
+        headers: {
+          "content-type": "text/event-stream; charset=utf-8",
+          "x-vercel-ai-ui-message-stream": "v1",
+        },
+      }),
+    send,
+    end: () => {
+      send(all.length - sent);
+    },
+  };
+}
+
 /** Let time go by, more than the second within which the page looks at the clock. */
 async function pastALook(): Promise<void> {
   await act(
@@ -623,6 +671,49 @@ describe("an answer that arrives while the code is on its way", () => {
     expect(shown).toHaveTextContent("Echo: Name two bike parts.");
     expect(seen.some((text) => text.includes("Echo: Name"))).toBe(true);
     expect(seen.filter((text) => text.includes("*"))).toEqual([]);
+  });
+
+  it("says that it waits for the model, and behind no other answers, while its words wait for the code", async () => {
+    // The answer waits at its model's gate behind two others, then its words come, and
+    // its stream never says that its turn has come between the two. No stream the
+    // server writes is so: its gate says 0 before the model is asked. The page holds
+    // its own rule all the same: the line stands in for the renderer then, and says no
+    // number. The clock stands still: the page's wait for the code doesn't run out.
+    clockAt();
+    const arrive = holdCode();
+    const turn = waitsThenWords();
+    fakeApi().on(TURNS, turn.answer);
+    const { ask, open } = await newPage();
+    const user = open();
+    await screen.findByLabelText("Message");
+
+    await ask(user, "Is it my turn?");
+    // The turn's start, its step's, and that it waits behind two answers.
+    turn.send(3);
+    const shown = await screen.findByRole("article", { name: "Actio" });
+    // The control: nothing of it is drawn yet, and it says the number.
+    await waitFor(() => {
+      expect(shown).toHaveTextContent(/^Waiting behind 2 other answers…$/);
+    });
+
+    // Its text begins, with its first words, which wait for the code.
+    turn.send(2);
+
+    await waitFor(() => {
+      expect(shown).toHaveTextContent(ONLY_WAITING);
+    });
+    expect(within(shown).getByRole("status")).toHaveTextContent(WAITING);
+    expect(screen.queryByText(/Waiting behind/)).not.toBeInTheDocument();
+    await afterAMoment();
+    expect(shown).toHaveTextContent(ONLY_WAITING);
+    expect(code.fetched).toBe(1);
+
+    turn.end();
+    arrive();
+
+    await waitFor(() => {
+      expect(shown).toHaveTextContent(/^Your turn came\.$/);
+    });
   });
 
   it("waits for the code when it comes onto the page complete, and is markdown once the code is here", async () => {

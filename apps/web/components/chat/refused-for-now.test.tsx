@@ -312,6 +312,75 @@ describe("a question refused for now", () => {
     },
   );
 
+  // A model with a budget for the day refuses for hours: then the time of day stands
+  // before the time left, outside the timer, as at a usage limit. The tests' clock is
+  // noon of a Tuesday, in UTC, and the reader's hours are the simulated browser's,
+  // English ones.
+  it.each([
+    {
+      wait: "of minutes, as ever",
+      seconds: 12 * 60,
+      says: /^This installation has reached the limits of its models’ providers\. Try again in 12 minutes\.$/,
+      timer: /^in 12 minutes$/,
+    },
+    {
+      wait: "of hours",
+      seconds: 4 * 3600 + 59 * 60,
+      says: /^This installation has reached the limits of its models’ providers\. Try again at 4:59\sPM, in 4 hours 59 minutes\.$/,
+      timer: /^in 4 hours 59 minutes$/,
+    },
+    {
+      wait: "that ends on another day",
+      seconds: 26 * 3600,
+      says: /^This installation has reached the limits of its models’ providers\. Try again on Wed, Nov 11, 2:00\sPM, in 26 hours\.$/,
+      timer: /^in 26 hours$/,
+    },
+  ])(
+    "says a wait $wait with the time of day where it says hours",
+    async ({ seconds, says, timer: left }) => {
+      clockAt();
+      fakeApi()
+        .on(TURNS, () => noBudget(seconds))
+        .on(CONVERSATION, missing);
+      const user = open();
+
+      await ask(user, QUESTION);
+
+      await screen.findByText(REFUSED);
+      expect(timer()).toHaveTextContent(left);
+      expect(timer().parentElement).toHaveTextContent(says);
+    },
+  );
+
+  it("says the time of day for as long as it says hours, and not from the moment it says minutes", async () => {
+    const clock = clockAt();
+    fakeApi()
+      .on(TURNS, () => noBudget(61 * 60))
+      .on(CONVERSATION, missing);
+    const user = open();
+    await ask(user, QUESTION);
+    await screen.findByText(REFUSED);
+    const sentence = timer().parentElement;
+    expect(sentence).toHaveTextContent(
+      /Try again at 1:01\sPM, in 1 hour 1 minute\.$/,
+    );
+
+    // 59 minutes and a second left: rounded up, an hour still.
+    clock.advance(119 * SECOND);
+    await waitFor(() => {
+      expect(timer()).toHaveTextContent(/^in 1 hour$/);
+    }, SOON);
+    expect(sentence).toHaveTextContent(/Try again at 1:01\sPM, in 1 hour\.$/);
+
+    clock.advance(1 * SECOND);
+
+    await waitFor(() => {
+      expect(timer()).toHaveTextContent(/^in 59 minutes$/);
+    }, SOON);
+    expect(sentence).toHaveTextContent(/Try again in 59 minutes\.$/);
+    expect(sentence).not.toHaveTextContent(/PM/);
+  });
+
   it("says a wait of one second, and goes at the next look after it", async () => {
     const clock = clockAt();
     fakeApi()

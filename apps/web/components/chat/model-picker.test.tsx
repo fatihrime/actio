@@ -4,9 +4,9 @@
 // lib/chat/chosen.ts's, and tested there too; here, what the page does with it. When a
 // chosen model is asked to be loaded ahead is in warm-up.test.tsx, which loads the
 // app's modules anew for each test.
-import { cleanup, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { clockAt, SECOND } from "@/tests/clock";
 import {
@@ -40,12 +40,38 @@ const REACHED = "You’ve reached your usage limit for this session.";
 /** What a row says of the fake API's model's price, the shipped one. */
 const SHIPPED = "1 credit a token written, 0.25 read";
 
-/** How long the page takes, at the most, to read the models again while the one that
- * answers can't: it looks every five seconds. */
-const NEXT_LOOK = { timeout: 8 * SECOND };
 /** How long the page may take to notice that the clock was moved: it looks at least
  * once a second. */
 const SOON = { timeout: 3000 };
+
+/** From now on, the page's timers are the test's to move (`setTimeout` and
+ * `clearTimeout`): the reads of the models every five seconds, while the one that
+ * answers can't, are planned by them (SWR's `refreshInterval`). Before the page is
+ * opened, so that whatever the page plans, it plans by them. The clock is as ever.
+ *
+ * They go on with the time that passes too, as they would by themselves, and much less
+ * than five seconds of it passes in a test: Testing Library waits for a timer of its
+ * own at the end of every look (`waitFor`, `findBy…`), and moves it itself only for
+ * Jest's timers, and the person it drives waits for one between two keys. */
+function timersMovedByTheTest(): void {
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout"],
+    shouldAdvanceTime: true,
+  });
+}
+
+/** Move the page's timers past the next of the reads every five seconds, and give the
+ * page what that brings. */
+async function pastTheNextLook(): Promise<void> {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(6 * SECOND);
+  });
+}
+
+/** How long the page may take to show what a read that the test brought about says:
+ * much less than the five seconds the read would wait for by itself, so that a look
+ * that waited for those fails. */
+const AT_ONCE = { timeout: 2 * SECOND };
 
 /** An installation that offers two models: the default, which can reason, and a second,
  * which can't and costs nothing. `changes` says how the second differs. */
@@ -114,7 +140,7 @@ describe("the model picker", () => {
     open();
 
     // The models are read: the line under the empty page names the one that answers.
-    await screen.findByText(/Answered by Qwen 3\.5 4B,/);
+    await screen.findByText("Answered by Qwen 3.5 4B.");
     expect(
       screen.queryByRole("button", { name: /^Model: /, hidden: true }),
     ).not.toBeInTheDocument();
@@ -209,7 +235,7 @@ describe("the model picker", () => {
     // The keyboard is back on the button.
     expect(button).toHaveFocus();
     expect(window.localStorage.getItem(CHOSEN)).toBe("local");
-    expect(screen.getByText(/Answered by Local,/)).toBeInTheDocument();
+    expect(screen.getByText("Answered by Local.")).toBeInTheDocument();
 
     await ask(user, "Why is the sky blue?");
 
@@ -559,6 +585,9 @@ describe("the model picker", () => {
   });
 
   it("offers a model that can't answer, says why in its row, and once it is chosen what to do, until it can", async () => {
+    // The control of the two tests of the reads that don't come, below: the same
+    // means, and a read that does.
+    timersMovedByTheTest();
     const offered = (localStatus: "missing" | "ready") =>
       json(200, {
         default: "standard",
@@ -582,10 +611,10 @@ describe("the model picker", () => {
     // don't.
     expect(row(DEFAULT)).toHaveAccessibleDescription(SHIPPED);
     expect(row("Local")).toHaveAccessibleDescription(
-      "Isn't downloaded yet Free",
+      "Isn't downloaded yet. Free",
     );
     expect(row("Second model")).toHaveAccessibleDescription(
-      `Can't be reached ${SHIPPED}`,
+      `Can't be reached. ${SHIPPED}`,
     );
 
     await user.click(row("Local"));
@@ -600,15 +629,20 @@ describe("the model picker", () => {
       "title",
       "The model can't answer right now.",
     );
-    // The default can answer: it is the chosen model's state the page looks at again.
+    // The default can answer: it is the chosen model's state the page looks at again,
+    // five seconds on.
+    expect(api.to(MODELS)).toHaveLength(2);
+
+    await pastTheNextLook();
+
     await waitFor(() => {
       expect(
         screen.queryByText("Local isn't downloaded yet."),
       ).not.toBeInTheDocument();
-    }, NEXT_LOOK);
+    }, AT_ONCE);
     expect(api.to(MODELS)).toHaveLength(3);
     expect(send()).toBeEnabled();
-  }, 15_000);
+  });
 
   it("reads the models again when it opens, and a row says what changed", async () => {
     const changed = later(() => twoModels({ status: "unreachable" }));
@@ -626,7 +660,9 @@ describe("the model picker", () => {
     expect(row("Local")).toHaveAccessibleDescription("Free");
     changed.release();
     await waitFor(() => {
-      expect(row("Local")).toHaveAccessibleDescription("Can't be reached Free");
+      expect(row("Local")).toHaveAccessibleDescription(
+        "Can't be reached. Free",
+      );
     });
     expect(api.to(MODELS)).toHaveLength(2);
     // The keyboard stayed where opening put it.
@@ -719,6 +755,8 @@ describe("the model picker's rows, of what each model costs", () => {
     expect(within(row("Local")).getByText("Free")).toBeVisible();
     expect(row(DEFAULT).textContent).toBe(`${DEFAULT}${SHIPPED}`);
     expect(row("Local").textContent).toBe("LocalFree");
+    // A cost with no reason before it: no full stop for a screen reader either.
+    expect(within(menu()).queryByText(".")).not.toBeInTheDocument();
   });
 
   it("say no cost where every model's costs are said alike", async () => {
@@ -753,11 +791,17 @@ describe("the model picker's rows, of what each model costs", () => {
     await user.click(await picker());
 
     expect(row("Second model")).toHaveAccessibleName("Second model");
-    expect(row("Second model")).toHaveAccessibleDescription("Can't be reached");
-    expect(linesNamedBy(row("Second model"))).toEqual(["Can't be reached"]);
-    expect(row("Second model").textContent).toBe(
-      "Second modelCan't be reached",
+    // The reason ends with a full stop that only a screen reader is given, with no
+    // cost after it too: it is the line's own.
+    expect(row("Second model")).toHaveAccessibleDescription(
+      "Can't be reached.",
     );
+    expect(linesNamedBy(row("Second model"))).toEqual(["Can't be reached."]);
+    expect(row("Second model").textContent).toBe(
+      "Second modelCan't be reached.",
+    );
+    // Unseen by its opacity, in the line's own flow.
+    expect(within(row("Second model")).getByText(".")).toHaveClass("opacity-0");
     expect(row(DEFAULT)).not.toHaveAttribute("aria-describedby");
     expect(row(DEFAULT).textContent).toBe(DEFAULT);
     expect(within(menu()).queryByText(/credit|Free/)).not.toBeInTheDocument();
@@ -779,18 +823,21 @@ describe("the model picker's rows, of what each model costs", () => {
     await user.click(await picker());
 
     expect(row("Local")).toHaveAccessibleName("Local");
-    expect(row("Local")).toHaveAccessibleDescription("Can't be reached Free");
+    // Two sentences to a screen reader: the reason ends with a full stop that only it
+    // is given, and that can't be seen.
+    expect(row("Local")).toHaveAccessibleDescription("Can't be reached. Free");
     expect(row("Second model")).toHaveAccessibleDescription(
-      `Isn't downloaded yet ${SHIPPED}`,
+      `Isn't downloaded yet. ${SHIPPED}`,
     );
     expect(row(DEFAULT)).toHaveAccessibleDescription(SHIPPED);
-    expect(linesNamedBy(row("Local"))).toEqual(["Can't be reached", "Free"]);
+    expect(linesNamedBy(row("Local"))).toEqual(["Can't be reached.", "Free"]);
+    expect(within(row("Local")).getByText(".")).toHaveClass("opacity-0");
     // Drawn in the same order: the title, the reason, the cost.
     expect(within(row("Local")).getByText("Can't be reached")).toBeVisible();
     expect(within(row("Local")).getByText("Free")).toBeVisible();
-    expect(row("Local").textContent).toBe("LocalCan't be reachedFree");
+    expect(row("Local").textContent).toBe("LocalCan't be reached.Free");
     expect(row("Second model").textContent).toBe(
-      `Second modelIsn't downloaded yet${SHIPPED}`,
+      `Second modelIsn't downloaded yet.${SHIPPED}`,
     );
   });
 
@@ -847,28 +894,31 @@ describe("the model picker's rows, of what a question to each model would meet n
 
     await user.click(await picker());
 
-    const limit = "At its provider's limit for under a minute";
-    const answers = `${DEFAULT} answers for now`;
+    // Each line ends with a full stop that only a screen reader is given.
+    const limit = "At its provider's limit for under a minute.";
+    const answers = `${DEFAULT} answers for now.`;
     expect(row("Local")).toHaveAccessibleName("Local");
     expect(row("Local")).toHaveAccessibleDescription(`${limit} Free`);
     expect(linesNamedBy(row("Local"))).toEqual([limit, "Free"]);
     expect(row("Local").textContent).toBe(`Local${limit}Free`);
     expect(row("Second model")).toHaveAccessibleName("Second model");
     expect(row("Second model")).toHaveAccessibleDescription(
-      `Keeps failing ${SHIPPED}`,
+      `Keeps failing. ${SHIPPED}`,
     );
     expect(linesNamedBy(row("Second model"))).toEqual([
-      "Keeps failing",
+      "Keeps failing.",
       SHIPPED,
     ]);
     expect(row("Second model").textContent).toBe(
-      `Second modelKeeps failing${SHIPPED}`,
+      `Second modelKeeps failing.${SHIPPED}`,
     );
     expect(row("Away")).toHaveAccessibleName("Away");
     expect(row("Away")).toHaveAccessibleDescription(`${answers} ${SHIPPED}`);
     expect(linesNamedBy(row("Away"))).toEqual([answers, SHIPPED]);
     expect(row("Away").textContent).toBe(`Away${answers}${SHIPPED}`);
-    expect(within(row("Away")).getByText(answers)).toBeVisible();
+    expect(
+      within(row("Away")).getByText(`${DEFAULT} answers for now`),
+    ).toBeVisible();
     // The model that is given its own question says nothing of it.
     expect(row(DEFAULT)).toHaveAccessibleDescription(SHIPPED);
     expect(linesNamedBy(row(DEFAULT))).toEqual([SHIPPED]);
@@ -895,16 +945,18 @@ describe("the model picker's rows, of what a question to each model would meet n
 
     await user.click(await picker());
 
-    const limit = "At its provider's limit for about 10 minutes";
+    const limit = "At its provider's limit for about 10 minutes.";
     expect(row("Second model")).toHaveAccessibleDescription(limit);
     expect(linesNamedBy(row("Second model"))).toEqual([limit]);
     expect(row("Second model").textContent).toBe(`Second model${limit}`);
-    expect(row("Third")).toHaveAccessibleDescription("Keeps failing");
-    expect(linesNamedBy(row("Third"))).toEqual(["Keeps failing"]);
+    expect(row("Third")).toHaveAccessibleDescription("Keeps failing.");
+    expect(linesNamedBy(row("Third"))).toEqual(["Keeps failing."]);
     expect(row("Away")).toHaveAccessibleDescription(
-      "Second model answers for now",
+      "Second model answers for now.",
     );
-    expect(linesNamedBy(row("Away"))).toEqual(["Second model answers for now"]);
+    expect(linesNamedBy(row("Away"))).toEqual([
+      "Second model answers for now.",
+    ]);
     expect(row(DEFAULT)).not.toHaveAttribute("aria-describedby");
     expect(row(DEFAULT).textContent).toBe(DEFAULT);
     expect(within(menu()).queryByText(/credit|Free/)).not.toBeInTheDocument();
@@ -924,7 +976,7 @@ describe("the model picker's rows, of what a question to each model would meet n
     await user.click(button);
 
     await waitFor(() => {
-      expect(row("Local")).toHaveAccessibleDescription("Keeps failing Free");
+      expect(row("Local")).toHaveAccessibleDescription("Keeps failing. Free");
     });
     expect(api.to(MODELS)).toHaveLength(2);
 
@@ -935,11 +987,11 @@ describe("the model picker's rows, of what a question to each model would meet n
     await waitFor(() => {
       expect(api.to(MODELS)).toHaveLength(3);
     });
-    expect(row("Local")).toHaveAccessibleDescription("Keeps failing Free");
+    expect(row("Local")).toHaveAccessibleDescription("Keeps failing. Free");
     atLimit.release();
     await waitFor(() => {
       expect(row("Local")).toHaveAccessibleDescription(
-        "At its provider's limit for about 1 minute Free",
+        "At its provider's limit for about 1 minute. Free",
       );
     });
     // Said as the list said it: no clock is read for it.
@@ -952,6 +1004,7 @@ describe("the model picker's rows, of what a question to each model would meet n
   ])(
     "has nothing else on the page follow a model that answers and %s",
     async (_, changes) => {
+      timersMovedByTheTest();
       const api = fakeApi().on(MODELS, () =>
         json(200, {
           default: "standard",
@@ -977,13 +1030,10 @@ describe("the model picker's rows, of what a question to each model would meet n
       ).toEqual([]);
       // And the list isn't read again and again, as it is while the model that answers
       // can't: it looks every five seconds then.
-      await new Promise((resolve) => {
-        setTimeout(resolve, 6 * SECOND);
-      });
+      await pastTheNextLook();
       expect(api.to(MODELS)).toHaveLength(1);
       expect(send()).toBeEnabled();
     },
-    15_000,
   );
 });
 

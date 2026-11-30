@@ -462,10 +462,16 @@ export function turn(changes: Partial<Turn> = {}): Turn {
   if (!("context_tokens" in changes) && made.status !== "completed") {
     made.context_tokens = null;
   }
-  // The model asked wrote its answer, unless the turn is still running: a test of a
-  // model that stood in for it, or of a turn whose record names none, says so.
+  // The model asked wrote its answer, but for a turn that is still running and one that
+  // was interrupted. Of an interrupted turn there are two: one the API gave up on, whose
+  // process said nothing of it, names no model, and one that a shutdown interrupted
+  // names the model that had written, which a test of it says. So does a test of a
+  // model that stood in for the one asked, or of a turn whose record names none.
   if (!("answered_by" in changes)) {
-    made.answered_by = made.status === "running" ? null : made.model;
+    made.answered_by =
+      made.status === "running" || made.status === "interrupted"
+        ? null
+        : made.model;
   }
   return made;
 }

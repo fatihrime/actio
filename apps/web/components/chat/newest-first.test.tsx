@@ -1006,6 +1006,7 @@ async function openAndGoToThePlace(
   await waitFor(() => {
     expect(onThePage()).toEqual(textsOf(messages));
   });
+  await thePageListens();
   scrollTo(PLACED * TALL + PLACE.offset);
   expect(offsetOf(PLACE.message)).toBe(PLACE.offset);
   return page;
@@ -1031,6 +1032,7 @@ describe("an element that holds much is never the last in its parent", () => {
     await waitFor(() => {
       expect(onThePage()).toEqual(textsOf(messages));
     });
+    await thePageListens();
     const way = () =>
       screen.queryByRole("button", { name: "Go to the newest message" });
     const beside = scroller().parentElement;
@@ -1316,6 +1318,7 @@ describe("a long stored conversation its reader left away from its end", () => {
     await waitFor(() => {
       expect(onThePage()).toEqual(textsOf(messages));
     });
+    await thePageListens();
     // Up, where the page notes where they are, and back down to the end.
     scrollTo(700);
     await aFrame();
@@ -1671,6 +1674,7 @@ describe("a long stored conversation its reader left away from its end", () => {
     expect(offsetOf(PLACE.message)).toBe(PLACE.offset);
     // The reader goes on to "Answer 22", the 46th message, while steps above and below
     // are still held back, and leaves.
+    await thePageListens();
     scrollTo((45 - FIRST) * TALL + 10);
     expect(offsetOf("a22")).toBe(10);
 
@@ -1703,6 +1707,7 @@ describe("a long stored conversation its reader left away from its end", () => {
     await waitFor(() => {
       expect(onThePage()).toEqual(textsOf(messages));
     });
+    await thePageListens();
     scrollTo(2 * TALL + 30); // "Question 1", with 30 px
     await leave(user);
     const said = watch(() =>
@@ -1760,6 +1765,7 @@ describe("a long stored conversation its reader left away from its end", () => {
     await waitFor(() => {
       expect(onThePage()).toEqual(textsOf(messages));
     });
+    await thePageListens();
     scrollTo(place.index * TALL + 30);
     expect(offsetOf(place.message)).toBe(30);
     await leave(user);
@@ -1813,6 +1819,7 @@ describe("a long stored conversation its reader left away from its end", () => {
     });
     // The reader reads that block, which then has its real height, and goes on: the top
     // of the screen 20 pixels into the paragraph after it.
+    await thePageListens();
     scrollTo(PLACED * TALL + PARAGRAPH);
     painted();
     scrollTo(PLACED * TALL + PARAGRAPH + CODE_SEEN + 20);
@@ -1859,6 +1866,7 @@ describe("a long stored conversation its reader left away from its end", () => {
       await waitFor(() => {
         expect(onThePage()).toEqual(textsOf(messages));
       });
+      await thePageListens();
       // "Answer 36", the 74th of 80, 30 pixels in: 170 pixels above the end.
       scrollTo(73 * TALL + 30);
       await leave(user);

@@ -1,0 +1,39 @@
+// Where the keyboard is.
+
+/** Whether the keyboard is on nothing, as when the element that had it left the page:
+ * that says nothing of it, and leaves the keyboard to the page's body. */
+export function keyboardLost(): boolean {
+  const on = document.activeElement;
+  return on === null || on === document.body;
+}
+
+/** What takes away the `tabindex` that `keyboardTo` gave an element, while it is still
+ * listened for. */
+const givenBack = new WeakMap<HTMLElement, () => void>();
+
+/** Put the keyboard on `element`, which can't take it otherwise, as a page's `main`, and
+ * let it take the keyboard only while it has it from here: it is given `tabindex="-1"`,
+ * which is taken away again at the first of two things, the keyboard leaving it (`blur`)
+ * or a press of the pointer inside it, heard before the press has its effect (in the
+ * capture phase). Both listeners go when either has fired, and a second call while
+ * they are there leaves them as they are: one pair.
+ *
+ * An element that can always take the keyboard takes it at every press on what is in it
+ * that can't: the keys that scroll then scroll nothing inside it, in Chromium, Firefox
+ * and WebKit, and WebKit puts the keyboard on it at a press on a button, which it puts on
+ * no button. The attribute is no component's: React leaves it as this left it. */
+export function keyboardTo(element: HTMLElement): void {
+  if (!givenBack.has(element)) {
+    const giveBack = () => {
+      element.removeAttribute("tabindex");
+      element.removeEventListener("blur", giveBack);
+      element.removeEventListener("pointerdown", giveBack, true);
+      givenBack.delete(element);
+    };
+    element.addEventListener("blur", giveBack);
+    element.addEventListener("pointerdown", giveBack, true);
+    givenBack.set(element, giveBack);
+  }
+  element.setAttribute("tabindex", "-1");
+  element.focus();
+}

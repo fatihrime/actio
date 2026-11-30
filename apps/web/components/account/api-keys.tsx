@@ -1,15 +1,25 @@
 "use client";
 
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import type { Ref, SyntheticEvent } from "react";
+import { flushSync } from "react-dom";
 
 import { ChevronDownIcon, ChevronUpIcon } from "@/components/icons";
 import { Notice, NoticeButton } from "@/components/notice";
 import { KEY_NAME_MAX, KEY_NAME_MIN, keyNameProblem } from "@/lib/account";
+import { afterPaint } from "@/lib/after-paint";
 import { ApiProblem, makeKey, revokeKey } from "@/lib/api/client";
 import type { ApiKey, KeyList, RevokedKey } from "@/lib/api/client";
 import { spentInWords, useApiKeys } from "@/lib/api-keys";
 import { explain, isSessionEnd } from "@/lib/chat/outcomes";
+import { keyboardLost } from "@/lib/keyboard";
 import { onDay, useNow } from "@/lib/time";
 
 import { Field, focusOn, PLAIN_BUTTON, SubmitButton, typed } from "./form";
@@ -70,13 +80,6 @@ function revokeButtonId(keyId: string): string {
   return `revoke-key-${keyId}`;
 }
 
-/** Whether the keyboard is on nothing, as when the element that had it left the page:
- * that says nothing of it, and leaves the keyboard to the page's body. */
-function keyboardLost(): boolean {
-  const on = document.activeElement;
-  return on === null || on === document.body;
-}
-
 /** The account's API keys: what its plan allows, the form that makes one, a key just
  * made, shown whole once, the list, where each says what it has spent and can be
  * revoked, and last, behind a button, the keys the account revoked (ADR 0033, revisions
@@ -86,7 +89,8 @@ function keyboardLost(): boolean {
  * What is listed is what the API said last (`lib/api-keys.ts`). After anything that may
  * have changed the keys, they are read again, and nothing is inserted, taken out or
  * sorted here. A key that was just made is held in this component's state alone, while
- * it is shown: "Done", leaving the place and the end of the session take it away.
+ * it is shown: "Done", leaving the place, the end of the session and the page put away
+ * (`pagehide`) take it away.
  * Whether the revoked keys are shown is this component's state too: closed for each
  * session, and left as it is by every reading of the keys. */
 export function ApiKeys({
@@ -137,6 +141,29 @@ export function ApiKeys({
       heading.current?.focus();
     }
   }, [made]);
+  const done = useCallback(() => {
+    doneJustNow.current = true;
+    setMade(null);
+  }, []);
+
+  // A key that is shown when the page is put away goes as at "Done", whatever the
+  // browser does with the page: a page kept in its back/forward cache would show the
+  // key again when it comes back. It is off the page when the listener returns, before
+  // the browser puts the page away: an update left to a later task may run only once
+  // the page is back.
+  const shown = made !== null;
+  useEffect(() => {
+    if (!shown) {
+      return;
+    }
+    const putAway = () => {
+      flushSync(done);
+    };
+    window.addEventListener("pagehide", putAway);
+    return () => {
+      window.removeEventListener("pagehide", putAway);
+    };
+  }, [shown, done]);
 
   // Whether the keyboard was last put on something in the form. When the form gives
   // way to a sentence, or to nothing, while it is there, as after a refusal whose
@@ -239,11 +266,13 @@ export function ApiKeys({
           on instanceof Node && form.current?.contains(on) === true;
       }}
     >
+      {/* It takes the keyboard by the page's doing alone, and shows it where the
+          browser says that the keyboard is to be shown, as a button does. */}
       <h3
         ref={heading}
         id="api-keys-heading"
         tabIndex={-1}
-        className="text-lg font-semibold outline-none"
+        className="text-lg font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
       >
         API keys
       </h3>
@@ -280,15 +309,7 @@ export function ApiKeys({
           Reading your keys…
         </p>
       )}
-      {made !== null && (
-        <MadeKey
-          made={made}
-          onDone={() => {
-            doneJustNow.current = true;
-            setMade(null);
-          }}
-        />
-      )}
+      {made !== null && <MadeKey made={made} onDone={done} />}
       {place === "form" && <MakeForm ref={form} onMake={make} />}
       {place === "as-many" && (
         <p className="text-sm">
@@ -382,6 +403,17 @@ function MadeKey({ made, onDone }: { made: Made; onDone: () => void }) {
   // What became of the last "Copy". On the page, and empty, from the first: a screen
   // reader is told what comes into it.
   const [said, setSaid] = useState("");
+  // The words of a "Copy" that wait for the line to have been painted empty, called off
+  // by the next press, or when the key leaves the page first. Words planned for a key
+  // that left while the clipboard was still asked come to nothing by themselves: its
+  // line is gone.
+  const saying = useRef<() => void>(() => undefined);
+  useEffect(
+    () => () => {
+      saying.current();
+    },
+    [],
+  );
 
   // All of it selected, with the keyboard on it: so a copy by the keyboard works at
   // once, in every browser, and at an address where the page has no clipboard.
@@ -389,16 +421,29 @@ function MadeKey({ made, onDone }: { made: Made; onDone: () => void }) {
     selectAll(box.current);
   }, []);
 
+  /** Say `words` in the line once the browser has painted it empty: a screen reader
+   * says what comes into the line, and words that were there already, as "Copied." at a
+   * second press, would come into it from nothing else. */
+  function say(words: string) {
+    saying.current();
+    saying.current = afterPaint(() => {
+      setSaid(words);
+    });
+  }
+
   async function copy() {
+    // Emptied at once, at every press.
+    saying.current();
+    setSaid("");
     if (await copied(made.key)) {
-      setSaid("Copied.");
       // Put there, not left to the click: WebKit puts the keyboard on no button that
       // is clicked.
       copyButton.current?.focus();
+      say("Copied.");
       return;
     }
     selectAll(box.current);
-    setSaid(
+    say(
       "It couldn’t be copied for you. It is selected: copy it with your keyboard.",
     );
   }
