@@ -134,10 +134,29 @@ TIMEOUTS = Timeouts(connect_s=2.0, request_s=3.0)
 """Asking for a status is a small call: a provider that takes longer than this counts as
 away. Waiting for an answer to start, between its pieces and for the whole of it keeps
 the adapters' own, much longer, patience, and so does a model's load, which takes as
-long as the first word of an answer to a model that isn't loaded. A provider may say
-itself how long it is given to start an answer (`ProviderEntry.begins_within_seconds`)
-and to write a whole one (`ProviderEntry.answers_within_seconds`): those values are
-replaced for its models."""
+long as the first word of an answer to a model that isn't loaded. So does the reading
+of an answer's body to its end after its last event, which is short
+(`Timeouts.after_last_s`). A provider may say itself how long it is given to start an
+answer (`ProviderEntry.begins_within_seconds`) and to write a whole one
+(`ProviderEntry.answers_within_seconds`): those values are replaced for its models."""
+
+IDLE_CONNECTION_KEPT_S = 60.0
+"""How long a provider's HTTP client keeps a connection nothing is asked on, in seconds,
+so that the next request goes out on it, without a new TCP and TLS handshake. Below the
+shortest time a provider was seen to keep one, the Gemini API's 240 s, so that the
+client lets a connection go before such a server closes it, maybe as a request comes
+(Groq kept one 400 s, Ollama longer than fifteen minutes). A server that keeps one for
+less, as one at uvicorn's 5 s does, closes it first: the client finds it closed and
+makes a new one, and a request that the close crosses is sent once more
+(`actio_llm.wire`). With the library's own 5 s, only requests in a burst would meet a
+kept connection (ADR 0007, revision of 2026-12-01)."""
+
+CONNECTIONS = httpx2.Limits(
+    max_connections=100, max_keepalive_connections=20, keepalive_expiry=IDLE_CONNECTION_KEPT_S
+)
+"""What each provider's HTTP client holds: 100 connections at once, 20 of them kept, as
+the library's own limits do, and a connection kept `IDLE_CONNECTION_KEPT_S`. The two
+numbers are stated: one left out of `httpx2.Limits` is no limit at all."""
 
 KEPT_PERCENT = 90
 """How much of each figure the models file states of a provider's limits Actio keeps to,
@@ -1792,6 +1811,7 @@ async def build(
                 httpx2.AsyncClient(
                     base_url=provider.url or ollama_url,
                     headers=headers,
+                    limits=CONNECTIONS,
                     transport=transports.get(name),
                 )
             )

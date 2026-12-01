@@ -3166,6 +3166,35 @@ async def test_each_value_the_file_gives_reaches_the_clients_of_its_servers_mode
     )
 
 
+async def test_each_providers_client_keeps_a_connection_and_holds_as_many_as_before(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A connection nothing is asked on is kept as long as the catalog says, where the
+    library's own limits drop it after 5 s; and the client holds 100 connections at once,
+    20 of them kept, as the library's own do. A number left out of `httpx2.Limits` is no
+    limit at all: so both are said here, not read from the catalog."""
+    given: list[httpx2.Limits | None] = []
+
+    class Seen(httpx2.AsyncClient):
+        def __init__(self, **options: Any) -> None:
+            given.append(options.get("limits"))
+            super().__init__(**options)
+
+    monkeypatch.setattr(httpx2, "AsyncClient", Seen)
+    async with catalogs.build(parsed(GOOD), ollama_url="http://ollama"):
+        pass
+
+    assert len(given) == 2  # an Ollama and a server that speaks OpenAI's API
+    for limits in given:
+        assert limits is not None
+        assert limits.keepalive_expiry == catalogs.IDLE_CONNECTION_KEPT_S
+        assert (limits.max_connections, limits.max_keepalive_connections) == (100, 20)
+    # Longer than the library's 5 s, with which only requests in a burst met a kept
+    # connection; and well below the 240 s after which the Gemini API closed one, the
+    # shortest a provider was seen to keep one (ADR 0007, revision of 2026-12-01).
+    assert 5.0 < catalogs.IDLE_CONNECTION_KEPT_S <= 240.0 / 2
+
+
 class Words(httpx2.AsyncByteStream):
     """The body of an answer that never ends: `line` every hundredth of a second."""
 
