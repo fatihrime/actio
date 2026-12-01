@@ -13,8 +13,13 @@ A test can also script the reply, with directives in the last user message:
 
     [[think: some text]]      reason first: the text streams as reasoning, before the answer
     [[call: name {"a": 1}]]   call a tool instead of answering; repeat for several calls
+    [[signature: c2ln]]       give the call scripted before it this thought's signature,
+                              as the Gemini API gives one: once a call, any text
     [[fail: 503]]             answer with this HTTP status (a 429 adds `Retry-After: 1`)
     [[fail: 400 some_code]]   the same, with this error code in the body
+    [[error: some_code]]      streamed, end the reply with an error event of this code in
+                              the place of its finish, as Groq refuses an answer it has
+                              streamed; not streamed, a 400 with this code
     [[retry-after: 30]]       the seconds a scripted 429's `Retry-After` says, a whole
                               number, 0 or more; with any other status, or without
                               `[[fail: ...]]`, it changes nothing
@@ -31,7 +36,9 @@ test that drives the whole stack can script it by typing into a chat box.
 After a tool's result (a last message with the role `tool`), `fake-chat` echoes that
 result, `fake-quiet` says nothing, and no directive applies. An agent loop scripted to
 call a tool therefore gets a plain answer on its next step, instead of the same tool
-call again.
+call again. When the request's earlier answers send calls back with their thoughts'
+signatures, the echo names them after the result, in order: "Echo: 18 degrees Signed:
+c2ln". So a test sees what a client sent back, from the reply alone.
 """
 
 import asyncio
@@ -58,11 +65,16 @@ from actio_fakellm.schemas import (
     Delta,
     ErrorDetail,
     ErrorResponse,
+    ExtraContent,
     FinishReason,
     FunctionCall,
     FunctionCallDelta,
+    GoogleExtra,
+    Message,
     Model,
     ModelList,
+    StreamedError,
+    StreamedErrorEvent,
     ToolCall,
     ToolCallDelta,
     Usage,
@@ -80,6 +92,8 @@ _TOKEN = re.compile(r"\S+\s*")
 _DIRECTIVE = re.compile(r"\[\[([\w-]+):\s*(.*?)\]\]", re.DOTALL)
 _WHOLE = re.compile(r"[0-9]+")
 """A whole number of 0 or more, in digits alone."""
+_CODE = re.compile(r"[\w-]+")
+"""An error's code: one word."""
 _FRAGMENT = 12
 """How many characters of a tool call's arguments each stream chunk carries."""
 
@@ -98,7 +112,13 @@ class Script:
     """What `[[say: ...]]` told the quiet model to say, in order."""
     calls: list[tuple[str, str]] = field(default_factory=list)
     """Tool calls, each a name and its arguments as JSON text."""
+    signatures: dict[int, str] = field(default_factory=dict)
+    """The thought's signature of each call that has one, by the call's place in
+    `calls`."""
     fail: tuple[int, str | None] | None = None
+    error: str | None = None
+    """The code of the error a streamed reply ends with in the place of its finish, and
+    a reply that isn't streamed is refused with."""
     retry_after_s: int = 1
     """What a scripted 429's `Retry-After` says. Nothing else reads it."""
     drop_after: int | None = None
@@ -150,10 +170,11 @@ def create_app(
         finish_reason = _apply_limit(script, request.max_completion_tokens or request.max_tokens)
         calls = [
             ToolCall(
-                id=f"call_fake_{number:06d}",
+                id=f"call_fake_{place + 1:06d}",
                 function=FunctionCall(name=name, arguments=arguments),
+                extra_content=_signed(script.signatures.get(place)),
             )
-            for number, (name, arguments) in enumerate(script.calls, start=1)
+            for place, (name, arguments) in enumerate(script.calls)
         ]
         prompt_tokens = sum(_count_tokens(message.text()) for message in request.messages)
         completion_tokens = (
@@ -169,6 +190,9 @@ def create_app(
 
         if not request.stream:
             await asyncio.sleep(script.delay_s)
+            if script.error is not None:  # as Groq refuses a whole answer
+                message = f"fakellm: scripted error ({script.error})"
+                return _error(400, message, code=script.error)
             reply = AssistantMessage(
                 content=None if calls else "".join(script.answer),
                 reasoning="".join(script.reasoning) or None,
@@ -202,11 +226,15 @@ def create_app(
         ]
         chunks = [chunk(Delta(role="assistant", content="")), *tokens]
         if script.drop_after is not None:
-            # The connection "drops": no finish reason, no usage, no [DONE].
+            # The connection "drops": no finish reason, no usage, no [DONE]. A scripted
+            # error still comes, after the tokens that came.
             chunks = chunks[: 1 + script.drop_after]
             return _stream(chunks, script, finished=False)
         for index, call in enumerate(calls):
             chunks += [chunk(delta) for delta in _tool_call_deltas(index, call)]
+        if script.error is not None:
+            # In the place of the finish: no finish reason, no usage, no [DONE].
+            return _stream(chunks, script, finished=False)
         chunks.append(chunk(Delta(), last=True))
         if request.stream_options is not None and request.stream_options.include_usage:
             chunks.append(chunk())
@@ -221,7 +249,12 @@ def read_script(request: ChatCompletionRequest) -> Script:
     quiet = request.model == QUIET
     last = request.messages[-1]
     if last.role == "tool":
-        return Script(answer=[] if quiet else _TOKEN.findall(f"Echo: {last.text()}"))
+        if quiet:
+            return Script()
+        reply = f"Echo: {last.text()}"
+        if signed := _signatures_sent_back(request.messages):
+            reply += " Signed: " + " ".join(signed)
+        return Script(answer=_TOKEN.findall(reply))
 
     text = next((m.text() for m in reversed(request.messages) if m.role == "user"), "")
     directives = _DIRECTIVE.findall(text)
@@ -252,6 +285,16 @@ def _apply(script: Script, name: str, value: str) -> None:
             if not tool or not isinstance(json.loads(arguments), dict):
                 raise ValueError(value)
             script.calls.append((tool, arguments))
+        case "signature":
+            # The call scripted before it, and once: a call after it has none of its own.
+            place = len(script.calls) - 1
+            if not value or place < 0 or place in script.signatures:
+                raise ValueError(value)
+            script.signatures[place] = value
+        case "error":
+            if _CODE.fullmatch(value) is None:
+                raise ValueError(value)
+            script.error = value
         case "fail":
             status, _, code = value.partition(" ")
             if not 400 <= int(status) <= 599:
@@ -295,15 +338,44 @@ def _apply_limit(script: Script, limit: int | None) -> FinishReason:
     return "length" if cut else "stop"
 
 
+def _signed(signature: str | None) -> ExtraContent | None:
+    """A call's member that carries its thought's signature, as the Gemini API writes it:
+    `extra_content.google.thought_signature`. None for a call that has none."""
+    if signature is None:
+        return None
+    return ExtraContent(google=GoogleExtra(thought_signature=signature))
+
+
+def _signatures_sent_back(messages: list[Message]) -> list[str]:
+    """The thoughts' signatures of the calls the request's earlier answers send back, in
+    order: `extra_content.google.thought_signature`, a string that isn't empty, as the
+    Gemini API reads one. The calls are a message's extra members, as they came: anything
+    else in that place is no signature."""
+    found: list[str] = []
+    for message in messages:
+        calls = (message.model_extra or {}).get("tool_calls")
+        if message.role != "assistant" or not isinstance(calls, list):
+            continue
+        for call in calls:
+            extra = call.get("extra_content") if isinstance(call, dict) else None
+            google = extra.get("google") if isinstance(extra, dict) else None
+            signature = google.get("thought_signature") if isinstance(google, dict) else None
+            if isinstance(signature, str) and signature:
+                found.append(signature)
+    return found
+
+
 def _tool_call_deltas(index: int, call: ToolCall) -> list[Delta]:
     """One tool call as OpenAI streams it: its id and name first, then its arguments'
-    JSON text in fragments, which the client has to join."""
+    JSON text in fragments, which the client has to join. Its thought's signature, if
+    it has one, comes on the opening fragment, as the Gemini API sends it."""
     arguments = call.function.arguments
     opening = ToolCallDelta(
         index=index,
         id=call.id,
         type="function",
         function=FunctionCallDelta(name=call.function.name, arguments=""),
+        extra_content=call.extra_content,
     )
     fragments = [
         ToolCallDelta(
@@ -329,14 +401,28 @@ def _stream(
 async def _sse(
     chunks: list[ChatCompletionChunk], script: Script, *, finished: bool
 ) -> AsyncIterator[str]:
-    """OpenAI's stream format: one `data:` event per chunk, then `data: [DONE]`."""
+    """OpenAI's stream format: one `data:` event per chunk, then `data: [DONE]`. A
+    scripted error is one more piece after the chunks, as Groq's layer sends one."""
+    events = [f"data: {chunk.model_dump_json()}\n\n" for chunk in chunks]
+    if script.error is not None:
+        events.append(_error_event(script.error, chunks))
     await asyncio.sleep(script.delay_s)
-    for position, chunk in enumerate(chunks):
+    for position, event in enumerate(events):
         if position > 0:
             await asyncio.sleep(script.pace_s)
-        yield f"data: {chunk.model_dump_json()}\n\n"
+        yield event
     if finished:
         yield "data: [DONE]\n\n"
+
+
+def _error_event(code: str, chunks: list[ChatCompletionChunk]) -> str:
+    """The error a stream ends with, as Groq's layer writes one: a line `event: error`,
+    then the error, which quotes what the model wrote in the chunks that came."""
+    written = "".join(chunk.choices[0].delta.content or "" for chunk in chunks if chunk.choices)
+    error = StreamedError(
+        message=f"fakellm: scripted error ({code})", code=code, failed_generation=written
+    )
+    return f"event: error\ndata: {StreamedErrorEvent(error=error).model_dump_json()}\n\n"
 
 
 def _scripted_failure(status: int, code: str | None, *, retry_after_s: int) -> JSONResponse:

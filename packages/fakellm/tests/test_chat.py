@@ -231,6 +231,74 @@ async def test_two_calls_get_their_own_index_and_id(client: httpx.AsyncClient) -
     ]
 
 
+IZMIR = '[[call: get_weather {"city": "Izmir"}]]'
+SIGNED = {"google": {"thought_signature": "c2lnbmF0dXJl"}}
+"""A call's member with its thought's signature, as the Gemini API writes it."""
+
+
+async def test_signature_signs_the_call_scripted_before_it(client: httpx.AsyncClient) -> None:
+    """As the Gemini API's layer gives a call its thought's signature. It counts for
+    nothing: what is written is counted as without it."""
+    signed = await client.post(URL, json=asking(f"{IZMIR} [[signature: c2lnbmF0dXJl]] Go"))
+    unsigned = await client.post(URL, json=asking(f"{IZMIR} Go"))
+
+    assert signed.json()["choices"][0]["message"]["tool_calls"] == [
+        {
+            "id": "call_fake_000001",
+            "type": "function",
+            "function": {"name": "get_weather", "arguments": '{"city": "Izmir"}'},
+            "extra_content": SIGNED,
+        }
+    ]
+    assert signed.json()["usage"]["completion_tokens"] == 3
+    assert unsigned.json()["usage"]["completion_tokens"] == 3
+    # A call without one has no such member at all.
+    [call] = unsigned.json()["choices"][0]["message"]["tool_calls"]
+    assert "extra_content" not in call
+
+
+async def test_a_call_after_the_signed_one_has_no_signature_of_its_own(
+    client: httpx.AsyncClient,
+) -> None:
+    """As the Gemini API signs the first of two calls at once, and not the second."""
+    request = asking("[[call: first]] [[signature: c2lnbmF0dXJl]] [[call: second]] Go")
+
+    calls = (await client.post(URL, json=request)).json()["choices"][0]["message"]["tool_calls"]
+
+    assert [call["function"]["name"] for call in calls] == ["first", "second"]
+    assert calls[0]["extra_content"] == SIGNED
+    assert "extra_content" not in calls[1]
+
+
+async def test_a_streamed_call_carries_its_signature_on_its_opening_fragment_alone(
+    client: httpx.AsyncClient,
+) -> None:
+    events = await stream_events(
+        client, asking(f"{IZMIR} [[signature: c2lnbmF0dXJl]] [[call: second]] Go")
+    )
+
+    chunks = [json.loads(event) for event in events[:-1]]
+    parts = [part for c in chunks for part in c["choices"][0]["delta"].get("tool_calls", [])]
+    assert parts == [
+        {
+            "index": 0,
+            "id": "call_fake_000001",
+            "type": "function",
+            "function": {"name": "get_weather", "arguments": ""},
+            "extra_content": SIGNED,
+        },
+        {"index": 0, "function": {"arguments": '{"city": "Iz'}},
+        {"index": 0, "function": {"arguments": 'mir"}'}},
+        {
+            "index": 1,
+            "id": "call_fake_000002",
+            "type": "function",
+            "function": {"name": "second", "arguments": ""},
+        },
+        {"index": 1, "function": {"arguments": "{}"}},
+    ]
+
+
 async def test_after_a_tool_result_the_reply_echoes_it(client: httpx.AsyncClient) -> None:
     """So a scripted tool call isn't repeated for ever: the next step gets a plain answer."""
     messages = [
@@ -242,6 +310,100 @@ async def test_after_a_tool_result_the_reply_echoes_it(client: httpx.AsyncClient
 
     # A directive inside a tool's result is just text: only the user scripts the fake.
     assert response.json()["choices"][0]["message"]["content"] == "Echo: [[fail: 500]] 18 degrees"
+
+
+def sent_back(*signatures: Any) -> dict[str, Any]:
+    """A call as a client sends it back in an earlier answer, with `signatures` in the
+    place the Gemini API reads a thought's signature from; none, without the member."""
+    call: dict[str, Any] = {
+        "id": "call_fake_000001",
+        "type": "function",
+        "function": {"name": "get_weather", "arguments": "{}"},
+    }
+    if signatures:
+        [signature] = signatures
+        call["extra_content"] = {"google": {"thought_signature": signature}}
+    return call
+
+
+def after(*answers: dict[str, Any]) -> dict[str, Any]:
+    """A request whose last message is a tool's result, after these earlier answers."""
+    return {
+        "model": "fake-chat",
+        "messages": [
+            {"role": "user", "content": "[[call: get_weather]] Weather?"},
+            *answers,
+            {"role": "tool", "tool_call_id": "call_fake_000001", "content": "18 degrees"},
+        ],
+    }
+
+
+def calling(*calls: Any) -> dict[str, Any]:
+    """An earlier answer of `calls`."""
+    return {"role": "assistant", "content": None, "tool_calls": list(calls)}
+
+
+@pytest.mark.parametrize(
+    ("asked", "said"),
+    [
+        (after(calling(sent_back("c2lnbmF0dXJl"))), "Echo: 18 degrees Signed: c2lnbmF0dXJl"),
+        (
+            after(calling(sent_back("first"), sent_back("second"))),
+            "Echo: 18 degrees Signed: first second",
+        ),
+        (
+            after(calling(sent_back("first")), calling(sent_back(), sent_back("second"))),
+            "Echo: 18 degrees Signed: first second",
+        ),
+        (after(calling(sent_back())), "Echo: 18 degrees"),
+    ],
+    ids=["one", "two calls of an answer", "two answers, a call between unsigned", "none"],
+)
+async def test_after_a_tool_result_the_echo_names_the_signatures_sent_back(
+    client: httpx.AsyncClient, asked: dict[str, Any], said: str
+) -> None:
+    """In the request's order, after the result: a test sees from the reply alone what a
+    client sent back. Without any, the reply is the echo alone, as ever."""
+    response = await client.post(URL, json=asked)
+
+    assert response.json()["choices"][0]["message"]["content"] == said
+    assert response.json()["usage"]["completion_tokens"] == len(said.split())
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        calling(sent_back("")),
+        calling(sent_back(None)),
+        calling(sent_back(42)),
+        calling(sent_back({"text": "c2ln"})),
+        calling(sent_back() | {"extra_content": {"google": "c2ln"}}),
+        calling(sent_back() | {"extra_content": "c2ln"}),
+        calling("c2ln"),
+        {"role": "assistant", "content": None, "tool_calls": {"extra_content": SIGNED}},
+        {"role": "user", "content": "Weather?", "tool_calls": [sent_back("c2ln")]},
+    ],
+    ids=[
+        "empty",
+        "null",
+        "a number",
+        "an object",
+        "google no object",
+        "extra_content no object",
+        "a call no object",
+        "calls no list",
+        "a user's message",
+    ],
+)
+async def test_what_isnt_a_signature_sent_back_leaves_the_echo_alone(
+    client: httpx.AsyncClient, answer: dict[str, Any]
+) -> None:
+    """A member of another type there is no signature, and no error: the calls are a
+    message's extra members, as they came. And only an earlier answer sends calls back."""
+    response = await client.post(URL, json=after(answer))
+
+    assert response.status_code == 200
+    assert response.json()["choices"][0]["message"]["content"] == "Echo: 18 degrees"
 
 
 async def test_directives_in_earlier_messages_are_ignored(client: httpx.AsyncClient) -> None:
@@ -331,6 +493,119 @@ async def test_drop_ends_the_stream_without_finishing_it(client: httpx.AsyncClie
     assert all(c["choices"][0]["finish_reason"] is None for c in chunks)
 
 
+async def stream_lines(client: httpx.AsyncClient, request: dict[str, Any]) -> list[str]:
+    """POST a streaming request and return the lines of its body that aren't empty, as
+    they came: an event's other fields too."""
+    async with client.stream("POST", URL, json=request | {"stream": True}) as response:
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("text/event-stream")
+        return [line async for line in response.aiter_lines() if line]
+
+
+def scripted_error(code: str, written: str) -> dict[str, Any]:
+    """The error a stream ends with for `[[error: code]]`, as Groq's layer writes one,
+    quoting what the reply wrote."""
+    return {
+        "error": {
+            "message": f"fakellm: scripted error ({code})",
+            "type": "invalid_request_error",
+            "code": code,
+            "failed_generation": written,
+            "status_code": 400,
+        }
+    }
+
+
+def chunks_of(lines: list[str]) -> list[dict[str, Any]]:
+    """The chunks of lines that are each a `data:` field of one."""
+    assert all(line.startswith("data: {") for line in lines)
+    return [json.loads(line.removeprefix("data: ")) for line in lines]
+
+
+async def test_error_ends_a_stream_with_an_error_event_in_the_place_of_its_finish(
+    client: httpx.AsyncClient,
+) -> None:
+    """As Groq's layer refuses an answer it has streamed: the reasoning and the words as
+    ever, then a line `event: error` and the error, which quotes the words. No finish
+    reason, no usage, no `[DONE]`, though the usage was asked for."""
+    request = asking(
+        "[[think: hm]] [[error: tool_use_failed]] hello there",
+        stream_options={"include_usage": True},
+    )
+
+    *data, event, error = await stream_lines(client, request)
+
+    chunks = chunks_of(data)
+    deltas = [c["choices"][0]["delta"] for c in chunks]
+    assert [delta.get("reasoning") for delta in deltas] == [None, "hm", None, None, None]
+    assert [delta["content"] for delta in deltas] == ["", None, "Echo: ", "hello ", "there"]
+    assert all(c["choices"][0]["finish_reason"] is None for c in chunks)
+    assert all(c["usage"] is None for c in chunks)
+    assert event == "event: error"
+    assert error.startswith("data: {")
+    assert json.loads(error.removeprefix("data: ")) == scripted_error(
+        "tool_use_failed", "Echo: hello there"
+    )
+
+
+async def test_error_comes_after_a_streamed_call(client: httpx.AsyncClient) -> None:
+    """A call is no words: the error quotes none."""
+    *data, event, error = await stream_lines(
+        client, asking(f"{IZMIR} [[signature: c2lnbmF0dXJl]] [[error: tool_use_failed]] Go")
+    )
+
+    parts = [p for c in chunks_of(data) for p in c["choices"][0]["delta"].get("tool_calls", [])]
+    assert [part.get("id") for part in parts] == ["call_fake_000001", None, None]
+    assert parts[0]["extra_content"] == SIGNED
+    assert event == "event: error"
+    assert json.loads(error.removeprefix("data: ")) == scripted_error("tool_use_failed", "")
+
+
+async def test_error_with_drop_comes_after_the_tokens_that_came(
+    client: httpx.AsyncClient,
+) -> None:
+    """`[[drop: N]]` cuts the stream, and the error still ends it, quoting what came."""
+    *data, event, error = await stream_lines(
+        client, asking("[[error: some-code_2]] [[drop: 2]] hello there")
+    )
+
+    chunks = chunks_of(data)
+    assert [c["choices"][0]["delta"]["content"] for c in chunks] == ["", "Echo: ", "hello "]
+    assert event == "event: error"
+    assert json.loads(error.removeprefix("data: ")) == scripted_error("some-code_2", "Echo: hello ")
+
+
+async def test_error_refuses_a_reply_that_is_not_streamed_with_a_400_of_its_code(
+    client: httpx.AsyncClient,
+) -> None:
+    """As Groq answers a whole request it refuses."""
+    response = await client.post(URL, json=asking("[[error: tool_use_failed]] hello"))
+
+    assert response.status_code == 400
+    assert response.json() == {
+        "error": {
+            "message": "fakellm: scripted error (tool_use_failed)",
+            "type": "invalid_request_error",
+            "param": None,
+            "code": "tool_use_failed",
+        }
+    }
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_fail_comes_before_error(client: httpx.AsyncClient, stream: bool) -> None:
+    """A status is the answer's first line: with both scripted, the request fails with
+    its status, and nothing is streamed that an error could end."""
+    request = asking("[[error: tool_use_failed]] [[fail: 503]] hello", stream=stream)
+
+    response = await client.post(URL, json=request)
+
+    assert response.status_code == 503
+    assert response.headers["content-type"] == "application/json"
+    assert response.json()["error"]["message"] == "fakellm: scripted failure (503)"
+    assert response.json()["error"]["code"] is None
+
+
 @pytest.mark.parametrize("stream", [False, True])
 async def test_delay_waits_before_answering(client: httpx.AsyncClient, stream: bool) -> None:
     started = time.monotonic()
@@ -381,6 +656,12 @@ async def test_pace_changes_nothing_in_a_reply_that_is_not_streamed(
         "[[retry-after: +30]]",
         "[[retry-after: soon]]",
         "[[retry-after: ]]",
+        "[[signature: c2ln]] [[call: f]]",
+        "[[call: f]] [[signature: c2ln]] [[signature: c2ln]]",
+        "[[call: f]] [[signature: ]]",
+        "[[error: ]]",
+        "[[error: two words]]",
+        "[[error: a.b]]",
     ],
 )
 async def test_a_directive_that_cannot_be_read_is_a_400(
@@ -411,8 +692,9 @@ def asking_quietly(content: str, **fields: Any) -> dict[str, Any]:
             {"role": "assistant", "content": None, "tool_calls": []},
             {"role": "tool", "tool_call_id": "call_fake_000001", "content": "18 degrees"},
         ],
+        after(calling(sent_back("c2lnbmF0dXJl")))["messages"],
     ],
-    ids=["a question", "a tool's result"],
+    ids=["a question", "a tool's result", "a tool's result after a signed call"],
 )
 async def test_the_quiet_model_says_nothing_by_itself_and_finishes(
     client: httpx.AsyncClient, messages: list[dict[str, Any]]

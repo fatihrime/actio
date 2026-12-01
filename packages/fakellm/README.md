@@ -23,7 +23,7 @@ Point any OpenAI-compatible client at `http://127.0.0.1:8100/v1`. To try it in a
 - Unknown models get a 404 and invalid requests a 400, both in OpenAI's error format.
 - `GET /v1/models` lists the served models, and `GET /healthz` reports `ok`.
 
-The official `openai` SDK is tested against it, including its tool calls and its rate-limit error.
+The official `openai` SDK is tested against it, including its tool calls, a call's thought signature handed back, its rate-limit error and the error a stream ends with.
 
 ## Scripting a reply
 
@@ -33,8 +33,10 @@ Put directives in the last user message to change what the fake does. They are l
 |---|---|
 | `[[think: some text]]` | Reason first: the text streams as `reasoning`, before the answer |
 | `[[call: get_weather {"city": "Izmir"}]]` | Call a tool instead of answering. Repeat it for several calls. The arguments stream in fragments, as OpenAI's format allows |
+| `[[signature: c2lnbmF0dXJl]]` | Give the call scripted before it this thought's signature, any text that isn't empty, as the Gemini API's OpenAI-compatible layer gives one: `extra_content: {"google": {"thought_signature": "…"}}` on the call, in a stream on its opening fragment alone. Once a call: a call after it has none of its own. It counts for nothing in `usage` |
 | `[[fail: 503]]` | Answer with this HTTP status, in OpenAI's error format. A 429 adds `Retry-After: 1` |
 | `[[fail: 400 context_length_exceeded]]` | The same, with this error code |
+| `[[error: tool_use_failed]]` | Streamed, the reply streams as ever, and then, in the place of its finish, a line `event: error` and the error, with this code, as Groq's layer refuses an answer it has written: no finish reason, no usage, no `[DONE]`. Not streamed, a 400 in OpenAI's error format with this code, as Groq answers a whole request it refuses. The code is one word |
 | `[[retry-after: 30]]` | With `[[fail: 429]]`, the seconds its `Retry-After` says, in the place of 1: a whole number, 0 or more. With another status, or without `[[fail: ...]]`, it changes nothing. For a test of a provider that names a wait longer than Actio waits out itself |
 | `[[drop: 2]]` | Stream 2 tokens, then end the stream without a finish reason or `[DONE]` |
 | `[[delay: 0.5]]` | Wait this many seconds before answering (30 at most) |
@@ -51,5 +53,9 @@ curl -s -w '\n' http://127.0.0.1:8100/v1/chat/completions -H 'content-type: appl
 - **Why in the message, and not a control API:** the fake keeps no state between requests, so tests can run in any order and in parallel. A test that drives the whole stack through a browser can script it by typing into the chat box.
 - **Only the user scripts it.** Directives in earlier messages, or inside a tool's result, are plain text.
 - **After a tool's result,** the reply echoes that result, and `fake-quiet` says nothing. An agent loop that was scripted to call a tool therefore gets a plain answer on its next step, not the same call again.
-- **A directive that can't be read is a 400,** so a typo in a test's script fails that test instead of being echoed back.
+    - When the request's earlier answers send calls back with their thoughts' signatures, at `extra_content.google.thought_signature`, the echo names them after the result, in the request's order: `Echo: 18 degrees Signed: c2lnbmF0dXJl`, and with two `… Signed: first second`. So a test sees from the reply what a client sent back. Without any, the reply is the echo alone.
+- **What `[[error: ...]]` is for:** a provider that refuses an answer after writing it, as Groq's layer does one for its use of tools, `[[error: tool_use_failed]]`. Its error quotes what the reply's chunks wrote, as `failed_generation`, with `type` `invalid_request_error` and `status_code` 400. Actio reads that code as a refusal for the answer's use of tools; any other code reads to it as an answer that broke off, which counts against its model's circuit breaker.
+    - With `[[drop: 2]]` too, the two tokens come, and then the error.
+    - With `[[fail: 503]]` too, the request fails with that status, and no error follows: a status comes before anything is streamed.
+- **A directive that can't be read is a 400,** so a typo in a test's script fails that test instead of being echoed back. So is a signature with no call before it, or a second one for the same call.
 - **Tokens stay countable:** reasoning words count as output tokens, and a tool call costs its name plus the words of its arguments. The output limit cuts the reasoning first, then the answer; it never cuts a tool call.

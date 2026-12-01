@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator
 import httpx2
 import pytest
 from fastapi import FastAPI
-from openai import AsyncOpenAI, NotFoundError, RateLimitError
+from openai import APIError, APIStatusError, AsyncOpenAI, NotFoundError, RateLimitError
 from openai.types import CompletionUsage
 from openai.types.chat import ChatCompletionMessageParam
 
@@ -97,3 +97,65 @@ async def test_sdk_raises_its_rate_limit_error_for_a_scripted_429(sdk: AsyncOpen
     messages: list[ChatCompletionMessageParam] = [{"role": "user", "content": "[[fail: 429]] hi"}]
     with pytest.raises(RateLimitError, match="scripted failure"):
         await sdk.chat.completions.create(model="fake-chat", messages=messages)
+
+
+SIGNED_CALL: list[ChatCompletionMessageParam] = [
+    {
+        "role": "user",
+        "content": '[[call: get_weather {"city": "Izmir"}]] [[signature: c2lnbmF0dXJl]] Weather?',
+    }
+]
+
+
+async def test_sdk_keeps_a_calls_signature_and_hands_it_back_with_the_message(
+    sdk: AsyncOpenAI,
+) -> None:
+    """The SDK keeps the member it has no field for on the call it read, and writes it
+    again when its program hands the message back: the echo after the result names it."""
+    called = await sdk.chat.completions.create(model="fake-chat", messages=SIGNED_CALL)
+    message = called.choices[0].message
+    [call] = message.tool_calls or []
+    assert call.to_dict()["extra_content"] == {"google": {"thought_signature": "c2lnbmF0dXJl"}}
+
+    answered = await sdk.chat.completions.create(
+        model="fake-chat",
+        messages=[
+            *SIGNED_CALL,
+            message,  # type: ignore[list-item] # the SDK's own, as programs send it
+            {"role": "tool", "tool_call_id": call.id, "content": "18 degrees"},
+        ],
+    )
+
+    assert answered.choices[0].message.content == "Echo: 18 degrees Signed: c2lnbmF0dXJl"
+
+
+async def test_sdk_raises_its_api_error_for_the_error_a_stream_ends_with(
+    sdk: AsyncOpenAI,
+) -> None:
+    """After the words that came, as for Groq's refusal of an answer it has streamed: an
+    error with no status, which the SDK can't try again."""
+    messages: list[ChatCompletionMessageParam] = [
+        {"role": "user", "content": "[[error: tool_use_failed]] hello there"}
+    ]
+    stream = await sdk.chat.completions.create(model="fake-chat", messages=messages, stream=True)
+    text = ""
+
+    async def read() -> None:
+        nonlocal text
+        async for chunk in stream:
+            text += chunk.choices[0].delta.content or ""
+
+    with pytest.raises(APIError) as raised:
+        await read()
+
+    assert text == "Echo: hello there"
+    assert not isinstance(raised.value, APIStatusError)
+    assert raised.value.message == "fakellm: scripted error (tool_use_failed)"
+    assert (raised.value.type, raised.value.code) == ("invalid_request_error", "tool_use_failed")
+    assert raised.value.body == {
+        "message": "fakellm: scripted error (tool_use_failed)",
+        "type": "invalid_request_error",
+        "code": "tool_use_failed",
+        "failed_generation": "Echo: hello there",
+        "status_code": 400,
+    }

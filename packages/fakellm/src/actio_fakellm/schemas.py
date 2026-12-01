@@ -2,8 +2,8 @@
 
 Requests accept and ignore fields the fake doesn't use (temperature, tools, ...), as
 OpenAI-compatible servers do. Responses send unset fields as explicit nulls, except the
-ones marked `_OMITTED`: reasoning and tool calls appear only in replies that have them,
-as on real servers.
+ones marked `_OMITTED`: reasoning, tool calls and a call's thought signature appear only
+in replies that have them, as on real servers.
 """
 
 from typing import Any, Literal
@@ -66,10 +66,22 @@ class FunctionCall(BaseModel):
     """The arguments as JSON text, which is how OpenAI's format carries them."""
 
 
+class GoogleExtra(BaseModel):
+    thought_signature: str
+
+
+class ExtraContent(BaseModel):
+    """What a call carries beside OpenAI's own members, as the Gemini API's
+    OpenAI-compatible layer writes its thought's signature."""
+
+    google: GoogleExtra
+
+
 class ToolCall(BaseModel):
     id: str
     type: Literal["function"] = "function"
     function: FunctionCall
+    extra_content: ExtraContent | None = _omitted_when_unset()
 
 
 class AssistantMessage(BaseModel):
@@ -105,6 +117,8 @@ class ToolCallDelta(BaseModel):
     id: str | None = _omitted_when_unset()
     type: Literal["function"] | None = _omitted_when_unset()
     function: FunctionCallDelta
+    extra_content: ExtraContent | None = _omitted_when_unset()
+    """On a call's opening fragment alone, where the Gemini API puts it."""
 
 
 class Delta(BaseModel):
@@ -150,3 +164,18 @@ class ErrorDetail(BaseModel):
 
 class ErrorResponse(BaseModel):
     error: ErrorDetail
+
+
+class StreamedError(BaseModel):
+    """An error a stream ends with, as Groq's layer writes one after the model's words."""
+
+    message: str
+    type: str = "invalid_request_error"
+    code: str
+    failed_generation: str
+    """What the model wrote, as the server quotes it."""
+    status_code: int = 400
+
+
+class StreamedErrorEvent(BaseModel):
+    error: StreamedError
