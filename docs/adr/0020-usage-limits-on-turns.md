@@ -567,3 +567,7 @@ The ledger gains `key_id` (migration 0017): the API key that asked, by its id al
 ### 2026-11-30: a number of the plans file is taken only as TOML writes it
 
 Every number of the plans file, a plan's, a price's and the file's own `session_hours` and `min_answer_tokens`, took a number written in quotes, `key_requests_a_minute = "60"`, or a whole number written with a fraction, `60.0`, as the number it reads as, and `true` as 1. Each of those is now a mistake, which stops the start with one line that names the key, as for the models file: why it was left until now, and what it costs, are in [ADR 0013](0013-the-models-on-offer-are-a-file.md)'s revision of the same day.
+
+### 2026-12-01: the end-to-end stack's `free` has 20 under way at once
+
+"And the end-to-end stack's `free` 10", in the revision "a plan says what a key may have under way at once", no longer holds: that file gives `free` 20, as many as its pace of 20 a minute lets through at once, so that its test of the pace holds the pace alone ([ADR 0017](0017-end-to-end-tests-on-the-real-stack.md), revision of this day). Its prices gain one for the stack's new model, `signed`, the same as `standard`'s. Nothing else of the plans file changes.
