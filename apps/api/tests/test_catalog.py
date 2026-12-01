@@ -281,6 +281,23 @@ def test_the_file_of_the_end_to_end_stack_offers_the_fake_under_the_same_name() 
     assert {
         tuple(model.stated.values()) for name, model in file.models.items() if name != "rationed"
     } == {(None,) * 4}
+    # And the echoing fake once more, on the default model's provider, as a model whose
+    # server is sent back the thought's signature each call came with, and the stand-in
+    # for one without: the echo after a tool's result names what came back
+    # (apps/web/e2e/gateway.spec.ts). It alone is marked: the others are sent none, the
+    # default model among them, which is that test's control. Last, so that the rows of
+    # the picker's test stay where they were.
+    signed = file.models["signed"]
+    assert (signed.provider, signed.model, signed.thinking) == (
+        standard.provider,
+        standard.model,
+        False,
+    )
+    assert standard.model != QUIET
+    assert {name: model.thought_signatures for name, model in file.models.items()} == {
+        name: name == "signed" for name in file.models
+    }
+    assert list(file.models)[-1] == "signed"
 
 
 async def test_the_example_that_offers_free_cloud_models_opens_with_their_keys(

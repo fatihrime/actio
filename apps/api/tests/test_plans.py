@@ -93,6 +93,9 @@ def test_the_end_to_end_stack_has_a_limit_within_reach_and_a_model_that_costs_no
     loaded = plans.load(folder / "plans.toml", models=offered)
 
     assert loaded.free_models() == ["local"]
+    # The fake as a model sent back its calls' signatures costs what the default model
+    # does: the test of a signature asks both the same loop (apps/web/e2e/gateway.spec.ts).
+    assert loaded.price_of("signed") == loaded.price_of("standard")
     assert loaded.plan_for(is_guest=False, own_plan=None).session_credits == 500
     assert loaded.plan_for(is_guest=True, own_plan=None).session_credits == 100_000
     # A guest has two answers written at once, and a third is refused: turns.spec.ts.
@@ -123,16 +126,23 @@ def test_the_end_to_end_stack_lets_a_key_ask_for_twenty_chat_completions_a_minut
     assert loaded.plan_for(is_guest=True, own_plan=None).key_requests_a_minute is None
 
 
-def test_the_end_to_end_stack_lets_a_key_have_ten_chat_completions_under_way_at_once() -> None:
-    """What its tests of the number count on (apps/web/e2e/gateway.spec.ts): a key asks
-    for 12 at once, and 10 are answered; and of the 22 the test of the pace asks at once,
-    the twenty past the pace are answered or one more than those ten."""
+def test_the_end_to_end_stack_lets_a_key_have_twenty_completions_under_way_at_once() -> None:
+    """What its tests of the pace and of the number count on (apps/web/e2e/gateway.spec.ts):
+    as many chat completions as the pace lets through at once. Of the 22 the test of the
+    pace asks at once, no more than the 20 past the pace are ever under way, so all of
+    them are answered, and that test holds the pace alone. The test of the number has 20
+    slow ones under way, and a 21st, which the pace lets through once its wait is over, is
+    refused for the number. A number below the pace's 20 would have some of the test of
+    the pace's refused for it, and each one above would take the test of the number
+    another 3 s, a token of the pace, to reach."""
     folder = ROOT / "deploy/e2e/config"
     offered = catalog.read_file(folder / "models.toml").models
 
     loaded = plans.load(folder / "plans.toml", models=offered)
 
-    assert loaded.plan_for(is_guest=False, own_plan=None).key_answers_at_once == 10
+    free = loaded.plan_for(is_guest=False, own_plan=None)
+    assert free.key_answers_at_once == 20
+    assert free.key_answers_at_once == free.key_requests_a_minute
     assert loaded.plan_for(is_guest=True, own_plan=None).key_answers_at_once is None
 
 

@@ -61,6 +61,12 @@ output = 1_000_000
 input = 1_000_000
 output = 1_000_000
 
+# The fake sent back its calls' thoughts' signatures (models.toml): priced like
+# "standard", for the same reason.
+[prices.signed]
+input = 1_000_000
+output = 1_000_000
+
 # Two answers at once, as people get: apps/web/e2e/turns.spec.ts asks for a third.
 [plans.guest]
 title = "Guest"
@@ -73,9 +79,14 @@ answers_at_once = 2
 # accounts none: apps/web/e2e/keys.spec.ts makes them in the account's place, and
 # reaches the plan's number with the second. Each key may ask the developer gateway for
 # 20 chat completions a minute: 20 at once, and then one more every 3 seconds, and may
-# have 10 under way at once. Each key has its own of both: apps/web/e2e/gateway.spec.ts
-# asks one key for 22 at once, and another for 12 slow ones at once; left out, a key
-# would have no such limit.
+# have 20 under way at once, as many as the pace lets through at once. Each key has its
+# own of both (apps/web/e2e/gateway.spec.ts). The test of the pace asks one key for 22
+# at once: no more than the 20 past the pace are ever under way, so that test holds the
+# pace alone, exactly. The test of the number asks another key for 20 slow ones, 19 at
+# once and one more by itself, and then a 21st, which is refused for the number once it
+# is past the pace, asked again after the wait a refusal for the pace names: the pace's
+# own refill reaches the number in a test's time, where a pace below the number never
+# could. Left out, a key would have no such limit.
 [plans.free]
 title = "Free"
 session_credits = 500
@@ -83,4 +94,4 @@ week_credits = 5_000
 answers_at_once = 3
 api_keys = 2
 key_requests_a_minute = 20
-key_answers_at_once = 10
+key_answers_at_once = 20

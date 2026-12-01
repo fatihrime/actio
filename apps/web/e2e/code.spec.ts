@@ -134,12 +134,18 @@ function aLongQuestion(count: number): string {
 /** Ask for an answer with a block of code of `lines` lines, and then a long question
  * below it, and wait for both answers. */
 async function codeAndThenMore(chat: Chat, lines: number): Promise<void> {
+  // Room for both of the waits below: a test has 30 s by itself.
+  test.setTimeout(60_000);
   await chat.open();
   await chat.ask(withCode(["ts", spokes(lines)]));
   await expect(chat.answers.locator(CODE_BLOCK)).toHaveCount(1);
+  // Each answer is long: on a busy machine one of them took 5.04 s, past the 5 s a look
+  // waits by itself, which is all `chat.answered()` gives it.
+  await expect(chat.send).toBeVisible({ timeout: 20_000 });
   await chat.answered();
   await chat.ask(aLongQuestion(100));
   await expect(chat.answers).toHaveCount(2);
+  await expect(chat.send).toBeVisible({ timeout: 20_000 });
   await chat.answered();
 }
 

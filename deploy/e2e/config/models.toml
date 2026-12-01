@@ -1,7 +1,8 @@
-# The models the end-to-end test stack offers (`make e2e`): the fake, under six names,
-# one of them with a budget of one request a minute and one behind a gate that lets one
-# answer through at a time, and a seventh model whose server isn't there, which the
-# fake stands in for.
+# The models the end-to-end test stack offers (`make e2e`): the fake, under seven names,
+# one of them with a budget of one request a minute, one behind a gate that lets one
+# answer through at a time and one whose server is sent the thoughts' signatures of the
+# calls it is sent back, and an eighth model whose server isn't there, which the fake
+# stands in for.
 #
 # compose.e2e.yaml mounts this folder where config/ is mounted otherwise, so the API and
 # the worker read this file in place of config/models.toml. "standard" is the same name
@@ -144,3 +145,20 @@ model = "fake-chat"
 context_window = 8192
 max_output_tokens = 2048
 thinking = false
+
+# The fake once more, as a model whose server is sent back the thought's signature each
+# call of a tool came with, and the stand-in for one that came with none, as the Gemini
+# API's models are: its echo after a tool's result names the signatures that came back
+# (packages/fakellm/README.md). The gateway's test of a signature asks it by its name,
+# as a program does, with OpenAI's SDK (apps/web/e2e/gateway.spec.ts). Last in the file,
+# so that the rows of the page's menu of models that a test of the picker walks stay
+# where they were. Priced like "standard" (plans.toml), so that it isn't offered at a
+# limit either.
+[models.signed]
+title = "Signed"
+provider = "fake"
+model = "fake-chat"
+context_window = 8192
+max_output_tokens = 2048
+thinking = false
+thought_signatures = true

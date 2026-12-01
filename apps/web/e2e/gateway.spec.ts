@@ -1,16 +1,19 @@
 // The developer gateway through the whole stack (ADR 0034, ADR 0035, ADR 0036, ADR 0037,
-// ADR 0039, ADR 0040, ADR 0041, ADR 0042): a key made in the account's place on the page
-// lists the models with OpenAI's own JavaScript SDK, pointed at the stack's address with
-// /v1 and trying nothing twice, and is given answers by the fake model, whole and
-// streamed through the proxy as they are written, which the account's usage counts, and
-// so does the key itself, which the account's place says, revoked too, and the fake's
-// calls of the program's own tools, as often as its pace allows and as many at once as
-// it may have under way; and the gateway's refusals are OpenAI's errors, which the SDK
-// reads, the proxy's refusal of a body too large among them. What each route answers,
-// member by member, is the API's tests'
+// ADR 0038, ADR 0039, ADR 0040, ADR 0041, ADR 0042): a key made in the account's place on
+// the page lists the models with OpenAI's own JavaScript SDK, pointed at the stack's
+// address with /v1 and trying nothing twice, and is given answers by the fake model,
+// whole and streamed through the proxy as they are written, which the account's usage
+// counts, and so does the key itself, which the account's place says, revoked too, and
+// the fake's calls of the program's own tools, with the thought's signature a call comes
+// with, which goes back with it to the server of a model that is sent it, as often as
+// its pace allows and as many at once as it may have under way; and the gateway's
+// refusals are OpenAI's errors, which the SDK reads, the proxy's refusal of a body too
+// large among them, and so is a model's server's refusal of an answer for its use of
+// tools. What each route answers, member by member, is the API's tests'
 // (apps/api/tests/test_gateway_api.py, apps/api/tests/test_gateway_pace_api.py,
 // apps/api/tests/test_gateway_at_once_api.py).
 import { randomInt } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
 
 import type { Page } from "@playwright/test";
 import OpenAI, {
@@ -596,6 +599,244 @@ test("a call streamed is read whole by the SDK's helper, and a call required of 
   });
 });
 
+/** A thought's signature, made up: the fake gives a call any text it is told to as one.
+ * No secret, and no key. */
+const SIGNATURE = "c2lnbmF0dXJl";
+
+/** A question the fake answers with the same call of `WEATHER` as `CALLING`, signed as
+ * the Gemini API's layer signs one. */
+const SIGNED_CALLING = question(
+  `[[call: get_weather {"city": "Izmir"}]] [[signature: ${SIGNATURE}]] Weather?`,
+);
+
+/** The call of `WEATHER` the fake makes for `CALLING` and `SIGNED_CALLING`, its arguments
+ * compact, as an answer says them. */
+const IZMIR = {
+  id: "call_fake_000001",
+  type: "function",
+  function: { name: "get_weather", arguments: '{"city":"Izmir"}' },
+};
+
+/** What a call carries beside `IZMIR`'s members when its model's server signed it, as
+ * Google's layer writes it. */
+const SIGNED = { extra_content: { google: { thought_signature: SIGNATURE } } };
+
+/** A program's tool loop through `model`: `asked`, which the fake answers with a call,
+ * and then the answer that called handed back as the SDK gave it, with the tool's
+ * result, which the fake echoes, naming the signatures its server was sent back. The
+ * calls of the first answer, and the message of the second. */
+async function aLoop(
+  sdk: OpenAI,
+  model: string,
+  asked: { role: "user"; content: string }[],
+): Promise<{ calls: unknown; answered: unknown }> {
+  const called = await sdk.chat.completions.create({
+    model,
+    messages: asked,
+    tools: [WEATHER],
+  });
+  const message = called.choices[0]?.message;
+  if (message === undefined) throw new Error("The answer has no choice.");
+  const answered = await sdk.chat.completions.create({
+    model,
+    messages: [
+      ...asked,
+      message,
+      { role: "tool", tool_call_id: "call_fake_000001", content: "18 degrees" },
+    ],
+    tools: [WEATHER],
+  });
+  return { calls: message.tool_calls, answered: answered.choices[0]?.message };
+}
+
+test("a call's thought signature comes to the program with the call, whole and streamed, and goes back with it to the server of a model that is sent signatures, and of no other", async ({
+  chat,
+  page,
+  baseURL,
+}) => {
+  const { keys } = await anAccountsKeys(chat, page);
+  const sdk = gateway(await make(keys, "SDK"), baseURL);
+
+  // "signed" is the fake as a model that is sent its calls' signatures
+  // (deploy/e2e/config/models.toml): the echo after the tool's result names the one its
+  // server was sent back.
+  const signed = await aLoop(sdk, "signed", SIGNED_CALLING);
+  expect(signed.calls).toEqual([{ ...IZMIR, ...SIGNED }]);
+  expect(signed.answered).toEqual({
+    role: "assistant",
+    content: `Echo: 18 degrees Signed: ${SIGNATURE}`,
+  });
+
+  // The control: "standard" isn't. Its answer's call holds the signature all the same,
+  // which the model's client reads always, and the program hands it back, but its
+  // server is sent none.
+  const control = await aLoop(sdk, "standard", SIGNED_CALLING);
+  expect(control.calls).toEqual([{ ...IZMIR, ...SIGNED }]);
+  expect(control.answered).toEqual({
+    role: "assistant",
+    content: "Echo: 18 degrees",
+  });
+
+  // Streamed, the gateway gives a call whole, in one chunk, which holds it too.
+  const stream = await sdk.chat.completions.create({
+    model: "signed",
+    messages: SIGNED_CALLING,
+    tools: [WEATHER],
+    stream: true,
+  });
+  const calls: unknown[] = [];
+  for await (const chunk of stream) {
+    calls.push(...(chunk.choices[0]?.delta.tool_calls ?? []));
+  }
+  expect(calls).toEqual([{ index: 0, ...IZMIR, ...SIGNED }]);
+});
+
+test("a call that came without a thought's signature goes back to the server of a model that is sent signatures with Google's stand-in for one", async ({
+  chat,
+  page,
+  baseURL,
+}) => {
+  const { keys } = await anAccountsKeys(chat, page);
+  const sdk = gateway(await make(keys, "SDK"), baseURL);
+
+  const unsigned = await aLoop(sdk, "signed", CALLING);
+
+  expect(unsigned.calls).toEqual([IZMIR]);
+  expect((unsigned.calls as unknown[])[0]).not.toHaveProperty("extra_content");
+  expect(unsigned.answered).toEqual({
+    role: "assistant",
+    content: "Echo: 18 degrees Signed: skip_thought_signature_validator",
+  });
+});
+
+/** A question the fake echoes, and then refuses its own answer for its use of tools, as
+ * Groq's layer does: an error with Groq's code ends its stream in the place of its
+ * finish. That code and no other: the API reads any other as an answer that broke off,
+ * which counts against the breaker of "standard", the model of every other test. */
+function refusedForItsTools(text: string): { role: "user"; content: string }[] {
+  return question(`[[error: tool_use_failed]] ${text}`);
+}
+
+/** The sentence an error says after its own words when what the model wrote is counted
+ * against the account all the same. */
+const COUNTED = "What the model wrote was counted against this key's account.";
+
+/** A check that a refusal was counted, from what the account's one key has spent now:
+ * one request more, and credits more, by Actio's guess at what the model read and
+ * wrote, which a refused answer has no count of. The two tests of a refusal each have an
+ * account of their own: by that guess the two refusals with the tool cost 113 credits
+ * each and the two without 39 each, 304 of the 500 an account has a session here, and
+ * an account near its limit is refused for that instead. */
+async function countingFrom(
+  page: Page,
+): Promise<(what: string) => Promise<void>> {
+  let before = await spentByTheKey(page);
+  return async (what) => {
+    const after = await spentByTheKey(page);
+    expect(after.requests, what).toBe(before.requests + 1);
+    expect(after.credits, what).toBeGreaterThan(before.credits);
+    before = after;
+  };
+}
+
+test("an answer its model's server refuses for its use of tools, where a call is required, is a call not made, whole and streamed, and counted", async ({
+  chat,
+  page,
+  baseURL,
+}) => {
+  const { keys } = await anAccountsKeys(chat, page);
+  const sdk = gateway(await make(keys, "SDK"), baseURL);
+  const counted = await countingFrom(page);
+
+  // A call required: the words the fake wrote waited for the call, and nothing was
+  // handed on, so a stream never begins: the 502 of a call not made, whole or streamed,
+  // which the SDK is told not to try again. Nothing of what the model wrote is in it.
+  for (const stream of [false, true]) {
+    const notCalled = await refusal(
+      sdk.chat.completions.create({
+        model: "standard",
+        messages: refusedForItsTools("Weather?"),
+        tools: [WEATHER],
+        tool_choice: "required",
+        stream,
+      }),
+    );
+    expect(notCalled, `stream: ${String(stream)}`).toBeInstanceOf(
+      InternalServerError,
+    );
+    expect(notCalled, `stream: ${String(stream)}`).toMatchObject({
+      status: 502,
+      type: "server_error",
+      code: null,
+      param: "tool_choice",
+      message: `502 The model didn't call a tool, as the request's \`tool_choice\` requires. Try again, or send \`tool_choice\` as "auto". ${COUNTED}`,
+    });
+    const said = notCalled as InternalServerError;
+    expect(said.headers.get("x-should-retry")).toBe("false");
+    expect(JSON.stringify(said.error)).not.toContain("Echo");
+    await counted(`a call required, stream: ${String(stream)}`);
+  }
+});
+
+test("an answer its model's server refuses for its use of tools, where no call is required, is the model's failure, counted, and never an answer that broke off", async ({
+  chat,
+  page,
+  baseURL,
+}) => {
+  const { keys } = await anAccountsKeys(chat, page);
+  const sdk = gateway(await make(keys, "SDK"), baseURL);
+  const counted = await countingFrom(page);
+
+  // Whole, the 502 of a model that failed, which the SDK is told not to try again.
+  const failed = await refusal(
+    sdk.chat.completions.create({
+      model: "standard",
+      messages: refusedForItsTools("Name a bike part."),
+    }),
+  );
+  expect(failed).toBeInstanceOf(InternalServerError);
+  expect(failed).toMatchObject({
+    status: 502,
+    type: "server_error",
+    code: null,
+    param: null,
+    message: `502 The model's server failed. ${COUNTED}`,
+  });
+  expect((failed as InternalServerError).headers.get("x-should-retry")).toBe(
+    "false",
+  );
+  expect(JSON.stringify((failed as InternalServerError).error)).not.toContain(
+    "Echo",
+  );
+  await counted("no call required, whole");
+
+  // Streamed, the words as far as they came, and then that error as the stream's last
+  // event, which the SDK raises: never the words of an answer that broke off.
+  const stream = await sdk.chat.completions.create({
+    model: "standard",
+    messages: refusedForItsTools("Name a bike part."),
+    stream: true,
+  });
+  let words = "";
+  const refused = await refusal(
+    (async () => {
+      for await (const chunk of stream) {
+        words += chunk.choices[0]?.delta.content ?? "";
+      }
+    })(),
+  );
+  expect(words).toBe("Echo: Name a bike part.");
+  expect(refused).toBeInstanceOf(APIError);
+  expect(refused).toMatchObject({
+    status: undefined,
+    type: "server_error",
+    code: null,
+    param: null,
+    message: `The model's server failed. ${COUNTED}`,
+  });
+  await counted("no call required, streamed");
+});
+
 test("a key that asks for more chat completions at once than its plan's pace is refused the rest, each with how long to wait", async ({
   chat,
   page,
@@ -605,76 +846,16 @@ test("a key that asks for more chat completions at once than its plan's pace is 
   const sdk = gateway(await make(keys, "SDK"), baseURL);
 
   // The stack's plan for accounts gives each key 20 chat completions a minute, 20 at
-  // once and then one every 3 seconds, and 10 under way at once
+  // once and then one every 3 seconds, and 20 under way at once
   // (deploy/e2e/config/plans.toml). These are this key's first, of the model that costs
   // nothing and waits at no gate. The pace is asked first: two of the 22 are refused
-  // for it, and each of the twenty past it has taken its token, whether it is answered
-  // or is one more than the key may have under way, which the next test is about.
+  // for it. The two rules can't meet here: no more than the 20 past the pace are ever
+  // under way, which is the number, so every one of them is answered.
   const asked = await Promise.allSettled(
     Array.from({ length: 22 }, () =>
       sdk.chat.completions.create({
         model: "local",
         messages: question("Name a bike part."),
-      }),
-    ),
-  );
-
-  const answered = asked.filter((one) => one.status === "fulfilled");
-  const refused = asked
-    .flatMap((one) =>
-      one.status === "rejected" ? [one.reason as unknown] : [],
-    )
-    .filter((reason) => reason instanceof RateLimitError);
-  expect(answered.length + refused.length).toBe(22);
-  for (const refusal of refused) {
-    expect(refusal).toMatchObject({
-      status: 429,
-      type: "rate_limit_error",
-      code: "rate_limit_exceeded",
-      param: null,
-    });
-  }
-  const tooFast = refused.filter((refusal) =>
-    refusal.message.includes("asks faster"),
-  );
-  expect(tooFast).toHaveLength(2);
-  for (const refusal of tooFast) {
-    expect(refusal.message).toMatch(
-      /^429 This key asks faster than the plan of its account, "Free", allows: 20 chat completions a minute\. Try again in (1 second|[23] seconds)\.$/,
-    );
-    const wait = Number(refusal.headers.get("retry-after"));
-    expect(wait).toBeGreaterThanOrEqual(1);
-    expect(wait).toBeLessThanOrEqual(3);
-  }
-  // The twenty past the pace: the first ten to come were answered, and any that came
-  // after one of those had ended; the rest were one more than the key had under way.
-  expect(answered.length).toBeGreaterThanOrEqual(10);
-  for (const refusal of refused.filter((one) => !tooFast.includes(one))) {
-    expect(refusal.message).toBe(
-      '429 This key asks for more chat completions at once than the plan of its account, "Free", allows: 10. Wait for one to finish.',
-    );
-    expect(refusal.headers.get("retry-after")).toBeNull();
-  }
-});
-
-test("a key that asks for more chat completions at once than its plan lets it have under way is refused the rest, with no wait said, and answered once they are over", async ({
-  chat,
-  page,
-  baseURL,
-}) => {
-  const { keys } = await anAccountsKeys(chat, page);
-  const sdk = gateway(await make(keys, "SDK"), baseURL);
-
-  // The stack's plan for accounts lets each key have 10 chat completions under way at
-  // once (deploy/e2e/config/plans.toml). Each of these takes a few seconds, the fake
-  // writing its pieces half a second apart, so that all twelve reach the API while ten
-  // are under way: this key's first, of the model that costs nothing and waits at no
-  // gate.
-  const asked = await Promise.allSettled(
-    Array.from({ length: 12 }, () =>
-      sdk.chat.completions.create({
-        model: "local",
-        messages: question("[[pace: 0.5]] Name a bike part."),
       }),
     ),
   );
@@ -685,7 +866,7 @@ test("a key that asks for more chat completions at once than its plan lets it ha
   const refused = asked.flatMap((one) =>
     one.status === "rejected" ? [one.reason as unknown] : [],
   );
-  expect(answered).toHaveLength(10);
+  expect(answered).toHaveLength(20);
   for (const one of answered) {
     expect(one.choices[0]?.message.content).toBe("Echo: Name a bike part.");
   }
@@ -697,21 +878,126 @@ test("a key that asks for more chat completions at once than its plan lets it ha
       type: "rate_limit_error",
       code: "rate_limit_exceeded",
       param: null,
-      message:
-        '429 This key asks for more chat completions at once than the plan of its account, "Free", allows: 10. Wait for one to finish.',
     });
-    // Nobody knows when an answer ends: the SDK would try again after its own pause.
-    expect((refusal as RateLimitError).headers.get("retry-after")).toBeNull();
-    expect(
-      (refusal as RateLimitError).headers.get("x-should-retry"),
-    ).toBeNull();
+    const tooFast = refusal as RateLimitError;
+    expect(tooFast.message).toMatch(
+      /^429 This key asks faster than the plan of its account, "Free", allows: 20 chat completions a minute\. Try again in (1 second|[23] seconds)\.$/,
+    );
+    const wait = Number(tooFast.headers.get("retry-after"));
+    expect(wait).toBeGreaterThanOrEqual(1);
+    expect(wait).toBeLessThanOrEqual(3);
   }
+});
 
-  // Once they are over, the key has its places back.
-  const after = await sdk.chat.completions.create({
-    model: "local",
-    messages: question("Name a bike part."),
+/** A question the fake answers in thirteen pieces a second apart, twelve seconds: the
+ * opening piece, ten of words, the finish and the usage, which the API always asks a
+ * model's server for. */
+const SLOW = question(
+  "[[pace: 1]] One two three four five six seven eight nine.",
+);
+
+/** Whether `refused` is the gateway's refusal of a request for its key's pace. */
+function asksFaster(refused: unknown): refused is RateLimitError {
+  return (
+    refused instanceof RateLimitError &&
+    refused.message.startsWith("429 This key asks faster than")
+  );
+}
+
+/** Ask for `count` slow answers of the model that costs nothing, streamed, at once, and
+ * wait until the stream of each has begun: a stream begins with its answer's first
+ * words, so each is past its key's pace by then and has its place among what the key has
+ * under way. The streams, still to be read. */
+async function slowOnesUnderWay(sdk: OpenAI, count: number) {
+  return Promise.all(
+    Array.from({ length: count }, () =>
+      sdk.chat.completions.create({
+        model: "local",
+        messages: SLOW,
+        stream: true,
+      }),
+    ),
+  );
+}
+
+test("a key that asks for more chat completions at once than its plan lets it have under way is refused the rest, with no wait said, and answered once they are over", async ({
+  chat,
+  page,
+  baseURL,
+}) => {
+  // About fourteen seconds of answers, after the account and its key are made.
+  test.setTimeout(60_000);
+  const { keys } = await anAccountsKeys(chat, page);
+  const sdk = gateway(await make(keys, "SDK"), baseURL);
+
+  // The stack's plan for accounts lets each key have 20 chat completions under way at
+  // once, as many as its pace lets through at once, and the pace one more every 3
+  // seconds after them (deploy/e2e/config/plans.toml). So the number is reached by the
+  // pace's own refill. Twenty slow ones first, this key's first, of the model that costs
+  // nothing and waits at no gate, each under way for twelve seconds: 19 at once, and
+  // when their streams have begun, one more by itself. A request that takes a bucket's
+  // last token is asked alone: the limiter goes by the moment each request arrived, and
+  // of requests that reach it in another order than they arrived in, the one that would
+  // take the last token can be refused with that token still free (ADR 0011, revision
+  // of 2026-12-01).
+  const underWay = [
+    ...(await slowOnesUnderWay(sdk, 19)),
+    ...(await slowOnesUnderWay(sdk, 1)),
+  ];
+
+  // The 21st is refused for the number once it is past the pace. The twenty took the
+  // pace's whole bucket, and a token comes back 3 seconds after the first of them: asked
+  // before that, the 21st is refused for the pace, with how long to wait, and is asked
+  // again once that wait is over, waited out for real; asked after it, on a slow run, it
+  // is past the pace at once. Either way the twenty are still under way. A request
+  // refused for the number has taken its token of the pace.
+  const one = () =>
+    sdk.chat.completions.create({
+      model: "local",
+      messages: question("Name a bike part."),
+    });
+  let tooMany = await refusal(one());
+  for (let asked = 1; asked < 3 && asksFaster(tooMany); asked += 1) {
+    const wait = Number(tooMany.headers.get("retry-after"));
+    expect(wait).toBeGreaterThanOrEqual(1);
+    expect(wait).toBeLessThanOrEqual(3);
+    await sleep(wait * 1000);
+    tooMany = await refusal(one());
+  }
+  expect(tooMany).toBeInstanceOf(RateLimitError);
+  expect(tooMany).toMatchObject({
+    status: 429,
+    type: "rate_limit_error",
+    code: "rate_limit_exceeded",
+    param: null,
+    message:
+      '429 This key asks for more chat completions at once than the plan of its account, "Free", allows: 20. Wait for one to finish.',
   });
+  // Nobody knows when an answer ends: the SDK would try again after its own pause.
+  expect((tooMany as RateLimitError).headers.get("retry-after")).toBeNull();
+  expect((tooMany as RateLimitError).headers.get("x-should-retry")).toBeNull();
+
+  // The twenty are written to their ends.
+  const written = await Promise.all(
+    underWay.map(async (stream) => {
+      let words = "";
+      for await (const chunk of stream) {
+        words += chunk.choices[0]?.delta.content ?? "";
+      }
+      return words;
+    }),
+  );
+  expect(written).toEqual(
+    Array.from(
+      { length: 20 },
+      () => "Echo: One two three four five six seven eight nine.",
+    ),
+  );
+
+  // Once they are over, the key has its places back, and its pace has a token: the
+  // twenty took the whole bucket, and the one refused for the number the token that
+  // came back next; in the twelve seconds of the answers three more came back.
+  const after = await one();
   expect(after.choices[0]?.message.content).toBe("Echo: Name a bike part.");
 });
 
