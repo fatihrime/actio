@@ -98,7 +98,7 @@ from actio_llm.errors import (
     StreamInterruptedError,
     ToolUseFailedError,
 )
-from actio_llm.wire import Timeouts, request_json, stream_lines
+from actio_llm.wire import Timeouts, read_to_end, request_json, stream_lines
 
 OWN_MEMBERS = frozenset(
     {
@@ -188,6 +188,10 @@ class OpenAICompatible:
         `request.thinking` says what goes with it: `False` sends `thinking_off`, `True`
         sends `thinking_on`, a level is sent as `reasoning_effort`, and `None` leaves
         the server's default.
+
+        After the `[DONE]` marker, the rest of the body is read for a moment at the most,
+        and nothing of it handed on, before the `Finish` is handed on, so that the
+        connection is kept for the next request (`wire.read_to_end`).
         """
         parser = _Parser(self._provider)
         lines = stream_lines(
@@ -203,6 +207,7 @@ class OpenAICompatible:
                 for event in parser.feed(line):
                     yield event
                 if parser.done:
+                    await read_to_end(lines, timeouts=self._timeouts)
                     break
         yield parser.finish()
 

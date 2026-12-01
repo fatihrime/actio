@@ -59,7 +59,7 @@ from actio_llm.errors import (
     UnsupportedFeatureError,
     UnsupportedServerError,
 )
-from actio_llm.wire import Timeouts, request_json, stream_lines
+from actio_llm.wire import Timeouts, read_to_end, request_json, stream_lines
 
 MIN_VERSION = (0, 40, 0)
 """The oldest Ollama this adapter accepts: the release line its strict flags were measured on."""
@@ -149,7 +149,10 @@ class Ollama:
     async def stream(self, request: ChatRequest) -> AsyncGenerator[StreamEvent]:
         """Send `request` and yield the answer as it is written; a `Finish` comes last.
 
-        Closing the generator closes the connection, and Ollama stops generating.
+        Closing the generator closes the connection, and Ollama stops generating. After
+        the final chunk, the rest of the body is read for a moment at the most, and
+        nothing of it handed on, before the `Finish` is handed on, so that the
+        connection is kept for the next request (`wire.read_to_end`).
         """
         await self._ensure_supported()
         parser = _Parser()
@@ -164,6 +167,8 @@ class Ollama:
         async with aclosing(lines):  # closing this stream must close the connection too
             async for line in lines:
                 for event in parser.feed(line):
+                    if isinstance(event, Finish):  # in the final chunk, after its other events
+                        await read_to_end(lines, timeouts=self._timeouts)
                     yield event
                 if parser.finished:
                     return
@@ -183,6 +188,8 @@ class Ollama:
         The server's answer is waited for as long as a chat's first line is
         (`Timeouts.first_event_s`, or `Timeouts.answer_s` when that is shorter): a cold
         load takes seconds. Hanging up before it comes abandons the load at the server.
+        Once it came, the rest of the body is read before this returns, as after an
+        answer's final chunk, so that the connection is kept for the question after.
         """
         await self._ensure_supported()
         # A request needs a message to be made; the load sends none.
@@ -200,6 +207,7 @@ class Ollama:
             async for line in lines:
                 parser.feed(line)
                 if parser.finished:
+                    await read_to_end(lines, timeouts=self._timeouts)
                     return
         raise StreamInterruptedError("Ollama's answer ended before it said the model was loaded")
 
