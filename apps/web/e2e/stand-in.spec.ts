@@ -6,40 +6,12 @@
 // in that model's window, and the same after a reload. The rule's variants are the
 // component tests' (lib/chat/figures.test.ts, lib/chat/context.test.ts,
 // components/chat/answered-by.test.tsx).
-import type { Page } from "@playwright/test";
-
 import { expect, test } from "./chat";
+import { lastTurn } from "./turns";
 
 /** The window of the model that stands in, the stack's default one
  * (deploy/e2e/config/models.toml), as the page words it. */
 const WINDOW = "8,192";
-
-/** What the API records of a turn, as far as this test reads it. */
-interface Turn {
-  model: string;
-  answered_by: string | null;
-  context_tokens: number | null;
-}
-
-/** The turn of the conversation's last answer, as the API says it: the conversation is
- * read with this page's session. */
-async function lastTurn(page: Page): Promise<Turn> {
-  await expect(page).toHaveURL(/\/c\//);
-  const path = new URL(page.url()).pathname.replace(
-    /^\/c\//,
-    "/api/conversations/",
-  );
-  const response = await page.request.get(path);
-  expect(response.status()).toBe(200);
-  const stored = (await response.json()) as {
-    messages: { metadata: { turn?: Turn | null } }[];
-  };
-  const turn = stored.messages.at(-1)?.metadata.turn;
-  if (turn === undefined || turn === null) {
-    throw new Error("the conversation ends with no answer");
-  }
-  return turn;
-}
 
 test("an answer written in the place of a model whose server isn't there says which model wrote it, and how full that one's window is, also after a reload", async ({
   chat,

@@ -12,13 +12,14 @@
 // one whose server isn't there, and that one is at its provider's limit; and the model
 // named under a stored answer by the conversation's own read, before the list of models
 // is, so that nothing under the answer moves when the list comes. The stack
-// offers eight models, one of them under a title of 21 characters
+// offers ten models, one of them under a title of 21 characters
 // (deploy/e2e/config/models.toml), at three kinds of price (plans.toml beside it). The
 // rule's variants are the component tests' (components/chat/model-picker.test.tsx,
 // lib/chat/chosen.test.ts, lib/chat/prices.test.ts, lib/chat/outcomes.test.ts).
 import type { Locator, Page, Request } from "@playwright/test";
 
 import { expect, test } from "./chat";
+import { figuresOf, pickerOf } from "./models";
 
 /** The page's next request for an answer. */
 function nextTurn(page: Page): Promise<Request> {
@@ -34,23 +35,6 @@ function nextTurn(page: Page): Promise<Request> {
 /** What a request for an answer named, as far as this test reads it. */
 function asked(request: Request): { model?: string } {
   return request.postDataJSON() as { model?: string };
-}
-
-function pickerOf(page: Page) {
-  const menu = page.getByRole("menu", { name: "Model" });
-  return {
-    button: page.getByRole("button", { name: /^Model: / }),
-    menu,
-    row: (name: string) => menu.getByRole("menuitemradio", { name }),
-  };
-}
-
-/** The line under the last answer that says what it took. */
-function figuresOf(page: Page) {
-  return page
-    .getByRole("list", { name: "What this answer took" })
-    .last()
-    .getByRole("listitem");
 }
 
 test("a model chosen with the mouse answers at its own price, and stays chosen after a reload and in a new chat", async ({

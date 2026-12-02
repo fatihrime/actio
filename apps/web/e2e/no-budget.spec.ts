@@ -2,11 +2,18 @@
 // of 2026-11-26), and the page counts the wait down above the box until it is over (ADR
 // 0021, revision "a refusal for now is counted down"). What only the whole stack shows:
 // a real count in the stack's Valkey, the API's real 429 through the proxy, and a real
-// browser that counts its wait down. The variants are the component tests'
+// browser that counts its wait down. The count lasts a minute there, between tests too,
+// and a test of the picker asks the same model: so the test requires what the count
+// guarantees in any state. The question asked right after one it had answered is
+// refused, not answered, for nearly the whole minute; a question refused before then,
+// for the rest of a minute taken before the test began, is looked at when enough of its
+// wait is left, and waited out otherwise, which a stack kept running may have it do for
+// the last seconds of an earlier run's minute. The variants are the component tests'
 // (components/chat/refused-for-now.test.tsx, lib/chat/outcomes.test.ts).
 import type { Response } from "@playwright/test";
 
 import { expect, test } from "./chat";
+import { isTurn } from "./turns";
 
 /** The stack's model with a budget of one request a minute
  * (deploy/e2e/config/models.toml). */
@@ -16,23 +23,21 @@ const RATIONED = "rationed";
  * there when the test has read the time left twice and presses "Dismiss". */
 const LONG_ENOUGH_S = 10;
 
-/** The questions, as far as they are needed. */
+/** The least wait of a question asked right after one this test had answered. That
+ * question took the minute's one request a moment before, and a request is given back
+ * only when the connection to the model's server failed, which an answered one's didn't:
+ * so the next waits nearly all of the minute. The turn that took it, its answer and the
+ * next question's way to the API take about a second, and a slow machine has ten. */
+const NEARLY_A_MINUTE_S = 50;
+
+/** The questions, as far as they are needed: three at the most (below), and one in
+ * hand. */
 const QUESTIONS = [
   "Name a bike part.",
   "Name another bike part.",
   "And a third one.",
   "And a fourth.",
 ];
-
-/** Whether `response` is the API's answer to a request for a turn. */
-function isTurn(response: Response): boolean {
-  return (
-    response.request().method() === "POST" &&
-    /^\/api\/conversations\/[^/]+\/turns$/.test(
-      new URL(response.url()).pathname,
-    )
-  );
-}
 
 test("a question no model has budget left for is refused for now, and the page counts the wait down", async ({
   chat,
@@ -65,24 +70,47 @@ test("a question no model has budget left for is refused for now, and the page c
   // count between tests: a fresh stack has the request, and a stack kept running, or a
   // run that repeats this test, finds it as the last run left it, and a test of the
   // picker that asks it beside this one may take it (e2e/picker.spec.ts). So the test
-  // asks until a question is refused with enough of its wait left to look at:
+  // asks until a question is refused with enough of its wait left to look at, and holds
+  // what the count guarantees whatever state it began in:
   //
-  // - a question that is answered has just taken the minute's request, and the next,
-  //   asked right after, is refused for about a minute;
-  // - a question refused for a few seconds more, the end of a minute that an earlier
-  //   run began, is waited out: its notice goes by itself, and the next is asked.
+  // - a question that is answered has just taken the minute's request, which stays
+  //   taken unless a connection to the fake fails, when a request is given back, and
+  //   the bucket goes no lower than empty, so no wait is longer than the minute. So the
+  //   next, asked right after it, is refused, not answered, and for nearly the whole
+  //   minute, `NEARLY_A_MINUTE_S` at the least. That is the refusal looked at;
+  // - a question refused before this test had one answered waits for the rest of a
+  //   minute taken before it began, by an earlier run or by the picker's test, and its
+  //   wait may be anything up to the minute. With `LONG_ENOUGH_S` or more left, it is the
+  //   refusal looked at. With less, its notice goes by itself, and the next is asked: on
+  //   a stack kept running, that is the end of an earlier run's minute, waited out.
   //
-  // That is three questions at the most: refused for a moment, answered, refused.
+  // That is three questions at the most: refused for a moment, answered, refused. The
+  // minute's request is back once a wait is waited out, so the question after it is
+  // answered, or refused for nearly a minute where the picker's test took the request
+  // in that moment.
   let question = "";
   let answered = 0;
+  /** Whether the question before this one was answered. */
+  let afterAnAnswer = false;
   let response: Response | null = null;
   for (const next of QUESTIONS) {
     question = next;
     const turn = page.waitForResponse(isTurn);
     await chat.ask(question);
     const came = await turn;
+    if (afterAnAnswer) {
+      expect(
+        came.status(),
+        "a question asked right after one that was answered, in the minute of its one request",
+      ).toBe(429);
+      expect(
+        Number(came.headers()["retry-after"]),
+        "the wait of a question asked right after one that was answered",
+      ).toBeGreaterThanOrEqual(NEARLY_A_MINUTE_S);
+    }
     if (came.status() === 200) {
       answered += 1;
+      afterAnAnswer = true;
       await expect(chat.answers).toHaveCount(answered);
       await expect(chat.answers.last()).toHaveText(`Echo: ${question}`);
       await chat.answered();
