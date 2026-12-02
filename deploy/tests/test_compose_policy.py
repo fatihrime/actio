@@ -857,3 +857,55 @@ def test_no_test_meets_a_rate_limit_made_for_people(e2e: dict[str, Any]) -> None
     # So is the one on loading a model ahead, per account: the page asks once a minute
     # at most, and no test keeps a page open for long.
     assert environment["ACTIO_LIMIT_WARM_UPS_PER_USER"] is None
+
+
+def test_the_e2e_tests_ask_their_stack_by_the_number_its_port_is_published_on(
+    e2e: dict[str, Any],
+) -> None:
+    """A test's own process looks a name up before every new connection it makes to it,
+    and some tests make many at once. On macOS that lookup was seen to take five seconds
+    now and then when a process asks several at once, and in a probe that asked the burst
+    of the test of a key's pace, a request that came that late was answered, 21 answers
+    where the test requires 20 (ADR 0017, revision "the tests ask the stack by its
+    number").
+
+    So `scripts/e2e.sh` names the stack by the address its port is published on, a number,
+    which nothing looks up. It has that address once, gives it to the tests wherever it
+    runs them or says how to, and tells it to the stack as its own, once, before the
+    stack is started: a stack's own address is where its pages are opened. The tests'
+    config falls back on the same address at the script's own port, for a run without the
+    script against a stack kept at that port. And no file of the tests names the machine
+    itself, by `localhost` or by one of its own numbers: a client of a test's takes the
+    stack's address from `baseURL`. A name of the machine's other than `localhost` isn't
+    looked for here."""
+    [published] = e2e["services"]["caddy"]["ports"]
+    host = published.get("host_ip")
+    script = (ROOT / "scripts" / "e2e.sh").read_text()
+    config = (ROOT / "apps" / "web" / "playwright.config.ts").read_text()
+    commands = [line.strip() for line in script.splitlines() if not line.lstrip().startswith("#")]
+    [port] = re.findall(r'^port="\$\{ACTIO_E2E_PORT:-(\d+)\}"$', script, flags=re.MULTILINE)
+    [fallback] = re.findall(r'process\.env\.ACTIO_E2E_URL \?\? "([^"]*)"', config)
+    told = 'export ACTIO_PUBLIC_URL="$address"'
+    started = [number for number, line in enumerate(commands) if '"${compose[@]}" up ' in line]
+    files = sorted(file for file in (ROOT / "apps" / "web" / "e2e").rglob("*") if file.is_file())
+    the_machine = re.compile(r"https?://(localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|\[[0:]*:1\])")
+    named_in_a_test = [
+        f"{file.relative_to(ROOT)}:{number}"
+        for file in files
+        for number, line in enumerate(file.read_text(errors="replace").splitlines(), start=1)
+        if the_machine.search(line)
+    ]
+
+    assert [line for line in commands if line.startswith("address=")] == [
+        f'address="http://{host}:$port"'
+    ]
+    assert [line for line in commands if "ACTIO_PUBLIC_URL" in line] == [told]
+    assert len(started) == 1
+    assert commands.index(told) < started[0]
+    assert 'ACTIO_E2E_URL="$address" pnpm --dir apps/web exec playwright test "$@"' in commands
+    given = re.findall(r"ACTIO_E2E_URL=(\S+)", "\n".join(commands))
+    assert {address.strip('"') for address in given} == {"$address"}
+    assert [line for line in commands if "localhost" in line] == []
+    assert fallback == f"http://{host}:{port}"
+    assert files
+    assert named_in_a_test == []

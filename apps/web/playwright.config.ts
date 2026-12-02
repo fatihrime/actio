@@ -16,7 +16,12 @@ export default defineConfig({
       ? [["list"], ["html", { open: "never" }]]
       : "list",
   use: {
-    baseURL: process.env.ACTIO_E2E_URL ?? "http://localhost:8090",
+    // The stack by the number its port is published on, never by `localhost`: a test's
+    // own process looks a name up before every new connection it makes, and on macOS that
+    // lookup takes five seconds now and then when several are asked at once. The page's
+    // own requests were never late (ADR 0017, revision "the tests ask the stack by its
+    // number").
+    baseURL: process.env.ACTIO_E2E_URL ?? "http://127.0.0.1:8090",
     // For a failed test: every step, with the page as it looked, to open afterwards
     // with `playwright show-trace`.
     trace: "retain-on-failure",
