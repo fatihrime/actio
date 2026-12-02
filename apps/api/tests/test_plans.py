@@ -96,6 +96,12 @@ def test_the_end_to_end_stack_has_a_limit_within_reach_and_a_model_that_costs_no
     # The fake as a model sent back its calls' signatures costs what the default model
     # does: the test of a signature asks both the same loop (apps/web/e2e/gateway.spec.ts).
     assert loaded.price_of("signed") == loaded.price_of("standard")
+    # So do the fake with fewer tokens a minute than a long question, which the default
+    # model answers for (apps/web/e2e/room.spec.ts), and the fake that its test has refuse
+    # with a wait (apps/web/e2e/own-wait.spec.ts): neither is offered at a limit, and the
+    # cost their rows in the page's menu say is the default model's.
+    assert loaded.price_of("narrow") == loaded.price_of("standard")
+    assert loaded.price_of("throttled") == loaded.price_of("standard")
     assert loaded.plan_for(is_guest=False, own_plan=None).session_credits == 500
     assert loaded.plan_for(is_guest=True, own_plan=None).session_credits == 100_000
     # A guest has two answers written at once, and a third is refused: turns.spec.ts.

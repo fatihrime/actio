@@ -67,6 +67,18 @@ output = 1_000_000
 input = 1_000_000
 output = 1_000_000
 
+# The fake that takes 5,000 tokens a minute, which "standard" stands in for (models.toml):
+# priced like "standard", for the same reason. A turn of it costs this, whoever answers.
+[prices.narrow]
+input = 1_000_000
+output = 1_000_000
+
+# The fake that a test has refuse a question with a wait (models.toml): priced like
+# "standard", for the same reason.
+[prices.throttled]
+input = 1_000_000
+output = 1_000_000
+
 # Two answers at once, as people get: apps/web/e2e/turns.spec.ts asks for a third.
 [plans.guest]
 title = "Guest"

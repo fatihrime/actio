@@ -1,8 +1,9 @@
-# The models the end-to-end test stack offers (`make e2e`): the fake, under seven names,
+# The models the end-to-end test stack offers (`make e2e`): the fake, under nine names,
 # one of them with a budget of one request a minute, one behind a gate that lets one
-# answer through at a time and one whose server is sent the thoughts' signatures of the
-# calls it is sent back, and an eighth model whose server isn't there, which the fake
-# stands in for.
+# answer through at a time, one whose server is sent the thoughts' signatures of the
+# calls it is sent back, one that takes fewer tokens a minute than a long question and
+# one that a test has the fake tell to wait, and a tenth model whose server isn't there,
+# which the fake stands in for.
 #
 # compose.e2e.yaml mounts this folder where config/ is mounted otherwise, so the API and
 # the worker read this file in place of config/models.toml. "standard" is the same name
@@ -57,6 +58,24 @@ url = "http://fakellm:8100/v1"
 kind = "openai-compatible"
 url = "http://fakellm:8100/v1"
 answers_at_once = 1
+
+# The same fakellm container once more, for the model "narrow" below, which states its
+# tokens a minute. A provider of its own: that figure is one of the model's budget too
+# (ADR 0030), and on "fake" the model would share one budget with "standard", "local" and
+# "signed", which are the same model there, and the four would have to state the same
+# figures. Nothing else is asked here.
+[providers.fake-narrow]
+kind = "openai-compatible"
+url = "http://fakellm:8100/v1"
+
+# The same fakellm container once more, for the model "throttled" below, which a test
+# has the fake tell to wait. A provider of its own: a provider's own wait, and a breaker,
+# are kept for each model on a provider, so on "fake" a wait told to that model would be
+# "standard"'s too, and every test's questions would be refused for now until it was
+# over. Nothing else is asked here.
+[providers.fake-throttled]
+kind = "openai-compatible"
+url = "http://fakellm:8100/v1"
 
 [models.standard]
 title = "Fake model"
@@ -150,10 +169,10 @@ thinking = false
 # call of a tool came with, and the stand-in for one that came with none, as the Gemini
 # API's models are: its echo after a tool's result names the signatures that came back
 # (packages/fakellm/README.md). The gateway's test of a signature asks it by its name,
-# as a program does, with OpenAI's SDK (apps/web/e2e/gateway.spec.ts). Last in the file,
-# so that the rows of the page's menu of models that a test of the picker walks stay
-# where they were. Priced like "standard" (plans.toml), so that it isn't offered at a
-# limit either.
+# as a program does, with OpenAI's SDK (apps/web/e2e/gateway.spec.ts). After the models
+# before it, so that the rows of the page's menu of models that a test of the picker
+# walks stay where they were. Priced like "standard" (plans.toml), so that it isn't
+# offered at a limit either.
 [models.signed]
 title = "Signed"
 provider = "fake"
@@ -162,3 +181,66 @@ context_window = 8192
 max_output_tokens = 2048
 thinking = false
 thought_signatures = true
+
+# The fake on its provider above, which takes 5,000 tokens a minute: its room for one
+# request is that, where its window is 8,192 (ADR 0029), and "standard", whose room is
+# its window, stands in for it. A test chooses it in the page's picker and asks a long
+# question, which is too large for its room: "standard" answers in its place, and the
+# page says so under the answer and under the box; and then, in a new chat, a short one,
+# which it answers itself (apps/web/e2e/room.spec.ts). After "signed", so that
+# the rows of the page's menu of models that a test of the picker walks stay where they
+# were, and priced like "standard" (plans.toml), so that it isn't offered at a limit
+# either.
+#
+# Why 5,000, by Actio's guess at a prompt (packages/llm/src/actio_llm/estimate.py), with
+# the instructions, whose date changes it by a few tokens:
+#
+# - the long question, 640 numbers of ten digits, is 6,472 tokens by the guess on 2
+#   December 2026, 6,470 to 6,474 by the date, since a digit is a token to the guess:
+#   over this room by about 1,470, and under "standard"'s 8,192 by about 1,720. The fake
+#   counts its 648 words, so its echo of 649 isn't cut at 2,048;
+# - the short one, "Name a bike part.", is 67 tokens by the guess that day, 65 to 69 by
+#   the date, and 34 by the fake's count, which counts a word a token: 29 read and 5
+#   written.
+#
+# Its tokens a minute are its budget too (ADR 0030): Actio keeps to 4,500 of them, of
+# which 75 come back a second. The long question takes none, being passed over for its
+# room, and the short one takes 67 while its answer is written, by the guess, and 34
+# once it has ended, by the fake's count: what one run takes is back in half a second.
+# The suite runs the test once. A repeat that asks more than about two short questions
+# a second, for longer than the 4,500 last, spends them: the short question is then asked
+# of "standard" first, before this model (ADR 0030), and the test fails.
+#
+# The long question is asked first, before the run has taken anything from the budget. A
+# request larger than a budget's whole size fits it only while it is full
+# (apps/api/src/actio/core/budget.lua): in the half second after the short question, the
+# count says that this model has no budget left for the long one. Were the rule of the
+# room broken then, the model would be asked after "standard" for its budget, "standard"
+# would answer, and the test would pass with the rule broken.
+[models.narrow]
+title = "Narrow"
+provider = "fake-narrow"
+model = "fake-chat"
+context_window = 8192
+max_output_tokens = 2048
+thinking = false
+tokens_a_minute = 5000
+then = ["standard"]
+
+# The fake on its provider above, with no limit stated and nothing to stand in for it. A
+# test chooses it in the page's picker and has the fake refuse a question with 429 and a
+# wait of 10 seconds, `[[fail: 429]] [[retry-after: 10]]`, which Actio keeps for this
+# model until it is over: a question to it meanwhile is refused for now, its row in the
+# menu says so, and the page counts the wait down (apps/web/e2e/own-wait.spec.ts). No
+# other test asks it: its question would be refused for now while a wait runs. Nothing
+# stands in for it: the fake does what a question's directives say under whatever name it
+# is asked, so a stand-in asked the same question would be told to wait as well. Last,
+# after "narrow", for the menu's rows as above, and priced like "standard" (plans.toml),
+# so that it isn't offered at a limit either.
+[models.throttled]
+title = "Throttled"
+provider = "fake-throttled"
+model = "fake-chat"
+context_window = 8192
+max_output_tokens = 2048
+thinking = false

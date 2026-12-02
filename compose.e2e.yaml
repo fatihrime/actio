@@ -12,9 +12,10 @@
 # fake, under the same name, and once for nothing, names its quiet model for titles,
 # offers it once more behind a server given 3 seconds for an answer, once more with a
 # budget of one request a minute, once more behind a gate that lets one answer through
-# at a time, and once more as a model sent back its calls' thoughts' signatures, and
-# offers a model at an address nothing listens at, which the fake stands in for; and the
-# plans that price them.
+# at a time, once more as a model sent back its calls' thoughts' signatures, once more
+# with fewer tokens a minute than a long question, and once more on a provider of its
+# own for a test that has it tell its model to wait, and offers a model at an address
+# nothing listens at, which the fake stands in for; and the plans that price them.
 x-e2e-config: &e2e-config
   - ./deploy/e2e/config:/app/config:ro
 

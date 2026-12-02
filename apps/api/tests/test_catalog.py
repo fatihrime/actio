@@ -255,15 +255,70 @@ def test_the_file_of_the_end_to_end_stack_offers_the_fake_under_the_same_name() 
     queued = file.models["queued"]
     assert (queued.model, queued.thinking) == (standard.model, False)
     assert file.providers[queued.provider].url == provider.url
+    assert queued.provider not in {
+        model.provider for name, model in file.models.items() if name != "queued"
+    }
+    # And the echoing fake once more, taking 5,000 tokens a minute, which is its room for a
+    # request, so that a test sees a long question passed over for it and answered by the
+    # default model, which stands in for it, where a short one is answered by the model
+    # itself (apps/web/e2e/room.spec.ts). Smaller than the default model's window, so that
+    # a question can be too large for it and fit the stand-in; and its title its own, by
+    # which the test chooses it and finds it under the answer. On a provider of its own
+    # at the fake's address: its tokens a minute are a budget too, which it would share
+    # on the fake's with the models that are the same model there.
+    narrow = file.models["narrow"]
+    assert narrow.model == standard.model
+    assert file.providers[narrow.provider].url == provider.url
+    assert narrow.provider not in {
+        model.provider for name, model in file.models.items() if name != "narrow"
+    }
+    assert narrow.stated == {
+        "requests_a_minute": None,
+        "requests_a_day": None,
+        "tokens_a_minute": 5_000,
+        "tokens_a_day": None,
+    }
+    assert narrow.tokens_a_minute is not None
+    # Smaller than its own window too: otherwise its room would be its window, and the
+    # line under the box wouldn't say the 5,000 the test reads there.
+    assert narrow.tokens_a_minute < narrow.context_window
+    assert narrow.tokens_a_minute < standard.context_window
+    # The stand-in's window, which the test's long question has to fit, about 6,500
+    # tokens by Actio's guess, and which the page says under the box once the stand-in
+    # answered (room.spec.ts, stand-in.spec.ts).
+    assert standard.context_window == 8_192
+    assert narrow.then == (file.default,)
+    assert narrow.title not in {
+        model.title for name, model in file.models.items() if name != "narrow"
+    }
+    # And the echoing fake once more, which its test has the fake tell to wait, and whose
+    # next question is refused for now until the wait is over (apps/web/e2e/own-wait.spec.ts).
+    # On a provider of its own at the fake's address: a wait is kept for each model on a
+    # provider, so on the fake's it would refuse every test's questions. Nothing stands in
+    # for it, which would be told to wait by the same question, and nothing is stated: the
+    # test waits for the provider's wait alone. Its title its own, by which the test
+    # chooses it.
+    throttled = file.models["throttled"]
+    assert throttled.model == standard.model
+    assert file.providers[throttled.provider].url == provider.url
+    assert throttled.provider not in {
+        model.provider for name, model in file.models.items() if name != "throttled"
+    }
+    assert throttled.then == ()
+    assert throttled.stated == dict.fromkeys(LIMITS)
+    assert throttled.title not in {
+        model.title for name, model in file.models.items() if name != "throttled"
+    }
+    # Every provider but the gate's takes every answer as it comes, and keeps the client's
+    # five minutes for a whole answer but the hurried one's.
     assert {name: entry.at_once for name, entry in file.providers.items()} == {
         standard.provider: None,
         hurried.provider: None,
         away.provider: None,
         rationed.provider: None,
         queued.provider: 1,
-    }
-    assert queued.provider not in {
-        model.provider for name, model in file.models.items() if name != "queued"
+        narrow.provider: None,
+        throttled.provider: None,
     }
     assert {
         name: (entry.answers_within_seconds, entry.timeouts.answer_s)
@@ -274,19 +329,26 @@ def test_the_file_of_the_end_to_end_stack_offers_the_fake_under_the_same_name() 
         away.provider: (None, 300),
         rationed.provider: (None, 300),
         queued.provider: (None, 300),
+        narrow.provider: (None, 300),
+        throttled.provider: (None, 300),
     }
-    # The fake takes any number of tokens a minute: no model's room is less than its window.
-    # Nor does it limit anything else: no other model has a budget.
-    assert {model.tokens_a_minute for model in file.models.values()} == {None}
+    # The fake takes any number of tokens a minute: no other model's room is less than its
+    # window. Nor does it limit anything else: no other model has a budget.
     assert {
-        tuple(model.stated.values()) for name, model in file.models.items() if name != "rationed"
+        name: model.tokens_a_minute
+        for name, model in file.models.items()
+        if model.tokens_a_minute is not None
+    } == {"narrow": 5_000}
+    assert {
+        tuple(model.stated.values())
+        for name, model in file.models.items()
+        if name not in {"rationed", "narrow"}
     } == {(None,) * 4}
     # And the echoing fake once more, on the default model's provider, as a model whose
     # server is sent back the thought's signature each call came with, and the stand-in
     # for one without: the echo after a tool's result names what came back
     # (apps/web/e2e/gateway.spec.ts). It alone is marked: the others are sent none, the
-    # default model among them, which is that test's control. Last, so that the rows of
-    # the picker's test stay where they were.
+    # default model among them, which is that test's control.
     signed = file.models["signed"]
     assert (signed.provider, signed.model, signed.thinking) == (
         standard.provider,
@@ -297,7 +359,13 @@ def test_the_file_of_the_end_to_end_stack_offers_the_fake_under_the_same_name() 
     assert {name: model.thought_signatures for name, model in file.models.items()} == {
         name: name == "signed" for name in file.models
     }
-    assert list(file.models)[-1] == "signed"
+    # The models added for a test after the picker came are last, in the order they came,
+    # "signed" before the other two: a model added before them would move the rows of the
+    # page's menu of models, which is in the file's order, and the picker's test walks the
+    # first three with the arrow keys (apps/web/e2e/picker.spec.ts).
+    names = list(file.models)
+    assert names[:3] == ["standard", "local", "namer"]
+    assert names[-3:] == ["signed", "narrow", "throttled"]
 
 
 async def test_the_example_that_offers_free_cloud_models_opens_with_their_keys(
