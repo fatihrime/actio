@@ -1,55 +1,84 @@
 -- SPEND: take one token from every bucket, if every bucket has one. All or nothing.
 --
 -- KEYS: one per bucket.
--- ARGV: now (ms), then for each bucket its size, and the time (ms) one token takes to
---       come back.
+-- ARGV: now (ms), how much later than now a bucket's last moment may be and still count
+--       (ms), then for each bucket its size, and the time (ms) one token takes to come
+--       back.
 -- Reply: 0 when a token was taken from each. Otherwise the time (ms) until every bucket
 --        has one, and nothing was taken.
 --
--- A bucket is stored as one number: the moment it will be full again. Taking a token
--- moves that moment one interval later. A bucket of `size` tokens is empty when that
--- moment is `size` intervals away, so a token may be taken while it is nearer than that.
--- A full bucket needs no key: each key expires at the moment it holds.
+-- A bucket is stored as two numbers, "<full again> <written at>": the moment it will be
+-- full again, and the moment it was last written at, the moment the request that wrote
+-- it was judged at. Taking a token moves the first moment one interval later. A bucket
+-- of `size` tokens is empty when that moment is `size` intervals away, so a token may be
+-- taken while it is nearer than that. A full bucket needs no key: each key expires at
+-- the first moment it holds, counted from the moment its request was judged at.
+--
+-- Each bucket judges a request at the request's own moment, `now`, or at the moment the
+-- bucket was last written at, when that is later than `now` by no more than the second
+-- argument. The requests of a burst reach this script in another order than they
+-- arrived in, and a request that much behind, or less, takes no token at an earlier
+-- moment than the one before it. A moment later still is taken for another clock's: a
+-- caller's clock ran ahead, or the request was that long on its way, and the request is
+-- judged at its own. A value of one number, written before the second was kept, says no
+-- moment it was written at: the request is judged at its own, and the bucket is written
+-- with both.
 --
 -- Numbers are stored with string.format('%d'), never tostring(), which keeps only 14
 -- significant digits.
 local now = tonumber(ARGV[1])
+local late = tonumber(ARGV[2])
 local wait = 0
+local judged_at = {}
 local full_at = {}
 local corrected = {}
 
-local function store(key, at)
-  redis.call('SET', key, string.format('%d', at), 'PX', string.format('%d', at - now))
+local function store(key, at, judged)
+  redis.call('SET', key, string.format('%d %d', at, judged), 'PX', string.format('%d', at - judged))
 end
 
 for i, key in ipairs(KEYS) do
-  local size = tonumber(ARGV[2 * i])
-  local interval = tonumber(ARGV[2 * i + 1])
+  local size = tonumber(ARGV[2 * i + 1])
+  local interval = tonumber(ARGV[2 * i + 2])
   local empty_for = size * interval
 
-  local at = tonumber(redis.call('GET', key)) or now
-  if at < now then at = now end
+  local judged = now
+  local at = now
+  local value = redis.call('GET', key)
+  if value then
+    local full_again, written_at = string.match(value, '^(%d+) (%d+)$')
+    if full_again then
+      at = tonumber(full_again)
+      written_at = tonumber(written_at)
+      if written_at > now and written_at - now <= late then judged = written_at end
+    else
+      at = tonumber(value) or now
+    end
+  end
+
+  if at < judged then at = judged end
   -- A stored moment further away than an empty bucket's can't come from this limit and
   -- this clock: the limit was loosened since, or a caller's clock ran ahead. Treat the
   -- bucket as empty, and remember to store that even if this attempt is refused.
   -- Otherwise it would stay closed until the stored moment came near.
-  if at > now + empty_for then
-    at = now + empty_for
+  if at > judged + empty_for then
+    at = judged + empty_for
     corrected[i] = at
   end
 
   at = at + interval
-  local short_for = at - empty_for - now
+  local short_for = at - empty_for - judged
   if short_for > wait then wait = short_for end
   full_at[i] = at
+  judged_at[i] = judged
 end
 
 if wait > 0 then
   for i, key in ipairs(KEYS) do
-    if corrected[i] then store(key, corrected[i]) end
+    if corrected[i] then store(key, corrected[i], judged_at[i]) end
   end
   return wait
 end
 
-for i, key in ipairs(KEYS) do store(key, full_at[i]) end
+for i, key in ipairs(KEYS) do store(key, full_at[i], judged_at[i]) end
 return 0

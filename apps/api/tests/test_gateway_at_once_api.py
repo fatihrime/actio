@@ -1221,7 +1221,7 @@ async def test_a_refusal_for_what_is_under_way_leaves_nothing_behind_and_says_no
     hashed = hashlib.sha256(opened.key.id.encode()).hexdigest()[:32]
     pace = await valkey.get(f"{settings.valkey_prefix}:rl:{LIMIT}:{hashed}")
     now_ms = (clock.now - EPOCH) // timedelta(milliseconds=1)
-    assert int(pace) == now_ms + 40_000
+    assert pace == f"{now_ms + 40_000} {now_ms}".encode()
     assert answered.status_code == 200, answered.text
 
 

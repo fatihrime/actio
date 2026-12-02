@@ -1,8 +1,8 @@
 """The rate limiter, against a real Valkey server.
 
 The examples pin down what a limit means. The property test then plays random
-sequences of attempts to the Lua script and to token buckets written the plain way, and
-requires the same answer at every step.
+sequences of attempts, stamped in order and out of it, to the Lua script and to token
+buckets written the plain way, and requires the same answer at every step.
 """
 
 import asyncio
@@ -15,13 +15,21 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from valkey.asyncio import Valkey
 
-from actio.core.rate_limit import LimiterUnavailableError, Rate, RateLimiter, Take
+from actio.core.rate_limit import (
+    LATE_AT_MOST,
+    LimiterUnavailableError,
+    Rate,
+    RateLimiter,
+    Take,
+)
 
 pytestmark = pytest.mark.anyio
 
 NOON = datetime(2026, 11, 10, 12, 0, tzinfo=UTC)
+EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 NOTHING = timedelta(0)
 THREE_A_MINUTE = Rate.parse("3/minute")  # one token back every 20 seconds
+TWENTY_A_MINUTE = Rate.parse("20/minute")  # one token back every 3 seconds
 ONE_AN_HOUR = Rate.parse("1/hour")
 
 
@@ -31,6 +39,21 @@ def seconds(amount: float) -> timedelta:
 
 def logins(subject: str, rate: Rate = THREE_A_MINUTE) -> Take:
     return Take("logins", subject, rate)
+
+
+def burst(subject: str) -> Take:
+    """A bucket of 20, the end-to-end stack's pace for an API key."""
+    return Take("burst", subject, TWENTY_A_MINUTE)
+
+
+def ms(moment: datetime) -> int:
+    return (moment - EPOCH) // timedelta(milliseconds=1)
+
+
+def held_as(full_again: datetime, written_at: datetime) -> bytes:
+    """What Valkey holds for a bucket: the moment it will be full again, and the moment
+    it was last written at, in milliseconds."""
+    return f"{ms(full_again)} {ms(written_at)}".encode()
 
 
 @pytest.fixture
@@ -201,7 +224,155 @@ async def test_tightening_a_limit_keeps_what_was_already_spent(limiter: RateLimi
     assert await limiter.spend(logins("a", ONE_AN_HOUR), now=NOON + seconds(60)) == NOTHING
 
 
+# --- Attempts that reach the script in another order than they arrived in -------------
+
+
+async def test_a_request_stamped_before_the_ones_served_takes_the_last_token(
+    limiter: RateLimiter,
+) -> None:
+    """19 of 20 served, then one that arrived 30 ms before the first of them, as the
+    requests of a burst reach the script: judged at the moment the bucket was last
+    written at, it takes the last token, and the request behind it is refused for the
+    whole of the 3 seconds a token takes."""
+    for _ in range(19):
+        assert await limiter.spend(burst("a"), now=NOON) == NOTHING
+
+    early = await limiter.spend(burst("a"), now=NOON - seconds(0.03))
+    behind = await limiter.spend(burst("a"), now=NOON)
+
+    assert (early, behind) == (NOTHING, seconds(3))
+
+
+async def test_with_two_tokens_free_a_request_stamped_more_than_a_token_before_passes(
+    limiter: RateLimiter,
+) -> None:
+    """18 of 20 served, then one that arrived 3.5 s before them, more than the 3 s a
+    token takes: it takes a token, the next the last, and the one after that is
+    refused."""
+    for _ in range(18):
+        await limiter.spend(burst("a"), now=NOON)
+
+    answers = [
+        await limiter.spend(burst("a"), now=NOON - seconds(3.5)),
+        await limiter.spend(burst("a"), now=NOON),
+        await limiter.spend(burst("a"), now=NOON),
+    ]
+
+    assert answers == [NOTHING, NOTHING, seconds(3)]
+
+
+@pytest.mark.parametrize(
+    "early", [seconds(0.03), seconds(3), seconds(30)], ids=["30 ms", "3 s", "30 s"]
+)
+async def test_a_request_stamped_before_an_empty_buckets_last_moment_gives_nothing_back(
+    limiter: RateLimiter, valkey: Valkey, early: timedelta
+) -> None:
+    """20 of 20 served, then one that arrived before them: refused, and told the wait
+    from the moment the bucket was last written at. Nothing of the bucket moves, also
+    for a stamp as old as a token's 3 s or more: the request after it, stamped with the
+    twenty, is told the same, and no 21st passes."""
+    for _ in range(20):
+        await limiter.spend(burst("a"), now=NOON)
+    held = await valkey.get(limiter.key(burst("a")))
+
+    refused = await limiter.spend(burst("a"), now=NOON - early)
+    behind = await limiter.spend(burst("a"), now=NOON)
+
+    assert (refused, behind) == (seconds(3), seconds(3))
+    assert await valkey.get(limiter.key(burst("a"))) == held
+
+
+@pytest.mark.parametrize(
+    ("early", "answer"),
+    [(LATE_AT_MOST, NOTHING), (LATE_AT_MOST + timedelta(milliseconds=1), seconds(20))],
+    ids=["by the bound", "by a millisecond more"],
+)
+async def test_a_request_is_judged_at_a_buckets_moment_only_up_to_the_bound(
+    limiter: RateLimiter, early: timedelta, answer: timedelta
+) -> None:
+    """One of three served, two tokens free. Stamped as much as `LATE_AT_MOST` before it,
+    a request is judged at the moment the bucket was last written at, and takes a token.
+    Stamped earlier still, that moment can't be this clock's, and the request is judged
+    at its own, as when a caller's clock ran ahead: the bucket is taken for empty."""
+    await limiter.spend(logins("a"), now=NOON)
+
+    assert await limiter.spend(logins("a"), now=NOON - early) == answer
+
+
+async def test_each_bucket_of_a_call_judges_the_request_at_its_own_moment(
+    limiter: RateLimiter, valkey: Valkey
+) -> None:
+    """One bucket last written after the request arrived, the other never: the first
+    judges it at the moment it was written at, the second at the request's own. All or
+    nothing as ever: the next request, which the first refuses, takes nothing of the
+    second."""
+    for _ in range(19):
+        await limiter.spend(burst("a"), now=NOON)
+    early = NOON - seconds(0.03)
+
+    taken = await limiter.spend(burst("a"), logins("a"), now=early)
+    written = [await valkey.get(limiter.key(take)) for take in (burst("a"), logins("a"))]
+    refused = await limiter.spend(logins("a"), burst("a"), now=NOON)
+
+    assert taken == NOTHING
+    assert written == [held_as(NOON + seconds(60), NOON), held_as(early + seconds(20), early)]
+    assert refused == seconds(3)
+    assert [await valkey.get(limiter.key(take)) for take in (burst("a"), logins("a"))] == written
+
+
+async def test_a_bucket_written_as_one_number_is_read_as_it_is(
+    limiter: RateLimiter, valkey: Valkey
+) -> None:
+    """As the script wrote a bucket before it kept the moment it was written at: one of
+    three taken at noon, full again 20 s later. It says no moment it was written at, so a
+    request is judged at its own, here 30 ms before noon, and the bucket is written with
+    both. The two tokens left are taken, and no more."""
+    take = logins("a")
+    await valkey.set(limiter.key(take), str(ms(NOON + seconds(20))), px=20_000)
+    early = NOON - seconds(0.03)
+
+    answers = [await limiter.spend(take, now=early)]
+    written = await valkey.get(limiter.key(take))
+    answers += [await limiter.spend(take, now=NOON) for _ in range(2)]
+
+    assert answers == [NOTHING, NOTHING, seconds(20)]
+    assert written == held_as(NOON + seconds(40), early)
+
+
 # --- What Valkey holds ----------------------------------------------------------------
+
+
+async def test_a_bucket_holds_two_moments_and_expires_at_the_first_counted_from_the_second(
+    limiter: RateLimiter, valkey: Valkey
+) -> None:
+    """19 of 20 served at noon, then one that arrived 30 s before, judged at noon: the
+    bucket is full again a minute after noon, and its key expires then, counted from
+    noon and not from the request's own moment, from which it would be a minute and a
+    half."""
+    for _ in range(19):
+        await limiter.spend(burst("a"), now=NOON)
+
+    await limiter.spend(burst("a"), now=NOON - seconds(30))
+
+    assert await valkey.get(limiter.key(burst("a"))) == held_as(NOON + seconds(60), NOON)
+    assert 59_000 < await valkey.pttl(limiter.key(burst("a"))) <= 60_000
+
+
+async def test_a_bucket_taken_for_empty_at_a_refusal_keeps_the_moment_it_was_judged_at(
+    limiter: RateLimiter, valkey: Valkey
+) -> None:
+    """Spent under "1/hour" at noon, then asked under "3/minute" by a request that
+    arrived 30 s before: judged at noon, where the bucket counts as empty under the new
+    limit. It is refused, and the bucket is written as it was judged: full again a
+    minute after noon, written at noon, and expiring then."""
+    await limiter.spend(logins("a", ONE_AN_HOUR), now=NOON)
+
+    refused = await limiter.spend(logins("a", THREE_A_MINUTE), now=NOON - seconds(30))
+
+    assert refused == seconds(20)
+    assert await valkey.get(limiter.key(logins("a"))) == held_as(NOON + seconds(60), NOON)
+    assert 59_000 < await valkey.pttl(limiter.key(logins("a"))) <= 60_000
+    assert await limiter.spend(logins("a", THREE_A_MINUTE), now=NOON + seconds(20)) == NOTHING
 
 
 async def test_a_bucket_is_forgotten_when_it_is_full_again(
@@ -260,11 +431,19 @@ async def test_an_unreachable_valkey_is_reported_not_guessed_around() -> None:
 # --- The script against the plain definition ------------------------------------------
 
 
+LATE_MS = LATE_AT_MOST // timedelta(milliseconds=1)
+
+
 class TokenBuckets:
     """Token buckets as they are usually described, to test the script against.
 
     Each bucket holds up to `count` tokens and gets one back every interval. Tokens are
     counted in milliseconds of refill time, so every number stays whole.
+
+    A bucket judges a request at the moment it was last written at, when the request is
+    stamped before that by no more than `LATE_AT_MOST`, and otherwise at the request's
+    own moment. From a moment that far before its last one, a bucket may hold less than
+    nothing: it is empty then, and is kept so even when the request is refused.
     """
 
     def __init__(self) -> None:
@@ -272,23 +451,36 @@ class TokenBuckets:
 
     def spend(self, takes: list[Take], now_ms: int) -> int:
         """Milliseconds to wait, or 0 after taking one token from every bucket."""
-        held: dict[tuple[str, str], int] = {}
+        held: dict[tuple[str, str], tuple[int, int]] = {}  # refill held, as of the moment judged at
+        emptied: dict[tuple[str, str], tuple[int, int]] = {}
         wait = 0
         for take in takes:
+            bucket = (take.name, take.subject)
             interval, full = take.rate.interval_ms, take.rate.count * take.rate.interval_ms
-            had, as_of = self._buckets.get((take.name, take.subject), (full, now_ms))
-            held[take.name, take.subject] = min(full, had + now_ms - as_of)
-            wait = max(wait, interval - held[take.name, take.subject])
+            had, as_of = self._buckets.get(bucket, (full, now_ms))
+            at = as_of if 0 < as_of - now_ms <= LATE_MS else now_ms
+            has = min(full, had + at - as_of)
+            if has < 0:
+                has = 0
+                emptied[bucket] = (has, at)
+            held[bucket] = (has, at)
+            wait = max(wait, interval - has)
         if wait > 0:
+            self._buckets.update(emptied)
             return wait
         for take in takes:
             bucket = (take.name, take.subject)
-            self._buckets[bucket] = (held[bucket] - take.rate.interval_ms, now_ms)
+            has, at = held[bucket]
+            self._buckets[bucket] = (has - take.rate.interval_ms, at)
         return 0
 
 
 # Every interval is a minute or longer: a key must not expire, in real time, while an
-# example that takes milliseconds is still playing.
+# example that takes milliseconds is still playing. A stamp that goes back doesn't change
+# that: the script writes a key to expire when its bucket is full again, counted from the
+# moment it judged the request at, and that is one interval later at the least, when a
+# token was taken, or an empty bucket's whole refill, when one was taken for empty. So a
+# key lives a minute or longer after its last write, whatever the stamps.
 LIMITS = {
     "single": Rate.parse("1/minute"),
     "small": Rate.parse("3/hour"),
@@ -303,8 +495,18 @@ ADVANCES_MS = st.one_of(
     st.sampled_from([59_999, 60_000, 60_001, 119_999, 120_000, 514_285, 3_600_000]),
     st.integers(0, 6 * 3_600_000),
 )
+# How much earlier than the clock a request is stamped, nothing at some of the steps: as
+# the requests of a burst reach the script in another order than they arrived in, by a
+# few milliseconds, and as a caller's clock behind the others' stamps them, on both
+# sides of the bound.
+EARLIER_MS = st.one_of(
+    st.just(0),
+    st.integers(1, 1_000),
+    st.sampled_from([LATE_MS - 1, LATE_MS, LATE_MS + 1, 3_600_000, 30 * 86_400_000]),
+    st.integers(1, 2 * LATE_MS),
+)
 STEPS = st.lists(
-    st.tuples(ADVANCES_MS, st.lists(BUCKETS, min_size=1, max_size=3, unique=True)),
+    st.tuples(ADVANCES_MS, EARLIER_MS, st.lists(BUCKETS, min_size=1, max_size=3, unique=True)),
     min_size=1,
     max_size=60,
 )
@@ -313,7 +515,7 @@ STEPS = st.lists(
 @settings(deadline=None)  # an example is up to 60 round trips to a server: no fixed time
 @given(steps=STEPS)
 def test_the_script_agrees_with_plain_token_buckets(
-    valkey_url: str, steps: list[tuple[int, list[tuple[str, str]]]]
+    valkey_url: str, steps: list[tuple[int, int, list[tuple[str, str]]]]
 ) -> None:
     async def play() -> None:
         async with Valkey.from_url(valkey_url) as client:
@@ -322,15 +524,16 @@ def test_the_script_agrees_with_plain_token_buckets(
             elapsed_ms = 0
             used: set[str] = set()
             try:
-                for advance_ms, buckets in steps:
+                for advance_ms, earlier_ms, buckets in steps:
                     elapsed_ms += advance_ms
+                    stamped_ms = elapsed_ms - earlier_ms
                     takes = [Take(name, subject, LIMITS[name]) for name, subject in buckets]
                     used.update(limiter.key(take) for take in takes)
-                    now = NOON + timedelta(milliseconds=elapsed_ms)
+                    now = NOON + timedelta(milliseconds=stamped_ms)
 
                     answer = await limiter.spend(*takes, now=now)
 
-                    expected = model.spend(takes, int(NOON.timestamp()) * 1000 + elapsed_ms)
+                    expected = model.spend(takes, ms(NOON) + stamped_ms)
                     assert answer == timedelta(milliseconds=expected)
             finally:
                 await client.delete(*used)

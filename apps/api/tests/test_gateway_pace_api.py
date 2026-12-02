@@ -8,8 +8,10 @@ one, however it ends. What OpenAI's own SDK makes of the refusal is
 
 The models are scripted (`lineup`). The app reads the time from the test's `clock`,
 which only the test moves, forward, and by no more than a bucket's minute: a key in
-Valkey expires in real time. Every wait has a time limit. The few helpers here are this
-file's own, as `test_gateway_sdk.py` writes its own.
+Valkey expires in real time. One test moves it back by 30 ms, as the requests of a burst
+are stamped when they reach the limiter in another order than they arrived in. Every
+wait has a time limit. The few helpers here are this file's own, as
+`test_gateway_sdk.py` writes its own.
 
 No key is written in this file: each is made when the test runs, through the routes,
 or drawn as a key is, for one that no row has."""
@@ -421,11 +423,35 @@ async def test_requests_that_come_together_take_no_more_than_the_pace_between_th
     assert len(model.requests) == 4
 
 
+async def test_a_request_stamped_before_the_ones_answered_takes_the_last_token(
+    gateway: Gateway, lineup: Any, clock: Any
+) -> None:
+    """Three a minute, two answered, then one stamped 30 ms before them, as the requests
+    of a burst reach the limiter in another order than they arrived in: it is answered,
+    with the bucket's last token, and the one after it, stamped with the two, is refused
+    for the whole of the 20 s a token takes."""
+    model = lineup.add("standard", TextDelta("Fine."), DONE)
+    opened = await gateway.opened(lineup.catalog(), pace=3)
+    assert [(await opened.ask()).status_code for _ in range(2)] == [200, 200]
+
+    clock.advance(milliseconds=-30)
+    early = await opened.ask()
+    clock.advance(milliseconds=30)
+    behind = await opened.ask()
+
+    assert early.status_code == 200, early.text
+    assert behind.status_code == 429
+    assert behind.headers["retry-after"] == "20"
+    assert behind.json() == too_fast("Developer", "3 chat completions", "20 seconds")
+    assert len(model.requests) == 3
+
+
 async def test_an_answered_request_takes_one_token(
     gateway: Gateway, lineup: Any, clock: Any, settings: Settings, valkey: Valkey
 ) -> None:
     """Three a minute: after one request the bucket is full again one interval later,
-    20 s, as Valkey holds it: the moment, in milliseconds."""
+    20 s, as Valkey holds it: that moment, and the moment it was written at, the
+    request's, in milliseconds."""
     lineup.add("standard", TextDelta("Fine."), DONE)
     opened = await gateway.opened(lineup.catalog(), pace=3)
 
@@ -433,7 +459,7 @@ async def test_an_answered_request_takes_one_token(
 
     [kept] = await paces_kept(valkey, settings)
     now_ms = (clock.now - EPOCH) // timedelta(milliseconds=1)
-    assert int(await valkey.get(kept)) == now_ms + 20_000
+    assert await valkey.get(kept) == f"{now_ms + 20_000} {now_ms}".encode()
 
 
 async def test_the_bucket_is_named_by_the_limit_and_a_hash_of_the_keys_id_alone(

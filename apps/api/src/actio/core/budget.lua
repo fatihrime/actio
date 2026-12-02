@@ -11,9 +11,9 @@
 --   'add':  0. The amount was taken, or given back when it is negative: never refused,
 --           and the bucket goes no lower than empty and no higher than full.
 --
--- A bucket is stored as one number, the moment it will be full again, as the rate
--- limiter's is (rate_limit.lua), and its key expires at that moment: a full bucket takes
--- no key. It is empty while that moment is a period away. An amount moves the moment by
+-- A bucket is stored as one number, the moment it will be full again, as the first of
+-- the rate limiter's two is (rate_limit.lua), and its key expires at that moment: a full
+-- bucket takes no key. It is empty while that moment is a period away. An amount moves the moment by
 -- amount * period / size milliseconds, rounded down, whether it is taken or given back:
 -- rounded up, a bucket would lose the last request of a burst.
 --

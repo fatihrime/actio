@@ -9,6 +9,14 @@ One Lua script does the counting (`rate_limit.lua`), so it is atomic across ever
 process that shares the Valkey server: two requests arriving together can't both take
 the last token. Several limits can be charged in one call, all or nothing.
 
+An attempt comes with the moment it arrived, which the caller stamps it with. Attempts
+that arrive together can reach the script in another order than they arrived in, so a
+bucket judges an attempt at its own moment, or at the moment the bucket was last written
+at when that is later by no more than `LATE_AT_MOST`: an attempt that much behind, or
+less, takes no token at an earlier moment than the one before it. A moment later still
+is taken for another clock's: a caller's clock ran ahead, or the attempt was that long on
+its way, and the attempt is judged at its own moment.
+
 This is for attempts, such as logins from one address. What a model's answer costs is
 counted by the usage-limits engine in `packages/quota`, which reserves and settles.
 """
@@ -28,6 +36,13 @@ _FORM = re.compile(r"([1-9][0-9]{0,8})/(second|minute|hour|day)")
 _NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _MILLISECOND = timedelta(milliseconds=1)
+
+LATE_AT_MOST = timedelta(minutes=1)
+"""How much earlier than the moment a bucket was last written at an attempt may be
+stamped, and still be judged at that moment (ADR 0011, revision of 2026-12-02). How far
+out of order attempts come is made of how long they take to reach the limiter, not of
+any limit's pace: 2.1 s at the most was seen with 600 at once from one API key, and a
+request may wait 30 s for a database connection on its way there."""
 
 
 class LimiterUnavailableError(Exception):
@@ -99,11 +114,16 @@ class RateLimiter:
     async def spend(self, *takes: Take, now: datetime) -> timedelta:
         """Take one token from each bucket, if every one of them has a token.
 
+        `now` is the moment the attempt arrived. Each bucket judges the attempt at it, or
+        at the moment that bucket was last written at, when that is later than `now` by
+        no more than `LATE_AT_MOST`.
+
         Returns no time at all, `timedelta(0)`, when the tokens were taken. Otherwise it
-        returns how long until every bucket has one, and nothing was taken: a refused
-        attempt costs nothing.
+        returns how long until every bucket has one, each counted from the moment it
+        judged the attempt at, and nothing was taken: a refused attempt costs nothing.
         """
-        args = [(now - _EPOCH) // _MILLISECOND]  # whole milliseconds, without a float between
+        # Whole milliseconds, without a float between.
+        args = [(now - _EPOCH) // _MILLISECOND, LATE_AT_MOST // _MILLISECOND]
         for take in takes:
             args += [take.rate.count, take.rate.interval_ms]
         try:
