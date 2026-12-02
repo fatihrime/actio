@@ -94,6 +94,13 @@ output = 1_000_000
 input = 1_000_000
 output = 1_000_000
 
+# The fake under a name of its own that nothing stands in for, whose questions a test has
+# it fail until its breaker opens (models.toml): priced like "standard", for the same
+# reason.
+[prices.lone]
+input = 1_000_000
+output = 1_000_000
+
 # Two answers at once, as people get: apps/web/e2e/turns.spec.ts asks for a third.
 [plans.guest]
 title = "Guest"

@@ -14,11 +14,13 @@
 # budget of one request a minute, once more behind a gate that lets one answer through
 # at a time, once more as a model sent back its calls' thoughts' signatures, once more
 # with fewer tokens a minute than a long question, once more on a provider of its own
-# for a test that has it tell its model to wait, and three times more under names of
-# their own on its server, each with the default model to stand in for it, for the tests
-# that have it keep failing, tell its model to wait, and take a question without
-# beginning its answer, under that name alone; offers a model at an address nothing
-# listens at, which the fake stands in for; and the plans that price them.
+# for a test that has it tell its model to wait, three times more under names of their
+# own on its server, each with the default model to stand in for it, for the tests that
+# have it keep failing, tell its model to wait, and take a question without beginning
+# its answer, under that name alone, and once more under a name of its own there, with
+# nothing to stand in for it, for the test that has it fail until that model's breaker
+# opens; offers a model at an address nothing listens at, which the fake stands in for;
+# and the plans that price them.
 x-e2e-config: &e2e-config
   - ./deploy/e2e/config:/app/config:ro
 
@@ -30,13 +32,15 @@ services:
     build:
       context: .
       dockerfile: packages/fakellm/Dockerfile
-    # The image's own command, with five names to serve where it serves its two: those
-    # two, and one for each model of the models file that a test has the fake fail under
-    # its name alone, `[[only: fake-frail]]`, while the default model, asked the same
-    # question under its own, answers in its place. Each is that model's name on this
-    # server, by which Actio keeps its breaker and its provider's own wait. A name the
-    # file asks for and this list lacks would be a model its server says it hasn't got,
-    # never asked itself: deploy/tests/test_compose_policy.py holds the two together.
+    # The image's own command, with six names to serve where it serves its two: those
+    # two, one for each model of the models file that a test has the fake fail under its
+    # name alone, `[[only: fake-frail]]`, while the default model, asked the same
+    # question under its own, answers in its place, and one for the model that nothing
+    # stands in for, whose questions a test has the fake fail until its breaker opens.
+    # Each is that model's name on this server, by which Actio keeps its breaker and its
+    # provider's own wait. A name the file asks for and this list lacks would be a model
+    # its server says it hasn't got, never asked itself:
+    # deploy/tests/test_compose_policy.py holds the two together.
     command:
       - fakellm
       - --host
@@ -53,6 +57,8 @@ services:
       - fake-limited
       - --model
       - fake-stuck
+      - --model
+      - fake-lone
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]

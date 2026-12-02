@@ -337,6 +337,28 @@ def test_the_file_of_the_end_to_end_stack_offers_the_fake_under_the_same_name() 
     assert stuck.provider not in {
         model.provider for name, model in file.models.items() if name != "stuck"
     }
+    # And the echoing fake once more under a name of its own on its server, which the fake
+    # is started to serve too, with nothing to stand in for it: a test has the fake fail
+    # its questions until its breaker opens, each given to it all the same, as its chain's
+    # only model, and its row in the page's menu says that it keeps failing
+    # (apps/web/e2e/breaker.spec.ts). With a stand-in that isn't failing, a question to it
+    # would be given to the stand-in first while its breaker is open, and the row would
+    # say that the stand-in answers for now. On the fake's own provider, as Frail's: its
+    # breaker is kept by its name on the server, which is its alone. The default model's
+    # window and longest answer, without reasoning, stating nothing of a budget, and with
+    # a title its own, by which its test chooses it and finds it under an answer.
+    lone = file.models["lone"]
+    assert lone.model == "fake-lone"
+    assert [other.model for other in file.models.values()].count(lone.model) == 1
+    assert lone.then == ()
+    assert lone.provider == standard.provider
+    assert (lone.context_window, lone.max_output_tokens) == (
+        standard.context_window,
+        standard.max_output_tokens,
+    )
+    assert lone.thinking is False
+    assert lone.stated == dict.fromkeys(LIMITS)
+    assert [other.title for other in file.models.values()].count(lone.title) == 1
     # Every provider but the gate's takes every answer as it comes, and keeps the client's
     # five minutes for a whole answer but the hurried one's, and its 90 seconds to begin
     # one but the stuck one's.
@@ -409,7 +431,7 @@ def test_the_file_of_the_end_to_end_stack_offers_the_fake_under_the_same_name() 
     # with the arrow keys (apps/web/e2e/picker.spec.ts).
     names = list(file.models)
     assert names[:3] == ["standard", "local", "namer"]
-    assert names[-6:] == ["signed", "narrow", "throttled", "frail", "limited", "stuck"]
+    assert names[-7:] == ["signed", "narrow", "throttled", "frail", "limited", "stuck", "lone"]
 
 
 async def test_the_example_that_offers_free_cloud_models_opens_with_their_keys(

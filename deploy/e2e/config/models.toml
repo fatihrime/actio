@@ -1,11 +1,12 @@
-# The models the end-to-end test stack offers (`make e2e`): the fake, under twelve
+# The models the end-to-end test stack offers (`make e2e`): the fake, under thirteen
 # names, one of them with a budget of one request a minute, one behind a gate that lets
 # one answer through at a time, one whose server is sent the thoughts' signatures of the
 # calls it is sent back, one that takes fewer tokens a minute than a long question, one
-# that a test has the fake tell to wait, and three, each under a name of its own on the
+# that a test has the fake tell to wait, three, each under a name of its own on the
 # fake's server, that a test has the fake fail under that name alone, while the default
-# model stands in; and a thirteenth model whose server isn't there, which the fake
-# stands in for.
+# model stands in, and one more under a name of its own there, with nothing to stand in
+# for it, whose questions a test has the fake fail until its breaker opens; and a
+# fourteenth model whose server isn't there, which the fake stands in for.
 #
 # compose.e2e.yaml mounts this folder where config/ is mounted otherwise, so the API and
 # the worker read this file in place of config/models.toml. "standard" is the same name
@@ -308,9 +309,8 @@ then = ["standard"]
 # answer back under that name alone, `[[only: fake-stuck]] [[delay: 30]]`: after the 3
 # seconds the server counts as away, and the default model, asked the same question under
 # its own name, answers (apps/web/e2e/stand-in.spec.ts). No other test asks it: their
-# questions would count in its breaker. Last, after "limited", for the menu's rows as
-# above, and priced like "standard" (plans.toml), so that it isn't offered at a limit
-# either.
+# questions would count in its breaker. After "limited", for the menu's rows as above,
+# and priced like "standard" (plans.toml), so that it isn't offered at a limit either.
 [models.stuck]
 title = "Stuck"
 provider = "fake-stuck"
@@ -319,3 +319,25 @@ context_window = 8192
 max_output_tokens = 2048
 thinking = false
 then = ["standard"]
+
+# The fake under a name of its own on its server, "fake-lone", with nothing to stand in
+# for it. A test chooses it in the page's picker and asks a question the fake fails,
+# `[[fail: 503]]`, until its breaker opens: each is given to this model all the same, a
+# chain's only model, and fails. Its row in the menu then says that it keeps failing,
+# one more such question fails as the others did and leaves the breaker open, and a
+# plain question is answered by the model itself, which closes it
+# (apps/web/e2e/breaker.spec.ts). Nothing stands in for it: while its breaker is open, a
+# question to it would be given to a stand-in that isn't failing first, and its row
+# would say that the stand-in answers for now, never that it keeps failing. On the
+# fake's own provider, with a name of its own there, as "frail" is: a breaker is kept
+# for each model on a provider, by its name on the provider's server, so this one is
+# its own. No other test asks it: their questions would count in its breaker. Last,
+# after "stuck", for the menu's rows as above, and priced like "standard" (plans.toml),
+# so that it isn't offered at a limit either.
+[models.lone]
+title = "Lone"
+provider = "fake"
+model = "fake-lone"
+context_window = 8192
+max_output_tokens = 2048
+thinking = false

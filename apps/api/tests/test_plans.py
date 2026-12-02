@@ -108,6 +108,10 @@ def test_the_end_to_end_stack_has_a_limit_within_reach_and_a_model_that_costs_no
     assert loaded.price_of("frail") == loaded.price_of("standard")
     assert loaded.price_of("limited") == loaded.price_of("standard")
     assert loaded.price_of("stuck") == loaded.price_of("standard")
+    # And so does the one a test has the fake fail until its breaker opens, which nothing
+    # stands in for (apps/web/e2e/breaker.spec.ts): its row says its cost after "Keeps
+    # failing".
+    assert loaded.price_of("lone") == loaded.price_of("standard")
     assert loaded.plan_for(is_guest=False, own_plan=None).session_credits == 500
     assert loaded.plan_for(is_guest=True, own_plan=None).session_credits == 100_000
     # A guest has two answers written at once, and a third is refused: turns.spec.ts.
