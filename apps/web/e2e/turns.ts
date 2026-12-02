@@ -18,6 +18,10 @@ export interface Turn {
   model: string;
   answered_by: string | null;
   context_tokens: number | null;
+  /** When the turn was asked, by the server's clock. */
+  started_at: string;
+  /** When the first piece of its answer came, by the same clock. */
+  first_word_at: string | null;
 }
 
 /** The turn of the conversation's last answer, as the API says it: the conversation is

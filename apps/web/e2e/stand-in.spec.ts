@@ -1,17 +1,56 @@
 // A model whose server can't answer is answered for by one that it names to stand in for
 // it (ADR 0028), and the page says under the answer which model wrote it (revision "a
-// turn says which model answered, and the page says so"). What only the whole stack
-// shows: a real server that refuses the connection, passed over for the model that
-// stands in, a turn's record that names the one that answered, the line under the box
+// turn says which model answered, and the page says so"). Two servers that can't: one
+// that refuses the connection, whose model is never ready and is passed over without
+// being asked, and one that takes the question and doesn't begin its answer, whose model
+// is given the seconds its provider states to begin (`begins_within_seconds`, revision
+// "a model is asked once more, and a server says how long it may take to begin") before
+// the model that stands in is asked. What only the whole stack shows: real servers that
+// do so, the model that stands in asked through the real walk, a turn's record that names
+// the one that answered, with the moments of the server's clock, the line under the box
 // in that model's window, and the same after a reload. The rule's variants are the
+// API's tests (apps/api/tests/test_turns_stand_ins_api.py, test_catalog.py) and the
 // component tests' (lib/chat/figures.test.ts, lib/chat/context.test.ts,
 // components/chat/answered-by.test.tsx).
+//
+// The second test needs its model to itself: "stuck", the fake under a name of its own
+// on its server, which the default model stands in for (deploy/e2e/config/models.toml),
+// and which no other test asks. Each run of it is two answers, a failed call and an
+// answer in its model's breaker, which doesn't open on them, one run after another,
+// whether or not a run was cut off, so long as the model answered its plain questions
+// (worked out: ADR 0017, revision "servers that fail are tested here too"); but two runs
+// side by side are a breaker's calls in another order, which it is not written for, so
+// a repeat of it runs one at a time:
+// `make e2e args="stand-in --repeat-each 5 --workers 1"`.
 import { expect, test } from "./chat";
+import { figuresOf, pickerOf, untilAskedFirstItself } from "./models";
 import { lastTurn } from "./turns";
 
 /** The window of the model that stands in, the stack's default one
  * (deploy/e2e/config/models.toml), as the page words it. */
 const WINDOW = "8,192";
+
+/** The stack's model whose server is given 3 seconds to begin an answer, under a name of
+ * its own on the fake's server, which the default model stands in for. */
+const STUCK = "stuck";
+
+/** A question Stuck answers itself, and the conversation's first, which its title's
+ * request quotes. */
+const PLAIN = "Name a bike part.";
+
+/** The question the fake holds back its answer to for 30 seconds under Stuck's name on
+ * its server alone: the default model, asked it under its own, answers at once. */
+const HELD = "[[only: fake-stuck]] [[delay: 30]] Name another bike part.";
+
+/** The least time from the turn's start to its first word, by the server's clock. Stuck's
+ * server is given 3 seconds by the model client's own clock, which isn't the one the two
+ * moments are taken by: less than this, and the model wasn't given its seconds, or wasn't
+ * asked first. */
+const GIVEN_AT_LEAST_MS = 2_500;
+
+/** The most: the 3 seconds, and ten for a slow machine. Past it, the server was given
+ * longer than its provider states. */
+const GIVEN_AT_MOST_MS = 13_000;
 
 test("an answer written in the place of a model whose server isn't there says which model wrote it, and how full that one's window is, also after a reload", async ({
   chat,
@@ -71,4 +110,67 @@ test("an answer written in the place of a model whose server isn't there says wh
   await expect(chat.answers).toHaveText("Echo: Name a bike part.");
   await expect(figures).toHaveText(took);
   await expect(meter).toHaveAttribute("aria-valuetext", full ?? "");
+});
+
+test("a model whose server takes a question and doesn't begin its answer is given the seconds its provider states, and the model that stands in for it answers", async ({
+  chat,
+  page,
+}) => {
+  test.setTimeout(60_000);
+  const picker = pickerOf(page);
+  const lines = page.getByRole("list", { name: "What this answer took" });
+  await chat.open();
+  await picker.button.click();
+  await picker.row("Stuck").click();
+  await expect(picker.button).toHaveAccessibleName("Model: Stuck");
+  await untilAskedFirstItself(page, STUCK);
+  /** The answers the conversation has, oldest first: all of the test's questions go in
+   * one conversation. */
+  const answers: string[] = [];
+  /** Ask `question`, wait `within` for its answer, the echo of `echoed`, to be on the
+   * page with what it took, and read the turn's record. */
+  const ask = async (question: string, echoed: string, within?: number) => {
+    await chat.ask(question);
+    answers.push(`Echo: ${echoed}`);
+    await expect(chat.answers).toHaveText(answers, { timeout: within });
+    await chat.answered();
+    await expect(lines).toHaveCount(answers.length);
+    return lastTurn(page);
+  };
+
+  // The control: a plain question, which the model answers itself. Twice, for its
+  // breaker's sake: the question held back below is a failed call there, and with two
+  // answers before each the breaker doesn't open, over any number of runs of this test
+  // whose plain questions the model answered, one at a time, those cut off after the
+  // failed call too. With one answer before it, the third run in a row that was cut off
+  // there would open the breaker (both worked out from
+  // packages/llm/src/actio_llm/breaker.py, and played through it: ADR 0017).
+  for (const question of [PLAIN, "Name a second bike part."]) {
+    const control = await ask(question, question);
+    expect([control.model, control.answered_by]).toEqual([STUCK, STUCK]);
+    await expect(figuresOf(page).last()).toHaveText("answered by Stuck");
+  }
+
+  // The fake takes the question under Stuck's name and holds its answer back: once the
+  // 3 seconds its server is given are over, the default model is asked, and answers. The
+  // answer comes after those 3 seconds, so it is waited for longer than Playwright's own
+  // look waits, for a slow machine: 15 seconds, half of the 30 the fake holds its answer
+  // back under Stuck's name.
+  const held = await ask(HELD, "Name another bike part.", 15_000);
+  expect([held.model, held.answered_by]).toEqual([STUCK, "standard"]);
+  await expect(figuresOf(page).last()).toHaveText(
+    "answered by Fake model in place of Stuck",
+  );
+  // The turn's record says when it began and when its first word came, both by the
+  // server's clock: the first word, the stand-in's, after the seconds Stuck was given.
+  expect(held.first_word_at).not.toBeNull();
+  const waited =
+    Date.parse(held.first_word_at ?? "") - Date.parse(held.started_at);
+  expect(waited).toBeGreaterThanOrEqual(GIVEN_AT_LEAST_MS);
+  expect(waited).toBeLessThan(GIVEN_AT_MOST_MS);
+
+  // A plain question is answered by Stuck itself again.
+  const after = await ask("Name a last bike part.", "Name a last bike part.");
+  expect([after.model, after.answered_by]).toEqual([STUCK, STUCK]);
+  await expect(figuresOf(page).last()).toHaveText("answered by Stuck");
 });

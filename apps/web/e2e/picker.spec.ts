@@ -12,7 +12,7 @@
 // one whose server isn't there, and that one is at its provider's limit; and the model
 // named under a stored answer by the conversation's own read, before the list of models
 // is, so that nothing under the answer moves when the list comes. The stack
-// offers ten models, one of them under a title of 21 characters
+// offers thirteen models, one of them under a title of 21 characters
 // (deploy/e2e/config/models.toml), at three kinds of price (plans.toml beside it). The
 // rule's variants are the component tests' (components/chat/model-picker.test.tsx,
 // lib/chat/chosen.test.ts, lib/chat/prices.test.ts, lib/chat/outcomes.test.ts).
@@ -243,8 +243,11 @@ test("the menu says under each model's title what it costs, and which model answ
   // isn't there, and the model that stands in for it is ready: the list says Away is
   // ready, and that a question to it is given to the default model first, which its
   // row says before its cost. The default model's row says nothing before its cost:
-  // its breaker, which Local shares, opens on three failed calls of five at the least,
-  // and one run of these tests has the fake fail two (e2e/turns.spec.ts). What a
+  // its breaker, which Local and Signed share, opens when half or more of the calls it
+  // keeps have failed, five calls at the least and twenty at the most, and one run of
+  // these tests has the fake fail four, among all that model answers
+  // (e2e/turns.spec.ts, e2e/gateway.spec.ts): the log of a whole run had no line of
+  // that breaker (ADR 0017, revision "servers that fail are tested here too"). What a
   // question would meet ends with a full stop that only a screen reader is given, so
   // that the cost after it is a sentence of its own.
   const lines = {
