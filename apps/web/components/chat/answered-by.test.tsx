@@ -593,7 +593,8 @@ describe("which model wrote an answer", () => {
     // The counter counts: both lines were worded.
     expect(byTheRead).toBeGreaterThanOrEqual(2);
 
-    // Each key draws the conversation again, with its box.
+    // A key that puts words into the empty box draws the conversation again, with its
+    // box.
     await user.type(box, "abc");
 
     expect(box).toHaveValue("abc");
@@ -610,7 +611,9 @@ describe("which model wrote an answer", () => {
     const byTheList = worded;
     expect(byTheList).toBeGreaterThan(byTheRead);
 
-    await user.type(box, "d");
+    // And so do the box emptied and words put into it again.
+    await user.clear(box);
+    await user.type(box, "abcd");
 
     expect(box).toHaveValue("abcd");
     expect(worded).toBe(byTheList);

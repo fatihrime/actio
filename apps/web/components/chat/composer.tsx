@@ -8,7 +8,7 @@ import type {
 /** Where a question is written and sent, or the running answer stopped. */
 export function Composer({
   box,
-  text,
+  written,
   onText,
   onSend,
   onStop,
@@ -17,9 +17,13 @@ export function Composer({
   thinking,
   picker = null,
 }: {
-  /** The box to write in, for whoever wants to put the keyboard there. */
+  /** The box to write in, for whoever wants to put the keyboard there, and to read
+   * what it holds. */
   box?: RefObject<HTMLTextAreaElement | null>;
-  text: string;
+  /** Whether the box holds anything but blank space, as far as the page has heard: the
+   * box's text itself is the browser's (below). */
+  written: boolean;
+  /** Told what the box holds, at each change of it that the browser reports. */
   onText: (text: string) => void;
   onSend: () => void;
   onStop: () => void;
@@ -34,7 +38,7 @@ export function Composer({
    * goes with the model, never moves it. */
   picker?: ReactElement | null;
 }) {
-  const sendable = !answering && blocked === null && text.trim() !== "";
+  const sendable = !answering && blocked === null && written;
 
   // Beside the picker the switch keeps to one line, and says less in little room:
   // "Think" alone, until the room the picker leaves it in the row holds all of its
@@ -99,7 +103,13 @@ export function Composer({
         aria-label="Message"
         placeholder="Ask anything"
         rows={2}
-        value={text}
+        // Its text is the browser's own: no `value` and no `defaultValue`, so that no
+        // draw of the page writes it. A commit that came between the text's arrival in
+        // the box and the page's hearing of it wrote the page's older text over it, and
+        // React then had no change to report: the question was gone. The page hears of
+        // each change, reads the box when a question is sent, and writes it by hand in
+        // two places (`Chat`; ADR 0015, revision "the box's text is the browser's own,
+        // and no draw writes it").
         onChange={(event) => {
           onText(event.target.value);
         }}

@@ -297,7 +297,10 @@ export function Chat({
     joinFor(stored?.unanswered ?? null, null),
   );
   const [exists, setExists] = useState(stored !== null);
-  const [text, setText] = useState("");
+  // Whether the box holds anything but blank space, as far as the page has heard: what
+  // it holds is the browser's own, and read from the box when a question is sent
+  // (`writeBox`).
+  const [written, setWritten] = useState(false);
   const [problem, setProblem] = useState<unknown>(null);
   // A refusal for now, and when the wait it asks for is over, by this browser's clock.
   // It is said for as long as that refusal is the `problem`: whatever takes the
@@ -352,6 +355,21 @@ export function Chat({
       },
     });
   const box = useRef<HTMLTextAreaElement>(null);
+  // The box's text is the browser's own, and no draw writes it (`Composer`). The page
+  // writes it here, by hand, and nowhere else, in two places: emptied when a question is
+  // sent, and a question that didn't arrive put back. Through the element's own `value`,
+  // by which React notes what the box holds: written past that note, the same words
+  // put into the box again in one go, as a paste puts them, would be no change for
+  // React to report, and Send would stay disabled. Whether the box holds words is set
+  // with it. A box that is gone, with its conversation, is left be.
+  const writeBox = useCallback((text: string) => {
+    const element = box.current;
+    if (element === null) {
+      return;
+    }
+    element.value = text;
+    setWritten(text.trim() !== "");
+  }, []);
 
   // The steps held back are drawn one at a time, each once the one before it is on the
   // page: the nearest first, below and above in turn, below first. A step is a
@@ -585,12 +603,14 @@ export function Chat({
         last === null ||
         (conversation?.messages.some((message) => message.id === last.id) ??
           false);
-      if (!arrived) {
-        setText((current) => (current === "" ? last.text : current));
+      // Back into the box, and only into one that holds nothing, as the box itself says:
+      // what was written since, the page may not have heard of yet.
+      if (!arrived && box.current?.value === "") {
+        writeBox(last.text);
       }
       return unanswered?.status === "running";
     },
-    [id, steps.length, setMessages, refreshUsage, onActivity],
+    [id, steps.length, setMessages, refreshUsage, onActivity, writeBox],
   );
 
   /** Go to the conversation's end, and follow it. While its last messages aren't shown,
@@ -617,7 +637,9 @@ export function Chat({
   }
 
   function send() {
-    const words = text.trim();
+    // What the box holds is what is sent, also where the page has heard of only a part
+    // of it.
+    const words = box.current?.value.trim() ?? "";
     if (words === "") {
       return;
     }
@@ -630,7 +652,7 @@ export function Chat({
     actions.current++;
     // It goes after the conversation's last message.
     toTheEnd();
-    setText("");
+    writeBox("");
     setProblem(null);
     setOpen(null);
     usage.dismiss(); // a warning was read, or not: the next one is the API's to send
@@ -1020,8 +1042,8 @@ export function Chat({
         <div className="space-y-1.5">
           <Composer
             box={box}
-            text={text}
-            onText={(written) => {
+            written={written}
+            onText={(text) => {
               // Someone is writing a question, so the code that will draw its answer is
               // asked for now, unless the page has asked already: ahead of any answer it
               // asks only once the list of conversations is on the page, and a question
@@ -1033,7 +1055,7 @@ export function Chat({
               // the last minute: a question written in less than about four minutes
               // finds it loaded (ADR 0026).
               warmUp(holder, model);
-              setText(written);
+              setWritten(text.trim() !== "");
             }}
             onSend={send}
             onStop={() => {
