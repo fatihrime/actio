@@ -79,6 +79,21 @@ output = 1_000_000
 input = 1_000_000
 output = 1_000_000
 
+# The fake under the three names of its own that a test has it fail under alone, each of
+# which "standard" stands in for (models.toml): priced like "standard", for the same
+# reason. A turn of one costs this, whoever answers.
+[prices.frail]
+input = 1_000_000
+output = 1_000_000
+
+[prices.limited]
+input = 1_000_000
+output = 1_000_000
+
+[prices.stuck]
+input = 1_000_000
+output = 1_000_000
+
 # Two answers at once, as people get: apps/web/e2e/turns.spec.ts asks for a third.
 [plans.guest]
 title = "Guest"

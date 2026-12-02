@@ -1,9 +1,11 @@
-# The models the end-to-end test stack offers (`make e2e`): the fake, under nine names,
-# one of them with a budget of one request a minute, one behind a gate that lets one
-# answer through at a time, one whose server is sent the thoughts' signatures of the
-# calls it is sent back, one that takes fewer tokens a minute than a long question and
-# one that a test has the fake tell to wait, and a tenth model whose server isn't there,
-# which the fake stands in for.
+# The models the end-to-end test stack offers (`make e2e`): the fake, under twelve
+# names, one of them with a budget of one request a minute, one behind a gate that lets
+# one answer through at a time, one whose server is sent the thoughts' signatures of the
+# calls it is sent back, one that takes fewer tokens a minute than a long question, one
+# that a test has the fake tell to wait, and three, each under a name of its own on the
+# fake's server, that a test has the fake fail under that name alone, while the default
+# model stands in; and a thirteenth model whose server isn't there, which the fake
+# stands in for.
 #
 # compose.e2e.yaml mounts this folder where config/ is mounted otherwise, so the API and
 # the worker read this file in place of config/models.toml. "standard" is the same name
@@ -76,6 +78,17 @@ url = "http://fakellm:8100/v1"
 [providers.fake-throttled]
 kind = "openai-compatible"
 url = "http://fakellm:8100/v1"
+
+# The same fakellm container once more, for the model "stuck" below, given 3 seconds to
+# begin an answer, where the others state no such time: a question the fake holds back
+# under that model's name alone, `[[only: fake-stuck]] [[delay: 30]]`, finds the server
+# away after 3 seconds, and the model that stands in for it answers
+# (apps/web/e2e/stand-in.spec.ts). A provider of its own: the time is a provider's key,
+# and on "fake" every model there would be given 3 seconds. Nothing else is asked here.
+[providers.fake-stuck]
+kind = "openai-compatible"
+url = "http://fakellm:8100/v1"
+begins_within_seconds = 3
 
 [models.standard]
 title = "Fake model"
@@ -233,10 +246,11 @@ then = ["standard"]
 # model until it is over: a question to it meanwhile is refused for now, its row in the
 # menu says so, and the page counts the wait down (apps/web/e2e/own-wait.spec.ts). No
 # other test asks it: its question would be refused for now while a wait runs. Nothing
-# stands in for it: the fake does what a question's directives say under whatever name it
-# is asked, so a stand-in asked the same question would be told to wait as well. Last,
-# after "narrow", for the menu's rows as above, and priced like "standard" (plans.toml),
-# so that it isn't offered at a limit either.
+# stands in for it: a question is refused for now only where no ready model of its chain
+# that has room for it has budget left, and a stand-in would have. The test of a stand-in
+# answering while a wait runs asks "limited" below. After "narrow", for the menu's rows
+# as above, and priced like "standard" (plans.toml), so that it isn't offered at a limit
+# either.
 [models.throttled]
 title = "Throttled"
 provider = "fake-throttled"
@@ -244,3 +258,64 @@ model = "fake-chat"
 context_window = 8192
 max_output_tokens = 2048
 thinking = false
+
+# The fake under a name of its own on its server, "fake-frail", which the default model
+# stands in for. A test chooses it in the page's picker and asks a question the fake
+# fails under that name alone, `[[only: fake-frail]] [[fail: 503]]`, until its breaker
+# opens: each is answered by the default model, asked the same question under its own
+# name. Then a plain question to it is answered by the default model too, its row in the
+# menu says so, and once the breaker's 30 seconds are over it answers itself again
+# (apps/web/e2e/breaker.spec.ts). On the fake's own provider, with a name of its own
+# there: a breaker is kept for each model on a provider, by its name on the provider's
+# server, so this one is its own, and not that of "standard", which the other tests ask.
+# No other test asks it: their questions would count in its breaker. After "throttled",
+# for the menu's rows as above, and priced like "standard" (plans.toml), so that it
+# isn't offered at a limit either.
+[models.frail]
+title = "Frail"
+provider = "fake"
+model = "fake-frail"
+context_window = 8192
+max_output_tokens = 2048
+thinking = false
+then = ["standard"]
+
+# The fake under a name of its own on its server, "fake-limited", which the default model
+# stands in for. A test chooses it in the page's picker and has the fake refuse a
+# question under that name alone with 429 and a wait of 10 seconds,
+# `[[only: fake-limited]] [[fail: 429]] [[retry-after: 10]]`: the default model, asked
+# the same question under its own name, answers it, and Actio keeps the wait for this
+# model, which is asked after the default one until the wait is over
+# (apps/web/e2e/own-wait.spec.ts).
+# On the fake's own provider, with a name of its own there: a provider's own wait is kept
+# for each model on a provider, by its name on the provider's server, so this one is its
+# own, and the other tests' questions to "standard" aren't refused for it. No other test
+# asks it: their questions would meet its wait. After "frail", for the menu's rows as
+# above, and priced like "standard" (plans.toml), so that it isn't offered at a limit
+# either.
+[models.limited]
+title = "Limited"
+provider = "fake"
+model = "fake-limited"
+context_window = 8192
+max_output_tokens = 2048
+thinking = false
+then = ["standard"]
+
+# The fake under a name of its own on its server, "fake-stuck", on its provider above,
+# which gives the server 3 seconds to begin an answer, and with the default model to
+# stand in for it. A test chooses it in the page's picker and has the fake hold its
+# answer back under that name alone, `[[only: fake-stuck]] [[delay: 30]]`: after the 3
+# seconds the server counts as away, and the default model, asked the same question under
+# its own name, answers (apps/web/e2e/stand-in.spec.ts). No other test asks it: their
+# questions would count in its breaker. Last, after "limited", for the menu's rows as
+# above, and priced like "standard" (plans.toml), so that it isn't offered at a limit
+# either.
+[models.stuck]
+title = "Stuck"
+provider = "fake-stuck"
+model = "fake-stuck"
+context_window = 8192
+max_output_tokens = 2048
+thinking = false
+then = ["standard"]

@@ -309,8 +309,37 @@ def test_the_file_of_the_end_to_end_stack_offers_the_fake_under_the_same_name() 
     assert throttled.title not in {
         model.title for name, model in file.models.items() if name != "throttled"
     }
+    # And the echoing fake three times more, each under a name of its own on its server,
+    # which the fake is started to serve beside its two (compose.e2e.yaml), and each with
+    # the default model to stand in for it: a test has the fake fail a question under that
+    # name alone, `[[only: ...]]`, which the stand-in, asked it under its own, answers.
+    # Its breaker (apps/web/e2e/breaker.spec.ts), a wait its provider names
+    # (own-wait.spec.ts), and a server that doesn't begin within its time
+    # (stand-in.spec.ts). Each the default model's window and longest answer, without
+    # reasoning, stating nothing of a budget, and with a title its own, by which its test
+    # chooses it and finds it under an answer.
+    frail, limited, stuck = file.models["frail"], file.models["limited"], file.models["stuck"]
+    assert (frail.model, limited.model, stuck.model) == ("fake-frail", "fake-limited", "fake-stuck")
+    for model in (frail, limited, stuck):
+        assert model.then == (file.default,)
+        assert (model.context_window, model.max_output_tokens) == (8_192, 2_048)
+        assert model.thinking is False
+        assert model.stated == dict.fromkeys(LIMITS)
+        assert file.providers[model.provider].url == provider.url
+        assert [other.model for other in file.models.values()].count(model.model) == 1
+        assert [other.title for other in file.models.values()].count(model.title) == 1
+    # Frail's and Limited's on the fake's own provider: a breaker and a provider's own
+    # wait are kept for each model on a provider by its name on the server, which is
+    # theirs alone, so neither is "standard"'s.
+    assert frail.provider == limited.provider == standard.provider
+    # Stuck's on a provider of its own, which gives its server 3 seconds to begin an
+    # answer, a provider's key: on the fake's, every model there would have them.
+    assert stuck.provider not in {
+        model.provider for name, model in file.models.items() if name != "stuck"
+    }
     # Every provider but the gate's takes every answer as it comes, and keeps the client's
-    # five minutes for a whole answer but the hurried one's.
+    # five minutes for a whole answer but the hurried one's, and its 90 seconds to begin
+    # one but the stuck one's.
     assert {name: entry.at_once for name, entry in file.providers.items()} == {
         standard.provider: None,
         hurried.provider: None,
@@ -319,6 +348,7 @@ def test_the_file_of_the_end_to_end_stack_offers_the_fake_under_the_same_name() 
         queued.provider: 1,
         narrow.provider: None,
         throttled.provider: None,
+        stuck.provider: None,
     }
     assert {
         name: (entry.answers_within_seconds, entry.timeouts.answer_s)
@@ -331,6 +361,20 @@ def test_the_file_of_the_end_to_end_stack_offers_the_fake_under_the_same_name() 
         queued.provider: (None, 300),
         narrow.provider: (None, 300),
         throttled.provider: (None, 300),
+        stuck.provider: (None, 300),
+    }
+    assert {
+        name: (entry.begins_within_seconds, entry.timeouts.first_event_s)
+        for name, entry in file.providers.items()
+    } == {
+        standard.provider: (None, 90),
+        hurried.provider: (None, 90),
+        away.provider: (None, 90),
+        rationed.provider: (None, 90),
+        queued.provider: (None, 90),
+        narrow.provider: (None, 90),
+        throttled.provider: (None, 90),
+        stuck.provider: (3, 3),
     }
     # The fake takes any number of tokens a minute: no other model's room is less than its
     # window. Nor does it limit anything else: no other model has a budget.
@@ -360,12 +404,12 @@ def test_the_file_of_the_end_to_end_stack_offers_the_fake_under_the_same_name() 
         name: name == "signed" for name in file.models
     }
     # The models added for a test after the picker came are last, in the order they came,
-    # "signed" before the other two: a model added before them would move the rows of the
-    # page's menu of models, which is in the file's order, and the picker's test walks the
-    # first three with the arrow keys (apps/web/e2e/picker.spec.ts).
+    # "signed" first: a model added before them would move the rows of the page's menu of
+    # models, which is in the file's order, and the picker's test walks the first three
+    # with the arrow keys (apps/web/e2e/picker.spec.ts).
     names = list(file.models)
     assert names[:3] == ["standard", "local", "namer"]
-    assert names[-3:] == ["signed", "narrow", "throttled"]
+    assert names[-6:] == ["signed", "narrow", "throttled", "frail", "limited", "stuck"]
 
 
 async def test_the_example_that_offers_free_cloud_models_opens_with_their_keys(

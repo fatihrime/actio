@@ -16,9 +16,11 @@ import subprocess
 from datetime import timedelta
 from pathlib import Path, PurePosixPath
 from typing import Any
+from urllib.parse import urlsplit
 
 import pytest
 
+from actio import catalog
 from actio.api import openai_format, problems, ui_stream
 from actio.api.turns import MAX_QUESTION_CHARS
 from actio.chat.running import GRACE, LAST_WORDS
@@ -732,6 +734,40 @@ def test_the_e2e_stack_reads_its_own_files_where_the_api_and_worker_expect_them(
     assert mount["target"] == usual["target"]
     assert mount["read_only"] is True
     assert e2e["services"]["worker"]["volumes"] == [mount]
+
+
+def test_the_e2e_stacks_fake_serves_every_name_its_models_file_asks_it_for(
+    e2e: dict[str, Any],
+) -> None:
+    """A model of the stack's models file is asked for on the fake's server by its name
+    there, and a name the fake isn't started to serve is one its server says it hasn't
+    got: that model is never asked itself, and a test of it sees only the model that
+    stands in for it. The fake serves the names its command gives it, `--model`.
+
+    The command is the image's own with those names after it: listening for the stack's
+    other containers, at the port the file's providers name. A provider is the fake's by
+    its address's host and port, however the rest of the address is written."""
+    command: list[str] = e2e["services"]["fakellm"]["command"]
+    dockerfile = (ROOT / "packages" / "fakellm" / "Dockerfile").read_text()
+    [written] = re.findall(r"^CMD (\[.*\])$", dockerfile, flags=re.MULTILINE)
+    own: list[str] = json.loads(written)
+    names = command[len(own) :]
+    served = set(names[1::2])
+    port = int(own[own.index("--port") + 1])
+    file = catalog.read_file(ROOT / "deploy" / "e2e" / "config" / "models.toml")
+
+    def at_the_fake(provider: str) -> bool:
+        address = urlsplit(file.providers[provider].url or "")
+        return (address.hostname, address.port) == ("fakellm", port)
+
+    asked = {entry.model for entry in file.models.values() if at_the_fake(entry.provider)}
+
+    assert command[: len(own)] == own
+    assert names[::2] == ["--model"] * len(served)
+    assert len(names) == 2 * len(served)
+    # The default model is on the fake's server: the set below isn't an empty one.
+    assert file.models[file.default].model in asked
+    assert asked <= served
 
 
 def test_no_test_meets_a_rate_limit_made_for_people(e2e: dict[str, Any]) -> None:
