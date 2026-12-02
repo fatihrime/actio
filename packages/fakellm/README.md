@@ -27,7 +27,7 @@ The official `openai` SDK is tested against it, including its tool calls, a call
 
 ## Scripting a reply
 
-Put directives in the last user message to change what the fake does. They are left out of the echoed text, and work alike for both models.
+Put directives in the last user message to change what the fake does. They are left out of the echoed text, and work alike under every name the fake serves, but where `[[only: ...]]` keeps them to one.
 
 | Directive | Effect |
 |---|---|
@@ -42,6 +42,7 @@ Put directives in the last user message to change what the fake does. They are l
 | `[[delay: 0.5]]` | Wait this many seconds before answering (30 at most) |
 | `[[pace: 0.05]]` | Wait this many seconds between the pieces of a streamed reply (5 at most), as a real model takes its time. For tests that stop an answer half-way, or watch a page follow it |
 | `[[say: Flat tyres]]` | For `fake-quiet`: reply with this text. Several are joined by a space, in order. `fake-chat` echoes as ever. A request that quotes the question, such as one for a conversation's title, carries the question's directives with it, so a test names its conversation by typing |
+| `[[only: fake-frail]]` | Keep the message's other directives, before it and after it, to the model served under this name: asked under any other, the reply is as if the message had none, the echo, or nothing from `fake-quiet`, whose `[[say: ...]]` doesn't apply either. The name is one the fake serves, given once: another, an empty one, or a second `[[only: ...]]`, is a 400 |
 
 ```sh
 curl -s -w '\n' http://127.0.0.1:8100/v1/chat/completions -H 'content-type: application/json' -d '{
@@ -57,5 +58,9 @@ curl -s -w '\n' http://127.0.0.1:8100/v1/chat/completions -H 'content-type: appl
 - **What `[[error: ...]]` is for:** a provider that refuses an answer after writing it, as Groq's layer does one for its use of tools, `[[error: tool_use_failed]]`. Its error quotes what the reply's chunks wrote, as `failed_generation`, with `type` `invalid_request_error` and `status_code` 400. Actio reads that code as a refusal for the answer's use of tools; any other code reads to it as an answer that broke off, which counts against its model's circuit breaker.
     - With `[[drop: 2]]` too, the two tokens come, and then the error.
     - With `[[fail: 503]]` too, the request fails with that status, and no error follows: a status comes before anything is streamed.
+- **What `[[only: ...]]` is for:** a model that fails where the one that stands in for it answers. Actio asks a model's stand-in the same question when the model fails before its first word, and without it the fake does what the question says under whatever name it is asked: the stand-in would fail the same way. Served under several names (`--model`), the fake fails, refuses with a wait, or holds back its answer under one of them alone: `[[only: fake-frail]] [[fail: 503]] Name a bike part.` fails under `fake-frail`, and is answered `Echo: Name a bike part.` under `fake-chat`.
+    - Every directive is read under every name all the same: one that can't be read is a 400 whoever is asked.
+    - It keeps no state: each request is judged by its own message and the name it is asked under. What a reply counts is as for any reply: every word of the message read, the reply's words written.
+    - After a tool's result it changes nothing, as no directive does there.
 - **A directive that can't be read is a 400,** so a typo in a test's script fails that test instead of being echoed back. So is a signature with no call before it, or a second one for the same call.
 - **Tokens stay countable:** reasoning words count as output tokens, and a tool call costs its name plus the words of its arguments. The output limit cuts the reasoning first, then the answer; it never cuts a tool call.

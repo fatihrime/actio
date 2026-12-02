@@ -2,10 +2,14 @@
 
 import json
 import time
+from collections.abc import AsyncIterator
 from typing import Any
 
 import httpx
 import pytest
+
+from actio_fakellm.app import DEFAULT_MODELS, create_app, read_script
+from actio_fakellm.schemas import ChatCompletionRequest, Message
 
 pytestmark = pytest.mark.anyio
 
@@ -662,6 +666,10 @@ async def test_pace_changes_nothing_in_a_reply_that_is_not_streamed(
         "[[error: ]]",
         "[[error: two words]]",
         "[[error: a.b]]",
+        "[[only: ]]",
+        "[[only: gpt-9]]",
+        "[[only: fake-chat]] [[only: fake-chat]]",
+        "[[only: fake-chat]] [[only: fake-quiet]]",
     ],
 )
 async def test_a_directive_that_cannot_be_read_is_a_400(
@@ -761,3 +769,253 @@ async def test_the_echoing_model_leaves_what_it_is_told_to_say_out_of_its_echo(
     response = await client.post(URL, json=asking("[[say: Flat tyres]] How do I fix it?"))
 
     assert response.json()["choices"][0]["message"]["content"] == "Echo: How do I fix it?"
+
+
+# --- One name alone: [[only: ...]] -----------------------------------------------------
+
+
+FRAIL = "fake-frail"
+"""A third name the fake serves, as the end-to-end stack's does: it echoes, as
+`fake-chat` does, and a test has a question fail under it alone."""
+ONLY = f"[[only: {FRAIL}]]"
+
+
+@pytest.fixture
+async def frail_too(now: int) -> AsyncIterator[httpx.AsyncClient]:
+    """A client of a fake that serves `FRAIL` beside its two default names."""
+    app = create_app(models=(*DEFAULT_MODELS, FRAIL), clock=lambda: now)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://fakellm") as client:
+        yield client
+
+
+def asking_as(model: str, content: str, **fields: Any) -> dict[str, Any]:
+    return asking(content, **fields) | {"model": model}
+
+
+def with_only(directives: str, named: str) -> str:
+    """A question with `directives`, and `ONLY` before them or after its text."""
+    if named == "first":
+        return f"{ONLY} {directives} hello there"
+    return f"{directives} hello there {ONLY}"
+
+
+async def reply(client: httpx.AsyncClient, request: dict[str, Any]) -> tuple[Any, int]:
+    """A reply that came, by what it says and nothing that differs from one request to
+    the next: whole, its choices; streamed, each chunk's choices in order, its usage
+    asked for. And the tokens it wrote. Not its id, which counts up, nor what it read,
+    which counts every word of the message, its directives' too."""
+    if request.get("stream"):
+        events = await stream_events(client, request | {"stream_options": {"include_usage": True}})
+        assert events[-1] == "[DONE]"
+        chunks = [json.loads(event) for event in events[:-1]]
+        return [chunk["choices"] for chunk in chunks], chunks[-1]["usage"]["completion_tokens"]
+    response = await client.post(URL, json=request)
+    assert response.status_code == 200
+    assert "retry-after" not in response.headers
+    body = response.json()
+    return body["choices"], body["usage"]["completion_tokens"]
+
+
+EVERY = [
+    "[[fail: 503]]",
+    "[[fail: 429]] [[retry-after: 10]]",
+    "[[fail: 400 context_length_exceeded]]",
+    "[[think: two plus two]]",
+    '[[call: get_weather {"city": "Izmir"}]]',
+    "[[call: get_weather]] [[signature: c2ln]]",
+    "[[error: tool_use_failed]]",
+    "[[drop: 1]]",
+    "[[say: Flat tyres]]",
+]
+"""Every directive that changes what a reply says, or whether it comes. `[[delay: ...]]`
+and `[[pace: ...]]` change only when, which the script says (below)."""
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
+@pytest.mark.parametrize("named", ["first", "last"])
+@pytest.mark.parametrize("directives", EVERY)
+async def test_asked_under_another_name_the_reply_is_as_if_the_message_had_no_directive(
+    frail_too: httpx.AsyncClient, directives: str, named: str, stream: bool
+) -> None:
+    """As a model of the stack fails, or is told to wait, where the one that stands in
+    for it, asked the same question under another name, answers: whatever the
+    directives, before `[[only: ...]]` or after it."""
+    scripted = asking_as("fake-chat", with_only(directives, named), stream=stream)
+
+    assert await reply(frail_too, scripted) == await reply(
+        frail_too, asking_as("fake-chat", "hello there", stream=stream)
+    )
+
+
+async def test_asked_under_another_name_a_failure_kept_to_one_name_is_an_echo_counted_as_ever(
+    frail_too: httpx.AsyncClient,
+) -> None:
+    response = await frail_too.post(URL, json=asking_as("fake-chat", f"{ONLY} [[fail: 503]] hi"))
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["model"] == "fake-chat"
+    assert body["choices"] == [
+        {
+            "index": 0,
+            "message": {"role": "assistant", "content": "Echo: hi"},
+            "finish_reason": "stop",
+        }
+    ]
+    # What it read is every word of the message, as ever; what it wrote, the echo.
+    assert body["usage"] == {"prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7}
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
+@pytest.mark.parametrize("named", ["first", "last"])
+@pytest.mark.parametrize(
+    ("directives", "status", "retry_after"),
+    [("[[fail: 503]]", 503, None), ("[[fail: 429]] [[retry-after: 10]]", 429, "10")],
+    ids=["503", "429 with a wait"],
+)
+async def test_asked_under_the_name_it_gives_a_failure_is_what_it_says(
+    frail_too: httpx.AsyncClient,
+    directives: str,
+    status: int,
+    retry_after: str | None,
+    named: str,
+    stream: bool,
+) -> None:
+    response = await frail_too.post(
+        URL, json=asking_as(FRAIL, with_only(directives, named), stream=stream)
+    )
+
+    assert response.status_code == status
+    assert response.headers.get("retry-after") == retry_after
+    assert response.json()["error"]["message"] == f"fakellm: scripted failure ({status})"
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
+@pytest.mark.parametrize("named", ["first", "last"])
+@pytest.mark.parametrize(
+    "directives",
+    [
+        "[[think: two plus two]]",
+        '[[call: get_weather {"city": "Izmir"}]] [[signature: c2ln]]',
+        "[[say: Flat tyres]]",
+    ],
+)
+async def test_asked_under_the_name_it_gives_the_reply_is_as_without_it(
+    frail_too: httpx.AsyncClient, directives: str, named: str, stream: bool
+) -> None:
+    """The other directives do what they say, and the name changes nothing else: it is
+    left out of the echo, as every directive is."""
+    scripted = asking_as(FRAIL, with_only(directives, named), stream=stream)
+
+    assert await reply(frail_too, scripted) == await reply(
+        frail_too, asking_as(FRAIL, f"{directives} hello there", stream=stream)
+    )
+
+
+@pytest.mark.parametrize("named", ["first", "last"])
+@pytest.mark.parametrize(
+    ("model", "delay_s", "pace_s"),
+    [(FRAIL, 30.0, 0.5), ("fake-chat", 0.0, 0.0)],
+    ids=["the name", "another"],
+)
+async def test_a_delay_and_a_pace_are_kept_to_the_name_given(
+    model: str, delay_s: float, pace_s: float, named: str
+) -> None:
+    """What the script says, which is when the reply comes, and not how long a request
+    took: under the name, the reply would wait half a minute."""
+    message = Message(role="user", content=with_only("[[delay: 30]] [[pace: 0.5]]", named))
+    request = ChatCompletionRequest(model=model, messages=[message])
+
+    script = read_script(request, served=(*DEFAULT_MODELS, FRAIL))
+
+    assert (script.delay_s, script.pace_s) == (delay_s, pace_s)
+    assert "".join(script.answer) == "Echo: hello there"
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
+@pytest.mark.parametrize(
+    ("named", "as_if"),
+    [
+        ("fake-quiet", "[[say: Flat tyres]] How do I fix a puncture?"),
+        ("fake-chat", "How do I fix a puncture?"),
+    ],
+    ids=["its own", "another"],
+)
+async def test_what_the_quiet_model_is_told_to_say_is_kept_to_the_name_given(
+    client: httpx.AsyncClient, named: str, as_if: str, stream: bool
+) -> None:
+    """Under its own name the quiet model says what it is told; under another's it says
+    nothing, as for a message with no directive."""
+    told = asking_quietly(
+        f"[[only: {named}]] [[say: Flat tyres]] How do I fix a puncture?", stream=stream
+    )
+
+    assert await reply(client, told) == await reply(client, asking_quietly(as_if, stream=stream))
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "[[only: fake-quiet]] [[delay: 3600]] hello",
+        "[[only: fake-quiet]] hello [[dance: now]]",
+        "[[call: f not-json]] [[only: fake-quiet]] hello",
+    ],
+    ids=["a value it can't take", "an unknown name", "before it"],
+)
+async def test_a_directive_that_cannot_be_read_is_a_400_under_any_name(
+    client: httpx.AsyncClient, content: str
+) -> None:
+    """Read under every name: a typo in a test's script fails that test, whichever name
+    the request went to first."""
+    response = await client.post(URL, json=asking(content))
+
+    assert response.status_code == 400
+    assert response.json()["error"]["message"].startswith("fakellm: ")
+
+
+async def test_an_empty_name_is_a_400_also_where_the_fake_serves_one(now: int) -> None:
+    """`[[only: ]]` gives no name: refused for that, and not only because no fake of the
+    tests' serves a model with no name."""
+    app = create_app(models=(*DEFAULT_MODELS, ""), clock=lambda: now)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://fakellm") as nameless:
+        response = await nameless.post(URL, json=asking("[[only: ]] hello"))
+
+    assert response.status_code == 400
+    assert response.json()["error"]["message"] == "fakellm: can't read the directive [[only: ]]"
+
+
+async def test_a_failure_kept_to_one_name_leaves_nothing_behind(
+    frail_too: httpx.AsyncClient,
+) -> None:
+    """The fake keeps no state: a request is judged by its own message and the name it
+    is asked under, whatever was asked before it, under that name or another."""
+    failing = f"{ONLY} [[fail: 503]] hi"
+
+    async def answered(model: str, content: str) -> int | str:
+        response = await frail_too.post(URL, json=asking_as(model, content))
+        if response.status_code != 200:
+            return response.status_code
+        return str(response.json()["choices"][0]["message"]["content"])
+
+    assert [
+        await answered(FRAIL, failing),
+        await answered(FRAIL, "hi"),
+        await answered("fake-chat", failing),
+        await answered(FRAIL, failing),
+        await answered("fake-chat", "hi"),
+    ] == [503, "Echo: hi", "Echo: hi", 503, "Echo: hi"]
+
+
+async def test_after_a_tool_result_a_name_given_changes_nothing(client: httpx.AsyncClient) -> None:
+    """No directive applies after a tool's result, under the name given either."""
+    messages = [
+        {"role": "user", "content": "[[only: fake-chat]] [[fail: 503]] Weather?"},
+        {"role": "assistant", "content": None, "tool_calls": []},
+        {"role": "tool", "tool_call_id": "call_fake_000001", "content": "18 degrees"},
+    ]
+    response = await client.post(URL, json={"model": "fake-chat", "messages": messages})
+
+    assert response.status_code == 200
+    assert response.json()["choices"][0]["message"]["content"] == "Echo: 18 degrees"

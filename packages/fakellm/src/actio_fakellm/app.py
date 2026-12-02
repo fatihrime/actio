@@ -28,10 +28,18 @@ A test can also script the reply, with directives in the last user message:
     [[pace: 0.05]]            wait this many seconds between the pieces of a streamed reply
     [[say: Flat tyres]]       for `fake-quiet`, the reply's text; several are joined by a
                               space, in order. `fake-chat` echoes as ever
+    [[only: fake-frail]]      keep the message's other directives, before it and after
+                              it, to this name, one the fake serves: asked under any
+                              other, the reply is as if the message had none
 
-Directives are left out of the echoed text, and work alike for both models. They live in
-the message, not in a control API, so the fake keeps no state between requests, and a
-test that drives the whole stack can script it by typing into a chat box.
+Directives are left out of the echoed text, and work alike under every name the fake
+serves, but where `[[only: ...]]` keeps them to one. They live in the message, not in a
+control API, so the fake keeps no state between requests, and a test that drives the
+whole stack can script it by typing into a chat box.
+
+`[[only: ...]]` is for a model that fails where the one that stands in for it, asked the
+same question under another name, answers. Every directive is read under every name all
+the same: one that can't be read is the 400 whoever is asked.
 
 After a tool's result (a last message with the role `tool`), `fake-chat` echoes that
 result, `fake-quiet` says nothing, and no directive applies. An agent loop scripted to
@@ -46,7 +54,7 @@ import itertools
 import json
 import re
 import time
-from collections.abc import AsyncIterator, Callable, Iterable
+from collections.abc import AsyncIterator, Callable, Collection, Iterable
 from dataclasses import dataclass, field
 
 from fastapi import FastAPI, Request
@@ -126,6 +134,9 @@ class Script:
     pace_s: float = 0.0
     """The wait between two pieces of a streamed reply. A reply that isn't streamed has
     no pieces, and comes at once."""
+    only: str | None = None
+    """The one name the message's directives are kept to, `[[only: ...]]`: asked under
+    any other, the reply is as if the message had none."""
 
 
 def create_app(
@@ -158,7 +169,7 @@ def create_app(
             message = f"The model `{request.model}` does not exist."
             return _error(404, message, param="model", code="model_not_found")
         try:
-            script = read_script(request)
+            script = read_script(request, served=served)
         except ScriptError as error:
             return _error(400, f"fakellm: {error}", param="messages")
         if script.fail is not None:
@@ -243,9 +254,10 @@ def create_app(
     return app
 
 
-def read_script(request: ChatCompletionRequest) -> Script:
+def read_script(request: ChatCompletionRequest, *, served: Collection[str]) -> Script:
     """The reply's script: an echo, or for the quiet model what it was told to say,
-    changed by the directives in the last user message."""
+    changed by the directives in the last user message. Those are read whatever the
+    name asked, and kept to the one of `served` that `[[only: ...]]` names, if any."""
     quiet = request.model == QUIET
     last = request.messages[-1]
     if last.role == "tool":
@@ -267,6 +279,11 @@ def read_script(request: ChatCompletionRequest) -> Script:
             raise
         except ValueError as error:
             raise ScriptError(f"can't read the directive [[{name}: {value}]]") from error
+    if script.only is not None and script.only not in served:
+        raise ScriptError(f"[[only: {script.only}]] names a model this fake doesn't serve")
+    if script.only is not None and script.only != request.model:
+        # Asked under another name than the one named: as if the message had none.
+        script = Script()
     if directives:  # leave them out of the echo, and tidy the spaces they leave behind
         text = " ".join(_DIRECTIVE.sub(" ", text).split())
     if not script.calls:
@@ -320,6 +337,12 @@ def _apply(script: Script, name: str, value: str) -> None:
             if not value:
                 raise ValueError(value)
             script.said.append(value)
+        case "only":
+            # A name, and once: a second is a mistake, whichever name it gives. Which
+            # names are served, `read_script` knows.
+            if not value or script.only is not None:
+                raise ValueError(value)
+            script.only = value
         case _:
             raise ScriptError(f"unknown directive [[{name}: ...]]")
 
