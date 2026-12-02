@@ -15,8 +15,14 @@ export function isTurn(response: Response): boolean {
 
 /** What the API records of a turn, as far as these tests read it. */
 export interface Turn {
+  /** Its own, which no other turn has. */
+  id: string;
   model: string;
   answered_by: string | null;
+  /** `running`, `completed`, `stopped`, `failed` or `interrupted`. */
+  status: string;
+  /** For a failed turn, what went wrong, as a code, such as `model_unavailable`. */
+  error: string | null;
   context_tokens: number | null;
   /** When the turn was asked, by the server's clock. */
   started_at: string;
@@ -24,9 +30,15 @@ export interface Turn {
   first_word_at: string | null;
 }
 
-/** The turn of the conversation's last answer, as the API says it: the conversation is
- * read with this page's session. */
-export async function lastTurn(page: Page): Promise<Turn> {
+/** What the API says of a conversation, as far as these tests read it. */
+interface Stored {
+  messages: { metadata: { turn?: Turn | null } }[];
+  /** When its last message is a question: the turn that last tried to answer it. */
+  unanswered: Turn | null;
+}
+
+/** The conversation on the page, as the API says it: read with this page's session. */
+async function stored(page: Page): Promise<Stored> {
   await expect(page).toHaveURL(/\/c\//);
   const path = new URL(page.url()).pathname.replace(
     /^\/c\//,
@@ -34,12 +46,26 @@ export async function lastTurn(page: Page): Promise<Turn> {
   );
   const response = await page.request.get(path);
   expect(response.status()).toBe(200);
-  const stored = (await response.json()) as {
-    messages: { metadata: { turn?: Turn | null } }[];
-  };
-  const turn = stored.messages.at(-1)?.metadata.turn;
+  return (await response.json()) as Stored;
+}
+
+/** The turn of the conversation's last answer, as the API says it: the conversation is
+ * read with this page's session. */
+export async function lastTurn(page: Page): Promise<Turn> {
+  const turn = (await stored(page)).messages.at(-1)?.metadata.turn;
   if (turn === undefined || turn === null) {
     throw new Error("the conversation ends with no answer");
+  }
+  return turn;
+}
+
+/** The turn that last tried to answer the conversation's last question, which has no
+ * answer, as the API says it (`unanswered`): the conversation is read with this page's
+ * session. */
+export async function unansweredTurn(page: Page): Promise<Turn> {
+  const turn = (await stored(page)).unanswered;
+  if (turn === null) {
+    throw new Error("the conversation's last question has an answer");
   }
   return turn;
 }

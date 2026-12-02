@@ -23,6 +23,32 @@ export function figuresOf(page: Page) {
     .getByRole("listitem");
 }
 
+/** What `GET /api/models` says a question to a model would meet now, as far as these
+ * tests read it. */
+export interface Meets {
+  /** The model the shortest question to it would be given to first: itself, one that
+   * stands in for it, or `null`. */
+  asked_first: string | null;
+  /** Whether that one keeps failing, by its breaker (ADR 0031). */
+  failing: boolean;
+}
+
+/** What the shortest question to the model `id` would meet right now, as
+ * `GET /api/models` says it, both members from one read of the list. Read with this
+ * page's session, as the page reads the list. */
+export async function meets(page: Page, id: string): Promise<Meets> {
+  const response = await page.request.get("/api/models");
+  expect(response.status()).toBe(200);
+  const listed = (await response.json()) as {
+    models: ({ id: string } & Meets)[];
+  };
+  const model = listed.models.find((offered) => offered.id === id);
+  if (model === undefined) {
+    throw new Error(`the list of models has no ${id}`);
+  }
+  return { asked_first: model.asked_first, failing: model.failing };
+}
+
 /** The model the shortest question to the model `id` would be given to first, right
  * now, as `GET /api/models` says it (`asked_first`): itself, one that stands in for it,
  * or `null`. Read with this page's session, as the page reads the list. */
@@ -30,16 +56,7 @@ export async function askedFirst(
   page: Page,
   id: string,
 ): Promise<string | null> {
-  const response = await page.request.get("/api/models");
-  expect(response.status()).toBe(200);
-  const listed = (await response.json()) as {
-    models: { id: string; asked_first: string | null }[];
-  };
-  const model = listed.models.find((offered) => offered.id === id);
-  if (model === undefined) {
-    throw new Error(`the list of models has no ${id}`);
-  }
-  return model.asked_first;
+  return (await meets(page, id)).asked_first;
 }
 
 /** Wait until the list says that a question to the model `id` is given to it first.

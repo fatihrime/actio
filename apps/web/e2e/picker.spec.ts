@@ -12,7 +12,7 @@
 // one whose server isn't there, and that one is at its provider's limit; and the model
 // named under a stored answer by the conversation's own read, before the list of models
 // is, so that nothing under the answer moves when the list comes. The stack
-// offers thirteen models, one of them under a title of 21 characters
+// offers fourteen models, one of them under a title of 21 characters
 // (deploy/e2e/config/models.toml), at three kinds of price (plans.toml beside it). The
 // rule's variants are the component tests' (components/chat/model-picker.test.tsx,
 // lib/chat/chosen.test.ts, lib/chat/prices.test.ts, lib/chat/outcomes.test.ts).
