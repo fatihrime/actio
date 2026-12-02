@@ -933,17 +933,10 @@ test("a key that asks for more chat completions at once than its plan lets it ha
   // The stack's plan for accounts lets each key have 20 chat completions under way at
   // once, as many as its pace lets through at once, and the pace one more every 3
   // seconds after them (deploy/e2e/config/plans.toml). So the number is reached by the
-  // pace's own refill. Twenty slow ones first, this key's first, of the model that costs
-  // nothing and waits at no gate, each under way for twelve seconds: 19 at once, and
-  // when their streams have begun, one more by itself. A request that takes a bucket's
-  // last token is asked alone: the limiter goes by the moment each request arrived, and
-  // of requests that reach it in another order than they arrived in, the one that would
-  // take the last token can be refused with that token still free (ADR 0011, revision
-  // of 2026-12-01).
-  const underWay = [
-    ...(await slowOnesUnderWay(sdk, 19)),
-    ...(await slowOnesUnderWay(sdk, 1)),
-  ];
+  // pace's own refill. Twenty slow ones first, at once, this key's first, of the model
+  // that costs nothing and waits at no gate, each under way for twelve seconds: the
+  // pace's whole bucket, so all twenty pass it.
+  const underWay = await slowOnesUnderWay(sdk, 20);
 
   // The 21st is refused for the number once it is past the pace. The twenty took the
   // pace's whole bucket, and a token comes back 3 seconds after the first of them: asked
