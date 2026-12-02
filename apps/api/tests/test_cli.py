@@ -92,6 +92,22 @@ def test_the_server_is_told_how_long_to_wait_for_its_requests_when_it_stops(
     assert kwargs["timeout_graceful_shutdown"] == cli.WAITS_FOR_REQUESTS_S == 25
 
 
+@pytest.mark.parametrize("role", ["api", "all"])
+def test_the_server_is_told_how_long_to_keep_a_connection_that_nothing_is_asked_on(
+    role: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Longer than the proxy keeps one, so that the proxy closes it first: uvicorn's own
+    5 seconds closed it under a request the proxy was sending, which got no answer. How
+    it fits the proxy's time is checked where both are in view: deploy/tests."""
+    calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(uvicorn, "run", lambda *_args, **kwargs: calls.append(kwargs))
+
+    cli.main(["--role", role])
+
+    [kwargs] = calls
+    assert kwargs["timeout_keep_alive"] == cli.KEEPS_A_CONNECTION_S == 180
+
+
 def test_a_process_that_runs_the_worker_too_is_given_no_longer_to_stop_than_the_api() -> None:
     """In the all role the worker is told to stop at the signal, at the same moment as
     the answers, so the job in hand has its grace while the web server waits for its

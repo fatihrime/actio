@@ -24,7 +24,7 @@ from actio import catalog
 from actio.api import openai_format, problems, ui_stream
 from actio.api.turns import MAX_QUESTION_CHARS
 from actio.chat.running import GRACE, LAST_WORDS
-from actio.cli import WAITS_FOR_REQUESTS_S
+from actio.cli import KEEPS_A_CONNECTION_S, WAITS_FOR_REQUESTS_S
 from actio.core import alive, jobs
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -396,6 +396,24 @@ def caddy_directives(block: str) -> list[list[str]]:
     return directives
 
 
+def caddy_duration(written: str) -> timedelta:
+    """A duration as the Caddyfile writes one here: a whole number with `ms`, `s`, `m` or
+    `h`, such as `2m`. Caddy reads other forms too, which this file doesn't use: anything
+    else fails here, rather than be guessed at. So does a time of nothing, such as `0s`,
+    which a server's time can't be held above: to the HTTP client the proxy is built on,
+    it is no limit at all."""
+    units = {
+        "ms": timedelta(milliseconds=1),
+        "s": timedelta(seconds=1),
+        "m": timedelta(minutes=1),
+        "h": timedelta(hours=1),
+    }
+    found = re.fullmatch(r"(\d+)(ms|s|m|h)", written)
+    assert found is not None, f"{written!r}: a whole number with ms, s, m or h, such as 2m"
+    assert int(found[1]) > 0, f"{written!r}: a time of nothing is no time said"
+    return int(found[1]) * units[found[2]]
+
+
 def test_the_proxy_takes_every_request_the_api_would_and_refuses_much_larger_ones() -> None:
     """The API reads a request's body whole before it can say that it is too large.
     So the proxy refuses a body over a size of its own, for the API's routes, first.
@@ -505,6 +523,60 @@ def test_the_proxy_compresses_the_apis_json_and_never_an_answers_stream() -> Non
     # As the API sends it: Starlette adds the charset to a text type.
     assert not compressed(f"{ui_stream.MEDIA_TYPE}; charset=utf-8")
     assert not compressed(problems.MEDIA_TYPE)
+
+
+SERVERS_KEEP_LONGER_BY = timedelta(minutes=1)
+"""How much longer, at the least, each server keeps a connection that nothing is asked on
+than the proxy keeps one to it. A server counts from the moment its application wrote an
+answer's last byte, the proxy from the moment it read it: so this is how late the proxy
+may be in reading an answer's end, and a minute is far more than that takes."""
+
+
+def test_the_proxy_closes_a_kept_connection_a_minute_before_its_server_would(
+    stack: dict[str, Any], e2e: dict[str, Any]
+) -> None:
+    """The proxy keeps a connection to the API and to the web app for the next request,
+    and closes one that nothing was asked on after its `keepalive`. Each server closes one
+    after a time of its own. A request the proxy sends on a kept connection in the instant
+    its server closes that connection gets no answer: one that may be repeated, as a GET,
+    the proxy sends again by itself, on a new connection, and any other, as a POST, is a
+    502 of the proxy's own, with no body and nothing in either log. uvicorn's own time, 5
+    seconds, and Node's, 6, were the shorter ones, and a POST met it now and then.
+
+    So the proxy, the side that sends, closes first, and each server keeps a connection
+    `SERVERS_KEEP_LONGER_BY` longer at the least. Every `reverse_proxy` says its
+    `keepalive`, a duration: Caddy's own default, 2 minutes, written where it can be held.
+    The API's server is told its time by `actio.cli`, and the web app's, in milliseconds,
+    by the web container's `KEEP_ALIVE_TIMEOUT`, which Next's standalone server reads, in
+    the stack of `make up` and in the end-to-end stack. See ADR 0004, revision of
+    2026-12-02."""
+    caddyfile = without_comments((ROOT / "deploy/caddy/Caddyfile").read_text())
+    kept: dict[str, list[timedelta]] = {}
+    for found in re.finditer(r"^[ \t]*(reverse_proxy\b.*?)[ \t]*$", caddyfile, flags=re.MULTILINE):
+        opening = found[1]
+        words = opening.split()
+        upstream = " ".join(words[1:-1])
+        assert words[-1] == "{", f"{opening}: with a block of its own, which says its transport"
+        # Sliced at its own line: two blocks may open with the same words.
+        proxy = caddy_block(caddyfile[found.start() :], opening)
+        transports = [said for said in caddy_directives(proxy) if said[0] == "transport"]
+        assert transports == [["transport", "http"]], f"{upstream}: one transport, http"
+        assert "transport http {" in proxy, f"{upstream}: transport http, with a block"
+        settings = caddy_directives(caddy_block(proxy, "transport http {"))
+        keepalives = [said[1:] for said in settings if said[0] == "keepalive"]
+        assert [len(said) for said in keepalives] == [1], f"{upstream}: one keepalive, a time"
+        kept.setdefault(upstream, []).append(caddy_duration(keepalives[0][0]))
+    api, web = "{$ACTIO_API_UPSTREAM}", "{$ACTIO_WEB_UPSTREAM}"
+
+    assert api in kept, "the proxy leads to the API"
+    assert web in kept, "the proxy leads to the web app"
+    assert timedelta(seconds=KEEPS_A_CONNECTION_S) >= max(kept[api]) + SERVERS_KEEP_LONGER_BY
+    for name, config in [("stack", stack), ("e2e", e2e)]:
+        told = config["services"]["web"].get("environment", {}).get("KEEP_ALIVE_TIMEOUT")
+        assert told is not None, f"{name}: the web app's server is told no KEEP_ALIVE_TIMEOUT"
+        assert re.fullmatch(r"\d+", told), f"{name}: KEEP_ALIVE_TIMEOUT in whole milliseconds"
+        web_server_keeps = timedelta(milliseconds=int(told))
+        assert web_server_keeps >= max(kept[web]) + SERVERS_KEEP_LONGER_BY, name
 
 
 def test_the_proxy_runs_the_config_it_was_built_with(stack: dict[str, Any]) -> None:

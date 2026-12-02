@@ -62,6 +62,17 @@ has to be the longer one, or a reader is cut off before being told how the answe
 ended. And whatever stops the process has to wait longer still: `stop_grace_period` in
 compose.yaml. Tests hold the three together."""
 
+KEEPS_A_CONNECTION_S = 180
+"""How long the web server keeps a connection that nothing is asked on, after its last
+answer, before it closes it.
+
+The proxy closes its side first, after `keepalive` in deploy/caddy/Caddyfile, 2 minutes,
+and it must: a request sent on a kept connection in the instant its server closes that
+connection gets no answer. One that may be repeated, as a GET, the proxy sends again by
+itself; any other, as a POST, is a 502 of the proxy's own, with nothing in either log.
+uvicorn's own 5 seconds closed first. A test in deploy/tests holds this a minute above
+the proxy's."""
+
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
 """How the worker writes a record in its log: one line, with the time, the level, the
 logger and the message."""
@@ -139,6 +150,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         server_header=False,  # don't advertise the server software
         forwarded_allow_ips=settings.forwarded_allow_ips,
         timeout_graceful_shutdown=WAITS_FOR_REQUESTS_S,
+        timeout_keep_alive=KEEPS_A_CONNECTION_S,
         reload=args.reload,
         # Watch only this package, not the whole repository.
         reload_dirs=[str(Path(__file__).parent)] if args.reload else None,

@@ -42,11 +42,31 @@
 		}
 		reverse_proxy {$ACTIO_API_UPSTREAM} {
 			flush_interval -1 # pass streamed tokens (server-sent events) through at once
+			# A connection to the API that nothing is asked on is kept 2 minutes, then
+			# closed: Caddy's own default, said here so that the servers' own times can be
+			# held above it. The proxy, which sends the requests, has to close first: a
+			# request it sends on a kept connection in the instant the server closes that
+			# connection gets no answer. One that may be repeated, as a GET, the proxy sends
+			# again by itself; any other, as a POST, is a 502 of the proxy's own, with nothing
+			# in either log. uvicorn closed one after 5 seconds, and Node after 6: so the
+			# API's server is told 3 minutes (KEEPS_A_CONNECTION_S, in actio.cli), and so is
+			# the web app's (KEEP_ALIVE_TIMEOUT, in compose.yaml).
+			# deploy/tests/test_compose_policy.py holds each a minute above this.
+			# See docs/adr/0004-local-development-stack.md, revision of 2026-12-02.
+			transport http {
+				keepalive 2m
+			}
 		}
 	}
 	handle {
 		reverse_proxy {$ACTIO_WEB_UPSTREAM} {
 			flush_interval -1
+			# Kept 2 minutes, less than the web app's server in its container keeps one: see
+			# the API's above. Under make dev the web app's server is next dev, which takes
+			# no such time and closes one after 6 seconds; the page sends it GETs alone.
+			transport http {
+				keepalive 2m
+			}
 		}
 	}
 

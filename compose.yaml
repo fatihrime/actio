@@ -91,6 +91,15 @@ services:
     user: node
     init: true # forwards stop signals to Node.js and reaps child processes
     tmpfs: [/tmp, /app/apps/web/.next/cache]
+    environment:
+      # Milliseconds: how long the web app's server keeps a connection that nothing is
+      # asked on, before it closes it, and Node adds a second of its own. Longer than the
+      # proxy keeps one, 2 minutes, which has to close first: a request it sent in the
+      # instant the server closed was a 502, unless it was one that may be repeated, as
+      # a GET, which the proxy sends again by itself. Node's default is 5 seconds. See
+      # `keepalive` in deploy/caddy/Caddyfile, and
+      # docs/adr/0004-local-development-stack.md, revision of 2026-12-02.
+      KEEP_ALIVE_TIMEOUT: "180000"
     networks: [edge]
     mem_limit: 512m
     healthcheck:
