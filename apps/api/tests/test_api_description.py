@@ -217,8 +217,14 @@ async def test_the_tools_of_a_chat_completion_and_their_calls_are_described(
     assert "a tool that isn't a function" in responses["400"]["description"]
     assert "can't call them" in responses["400"]["description"]
     assert "`tool_choice`" in responses["502"]["description"]
-    # Counted all the same, which an SDK is told not to try again by itself.
+    # Counted all the same, which an SDK is told not to try again by itself: a call by a
+    # model offered none too.
     assert "counted all the same" in responses["502"]["description"]
+    # The clause of what is counted, not the sentence before it of what fails so.
+    assert (
+        "and for one in which it called a tool though none was offered to it"
+        in responses["502"]["description"]
+    )
     assert "`x-should-retry` says `false`" in responses["502"]["description"]
 
 

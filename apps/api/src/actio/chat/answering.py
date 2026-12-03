@@ -128,8 +128,9 @@ TOOL_NOT_OFFERED = "tool_not_offered"
 its provider refused the answer for it (`actio_llm.ToolUseFailedError`), or its client
 handed the call over (`ToolNotOfferedError`). A turn's alone, decided in `answer`:
 `code_for` never gives it, so that a request of the developer gateway's, which may offer
-tools, answers both as it did (ADR 0037, revision of 2026-12-03). A question's words
-alone can bring it about: what the model wrote for it is counted all the same."""
+tools, answers both as `model_error`, in that code's words (ADR 0037, revisions of
+2026-12-03). A question's words alone can bring it about: what the model wrote for it is
+counted all the same, as it is for that request."""
 
 EXPLANATIONS = {
     "model_unavailable": "The model's server can't be reached, or is too busy. Try again in a moment.",
@@ -158,16 +159,17 @@ credits: nothing was taken from the usage."""
 
 
 class ToolNotOfferedError(ProviderError):
-    """The model's client handed a turn a call of a tool, and a turn offers none: its
-    model's failure, which `answer` raises where it reads the model's events, with the
-    words `Answer.take` says it in. `tokens` is Actio's guess at the call, as it came
-    (`actio_llm.call_tokens`), which is what is counted of it, as a call the gateway
-    drops is. Nothing else of the call is kept, so one whose arguments JSON can't write,
-    or that can't be stored, fails nothing more.
+    """The model's client handed over a call of a tool, and the model was offered none:
+    a turn offers none, and a request of the developer gateway's may offer none, by its
+    model's own request. Its model's failure, which `answer` and `actio.chat.relay` each
+    raise where they read the model's events, with the words `Answer.take` says it in.
+    `tokens` is Actio's guess at the call, as it came (`actio_llm.call_tokens`), which is
+    what is counted of it, as a call the gateway drops is. Nothing else of the call is
+    kept, so one whose arguments JSON can't write, or that can't be stored, fails nothing
+    more.
 
-    A turn's alone: a gateway's request, whose model may be offered tools, has a call by
-    one offered none raised by `Answer.take` as a plain `ProviderError`, and its log
-    names that kind as before (`actio.chat.relay`)."""
+    A turn fails for it with a code of its own (`TOOL_NOT_OFFERED`), and a gateway's
+    request as `model_error` (`code_for`): each is counted for what its model wrote."""
 
     def __init__(self, call: ToolCall) -> None:
         super().__init__("the model asked for a tool, and none was offered to it")
@@ -871,27 +873,29 @@ def used(
 ) -> Used | None:
     """What to count for a turn that ended this way, or a gateway's request, which may
     have been answered with `calls` of tools beside its parts, and whose model may have
-    made calls that its request dropped, of which it is told their guess alone,
-    `dropped_tokens`. `prompt_tokens` is the guess at the prompt to count by guess, and
-    the reservation's when left out (`Reserved.prompt_tokens`): a gateway's request
-    gives the prompt as the model that answered was sent it, with the thoughts'
-    signatures of its earlier calls when that model is sent them, and without them
-    otherwise (`OfferedModel.reads`). `None`: nothing.
+    made calls that its request dropped, or a call though it was offered no tools, of
+    which it is told their guess alone, `dropped_tokens`. `prompt_tokens` is the guess at
+    the prompt to count by guess, and the reservation's when left out
+    (`Reserved.prompt_tokens`): a gateway's request gives the prompt as the model that
+    answered was sent it, with the thoughts' signatures of its earlier calls when that
+    model is sent them, and without them otherwise (`OfferedModel.reads`). `None`:
+    nothing.
 
     - **A failed turn costs nothing,** and neither does one that a shutdown
       interrupted. The fault was the model's, its server's, or Actio's own.
     - **But a failure whoever asked can bring about is counted all the same,** when
       told so (`counted_though_failed`): of a gateway's request, a call of a tool
-      required and not made, or an answer its model's server refused for its use of
-      tools (`actio.chat.relay`); and of a turn, its model's call of a tool, which a
-      turn never offers, its provider's refusal for it or the call its client handed
-      over (`TOOL_NOT_OFFERED`), which a question's words alone can bring about. What
-      its model wrote is counted as the same answer would have been, had it been
-      given, by the rules below: by its count when it holds one, and otherwise by
-      guess. It is counted for what its model wrote, so one whose model wrote nothing
-      costs nothing: by its server's count, when that says nothing was written and
-      nothing was kept or dropped, the reading alone; and without a count, when
-      nothing was kept or dropped. A shutdown is never counted, whatever it is told.
+      required and not made, an answer its model's server refused for its use of
+      tools, or a call by a model that was offered no tools (`actio.chat.relay`); and
+      of a turn, its model's call of a tool, which a turn never offers, its provider's
+      refusal for it or the call its client handed over (`TOOL_NOT_OFFERED`), which a
+      question's words alone can bring about. What its model wrote is counted as the
+      same answer would have been, had it been given, by the rules below: by its count
+      when it holds one, and otherwise by guess. It is counted for what its model
+      wrote, so one whose model wrote nothing costs nothing: by its server's count,
+      when that says nothing was written and nothing was kept or dropped, the reading
+      alone; and without a count, when nothing was kept or dropped. A shutdown is never
+      counted, whatever it is told.
     - **A provider's count is taken as it is.** One that couldn't be right was dropped
       when the turn ended (`believed`), and never gets here.
     - **Without one, what was written is counted by guess,** with the guess at the

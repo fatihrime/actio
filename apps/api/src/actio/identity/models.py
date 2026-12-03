@@ -100,7 +100,7 @@ class ApiKey(Base):
     transaction (`keys.spent`). A key made before migration 0017 counts from then on."""
     spent_requests: Mapped[int] = mapped_column(server_default=text("0"))
     """How many requests asked with the key are in the usage ledger: those its model
-    answered for nothing among them, and those that failed in one of the two ways that
+    answered for nothing among them, and those that failed in one of the three ways that
     are counted all the same (`actio.chat.relay`); none that was refused, or whose model
     failed in another way, which cost nothing and have no row."""
     revoked_at: Mapped[datetime | None]

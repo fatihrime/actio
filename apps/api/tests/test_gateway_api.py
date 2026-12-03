@@ -3252,7 +3252,8 @@ NOT_CALLED = (
 CANT_CALL = "This model can't call tools: leave `tools` out, or ask another model."
 COUNTED = "What the model wrote was counted against this key's account."
 """Said after a failure's own words, once, when the request was counted all the same: a
-call required and not made, or an answer its model's server refused for its tools."""
+call required and not made, an answer its model's server refused for its tools, or a
+call by a model offered none."""
 
 
 def counted_line(request_id: uuid.UUID, read: int, written: int, *, guessed: bool) -> str:
@@ -3396,13 +3397,21 @@ async def test_calls_keep_their_place_among_the_pieces_and_are_counted_from_0(
     }
 
 
+def not_offered_line(request_id: uuid.UUID) -> str:
+    """The log's line for a request whose model, offered no tools, called one."""
+    return (
+        f"request {request_id}: the model failed (ToolNotOfferedError), and it is answered as"
+        " model_error"
+    )
+
+
 @pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
 @pytest.mark.parametrize(
     "more",
     [{}, {"tools": []}, {"tools": [WEATHER], "tool_choice": "none"}],
     ids=["no tools", "an empty list", "tool_choice none"],
 )
-async def test_a_call_by_a_model_offered_no_tools_is_its_failure_as_ever(
+async def test_a_call_by_a_model_offered_no_tools_is_its_failure_and_counted_by_guess(
     gateway: Gateway,
     lineup: Any,
     db: AsyncSession,
@@ -3413,23 +3422,86 @@ async def test_a_call_by_a_model_offered_no_tools_is_its_failure_as_ever(
 ) -> None:
     """With `tool_choice` "none" the tools aren't shown to the model at all: a model that
     calls one all the same has called a tool nobody offered it. The 502 of a model's
-    failure, before anything was handed on, whole or streamed, and nothing counted."""
+    failure, before anything was handed on, whole or streamed, but one its sender can
+    bring about, as a turn's model's call is: counted all the same, by guess, the prompt
+    as the model was sent it, with no tools in it, and the call by its guess, which the
+    error says once, with `x-should-retry: false`. The log says how it failed, by the
+    error's kind, then what is counted."""
     model = lineup.add("standard", IZMIR, CALLS_DONE)
     catalog = lineup.catalog()
     opened = await gateway.opened(catalog, plans=gateway.limited(catalog))
+    [(key_id, _)] = (await keys_listed(opened.browser)).values()
 
     response = await opened.ask(streamed(**more) if stream else asked(**more))
 
     request_id = server_ids.made[-1]
     assert response.status_code == 502
     assert response.headers["content-type"] == JSON
-    assert response.json() == openais("The model's server failed.", kind="server_error", code=None)
+    assert response.headers["x-should-retry"] == "false"
+    assert response.json() == openais(
+        f"The model's server failed. {COUNTED}", kind="server_error", code=None
+    )
     [request] = model.requests
     assert (list(request.tools), request.must_call) == ([], None)
-    assert await ledger(db) == []
-    assert await opened.session() == (0, 0)
+    read = prompt_tokens([User("Name a bike part.")])
+    written = call_tokens(IZMIR)
+    [entry] = await ledger(db)
+    assert (entry.reservation_id, entry.key_id, entry.credits) == (
+        request_id,
+        key_id,
+        read + written,
+    )
+    assert (entry.input_tokens, entry.output_tokens, entry.estimated) == (read, written, True)
+    assert await sums(db) == {key_id: (read + written, 1)}
+    assert await opened.session() == (read + written, 0)
     assert told(caplog, request_id) == [
-        f"request {request_id}: the model failed (ProviderError), and it is answered as model_error"
+        not_offered_line(request_id),
+        counted_line(request_id, read, written, guessed=True),
+    ]
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
+async def test_a_call_by_a_model_offered_no_tools_after_words_is_counted_with_them(
+    gateway: Gateway,
+    lineup: Any,
+    clock: Any,
+    db: AsyncSession,
+    server_ids: Any,
+    caplog: pytest.LogCaptureFixture,
+    stream: bool,
+) -> None:
+    """Streamed, the words as they came, and then the error, which says once that it was
+    counted, the stream's last event: nothing after it. Whole, the 502 with the same
+    words and `x-should-retry: false`, and nothing of the answer. Either way counted by
+    guess, the words and the call's guess."""
+    lineup.add("standard", TextDelta("Let me look. "), IZMIR, CALLS_DONE)
+    catalog = lineup.catalog()
+    opened = await gateway.opened(catalog, plans=gateway.limited(catalog))
+    [(key_id, _)] = (await keys_listed(opened.browser)).values()
+
+    response = await opened.ask(asked(stream=stream))
+
+    request_id = server_ids.made[-1]
+    if stream:
+        of = partial(chunk, request_id, clock.now)
+        assert events_of(response) == [
+            of({"role": "assistant", "content": ""}),
+            of({"content": "Let me look. "}),
+            MODEL_FAILED_COUNTED,
+        ]
+    else:
+        assert (response.status_code, response.headers["content-type"]) == (502, JSON)
+        assert response.headers["x-should-retry"] == "false"
+        assert response.json() == MODEL_FAILED_COUNTED
+    read = prompt_tokens([User("Name a bike part.")])
+    written = tokens_in("Let me look. ") + call_tokens(IZMIR)
+    [entry] = await ledger(db)
+    assert (entry.input_tokens, entry.output_tokens, entry.estimated) == (read, written, True)
+    assert await sums(db) == {key_id: (read + written, 1)}
+    assert await opened.session() == (read + written, 0)
+    assert told(caplog, request_id) == [
+        not_offered_line(request_id),
+        counted_line(request_id, read, written, guessed=True),
     ]
 
 
@@ -4539,7 +4611,8 @@ MODEL_FAILED_COUNTED = openais(
     f"The model's server failed. {COUNTED}", kind="server_error", code=None
 )
 """The same, for a request counted all the same: its model's server refused the answer
-for its use of tools after something was written."""
+for its use of tools after something was written, or its model, offered no tools, called
+one."""
 
 
 @pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
@@ -4855,35 +4928,42 @@ async def test_a_refusal_for_its_tools_of_a_request_that_requires_no_call_is_the
 
 
 @pytest.mark.parametrize(
-    "error",
-    [refused_for_its_tools(), StreamInterruptedError("cut")],
-    ids=["refused for its tools", "broke off"],
+    ("after", "body", "senders"),
+    [
+        ((refused_for_its_tools(),), with_tools(tool_choice="required"), True),
+        ((IZMIR, CALLS_DONE), asked(), True),
+        ((StreamInterruptedError("cut"),), with_tools(tool_choice="required"), False),
+    ],
+    ids=["refused for its tools", "a call by a model offered none", "broke off"],
 )
-async def test_answers_refused_for_their_tools_never_have_their_model_asked_last(
+async def test_answers_that_fail_by_their_senders_doing_never_have_their_model_asked_last(
     gateway: Gateway,
     lineup: Any,
     clock: Any,
     caplog: pytest.LogCaptureFixture,
-    error: LLMError,
+    after: tuple[Any, ...],
+    body: Any,
+    senders: bool,
 ) -> None:
-    """Any program with a key can have its answers refused so, as often as it likes: each
-    try ended once its model wrote a thought, an answer for the model's breaker, which
-    all share. A plain question after ten still goes to the model first. The same
-    requests with an answer that broke off in the refusal's place open the breaker at
-    the fifth, and the plain question goes to its stand-in."""
-    model = lineup.add("standard", ReasoningDelta("Hm."), error, then=["second"])
+    """Any program with a key can have its answers refused for their tools, or have a
+    model it offers no tools call one, as often as it likes: each try ended once its
+    model wrote a thought, an answer for the model's breaker, which all share. A plain
+    question after ten still goes to the model first. The same requests with an answer
+    that broke off in their place open the breaker at the fifth, and the plain question
+    goes to its stand-in."""
+    model = lineup.add("standard", ReasoningDelta("Hm."), *after, then=["second"])
     second = lineup.add("second", TextDelta("From the stand-in."), DONE)
     catalog = lineup.catalog()
     opened = await gateway.opened(catalog)
 
     for _ in range(2 * AT_LEAST):
-        refused = await opened.ask(with_tools(tool_choice="required"))
+        refused = await opened.ask(body)
         assert refused.status_code == 502
     model.script = [TextDelta("From the model."), DONE]
     plain = await opened.ask(asked())
 
     breaker = catalog.get("standard").breaker
-    if isinstance(error, ToolUseFailedError):
+    if senders:
         assert breaker.failing(clock.now) is None
         assert message_of(plain)["content"] == "From the model."
         assert (len(model.requests), second.requests) == (2 * AT_LEAST + 1, [])
@@ -5749,6 +5829,48 @@ async def test_a_models_call_is_taken_to_the_bound_and_one_level_past_it_is_its_
     assert len(await ledger(db)) == 1
 
 
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
+@pytest.mark.parametrize(
+    "arguments",
+    [{"t": [1, {"u": math.nan}]}, PAST_THE_BOUND],
+    ids=["a number JSON can't write", "one level past the bound"],
+)
+async def test_a_call_by_a_model_offered_no_tools_that_cant_be_passed_on_fails_no_more(
+    gateway: Gateway,
+    lineup: Any,
+    db: AsyncSession,
+    server_ids: Any,
+    caplog: pytest.LogCaptureFixture,
+    arguments: Any,
+    stream: bool,
+) -> None:
+    """Never made storable, nor looked at: the call's guess alone is taken, which takes
+    any arguments. The same failure as any call by a model offered none, and the same
+    count, by guess, and nothing more said of it."""
+    call = ToolCall("call_1", "get_weather", arguments)
+    lineup.add("standard", call, CALLS_DONE)
+    catalog = lineup.catalog()
+    opened = await gateway.opened(catalog, plans=gateway.limited(catalog))
+
+    response = await opened.ask(asked(stream=stream))
+
+    request_id = server_ids.made[-1]
+    assert (response.status_code, response.headers["content-type"]) == (502, JSON)
+    assert response.headers["x-should-retry"] == "false"
+    assert response.json() == MODEL_FAILED_COUNTED
+    read = prompt_tokens([User("Name a bike part.")])
+    [entry] = await ledger(db)
+    assert (entry.input_tokens, entry.output_tokens, entry.estimated) == (
+        read,
+        call_tokens(call),
+        True,
+    )
+    assert told(caplog, request_id) == [
+        not_offered_line(request_id),
+        counted_line(request_id, read, call_tokens(call), guessed=True),
+    ]
+
+
 async def test_empty_arguments_are_none(gateway: Gateway, lineup: Any) -> None:
     """As the model's client reads a call: `{}`."""
     model = lineup.add("standard", TextDelta("Fine."), DONE)
@@ -5860,6 +5982,31 @@ async def test_the_log_says_nothing_of_a_tool(
     assert sum(" dropped " in m for m in caplog.messages) == 2
     assert sum("tool_not_called" in m for m in caplog.messages) == 1
     assert sum("the model failed (ProviderError)" in m for m in caplog.messages) == 1
+    for record in caplog.records:
+        written = " ".join([record.getMessage(), str(record.args), record.exc_text or ""])
+        assert "MARK" not in written, record.getMessage()
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
+async def test_nothing_says_a_call_by_a_model_offered_no_tools(
+    gateway: Gateway, lineup: Any, caplog: pytest.LogCaptureFixture, stream: bool
+) -> None:
+    """Its name, its arguments and its signature, after words and alone: in no line of the
+    log, at any level, and in no answer, whose error says that it was counted, and
+    nothing of the call."""
+    caplog.set_level(logging.DEBUG)
+    call = ToolCall("call_1", "LOOKUPMARK", {"sku": "VALUEMARK"}, "SIGNATUREMARK")
+    model = lineup.add("standard", TextDelta("Let me look. "), call, CALLS_DONE)
+    opened = await gateway.opened(lineup.catalog())
+
+    after_words = await opened.ask(asked(stream=stream))
+    model.script = [call, CALLS_DONE]
+    alone = await opened.ask(asked(stream=stream))
+
+    for response in (after_words, alone):
+        assert COUNTED in response.text
+        assert "MARK" not in response.text
+    assert sum("(ToolNotOfferedError)" in m for m in caplog.messages) == 2
     for record in caplog.records:
         written = " ".join([record.getMessage(), str(record.args), record.exc_text or ""])
         assert "MARK" not in written, record.getMessage()

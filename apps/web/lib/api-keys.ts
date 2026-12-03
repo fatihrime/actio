@@ -46,10 +46,11 @@ export function useApiKeys(holder: string | null): ApiKeys {
 /** What a key has spent, as the API said it, in words: "Spent nothing"; "Spent nothing in
  * 3 counted requests", of requests a model answered for nothing; and otherwise "Spent 9
  * credits in 2 counted requests". The requests are the ones counted, as the API says
- * them: those a model answered, and the two failures that are counted for what the model
- * wrote, a call of a tool required and not made and an answer refused for the model's
- * use of tools. One that was refused, or whose model failed in another way, cost nothing
- * and isn't among them. So "counted", and not "answered" (ADR 0033, revision "the
+ * them: those a model answered, and the three failures that are counted for what the
+ * model wrote, a call of a tool required and not made, an answer refused for the model's
+ * use of tools, and a call of a tool by a model that was offered none. One that was
+ * refused, or whose model failed in another way, cost nothing and isn't among them. So
+ * "counted", and not "answered" (ADR 0033, revision "the
  * requests a key's row says are the counted ones"). */
 export function spentInWords({ credits, requests }: KeySpent): string {
   if (credits === 0 && requests === 0) {

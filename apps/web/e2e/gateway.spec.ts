@@ -9,7 +9,8 @@
 // its pace allows and as many at once as it may have under way; and the gateway's
 // refusals are OpenAI's errors, which the SDK reads, the proxy's refusal of a body too
 // large among them, and so is a model's server's refusal of an answer for its use of
-// tools; and the proxy's refusal is in the form the API answers the same path in, odd
+// tools, and a model's call of a tool where it was offered none, which is counted all the
+// same; and the proxy's refusal is in the form the API answers the same path in, odd
 // paths that aren't the gateway's among them. What each route answers, member by
 // member, is the API's tests'
 // (apps/api/tests/test_gateway_api.py, apps/api/tests/test_gateway_pace_api.py,
@@ -728,7 +729,8 @@ const COUNTED = "What the model wrote was counted against this key's account.";
  * wrote, which a refused answer has no count of. The two tests of a refusal each have an
  * account of their own: by that guess the two refusals with the tool cost 113 credits
  * each and the two without 39 each, 304 of the 500 an account has a session here, and
- * an account near its limit is refused for that instead. */
+ * an account near its limit is refused for that instead. The test of a call by a model
+ * that was offered no tools has an account of its own too, for its two requests. */
 async function countingFrom(
   page: Page,
 ): Promise<(what: string) => Promise<void>> {
@@ -837,6 +839,44 @@ test("an answer its model's server refuses for its use of tools, where no call i
     message: `The model's server failed. ${COUNTED}`,
   });
   await counted("no call required, streamed");
+});
+
+test("a call by a model that was offered no tools is the model's failure, whole and streamed, and counted", async ({
+  chat,
+  page,
+  baseURL,
+}) => {
+  const { keys } = await anAccountsKeys(chat, page);
+  const sdk = gateway(await make(keys, "SDK"), baseURL);
+  const counted = await countingFrom(page);
+
+  // The fake calls the tool its question names whether or not the request offers any,
+  // and this one offers none. Nothing was handed on before the call, so a stream never
+  // begins either: the 502 of a model that failed, whole or streamed, which the SDK is
+  // told not to try again. Nothing of the call is in it.
+  for (const stream of [false, true]) {
+    const failed = await refusal(
+      sdk.chat.completions.create({
+        model: "standard",
+        messages: CALLING,
+        stream,
+      }),
+    );
+    expect(failed, `stream: ${String(stream)}`).toBeInstanceOf(
+      InternalServerError,
+    );
+    expect(failed, `stream: ${String(stream)}`).toMatchObject({
+      status: 502,
+      type: "server_error",
+      code: null,
+      param: null,
+      message: `502 The model's server failed. ${COUNTED}`,
+    });
+    const said = failed as InternalServerError;
+    expect(said.headers.get("x-should-retry")).toBe("false");
+    expect(JSON.stringify(said.error)).not.toContain("get_weather");
+    await counted(`stream: ${String(stream)}`);
+  }
 });
 
 test("a key that asks for more chat completions at once than its plan's pace is refused the rest, each with how long to wait", async ({

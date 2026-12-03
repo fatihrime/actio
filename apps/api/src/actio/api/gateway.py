@@ -52,9 +52,10 @@ reasoning asked of a model that can't is. A call that `tool_choice` requires is 
 on to the model's server, and its answer held to it in the relay, which hands nothing on
 before the call: so a stream begins with it, and an answer without it fails, 502, as a
 status, having given nothing. What its model wrote is counted all the same, as it is
-for an answer its model's server refused for its use of tools, since whoever sends the
-request can bring either about: the error says so, and tells an SDK not to try it again
-by itself (`_failed`).
+for an answer its model's server refused for its use of tools, and for a call by a model
+that was offered no tools, the model's failure, since whoever sends the request can
+bring each about: the error says so, and tells an SDK not to try it again by itself
+(`_failed`).
 """
 
 import asyncio
@@ -138,8 +139,9 @@ NOT_CALLED = (
 
 COUNTED = "What the model wrote was counted against this key's account."
 """Said after a failure's own words when the request was counted all the same: a call
-required and not made, or an answer its model's server refused for its use of tools,
-which whoever sends the request can bring about (`relay.relay`)."""
+required and not made, an answer its model's server refused for its use of tools, or a
+call by a model that was offered no tools, which whoever sends the request can bring
+about (`relay.relay`)."""
 
 STOPPING = "This server is stopping, and the answer wasn't finished. Try again in a moment."
 """For the 503 of a request a shutdown ended before its model had finished."""
@@ -256,14 +258,15 @@ async def get_gateway_model(model: str, _: CurrentKey, catalog: Models) -> OpenA
             "itself before then."
         },
         502: {
-            "description": "The model's answer broke off, or its server failed. Or the "
-            "model didn't call a tool as `tool_choice` requires: `param` says `tool_choice`, "
-            "and nothing of that answer was given, so a stream never began. What the model "
-            "wrote for such an answer is counted all the same, as it is for one its server "
-            "refused for what the model did with the request's tools, and the message then "
-            "says so. For a call not made, and for an answer that was counted, "
-            "`x-should-retry` says `false`, so that an SDK doesn't try it again by itself: "
-            "each try would be counted again."
+            "description": "The model's answer broke off, or its server failed, or the "
+            "model called a tool though none was offered to it. Or the model didn't call a "
+            "tool as `tool_choice` requires: `param` says `tool_choice`, and nothing of that "
+            "answer was given, so a stream never began. What the model wrote for such an "
+            "answer is counted all the same, as it is for one its server refused for what "
+            "the model did with the request's tools, and for one in which it called a tool "
+            "though none was offered to it, and the message then says so. For a call not "
+            "made, and for an answer that was counted, `x-should-retry` says `false`, so "
+            "that an SDK doesn't try it again by itself: each try would be counted again."
         },
         503: {
             "description": "The model can't answer right now, nor can any model asked in "
@@ -297,7 +300,8 @@ async def create_chat_completion(
     the answer that called it. Nothing here runs a tool. With a call required by
     `tool_choice`, nothing of the answer is given before the call, streamed or not, and
     an answer without it isn't given at all, and is counted all the same for what the
-    model wrote, as an answer its model's server refused for its use of tools is.
+    model wrote, as an answer its model's server refused for its use of tools is, and one
+    in which the model called a tool though none was offered to it.
 
     When the model can't answer before its first word, a model asked in its place does,
     as `GET /api/models` lists them (`then`): the answer's `model` names the model that

@@ -25,11 +25,12 @@ A request may offer its program's tools to the model, in its requests to the mod
 (`ChatRequest.tools`), and the model may call them (ADR 0037). Nothing here runs a tool:
 a call is collected, made storable where it comes in, and handed on, as a piece is, and
 the answer holds it (`Relayed.calls`). A call by a model that was offered no tools is
-its failure, `model_error`, which costs nothing (`Answer.take`): a turn, which offers
-none, fails for it with a code of its own, and is counted (ADR 0037, revision of
-2026-12-03). A request that takes one call at most (`one_call`) keeps the model's
-first, and drops the others, which the log counts. And a request that requires a
-call (`ChatRequest.must_call`) is held to it here, whoever answered and whatever its
+its failure, `model_error`, raised here where the call comes, as a turn raises it
+(`answering.ToolNotOfferedError`), and counted (below): a turn, which offers none, fails
+for it with a code of its own (ADR 0037, revisions of 2026-12-03). A request that takes
+one call at most (`one_call`) keeps the model's first, and drops the others, which the
+log counts. And a request that requires a call (`ChatRequest.must_call`) is held to it
+here, whoever answered and whatever its
 server made of it. With a tool named, a call of any other is dropped, and counted in
 the log. A call dropped, of either kind, is counted by guess as it is dropped, its name
 and its arguments' text (`actio_llm.call_tokens`), into what the model wrote, as a call
@@ -44,11 +45,13 @@ that didn't call as required: its server held it to the call, as this module doe
 Where no call was required, or one was kept already, that refusal is the model's
 failure as any other.
 
-These two failures, a call required and not made and an answer refused for its use of
-tools, are the ones whoever sends the request can bring about: so what the model wrote
-for such a request is counted all the same, as the same answer would have been had it
-been given, and only nothing written costs nothing (`used`'s `counted_though_failed`).
-Every other failure is the model's, its server's or Actio's own, and costs nothing.
+These three failures, a call required and not made, an answer refused for its use of
+tools, and a call by a model that was offered no tools, are the ones whoever sends the
+request can bring about: so what the model wrote for such a request is counted all the
+same, as the same answer would have been had it been given, a call by a model offered
+none by its guess, as a call dropped is, and only nothing written costs nothing
+(`used`'s `counted_though_failed`). Every other failure is the model's, its server's or
+Actio's own, and costs nothing.
 
 It ends as a turn does, by the same rules, each written once in `answering` and called
 from both (`Answer`, `code_for`, `reason_for`, `believed`, `used`):
@@ -68,7 +71,9 @@ from both (`Answer`, `code_for`, `reason_for`, `believed`, `used`):
 - **the model fails:** `failed`, with the code a turn's failure is stored under
   (`code_for`), which costs nothing. Not where a turn's model called a tool, which the
   turn decides itself (`answering.TOOL_NOT_OFFERED`): here a provider's refusal for its
-  use of tools is said above, and a call by a model offered none is `model_error`;
+  use of tools is said above, and a call by a model offered none is `model_error`,
+  counted by guess all the same, the call by its guess: the answer is left at the call,
+  before any count of its server's could come;
 - **halted** (`Halt`): `stopped`, when its program hung up, with what was written
   counted by guess; `interrupted`, when the process is shutting down, which costs
   nothing. A cancellation from outside is `interrupted` too.
@@ -115,6 +120,7 @@ from actio.chat.answering import (
     Asking,
     Halt,
     Kind,
+    ToolNotOfferedError,
     Used,
     Written,
     Wrote,
@@ -262,19 +268,20 @@ async def relay(
 
     A model offered tools, by its own request's `tools`, may call them: each call is
     made storable and kept, in the order made, and handed on as it comes. A call by a
-    model offered none fails the request, `model_error`, which costs nothing, where a
-    turn is counted for it. `one_call`: the answer holds the model's first call at most,
-    and those after it are dropped. A request that
+    model offered none fails the request, `model_error`, as it fails a turn
+    (`ToolNotOfferedError`). `one_call`: the answer holds the model's first call at
+    most, and those after it are dropped. A request that
     requires a call (`ChatRequest.must_call`) drops a call of any tool but the one it
     names, if it names one. A call dropped is counted by guess as it is dropped, in what
     the model wrote, and nothing else of it is kept. A request that requires a call
     hands nothing on before the first call it keeps, and then the pieces that waited for
     it, in their order, before it; and fails, `TOOL_NOT_CALLED`, when its answer
     completes without one, or when its model's server refuses the answer for its use of
-    tools (`ToolUseFailedError`) before one was kept. Such a failure, and that refusal
-    of any request, is its sender's to bring about: what the model wrote is counted all
-    the same, by the count its answer finished with, or by guess, the calls dropped in
-    it, and nothing written costs nothing.
+    tools (`ToolUseFailedError`) before one was kept. Such a failure, that refusal of
+    any request, and a call by a model offered none are their sender's to bring about:
+    what the model wrote is counted all the same, by the count its answer finished
+    with, or by guess, the calls dropped in it and a call by a model offered none each
+    by its guess, and nothing written costs nothing.
 
     `emit`, for a request whose program reads the answer as it is written, is called
     with each piece of it, in order, and once: what the answer's parts are made of; and
@@ -292,11 +299,14 @@ async def relay(
     calls: list[ToolCall] = []
     dropped = 0  # calls after the first, of a request that takes one at most
     others = 0  # calls of other tools than the one the request requires
-    dropped_tokens = 0  # the guess at every call dropped, of either kind (`call_tokens`)
+    # The guess at every call dropped, of either kind, and at a call by a model offered
+    # none, which is never kept either (`call_tokens`).
+    dropped_tokens = 0
     waiting: list[Piece] = []  # what isn't handed on before the call required comes
     ending: Ending | None = None
     # Whether the request failed in a way its sender can bring about, and is counted all
-    # the same (`used`): a call required and not made, or an answer refused for its tools.
+    # the same (`used`): a call required and not made, an answer refused for its tools, or
+    # a call by a model offered none.
     counted_though_failed = False
     # The request as each model is sent it, by Actio's guess: with the signatures, for a
     # model that is sent them.
@@ -351,6 +361,11 @@ async def relay(
                             waiting.clear()
                             emit(Called(call, writer))
                         continue
+                    if isinstance(event, ToolCall):
+                        # Offered none: its model's failure, as a turn's is, counted by the
+                        # call's guess alone. Nothing else of it is looked at, kept or made
+                        # storable.
+                        raise ToolNotOfferedError(event)
                     steps = collected.take(event)
                     if emit is None:
                         continue
@@ -432,9 +447,12 @@ async def relay(
                 failed_as,
             )
             ending = Ending("failed", collected.parts, error=failed_as)
-            # A refusal for its use of tools is its sender's to bring about, whatever its
-            # request required: counted by guess all the same. Any other failure is free.
-            counted_though_failed = isinstance(error, ToolUseFailedError)
+            # A refusal for its use of tools, whatever its request required, and a call by a
+            # model offered none are their sender's to bring about: counted by guess all the
+            # same, the call by its guess, as a call dropped is. Any other failure is free.
+            counted_though_failed = isinstance(error, ToolUseFailedError | ToolNotOfferedError)
+            if isinstance(error, ToolNotOfferedError):
+                dropped_tokens += error.tokens
     except Exception:
         ending = Ending("failed", collected.parts, error="internal_error")
         raise
