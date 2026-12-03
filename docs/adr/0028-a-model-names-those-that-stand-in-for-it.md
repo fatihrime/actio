@@ -693,3 +693,51 @@ The revision "a turn says which model answered, and the page says so" left it un
 ### 2026-12-03: an answer that broke off no longer says that a connection was lost
 
 "Not `answer_interrupted`, whose words say the connection was lost", in the revision "the longest an answer may take": that code's words are now "The answer broke off: nothing more of it came from the model's server. Try again in a moment." ([ADR 0036](0036-a-chat-completion-is-streamed-from-its-first-piece.md), revision "an answer that broke off says what is known of it"). A model that wrote nothing in its time is `model_too_slow` still, in its own words.
+
+### 2026-12-03: the example gives `gemini-3.6-flash` a table of its own, and two minutes to begin
+
+"**The example's two cloud providers say 30**", in the revision "a model is asked once more, and a server says how long it may take to begin", and its line of the files, "`config/examples/free-cloud/models.toml` gives `groq` and `gemini` 30 each", no longer hold for one model. `gemini-3.6-flash` began some of its answers after more than a minute, and the example's 30 seconds cut a question to it where waiting would have answered it: through the stack, three of eight questions to it were cut there (see Measured). Nothing in the example stands in for that model, so a question cut so failed.
+
+**Where a longer time for one model is said:**
+
+1. **A key of the model's own,** `begins_within_seconds` on its `[models.<name>]` table.
+    - Con: new code in the catalog for what a second table of the same server already does. The end-to-end stack's file has the fake on several tables for the same reason, `providers.fake-stuck` and `providers.fake-hurried` among them.
+2. **90 seconds or more for the Gemini API's one table.**
+    - Con: flash-lite, which stands in for Groq's larger model, never needed more than 4.7 s to begin (see Measured), and with 30 seconds the local model is asked sooner when flash-lite hangs.
+3. **A table of its own, at the same address with the same key, for `gemini-3.6-flash` alone.** Chosen.
+
+**How long:** 120 seconds. Not 90: one of the sixteen answers measured began after 95.4 s.
+
+**What changed,** in the files alone; no code:
+
+- **`config/examples/free-cloud/models.toml`:** a table after `[providers.gemini]`, `[providers.gemini-patient]`, with `kind`, `url` and `api_key_env` as that table has them, and `begins_within_seconds = 120`. `[models.gemini-flash]` is on it; `[models.gemini-lite]` stays on `gemini`, and nothing else of either model changed. The comment above Groq's table says that the 30 seconds are Groq's and the Gemini API's but for that one model, with flash-lite's figure of 2026-12-01, and what a whole answer of each model took ([ADR 0027](0027-cloud-models-through-their-openai-compatible-layers.md), revision of this day): each keeps the client's 300 seconds. The new table's comment says that it is the same server and key once more, why, what it costs, and that `make preflight` checks each table as one.
+- **`config/models.toml`,** where it describes `begins_within_seconds`: models of one server that need different times go on two tables of it, as the example has the Gemini API's.
+- **`make preflight`** takes both tables for the Gemini API's, each a check of its own, and a question its provider says nothing to for its 30 seconds no longer fails its check ([ADR 0030](0030-the-providers-budgets-are-counted.md), revision of this day).
+
+**What it costs:** a question to `gemini-3.6-flash` that isn't answered says so only after two minutes, where it was 30 seconds. Stop works meanwhile, and nothing in the example stands in for the model.
+
+**Tests:** `test_the_example_that_offers_free_cloud_models_opens_with_their_keys` in `apps/api/tests/test_catalog.py` holds the four tables' times to begin, `gemini-flash` on `gemini-patient` and `gemini-lite` on `gemini`, both tables with the same `url` and `api_key_env`, each cloud model's client given its table's time, and `gemini-flash`'s budget under its new table's name. `test_the_example_holds_against_what_the_providers_were_seen_to_state` in `scripts/tests/test_preflight.py` holds two checks of the Gemini API, each with its own count of figures not checked, and each model asked once, on its own table.
+
+**Known, and left:**
+
+- **a provider's time to begin is still a table's, not a model's:** a third model of the Gemini API that needs another time takes a third table;
+- **two tables at one address are two connection pools and two gates,** each table counting its `answers_at_once` by itself, so two tables of a server that writes one answer at a time may send it two: the example's cloud tables have no gate. `config/models.toml` says so where it says the two tables;
+- **they are two checks of `make preflight` too,** which asks the provider's list of models once more, and asks a model named on its command line in each check of its provider: on the example, a model named for `gemini` is asked twice with the same key, and counts twice against its day;
+- **`gemini-3.6-flash`'s count of what Actio sent it is kept under the new table's name,** so an installation that copies the new file starts that model's count anew at its restart;
+- **120 s is from sixteen answers on two days:** requests that said nothing within 240 s were seen on both days, and no time to begin answers those;
+- **`make preflight` still gives a question 30 s,** where Actio now gives that model 120 s to begin: a model that would have answered Actio can be said not to have answered the check.
+
+**How to reverse it:** in `config/examples/free-cloud/models.toml`, `[models.gemini-flash]` back on `provider = "gemini"`, `[providers.gemini-patient]` and its comment taken out, and the comment above Groq's table as it was; the two sentences of `config/models.toml`; the two tests of the example as they were; and what `docs/getting-started.md`, `docs/development.md`, the `config/` row of the root `AGENTS.md` and the revisions of this day in ADR 0027 and [ADR 0031](0031-a-model-that-keeps-failing-is-asked-last.md) say of the second table.
+
+#### Measured
+
+One account's free keys; times are UTC.
+
+**When `gemini-3.6-flash` began an answer,** asked straight through Actio's own client with more patience than the example had, 240 s, but for the requests said to be the stack's or `make preflight`'s:
+
+- **2026-12-01, 19:25 to 19:53:** 24 requests before it refused for the day, 5 answered. Its day is 20 requests, so four or more of those it didn't answer weren't counted; which, isn't known. The five began after 1.3, 4.8, 32.2, 66.2 and 67.5 s. Nine were refused as too busy (503), after 0.5 to 93.2 s, four were cut at 30 s by the example or by `make preflight`, and six said nothing within 240 s. Through the stack with the example as it stood, of eight questions three were cut at the 30 s, four refused as too busy, one answered.
+- **2026-12-03, 20:09 to 20:33:** 20 requests, 11 answered. Of 16 asked straight, nine were answered, and began after 0.8, 1.2, 1.2, 1.3, 21.3, 25.7, 25.7, 37.7 and 95.4 s; six were refused as too busy (503) within 1.5 s, five of them sent in the same second; and one said nothing within 240 s. Of three questions in the page, through the stack with the example as it now stands, two were answered, their first words after 3.0 and 11.3 s, and one failed after 36 s as `model_unavailable`: the log names the error's kind alone, which is the provider's 503 or another of its statuses for a server that can't answer. The run of `make preflight` asked the twentieth, which was refused as too busy (503).
+- **Both days together:** 16 answers. With 30 seconds to begin, five of them would have been cut (32.2, 37.7, 66.2, 67.5 and 95.4 s); with 90, one; with 120, none.
+- **`gemini-3.5-flash-lite`, on the same server:** each of 76 answers on 2026-12-01 began within 4.7 s.
+
+**How long a whole answer of `gemini-3.6-flash`'s took,** on 2026-12-01 at the example's `max_output_tokens`: 87.7 s, once, of which 32.2 s before it began, 8,188 tokens without reasoning; with reasoning none of four tries was answered that day. The other models' are in ADR 0027's revision of this day.
