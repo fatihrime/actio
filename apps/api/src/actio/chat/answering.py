@@ -25,7 +25,12 @@ turn doesn't stay `running`:
 However it ends, a turn that got some of the model's answer says when the first piece
 came, by the clock it is given: what the person waited for the first word, from the
 moment they asked, the wait at the gate below included (`Ending.first_word_at`). And it
-says which model wrote that answer (`Ending.answered_by`).
+says which model wrote that answer (`Ending.answered_by`). A completed one says too how
+many of its tokens the model's server had counted by that first piece, where the server
+counts as it writes and the count can be right (`Ending.first_word_tokens`): a model that
+reasons before it sends anything has counted its thoughts by then, and how fast it wrote
+after its first piece is told from what came after (ADR 0015, revision "how fast a model
+wrote is counted from its first piece on").
 
 Nobody has to be listening. A turn runs apart from the request that started it
 (`actio.chat.running`), and a reader who leaves ends nothing. So while a turn runs, it
@@ -494,6 +499,9 @@ async def answer(
                 usage=kept,
                 timings=_kept(collected.finish.timings, turn_id),
                 first_word_at=first_word,
+                first_word_tokens=_first_word_tokens(
+                    collected.finish.first_piece_tokens, kept, first_word, turn_id
+                ),
             )
         elif halt.reason is not None:
             ending = Ending(halt.reason, collected.parts, first_word_at=first_word)
@@ -861,6 +869,32 @@ def _kept(reported: Timings | None, turn_id: uuid.UUID) -> Timings | None:
         "read, %d to write, %d in all); none is kept",
         turn_id,
         *times,
+    )
+    return None
+
+
+def _first_word_tokens(
+    reported: int | None, kept: Usage | None, first_word: datetime | None, turn_id: uuid.UUID
+) -> int | None:
+    """How many of the answer's tokens its model's server had counted when the first
+    piece came (`Finish.first_piece_tokens`), kept only beside a count the turn keeps
+    (`kept`, what `believed` left), and only when it can be right: from 0 to all the
+    tokens the answer has, `kept.output_tokens`, which `believed` holds to what a row
+    takes. Otherwise nothing. A count that was said and can't be right is a line in the
+    log, of the two numbers alone: like a time that can't be right, it must not keep the
+    answer from being recorded. Beside a count that wasn't believed, or none, it says
+    nothing more: the count's own line has said it. And nothing for an answer whose
+    first piece never came (`first_word`), which no server's client says one of."""
+    if reported is None or kept is None or first_word is None:
+        return None
+    if 0 <= reported <= kept.output_tokens:
+        return reported
+    logger.warning(
+        "turn %s: its model's server reported a count at the first piece that can't be right "
+        "(%d of an answer of %d); none is kept",
+        turn_id,
+        reported,
+        kept.output_tokens,
     )
     return None
 

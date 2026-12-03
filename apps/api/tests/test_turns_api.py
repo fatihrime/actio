@@ -200,6 +200,8 @@ async def test_a_question_is_answered_as_a_stream(chat: Chat, server_ids: Any) -
         "started_at": "2026-11-10T12:00:00Z",
         # The test's clock stands still: every moment of the turn is the same one.
         "first_word_at": "2026-11-10T12:00:00Z",
+        # The fake model counts at the end alone: nothing by its first piece.
+        "first_word_tokens": None,
         "finished_at": "2026-11-10T12:00:00Z",
     }
 

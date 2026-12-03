@@ -34,7 +34,12 @@ differ, it reads leniently and sends explicitly:
 - **Token counts** are asked for with `stream_options.include_usage`. A server that
   ignores the option gets `Finish.usage = None`, never zeros. A `completion_tokens`
   that leaves the reasoning out, as the Gemini API's does, is made whole from
-  `total_tokens`.
+  `total_tokens`. A server that counts on every chunk as it writes, as the Gemini API's
+  does, says by its first piece how much it had written by then, thoughts it never sent
+  included: that count, read the same way from the very chunk of the first event handed
+  on, and from no other, is `Finish.first_piece_tokens`. `None` when that chunk came
+  with no count, as from a server that counts only at the end. A count that is no whole
+  number, `true` too, is no count, of the answer or of its first piece.
 - **Where the time went** is read when the usage says it in seconds, as Groq's does
   (`completion_time` and the others), and becomes `Finish.timings`.
 - **The output limit** is sent as `max_completion_tokens`. For a server that only knows
@@ -67,7 +72,7 @@ from contextlib import aclosing
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
-from typing import Any
+from typing import Any, TypeGuard
 
 import httpx2
 
@@ -342,6 +347,10 @@ class _Parser:
         self._reason: str | None = None
         self._usage: Usage | None = None
         self._timings: Timings | None = None
+        self._yielded = False
+        """True once an event was yielded: the answer's first piece has come."""
+        self._first_piece_tokens: int | None = None
+        """What the chunk of the first piece counted as written, when it counted."""
         self._partial: dict[int, _PartialCall] = {}
         self._last: int | None = None
         """The key in `_partial` of the call that a fragment was added to last."""
@@ -387,8 +396,10 @@ class _Parser:
                 f"{self._provider} reported an error mid-answer: {message}"
             )
 
+        counted: Usage | None = None
         if isinstance(chunk.get("usage"), dict):
-            self._usage = _usage(chunk["usage"])
+            counted = _usage(chunk["usage"])
+            self._usage = counted
             self._timings = _timings(chunk["usage"])
         events: list[StreamEvent] = []
         for choice in (chunk.get("choices") or ())[:1]:  # one answer was asked for
@@ -403,6 +414,11 @@ class _Parser:
             if choice.get("finish_reason"):
                 self._reason = str(choice["finish_reason"])
                 events.extend(self._finished_calls())
+        if events and not self._yielded:
+            # The answer's first piece: what its own chunk had counted by then, and never
+            # an earlier chunk's count, nor a later one's.
+            self._yielded = True
+            self._first_piece_tokens = None if counted is None else counted.output_tokens
         return events
 
     def finish(self) -> Finish:
@@ -421,7 +437,9 @@ class _Parser:
             reason = FinishReason.TOOL_CALLS
         else:
             reason = FinishReason.STOP
-        return Finish(reason, self._usage, self._timings)
+        return Finish(
+            reason, self._usage, self._timings, first_piece_tokens=self._first_piece_tokens
+        )
 
     def _content(self, content: str, *, thought: bool) -> list[StreamEvent]:
         """A piece of `content`, which isn't empty: the answer's text, or a thought sent
@@ -533,19 +551,25 @@ def _message(message: Message, *, signed: bool) -> dict[str, Any]:
             return {"role": "tool", "tool_call_id": message.call_id, "content": message.content}
 
 
+def _whole(value: object) -> TypeGuard[int]:
+    """Whether a member of a usage is a whole number. `true` is none, which Python would
+    count as 1: one token that no server stated."""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 def _usage(reported: dict[str, Any]) -> Usage | None:
     prompt, completion = reported.get("prompt_tokens"), reported.get("completion_tokens")
-    if not isinstance(prompt, int) or not isinstance(completion, int):
+    if not _whole(prompt) or not _whole(completion):
         return None
     # Reasoning tokens are part of `completion_tokens`, or else, as the Gemini API
     # counts, of `total_tokens` alone.
     total = reported.get("total_tokens")
-    output = max(completion, total - prompt) if isinstance(total, int) else completion
+    output = max(completion, total - prompt) if _whole(total) else completion
     cached = (reported.get("prompt_tokens_details") or {}).get("cached_tokens")
     return Usage(
         input_tokens=prompt,
         output_tokens=output,
-        cached_input_tokens=min(cached, prompt) if isinstance(cached, int) else 0,
+        cached_input_tokens=min(cached, prompt) if _whole(cached) else 0,
     )
 
 

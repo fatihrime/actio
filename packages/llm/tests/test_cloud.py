@@ -19,6 +19,7 @@ and for a thought's signature, which goes back with its call, ADR 0038.
 import asyncio
 import copy
 import json
+import os
 import re
 from collections.abc import AsyncGenerator, Iterator
 from contextlib import aclosing
@@ -146,6 +147,36 @@ def usage_of(tape: Any) -> dict[str, Any]:
     return counted
 
 
+def counted_at_first_piece(events: list[dict[str, Any]]) -> int | None:
+    """What an answer had counted as written by the event of its first piece, thoughts it
+    never sent included: of the first event whose delta has words, a thought, or more of
+    a thought than the tag that opens it, or that finishes the calls before it, all its
+    count says was written beyond what was read. `None` when that event counts nothing,
+    as an answer whose provider counts at the end alone."""
+    calls = False
+    for event in events:
+        for choice in event.get("choices", [])[:1]:
+            delta = choice.get("delta") or {}
+            words = delta.get("content") or ""
+            if is_thought(delta):
+                words = words.removeprefix("<thought>")
+            calls = calls or bool(delta.get("tool_calls"))
+            if words or delta.get("reasoning") or (calls and choice.get("finish_reason")):
+                counted = event.get("usage")
+                return counted["total_tokens"] - counted["prompt_tokens"] if counted else None
+    return None
+
+
+def recorded_events(home: str, name: str) -> list[dict[str, Any]]:
+    """The data of a cassette's streamed answer as JSON, as a tape's `events` reads it,
+    from the file, with no request made."""
+    body = json.loads((FIXTURES / home / f"{name}.json").read_text())["body"]
+    data = [
+        line.removeprefix("data:").strip() for line in body.splitlines() if line.startswith("data:")
+    ]
+    return [json.loads(each) for each in data if each != "[DONE]"]
+
+
 def written(tape: Any) -> str:
     """The answer's text, as its events wrote it."""
     return "".join(delta.get("content") or "" for delta in deltas(tape) if not is_thought(delta))
@@ -203,6 +234,8 @@ async def test_groq_reasons_before_it_answers_and_says_where_the_time_went(
     usage = usage_of(tape)
     # Its count of the answer holds the reasoning already.
     assert usage["total_tokens"] == usage["prompt_tokens"] + usage["completion_tokens"]
+    # It counts at the end alone: nothing by the first piece.
+    assert counted_at_first_piece(tape.events) is None
     cached = (usage.get("prompt_tokens_details") or {}).get("cached_tokens", 0)
     assert events[-1] == Finish(
         FinishReason.STOP,
@@ -213,6 +246,7 @@ async def test_groq_reasons_before_it_answers_and_says_where_the_time_went(
             generation_ms=round(usage["completion_time"] * 1000),
             total_ms=round((usage["queue_time"] + usage["total_time"]) * 1000),
         ),
+        first_piece_tokens=None,
     )
 
 
@@ -242,6 +276,8 @@ async def test_groq_calls_a_tool(cloud_with: Any) -> None:
     finish = events[-1]
     assert isinstance(finish, Finish)
     assert finish.reason is FinishReason.TOOL_CALLS
+    assert counted_at_first_piece(tape.events) is None  # it counts at the end alone
+    assert finish.first_piece_tokens is None
 
 
 async def test_groq_says_that_it_has_no_such_model(cloud_with: Any) -> None:
@@ -373,7 +409,9 @@ async def test_gemini_answers(cloud_with: Any) -> None:
     # This model doesn't reason unless it is told to.
     assert usage["total_tokens"] == usage["prompt_tokens"] + usage["completion_tokens"]
     assert events[-1] == Finish(
-        FinishReason.STOP, Usage(usage["prompt_tokens"], usage["completion_tokens"])
+        FinishReason.STOP,
+        Usage(usage["prompt_tokens"], usage["completion_tokens"]),
+        first_piece_tokens=counted_at_first_piece(tape.events),
     )
 
 
@@ -390,8 +428,14 @@ async def test_gemini_counts_the_reasoning_it_doesnt_show_in_its_total_alone(
     assert unnamed > 0
     assert thoughts_of(events) == []
     assert text_of(events) == written(tape)
+    # By its first piece it had counted the reasoning it never sent.
+    first = counted_at_first_piece(tape.events)
+    assert first is not None
+    assert first >= unnamed
     assert events[-1] == Finish(
-        FinishReason.STOP, Usage(usage["prompt_tokens"], usage["completion_tokens"] + unnamed)
+        FinishReason.STOP,
+        Usage(usage["prompt_tokens"], usage["completion_tokens"] + unnamed),
+        first_piece_tokens=first,
     )
 
 
@@ -404,7 +448,9 @@ async def test_gemini_reasons_not_at_all_when_told_none(cloud_with: Any) -> None
     assert usage["total_tokens"] == usage["prompt_tokens"] + usage["completion_tokens"]
     assert text_of(events) == written(tape)
     assert events[-1] == Finish(
-        FinishReason.STOP, Usage(usage["prompt_tokens"], usage["completion_tokens"])
+        FinishReason.STOP,
+        Usage(usage["prompt_tokens"], usage["completion_tokens"]),
+        first_piece_tokens=counted_at_first_piece(tape.events),
     )
 
 
@@ -424,9 +470,14 @@ async def test_gemini_sends_its_thoughts_inside_the_text_when_asked_to(cloud_wit
     assert thought_before_text(events)
     usage = usage_of(tape)
     assert usage["total_tokens"] - usage["prompt_tokens"] > usage["completion_tokens"]
+    # By its first thought it had counted some of what it wrote, and not all of it.
+    first = counted_at_first_piece(tape.events)
+    assert first is not None
+    assert 0 < first < usage["total_tokens"] - usage["prompt_tokens"]
     assert events[-1] == Finish(
         FinishReason.STOP,
         Usage(usage["prompt_tokens"], usage["total_tokens"] - usage["prompt_tokens"]),
+        first_piece_tokens=first,
     )
 
 
@@ -476,6 +527,8 @@ async def test_gemini_calls_two_tools_at_once_without_an_index(cloud_with: Any) 
     finish = events[-1]
     assert isinstance(finish, Finish)
     assert finish.reason is FinishReason.TOOL_CALLS  # whatever it says: "stop"
+    # The calls are handed on with the finish, whose count is all of the answer's.
+    assert finish.first_piece_tokens == counted_at_first_piece(tape.events)
 
 
 PARIS_NOW = "What is the weather in Paris right now? Call the tool for it."
@@ -514,6 +567,7 @@ def in_words(events: list[StreamEvent], tape: Any) -> None:
     finish = events[-1]
     assert isinstance(finish, Finish)
     assert finish.reason is FinishReason.STOP
+    assert finish.first_piece_tokens == counted_at_first_piece(tape.events)
 
 
 async def test_gemini_answers_its_calls_sent_back_with_their_signature_in_a_loop(
@@ -649,6 +703,38 @@ async def test_gemini_says_when_a_model_is_too_busy(cloud_with: Any) -> None:
     [refusal] = tape.body
     assert type(caught.value) is ProviderUnavailableError
     assert str(caught.value) == f"gemini answered HTTP 503: {refusal['error']['message']}"
+
+
+# --- What the recorded answers had counted by their first piece ------------------------
+
+
+@pytest.mark.skipif(
+    os.environ.get("ACTIO_RECORD_CLOUD") == "1",
+    reason="the answers are being recorded again: their counts are then read anew, by hand",
+)
+@pytest.mark.parametrize(
+    ("home", "name", "counted"),
+    [
+        # Of 1,887 tokens written: its first thought came after 336 of them.
+        ("gemini", "thoughts", 336),
+        # Its reasoning unseen, and its answer in one piece: all of it by then.
+        ("gemini", "reasoning_unseen", 166),
+        ("gemini", "answer", 2),
+        # Two calls, handed on with the finish, whose count is all of the answer's.
+        ("gemini", "tool_calls", 32),
+        # Groq's layer counts at the end alone.
+        ("groq", "answer", None),
+        ("groq", "tool_call", None),
+    ],
+)
+def test_the_recorded_answers_had_counted_so_much_by_their_first_piece(
+    home: str, name: str, counted: int | None
+) -> None:
+    """The reading apart, of the answers as they were recorded, from the files and with
+    no request: the tests above hold the client to the same reading, live too. Not run
+    while the answers are recorded again, which changes the files under it: after that
+    it fails until its numbers are those of the new answers, read anew from the files."""
+    assert counted_at_first_piece(recorded_events(home, name)) == counted
 
 
 # --- What a cassette may hold ----------------------------------------------------------

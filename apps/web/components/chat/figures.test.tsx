@@ -42,6 +42,20 @@ const UP_TO_THE_FINISH = 8;
 const CUT_OFF =
   "The answer reached the longest a single answer may be, and stops here.";
 
+// The recorded answer of `thought_unseen.sse`: a model that thought unseen before its
+// first word, whose server said nothing of how long it took to write, and had counted
+// 1,444 of its 1,678 tokens by that first word, which came 4.1 seconds after the
+// question; the end 0.9 seconds after it. 22 tokens read, at a credit a token.
+const UNSEEN_WORDS = "Most of it was thought, and never shown.";
+const UNSEEN_TOOK = [
+  "260 tokens a second",
+  "first word after 4.1 s",
+  "1,700 credits",
+];
+/** What the page said of it before it counted from the first word on: all of its
+ * tokens over those 0.9 seconds. */
+const ALL_OVER_THE_TAIL = "1,864 tokens a second";
+
 /** The turn a recorded stream ends with: what the conversation says of it once it is
  * stored. */
 function recordedTurn(name: string): Turn {
@@ -246,6 +260,49 @@ describe("what an answer took", () => {
 
     const took = await screen.findByRole("list", { name: LINE });
     expect(said(took)).toEqual(TOOK);
+  });
+
+  // ADR 0015, revision "how fast a model wrote is counted from its first piece on".
+  it("says how fast a model that thought unseen wrote after its first word, as the answer arrives", async () => {
+    expect(recordedTurn("thought_unseen.sse")).toMatchObject({
+      generation_ms: null,
+      output_tokens: 1678,
+      first_word_tokens: 1444,
+    });
+    fakeApi().on(TURNS, () => streamed("thought_unseen.sse"));
+    const user = open();
+
+    await ask(user, "How fast was that, after the thinking?");
+
+    const took = await screen.findByRole("list", { name: LINE });
+    expect(screen.getByRole("article", { name: "Actio" }).textContent).toBe(
+      UNSEEN_WORDS,
+    );
+    expect(said(took)).toEqual(UNSEEN_TOOK);
+    expect(said(took)).not.toContain(ALL_OVER_THE_TAIL);
+  });
+
+  it("says the same of that answer stored", async () => {
+    fakeApi().on(CONVERSATION, () =>
+      json(
+        200,
+        conversation(RECORDED.conversation, [
+          question(RECORDED.question, "How fast was that, after the thinking?"),
+          answer(
+            RECORDED.answer,
+            UNSEEN_WORDS,
+            RECORDED.question,
+            recordedTurn("thought_unseen.sse"),
+          ),
+        ]),
+      ),
+    );
+
+    open(`/c/${RECORDED.conversation}`);
+
+    const took = await screen.findByRole("list", { name: LINE });
+    expect(said(took)).toEqual(UNSEEN_TOOK);
+    expect(said(took)).not.toContain(ALL_OVER_THE_TAIL);
   });
 
   it("says of an answer that was stopped only what its record has", async () => {

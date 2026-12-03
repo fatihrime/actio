@@ -1,11 +1,13 @@
 // What an answer took, in words: how fast its model wrote, how long its first word
 // took, what it cost, and which model wrote it, where a reader could take it for
 // another's. The server counts the tokens and the credits, notes the moments and names
-// the model; the page only divides, and words the numbers (ADR 0015, revision "an answer
-// says what it took"; ADR 0028, revision "a turn says which model answered, and the page
-// says so"; ADR 0032, revisions "an answer says which model wrote it, where there is a
-// choice" and "a conversation's read names the models on offer, and an answer's line
-// names its model from the first draw", from which `ModelTitle` comes).
+// the model; the page takes one count from another and one moment from another,
+// divides, and words the numbers, and adds up nothing (ADR 0015, revisions "an answer
+// says what it took" and "how fast a model wrote is counted from its first piece on";
+// ADR 0028, revision "a turn says which model answered, and the page says so"; ADR
+// 0032, revisions "an answer says which model wrote it, where there is a choice" and "a
+// conversation's read names the models on offer, and an answer's line names its model
+// from the first draw", from which `ModelTitle` comes).
 import type { ModelTitle, Turn } from "@/lib/api/client";
 import { timeTaken } from "@/lib/time";
 
@@ -98,30 +100,48 @@ function writtenBy(turn: Turn, models: readonly ModelTitle[]): string | null {
     : `answered by ${titled(writer)}`;
 }
 
-/** How many tokens a second the model wrote: over the time its server says it took to
- * write, or else over Actio's clock, from the first word to the end. None over less
- * than `SHORTEST_WRITING_MS`. */
+/** How many tokens a second the model wrote: all of them over the time its server says
+ * it took to write, or else, by Actio's clock, those it wrote after its first piece over
+ * the time from the first word to the end (`writingOf`). None over less than
+ * `SHORTEST_WRITING_MS`, and none where nothing was written in that time. */
 function rateOf(turn: Turn): number | null {
   const tokens = turn.output_tokens;
   if (tokens === null || tokens <= 0) {
     return null;
   }
-  const ms = writingOf(turn);
-  if (ms === null || ms < SHORTEST_WRITING_MS) {
+  const writing = writingOf(turn, tokens);
+  if (
+    writing === null ||
+    writing.ms < SHORTEST_WRITING_MS ||
+    writing.tokens <= 0
+  ) {
     return null;
   }
-  return (tokens * 1000) / ms;
+  return (writing.tokens * 1000) / writing.ms;
 }
 
-/** How long the model took to write, in milliseconds, if that can be told: by its
- * server's own time, or else by Actio's clock, from the first word to the end. */
-function writingOf(turn: Turn): number | null {
+/** What the model wrote of its `tokens`, and in how many milliseconds, if that can be
+ * told. By its server's own time to write, which comes first: all of them. Or else by
+ * Actio's clock, from the first word to the end: those written after the first piece,
+ * all of them less what its server had counted by then (`first_word_tokens`), which a
+ * server that thinks unseen before it sends anything has written already. Where the
+ * record has no such count, all of them, as of a server that counts at the end alone,
+ * whose tokens come as it writes them. Nothing where that count can't be right: more
+ * than all the tokens, or less than none. */
+function writingOf(
+  turn: Turn,
+  tokens: number,
+): { tokens: number; ms: number } | null {
   if (turn.generation_ms !== null && turn.generation_ms > 0) {
-    return turn.generation_ms;
+    return { tokens, ms: turn.generation_ms };
   }
   const first = firstWordAt(turn);
   const end = moment(turn.finished_at);
-  return first === null || end === null ? null : end - first;
+  const before = turn.first_word_tokens ?? 0;
+  if (first === null || end === null || before < 0 || before > tokens) {
+    return null;
+  }
+  return { tokens: tokens - before, ms: end - first };
 }
 
 /** How long the first word took, in milliseconds: from the question to the first piece

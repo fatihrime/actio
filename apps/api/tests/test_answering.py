@@ -511,6 +511,65 @@ def test_a_count_of_nothing_written_beside_calls_dropped_cant_be_right(
     ]
 
 
+# --- What was counted by the first word -----------------------------------------------
+#
+# A server that counts as it writes says with its first piece how much it had written by
+# then: a model that reasons unseen has written its thoughts. The turn keeps that count
+# beside a count of the whole answer it keeps, and only where it can be right.
+
+TURN = uuid.UUID("01900000-0000-7000-8000-000000000001")
+WHOLE = Usage(input_tokens=22, output_tokens=1_678)
+"""What an answer's server counted at its end: 1,678 tokens written."""
+
+
+@pytest.mark.parametrize(
+    "reported",
+    [1_444, 0, 1_678],
+    ids=["some of it", "nothing yet", "all of it, as an answer in one piece"],
+)
+def test_a_count_by_the_first_word_that_can_be_right_is_kept(
+    reported: int, caplog: pytest.LogCaptureFixture
+) -> None:
+    assert answering._first_word_tokens(reported, WHOLE, NOON, TURN) == reported
+    assert caplog.messages == []
+
+
+@pytest.mark.parametrize("reported", [1_679, -1, 2**40], ids=["one more", "negative", "huge"])
+def test_a_count_by_the_first_word_that_cant_be_right_is_none_and_says_so(
+    reported: int, caplog: pytest.LogCaptureFixture
+) -> None:
+    """More than the whole answer, or less than nothing: not kept, and it must not keep
+    the answer from being recorded. The line says the two numbers, and nothing else."""
+    assert answering._first_word_tokens(reported, WHOLE, NOON, TURN) is None
+    assert caplog.messages == [
+        f"turn {TURN}: its model's server reported a count at the first piece that can't be "
+        f"right ({reported} of an answer of 1678); none is kept"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("reported", "kept", "first_word"),
+    [
+        (None, WHOLE, NOON),
+        # Beside a count of the answer that wasn't believed, or none at all, whatever it
+        # says: the line of that count, if one was, has said it.
+        (0, None, NOON),
+        (5_000, None, NOON),
+        # No first piece came: none of the servers' clients says a count then.
+        (1_444, WHOLE, None),
+    ],
+    ids=["none said", "none kept, nothing", "none kept, more", "no first piece"],
+)
+def test_a_count_by_the_first_word_without_what_it_rests_on_is_none_and_says_nothing(
+    reported: int | None,
+    kept: Usage | None,
+    first_word: datetime | None,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    assert answering._first_word_tokens(reported, kept, first_word, TURN) is None
+    assert caplog.messages == []
+
+
 # --- What a model is shown ------------------------------------------------------------
 
 

@@ -94,6 +94,80 @@ describe("figuresOf", () => {
       },
     );
 
+    // A server that counts as it writes, as the Gemini API's layer does, says with its
+    // first piece how many tokens it had written by then: most of them, of a model that
+    // thought unseen first (ADR 0015, revision "how fast a model wrote is counted from
+    // its first piece on").
+    describe("by the clock, where the record says what was counted by the first word", () => {
+      /** The first such answer measured: 1,678 tokens, 1,444 of them counted by its
+       * first word, which came 4.1 s after the question, and its end 0.9 s after that. */
+      const unseen = (changes: Partial<Turn> = {}) =>
+        ended({
+          output_tokens: 1678,
+          first_word_tokens: 1444,
+          first_word_at: at(4_100),
+          finished_at: at(5_000),
+          ...changes,
+        });
+
+      it("is counted over what was written after the first word", () => {
+        // 234 tokens in 0.9 s. All of them over that time would read 1,864.
+        expect(figuresOf(unseen(), OFFERED)).toEqual([
+          "260 tokens a second",
+          "first word after 4.1 s",
+        ]);
+      });
+
+      it.each([
+        { counted: null, how: "no count, as every turn stored before it had" },
+        // As an API from before the count answers: its turn has no such member.
+        { counted: undefined, how: "no such member" },
+        { counted: 0, how: "a count of nothing" },
+      ])(
+        "is counted over all that was written, as before, where the record has $how",
+        ({ counted }) => {
+          expect(
+            figuresOf(unseen({ first_word_tokens: counted }), OFFERED)[0],
+          ).toBe("1,864 tokens a second");
+        },
+      );
+
+      it("gives way to the time the server says it took to write, over all that was written", () => {
+        // 1,678 tokens in the server's own 2 seconds, and not the 234 after the first word.
+        expect(
+          figuresOf(unseen({ generation_ms: 2 * SECOND }), OFFERED)[0],
+        ).toBe("839 tokens a second");
+      });
+
+      it.each([
+        { counted: 1678, how: "all of it: nothing was written after it" },
+        { counted: 1679, how: "more than all of it" },
+        { counted: -1, how: "less than none" },
+      ])(
+        "is not said where the count by the first word is $how",
+        ({ counted }) => {
+          expect(
+            figuresOf(unseen({ first_word_tokens: counted }), OFFERED),
+          ).toEqual(["first word after 4.1 s"]);
+        },
+      );
+
+      it("is not said over less than a quarter of a second after the first word", () => {
+        function writtenIn(ms: number): string[] {
+          return figuresOf(unseen({ finished_at: at(4_100 + ms) }), OFFERED);
+        }
+
+        expect(writtenIn(SHORTEST_WRITING_MS - 1)).toEqual([
+          "first word after 4.1 s",
+        ]);
+        // 234 tokens in a quarter of a second.
+        expect(writtenIn(SHORTEST_WRITING_MS)).toEqual([
+          "936 tokens a second",
+          "first word after 4.1 s",
+        ]);
+      });
+    });
+
     it("is not said over less than a quarter of a second by the clock", () => {
       // A server that sends a whole answer in one piece.
       expect(SHORTEST_WRITING_MS).toBe(SECOND / 4);

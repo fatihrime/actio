@@ -204,6 +204,13 @@ class Finish:
     """`None` when the provider reported no token counts. Zeros would read as "free",
     so the caller must count the tokens itself."""
     timings: Timings | None = None
+    first_piece_tokens: int | None = None
+    """How many of `usage.output_tokens` the provider had counted when the first piece
+    of the answer came, that piece's own tokens included: for a provider that counts on
+    every piece as it writes, as the Gemini API's OpenAI-compatible layer does. A model
+    that reasons before it sends anything has counted its thoughts by then. `None` when
+    the first piece came with no count. As the provider said it: nothing here judges it.
+    Not part of `usage`, which is what the request is charged by."""
 
     @property
     def tokens_per_second(self) -> float | None:

@@ -854,6 +854,7 @@ def _ended(running: TurnOut, ended: Ended) -> TurnOut:
             "generation_ms": timings.generation_ms if timings else None,
             "credits": ended.credits,
             "first_word_at": ending.first_word_at,
+            "first_word_tokens": ending.first_word_tokens,
             "answered_by": ending.answered_by,
             "finished_at": ended.at,
         }

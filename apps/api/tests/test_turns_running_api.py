@@ -2,7 +2,7 @@
 while they are written, and ended by a shutdown. And how many run at once: turns that
 wait at the gate in front of a model's server, the answers one account may have being
 written at once, and the readers it may have open. And when a turn's first word came,
-however it ended.
+however it ended, and what its model's server had counted by then.
 
 The app runs in process, and a request's response comes back whole, once its stream has
 ended. So a test starts a request as a task, does what it is about while the model is
@@ -2775,6 +2775,153 @@ async def test_a_turn_given_up_on_says_nothing_of_its_first_word(
     assert given_up_on["status"] == "interrupted"
     assert moments(given_up_on) == ("2026-11-10T12:00:00Z", None, "2026-11-10T12:01:21Z")
     assert given_up_on["answered_by"] is None
+
+
+# --- What was counted by the first word -----------------------------------------------
+#
+# A server that counts as it writes says with its first piece how many tokens it had
+# written by then, and a model that reasons unseen has written its thoughts. The model's
+# script says it on its `Finish`, where its client hands it on (`first_piece_tokens`).
+
+UNSEEN = Finish(
+    FinishReason.STOP, Usage(input_tokens=22, output_tokens=1_678), first_piece_tokens=1_444
+)
+"""As the first answer of the Gemini API's measured with its thoughts unseen: 1,678
+tokens written, 1,444 of them counted by its first piece."""
+
+
+def told_by_answering(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.name == "actio.chat.answering"]
+
+
+async def test_a_turn_keeps_what_its_models_server_had_counted_by_its_first_word(
+    scripted: Any, db: AsyncSession
+) -> None:
+    """In the stream's last chunk, in the conversation read afterwards, and on its row.
+    The stream's first chunk knows of none yet."""
+    _, browser = await scripted(TextDelta("Most of it was "), TextDelta("thought unseen."), UNSEEN)
+    chat = Chat(browser)
+
+    [answered] = await ended(chat.asking())
+
+    assert chunk(answered, "start")["messageMetadata"]["turn"]["first_word_tokens"] is None
+    finished = chunk(answered, "finish")["messageMetadata"]["turn"]
+    assert (finished["output_tokens"], finished["first_word_tokens"]) == (1_678, 1_444)
+    assert (await chat.read())["messages"][1]["metadata"]["turn"] == finished
+    assert (await the_turn(db)).first_word_tokens == 1_444
+
+
+@pytest.mark.parametrize(
+    "reported",
+    [1_679, -1, 2**31],
+    ids=["more than all", "negative", "more than a row holds"],
+)
+async def test_a_count_by_the_first_word_that_cant_be_right_isnt_kept_and_the_answer_is(
+    scripted: Any, caplog: pytest.LogCaptureFixture, reported: int
+) -> None:
+    """One line says the two numbers, and the turn is recorded as it would be without."""
+    finish = Finish(FinishReason.STOP, UNSEEN.usage, first_piece_tokens=reported)
+    _, browser = await scripted(TextDelta("Most of it was thought."), finish)
+    chat = Chat(browser)
+
+    [answered] = await ended(chat.asking())
+
+    finished = chunk(answered, "finish")["messageMetadata"]["turn"]
+    assert (finished["status"], finished["output_tokens"], finished["first_word_tokens"]) == (
+        "completed",
+        1_678,
+        None,
+    )
+    assert (await chat.read())["messages"][1]["metadata"]["turn"] == finished
+    assert told_by_answering(caplog) == [
+        f"turn {finished['id']}: its model's server reported a count at the first piece that "
+        f"can't be right ({reported} of an answer of 1678); none is kept"
+    ]
+
+
+@pytest.mark.parametrize(
+    "finish",
+    [
+        # Nothing written, beside words, can't be right: the answer's count isn't kept.
+        Finish(FinishReason.STOP, Usage(input_tokens=22, output_tokens=0), first_piece_tokens=0),
+        Finish(FinishReason.STOP, None, first_piece_tokens=3),
+    ],
+    ids=["beside a count not believed", "beside none"],
+)
+async def test_a_count_by_the_first_word_is_kept_only_beside_a_count_the_turn_keeps(
+    scripted: Any, caplog: pytest.LogCaptureFixture, finish: Finish
+) -> None:
+    """And says nothing more of it: a count of the answer that wasn't believed has its
+    own line."""
+    _, browser = await scripted(TextDelta("Most of it was thought."), finish)
+    chat = Chat(browser)
+
+    [answered] = await ended(chat.asking())
+
+    finished = chunk(answered, "finish")["messageMetadata"]["turn"]
+    assert (finished["status"], finished["output_tokens"], finished["first_word_tokens"]) == (
+        "completed",
+        None,
+        None,
+    )
+    assert told_by_answering(caplog) == (
+        []
+        if finish.usage is None
+        else [
+            f"turn {finished['id']}: its model's server reported counts that can't be right "
+            "(read 22, 0 of that from its cache, wrote 0); it is counted by guess"
+        ]
+    )
+
+
+@pytest.mark.parametrize("ending", ["stopped", "failed"])
+async def test_a_turn_that_ends_after_its_first_words_without_its_finish_keeps_no_count(
+    scripted: Any, ending: str
+) -> None:
+    """Stopped by whoever asked, or failed by its model, after some words: its model's
+    last event, which would have said what was counted by the first word, never came."""
+    hold = asyncio.Event()
+    rest = [ProviderUnavailableError("the server went away")] if ending == "failed" else [UNSEEN]
+    model, browser = await scripted(TextDelta("Half an "), hold, *rest)
+    chat = Chat(browser)
+    asked = chat.asking()
+    await held(model)
+
+    if ending == "stopped":
+        await chat.stop(await chat.running_turn())
+    else:
+        hold.set()
+    await ended(asked)
+
+    turn = (await chat.read())["messages"][1]["metadata"]["turn"]
+    assert (turn["status"], turn["first_word_tokens"]) == (ending, None)
+    assert turn["first_word_at"] is not None
+
+
+async def test_an_answer_by_a_model_that_stood_in_keeps_that_models_count(
+    start_app: Any, settings: Settings, migrated: str, lineup: Any
+) -> None:
+    """The model asked failed before its first word, and the one it names to stand in for
+    it answered: the count is of that answer, by that model's server."""
+    assert migrated
+    lineup.add("standard", ProviderUnavailableError("busy"), then=["second"])
+    lineup.add(
+        "second",
+        TextDelta("From the model that stood in."),
+        Finish(
+            FinishReason.STOP, Usage(input_tokens=1_500, output_tokens=36), first_piece_tokens=30
+        ),
+    )
+    browser = await guest_on(start_app, settings, lineup)
+
+    [answered] = await ended(Chat(browser).asking())
+
+    turn = chunk(answered, "finish")["messageMetadata"]["turn"]
+    assert (turn["answered_by"], turn["output_tokens"], turn["first_word_tokens"]) == (
+        "second",
+        36,
+        30,
+    )
 
 
 # --- The description ------------------------------------------------------------------

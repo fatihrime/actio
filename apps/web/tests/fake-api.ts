@@ -453,6 +453,8 @@ export function turn(changes: Partial<Turn> = {}): Turn {
     capped_by_usage: false,
     started_at: MOMENT,
     first_word_at: MOMENT,
+    // Its model's server counted at the end alone, as the fake model does.
+    first_word_tokens: null,
     finished_at: MOMENT,
     ...changes,
   };

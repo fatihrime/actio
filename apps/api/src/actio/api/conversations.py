@@ -144,6 +144,16 @@ class TurnOut(Described):
     clock. From `started_at`, that is how long the first word took: the wait for the
     model's server included. Empty while the turn runs, when the model wrote nothing,
     and for a turn that was given up on."""
+    first_word_tokens: int | None
+    """How many of `output_tokens` the model's server had counted when the first piece
+    of the answer came, that piece's included, for a server that counts as it writes. A
+    server that reasons before it sends anything has counted its thoughts by then. How
+    fast the model wrote after `first_word_at` is `output_tokens` less this, over the
+    time from `first_word_at` to `finished_at`. Never more than `output_tokens`. Empty
+    while the turn runs, when the server said no count with its first piece, or one
+    that can't be right, wherever `output_tokens` is empty, wherever `first_word_at` is
+    empty, and for turns recorded before this was kept: for those, how fast the model
+    wrote can't be told this way."""
     finished_at: datetime | None
 
     @classmethod
@@ -172,6 +182,7 @@ class TurnOut(Described):
             capped_by_usage=turn.capped_by_usage,
             started_at=turn.created_at,
             first_word_at=turn.first_word_at,
+            first_word_tokens=turn.first_word_tokens,
             finished_at=turn.finished_at,
         )
 

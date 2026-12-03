@@ -197,4 +197,11 @@ class Turn(Base):
     clock of the process that wrote the turn: written with the turn's outcome. Empty
     while the turn runs, when the model wrote nothing, and for a turn that was given up
     on, whose process said nothing of it."""
+    first_word_tokens: Mapped[int | None]
+    """How many of `output_tokens` the model's server had counted when the first piece
+    of the answer came, that piece's included, for a server that counts as it writes:
+    written with the turn's outcome, for a completed turn whose count is kept, and only
+    when it can be right (`actio.chat.answering`). Empty while the turn runs, when the
+    server said no count with its first piece, wherever `first_word_at` is empty, and
+    for the turns recorded before it was kept."""
     finished_at: Mapped[datetime | None]

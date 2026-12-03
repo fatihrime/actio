@@ -262,6 +262,39 @@ async def test_an_answer_that_says_what_it_took_streams_what_was_recorded(
     as_recorded("figures.sse", response.text)
 
 
+async def test_an_answer_whose_model_thought_unseen_before_its_first_piece_streams_what_was_recorded(
+    scripted: Any, clock: Any
+) -> None:
+    """A model's server that says nothing of how long it took to write, and counts as it
+    writes, as the Gemini API's layer does, of a model asked to think, that thought
+    unseen before its first piece: by then its server had counted most of what it
+    wrote, and the turn keeps that count beside the whole answer's. The figures are
+    the first such answer that was measured, rounded to what the test's clock moves by,
+    and worded at a glance:
+
+    - 1,678 tokens written, 1,444 of them by the first piece, and the end 0.9 seconds
+      after it: "260 tokens a second", the 234 written after the first piece over those
+      0.9 seconds. All of them over that time would read 1,864;
+    - the first piece 4.1 seconds after the question: "first word after 4.1 s";
+    - 22 tokens read and 1,678 written, at a credit a token: "1,700 credits".
+    """
+    _, browser = await scripted(
+        lambda: clock.advance(seconds=4.1),
+        TextDelta("Most of it was thought, "),
+        TextDelta("and never shown."),
+        lambda: clock.advance(seconds=0.9),
+        Finish(
+            FinishReason.STOP,
+            Usage(input_tokens=22, output_tokens=1_678),
+            first_piece_tokens=1_444,
+        ),
+    )
+
+    response = await turn(browser, "How fast was that, after the thinking?", thinking=True)
+
+    as_recorded("thought_unseen.sse", response.text)
+
+
 async def test_an_answer_of_no_words_that_was_counted_streams_what_was_recorded(
     scripted: Any,
 ) -> None:

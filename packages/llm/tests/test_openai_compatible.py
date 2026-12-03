@@ -873,6 +873,190 @@ async def test_a_server_that_reports_no_usage_gets_none_not_zeros(serve: Serve) 
     assert events[-1] == Finish(FinishReason.STOP, None)
 
 
+# --- What was counted by the first piece ----------------------------------------------
+#
+# The Gemini API's layer counts on every chunk as it writes, and reasons before it sends
+# a first piece: by then its count holds the thoughts. Groq's layer, as most servers,
+# counts at the end alone.
+
+
+def counting(chunk: dict[str, Any], written: int) -> dict[str, Any]:
+    """`chunk` with a count as the Gemini API states one on every chunk: 69 tokens read,
+    and `written` so far, thoughts included, which its `completion_tokens` leaves out."""
+    counted = {"prompt_tokens": 69, "completion_tokens": 0, "total_tokens": 69 + written}
+    return chunk | {"usage": counted}
+
+
+CALLED = delta(
+    tool_calls=[
+        {"id": "call_1", "function": {"name": "get_weather", "arguments": '{"city": "Paris"}'}}
+    ]
+)
+"""A whole call in one fragment, as the Gemini API sends one: it is handed on with the
+finish."""
+
+
+@pytest.mark.parametrize(
+    ("chunks", "counted"),
+    [
+        pytest.param(
+            [
+                counting(thought("<thought>Seating them."), 336),
+                counting(delta(content="</thought>Eli, Dua."), 1812),
+                counting(STOP, 1887),
+            ],
+            336,
+            id="the first piece's own count",
+        ),
+        pytest.param(
+            [
+                counting(delta(role="assistant", content=""), 5),
+                counting(delta(content="Paris"), 9),
+                counting(STOP, 14),
+            ],
+            9,
+            id="the first piece in a later chunk",
+        ),
+        pytest.param(
+            [counting(delta(role="assistant", content=""), 5), delta(content="Paris"), STOP],
+            None,
+            id="a count before the first piece, and none with it",
+        ),
+        pytest.param(
+            [
+                delta(content="Paris"),
+                STOP,
+                {"choices": [], "usage": {"prompt_tokens": 69, "completion_tokens": 14}},
+            ],
+            None,
+            id="a count at the end alone",
+        ),
+        pytest.param(
+            [
+                counting(thought("<thought>"), 40),
+                counting(thought("Seating them."), 336),
+                counting(STOP, 1887),
+            ],
+            336,
+            id="a thought's opening tag alone, which is no piece",
+        ),
+        pytest.param(
+            [
+                counting(delta(reasoning="Hmm."), 3),
+                counting(delta(content="Yes."), 5),
+                counting(STOP, 5),
+            ],
+            3,
+            id="a thought first",
+        ),
+        pytest.param(
+            [counting(CALLED, 16), counting(STOP, 32)],
+            32,
+            id="a call alone, handed on with the finish",
+        ),
+        pytest.param(
+            [
+                counting(delta(role="assistant", content=""), 5),
+                delta(content="Paris") | {"usage": {"prompt_tokens": "69", "completion_tokens": 9}},
+                counting(STOP, 14),
+            ],
+            None,
+            id="a count on the first piece's chunk that can't be read",
+        ),
+        pytest.param(
+            [
+                counting(
+                    {
+                        "choices": [
+                            {"index": 0, "delta": {"content": "Paris."}, "finish_reason": "stop"}
+                        ]
+                    },
+                    7,
+                )
+            ],
+            7,
+            id="the whole answer and its count in one chunk",
+        ),
+    ],
+)
+async def test_what_was_counted_by_the_first_piece_is_its_own_chunks_count_alone(
+    serve: Serve, chunks: list[dict[str, Any]], counted: int | None
+) -> None:
+    """Read as the answer's whole count is read, from the chunk of the first event handed
+    on, and from no chunk before or after it."""
+    events = await collect(serve(sse(*chunks, "data: [DONE]")).stream(ask("hi")))
+
+    finish = events[-1]
+    assert isinstance(finish, Finish)
+    assert finish.first_piece_tokens == counted
+
+
+async def test_what_was_counted_by_the_first_piece_is_no_part_of_the_answers_count(
+    serve: Serve,
+) -> None:
+    body = sse(
+        counting(thought("<thought>Seating them."), 336),
+        counting(delta(content="</thought>Eli, Dua."), 1812),
+        counting(STOP, 1887),
+        "data: [DONE]",
+    )
+    events = await collect(serve(body).stream(ask("hi", thinking=True)))
+
+    assert events[-1] == Finish(
+        FinishReason.STOP,
+        Usage(input_tokens=69, output_tokens=1887),
+        first_piece_tokens=336,
+    )
+
+
+SAID_TRUE = {"prompt_tokens": 69, "completion_tokens": True}
+"""A usage whose count is `true`: no whole number, though Python would count it as 1,
+one token that no server stated."""
+
+
+async def test_a_count_stated_as_true_is_no_count_of_the_first_piece_or_beside_one(
+    serve: Serve,
+) -> None:
+    """Of the first piece it is no count, and where the answer's own counts are whole
+    numbers, a `true` for all its tokens or for those from the cache is passed over."""
+    body = sse(
+        delta(content="Paris") | {"usage": SAID_TRUE},
+        STOP
+        | {
+            "usage": {
+                "prompt_tokens": 0,
+                "completion_tokens": 0,
+                "total_tokens": True,
+                "prompt_tokens_details": {"cached_tokens": True},
+            }
+        },
+        "data: [DONE]",
+    )
+    events = await collect(serve(body).stream(ask("hi")))
+
+    finish = events[-1]
+    assert isinstance(finish, Finish)
+    assert finish.first_piece_tokens is None
+    assert finish.usage is not None
+    counts = (
+        finish.usage.input_tokens,
+        finish.usage.output_tokens,
+        finish.usage.cached_input_tokens,
+    )
+    assert counts == (0, 0, 0)
+    assert [type(count) for count in counts] == [int, int, int]
+
+
+async def test_an_answer_whose_count_is_stated_as_true_has_no_usage(serve: Serve) -> None:
+    """As a count that is a string has none: the caller counts the tokens itself."""
+    body = sse(delta(content="Paris"), STOP | {"usage": SAID_TRUE}, "data: [DONE]")
+    events = await collect(serve(body).stream(ask("hi")))
+
+    finish = events[-1]
+    assert isinstance(finish, Finish)
+    assert finish.usage is None
+
+
 async def test_keep_alive_comments_and_a_missing_done_marker_are_tolerated(serve: Serve) -> None:
     body = sse(": keep-alive", "event: message", delta(content="ok"), STOP)
     events = await collect(serve(body).stream(ask("hi")))

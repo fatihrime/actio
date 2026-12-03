@@ -62,6 +62,7 @@
           "capped_by_usage": false,
           "started_at": "2026-11-10T12:00:00Z",
           "first_word_at": "2026-11-10T12:00:00Z",
+          "first_word_tokens": null,
           "finished_at": "2026-11-10T12:00:00Z"
         }
       }

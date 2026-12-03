@@ -3833,6 +3833,18 @@
             "title": "First Word At",
             "description": "When the first piece of the answer came, its reasoning included, by the server's\nclock. From `started_at`, that is how long the first word took: the wait for the\nmodel's server included. Empty while the turn runs, when the model wrote nothing,\nand for a turn that was given up on."
           },
+          "first_word_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Word Tokens",
+            "description": "How many of `output_tokens` the model's server had counted when the first piece\nof the answer came, that piece's included, for a server that counts as it writes. A\nserver that reasons before it sends anything has counted its thoughts by then. How\nfast the model wrote after `first_word_at` is `output_tokens` less this, over the\ntime from `first_word_at` to `finished_at`. Never more than `output_tokens`. Empty\nwhile the turn runs, when the server said no count with its first piece, or one\nthat can't be right, wherever `output_tokens` is empty, wherever `first_word_at` is\nempty, and for turns recorded before this was kept: for those, how fast the model\nwrote can't be told this way."
+          },
           "finished_at": {
             "anyOf": [
               {
@@ -3866,6 +3878,7 @@
           "capped_by_usage",
           "started_at",
           "first_word_at",
+          "first_word_tokens",
           "finished_at"
         ],
         "title": "TurnOut",

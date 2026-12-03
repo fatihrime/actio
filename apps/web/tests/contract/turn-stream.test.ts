@@ -33,6 +33,7 @@ interface Metadata {
     capped_by_usage: boolean;
     started_at: string;
     first_word_at: string | null;
+    first_word_tokens: number | null;
     finished_at: string | null;
   };
 }
@@ -243,8 +244,41 @@ describe("a recorded turn, read by the ai package", () => {
       generation_ms: 4000,
       started_at: "2026-11-10T12:00:00Z",
       first_word_at: "2026-11-10T12:00:01.200000Z",
+      // Its model's server said its own time, and nothing of a count by the first word.
+      first_word_tokens: null,
       finished_at: "2026-11-10T12:00:03.200000Z",
       credits: 1234,
+    });
+  });
+
+  it("carries in the metadata what the model's server had counted by the first word, of a model that thought unseen", async () => {
+    // Recorded with a model whose server says no time of its own, and counts as it
+    // writes: by its first piece it had counted most of what it wrote.
+    const { states, errors } = await replay("thought_unseen.sse");
+
+    expect(errors).toEqual([]);
+    expect(last(states).parts).toEqual([
+      { type: "step-start" },
+      {
+        type: "text",
+        text: "Most of it was thought, and never shown.",
+        state: "done",
+      },
+    ]);
+    expect(states[0]?.metadata?.turn).toMatchObject({
+      status: "running",
+      first_word_at: null,
+      first_word_tokens: null,
+    });
+    expect(last(states).metadata?.turn).toMatchObject({
+      status: "completed",
+      output_tokens: 1678,
+      generation_ms: null,
+      started_at: "2026-11-10T12:00:00Z",
+      first_word_at: "2026-11-10T12:00:04.100000Z",
+      first_word_tokens: 1444,
+      finished_at: "2026-11-10T12:00:05Z",
+      credits: 1700,
     });
   });
 
