@@ -175,3 +175,61 @@ An `ACTIO_MODELS_FILE` that is set and empty names the directory the API runs in
 - **Why only now:** the older keys were written before the first strict one, `begins_within_seconds`, of 2026-11-25. The laxness was named at the hand-over of the step that brought `tokens_a_minute`, the same day, and again at the one that gave a plan a key's pace, and left, as no fault anyone had met. It is done in the backlog's first sweep, in which the maintainer asked for every thing named and left to be fixed.
 - **What it costs:** a file that wrote a number in quotes, or a whole number as `32768.0`, loaded until now and stops loading at the next start, with the one line that names the key. The shipped files, the example's and the end-to-end stack's write each as TOML does, and load as before.
 - **Tests:** a case of the files' mistakes for each such key and each wrong form, in `test_catalog.py` and `test_plans.py`.
+
+### 2026-12-04: the shipped model's longest answer is 4,096 tokens, since its thought counts too
+
+The decision had each model say "the most tokens one answer may have", and the shipped file said 2,048 for `qwen3.5:4b-q4_K_M`. That number counts a thought as it counts words: Ollama has one limit for both (`num_predict`), and no server Actio talks to takes two.
+
+- **What was wrong.** Asked to think, the model could spend all 2,048 tokens on its thought and write no answer. The maintainer met it on 2026-11-23, with the question "huh" ([ADR 0015](0015-the-web-chat-calls-the-api-from-the-browser.md), revision "the page says which limit an answer reached"), and since then the page says in words of its own that the model was still thinking at its limit. How often it happens had not been counted.
+- **Why only now.** It was named at the end of Phase 1 and left as the maintainer's to decide. It is one of the faults a first visit can meet, which are fixed before Phase 2's tag.
+
+**Measured** on 2026-12-04, with Ollama 0.40.16 on a MacBook Pro (M1 Pro, 16 GB) whose load was 5 to 11. Thirty plain questions, each asked once, in a conversation of its own, as a turn asks it: the chat's instructions, the adapter's own request with reasoning asked for, and the window of 8,192. A greeting, four questions of fact, five small puzzles, five of arithmetic and algebra, five of code, three pieces of writing, three of advice, three explanations, and an essay of 600 words. How many of an answer's tokens were thought is the thought's share of its characters, as the page's own figure guesses it ([ADR 0014](0014-turns-streamed-in-the-ai-sdks-format.md)).
+
+| The longest an answer may be | 2,048 | 4,096 |
+|---|---|---|
+| Answers that stopped at it, of 30 | 5 | 1 |
+| Of those, without a word after the thought | 4 | 1 |
+| A thought's tokens, the middle one of 30 | 857 | 906 |
+| Thoughts of more than 1,024 tokens | 13 | 12 |
+| Thoughts of more than 2,048 tokens | | 4 |
+| Whole answers of more than 2,048 tokens, and of more than 3,072 | | 7, and 2 |
+| The first word came after: the middle one, and the latest | 24.8 s, 49.2 s | 29.0 s, 81.8 s |
+| A whole answer took: the middle one, and the longest | 41.0 s, 67.6 s | 35.6 s, 125.4 s |
+
+- **At 2,048,** the four without a word were two of the puzzles, the summary of a play in three sentences, and the essay; the fifth, an explanation, stopped in the middle of its words.
+- **At 4,096,** four of those five ended by themselves, at 1,845 to 3,042 tokens. The fifth, the puzzle of the wolf, the goat and the cabbage, thought to the limit again: 4,096 tokens in 125 s, and no word.
+- **Six more answers at 2,048, in two conversations of three questions,** the same day, straight at Ollama with reasoning asked for: two requests for 300 words and then a question to answer in one word each ended as 2,048 tokens of thought; and after two questions of fact that were answered, a third to answer in one word did too.
+- **One try a question:** the question about a palindrome stopped at 2,048 in a first try, in the middle of its words, and ended by itself at 1,933 in the run of thirty.
+- **The model wrote 30 to 38 tokens a second** in both runs.
+- **On the real page,** the whole stack built from this tree, in Chromium, with "Think before answering" on: the essay that was all thought at 2,048 ended by itself after 103 s, 3,680 tokens of which about 800 were its words, and the page said "37 tokens a second", "first word after 3.9 s", the thought's first piece, and "3,708 credits".
+- **The cloud example's two models at Groq, which keep 2,048,** asked twelve of the thirty questions each the same day, with reasoning asked for as the example asks it (`"medium"`), through the model client: no answer without words, and their thoughts short, 67 to 2,428 characters. One answer of each twelve stopped at 2,048 in the middle of its words, the same question both times, how to design a rate limiter; the others had 34 to 1,294 tokens.
+
+**Considered:**
+
+- **More room in the file:** one number.
+- **Room of its own for a thought,** a second number that a turn asking for reasoning adds to the first.
+    - Con: the request has one limit all the same, so the model may spend both on its thought, or on its words: it is the larger number, for the turns that ask for reasoning alone.
+    - Con: a key of the file with its mistakes, the hold on credits, and both routes that ask a model, for what one number does.
+    - Con: what it would keep, 2,048 for a turn that asks for no reasoning, is worth little: asked for 300 and for 600 words without it, the model wrote 339 to 915 tokens this day and stopped by itself, so such a turn seldom uses the larger number, and a longer one is no longer cut.
+- **3,072:** one of the answers that ended by itself at 4,096 was longer, 3,592 tokens.
+- **6,144 or more:** the one thought that reached 4,096 hadn't ended after two minutes, and a thought is paid for by its length.
+- **Leaving it,** since the page says what happened: one answer in six stopped at the limit.
+
+**Decision:** `max_output_tokens = 4096` for the shipped model, in `config/models.toml` and in the copy of it in `config/examples/free-cloud/models.toml`. No code changes. The end-to-end stack's file keeps 2,048 for its fake model, which its tests' numbers are worked out for.
+
+**What it costs:**
+
+- **a thought that doesn't end costs twice what it did:** 4,096 credits at the shipped price, and about two minutes here, before the page says that the model wrote no answer;
+- **a turn holds the credits of 4,096 tokens of answer while it is written,** where it held those of 2,048, beside those of its prompt: near a usage limit an answer gets less room 2,048 credits sooner, and never less room than it had ([ADR 0020](0020-usage-limits-on-turns.md)). A chat completion of the gateway's that names no `max_tokens` holds as much, and may be as long;
+- **in the 300 seconds a server is given for a whole answer** ([ADR 0028](0028-a-model-names-those-that-stand-in-for-it.md), revision "the longest an answer may take"), an answer at its longest needs more than 13.7 tokens a second, where it needed 6.8. On a slower machine such an answer is cut at the time, kept and said as such, with no fewer tokens than 2,048 allowed it at the same speed. This machine wrote 10.9 to 24.6 tokens a second in 4 of the 16 answers that revision timed: at the slowest of them, 4,096 tokens take longer than the 300 seconds;
+- **without reasoning an answer may be twice as long too,** and the next question waits while it is read again ([ADR 0007](0007-local-models-through-ollamas-native-api.md), revision of 2026-12-04): ten to fourteen seconds after 4,096 tokens of words;
+- **in a conversation that holds more than half the window, 4,096 to 6,144 tokens, the window's end now comes before the answer's own limit.** A thought that runs on there ends as an answer that filled the window, and the page says "The conversation has filled the model's context window, and the model wrote no answer. Start a new chat to go on.", where at 2,048 the same thought ended at the answer's limit and the page offered to try again, or to turn the switch off first. The answer has no less room than it had; the page's line under the box says how full the window is, and warns from nine tenths.
+
+**Tests:** `test_the_file_in_the_repository_is_valid` holds the shipped model's window and its longest answer, and the example's test holds its copy to the shipped model, both in `apps/api/tests/test_catalog.py`.
+
+**Known, and left:**
+
+- **one answer in thirty still ends without a word,** a thought that doesn't end by itself: nothing ends a thought but the limit, the server's time and Stop;
+- **counted on one machine, one try a question:** a second run gives other numbers, as the palindrome's two tries did;
+- **a thought is counted and charged as words are,** by the plans file's `output`: 900 credits before a plain answer, of a guest's 25,000 in a session;
+- **the example's two models at Groq keep 2,048,** thoughts included: by the count above their thoughts leave room for the words, and one long answer in twelve was cut at it.

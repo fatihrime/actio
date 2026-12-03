@@ -741,3 +741,7 @@ One account's free keys; times are UTC.
 - **`gemini-3.5-flash-lite`, on the same server:** each of 76 answers on 2026-12-01 began within 4.7 s.
 
 **How long a whole answer of `gemini-3.6-flash`'s took,** on 2026-12-01 at the example's `max_output_tokens`: 87.7 s, once, of which 32.2 s before it began, 8,188 tokens without reasoning; with reasoning none of four tries was answered that day. The other models' are in ADR 0027's revision of this day.
+
+### 2026-12-04: the shipped model's longest answer needs 13.7 tokens a second in the 300 seconds
+
+The revision "the longest an answer may take" worked out that a full answer of 2,048 tokens in the 300 seconds is 6.8 tokens a second, and left under "Known, and left" that a machine that writes fewer doesn't finish one. Since this day the shipped model's longest answer is 4,096 tokens ([ADR 0013](0013-the-models-on-offer-are-a-file.md), revision of 2026-12-04, with what was counted and what it costs), which in the same time is 13.7 tokens a second. The 300 seconds stay as they are: an answer cut at them has written no fewer tokens than 2,048 allowed it at the same speed, and a slower machine's file raises the key, as before. The models file, the getting-started page and the model client's own note say the new figure.
