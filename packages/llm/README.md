@@ -247,6 +247,7 @@ prompt_tokens(prompt)  # 31, with what a chat template writes around the two mes
 - **Three rules:** a digit is a token, a punctuation mark is a token, and everything else is four bytes to a token. White space is free.
 - **Any text is counted:** half of a surrogate pair, which a server sends when it cuts an emoji in two and which no UTF-8 holds, counts as the three bytes it would take. A guess never raises.
 - **A tool and a call are counted as the model reads them:** `prompt_tokens(messages, tools)` and `call_tokens(call)` count their JSON's text with its characters as they are, never by its escapes, six characters of JSON for one `ş`. Counted by the escapes, a tool described in Turkish came to 102 tokens for 86, and one in Japanese to 157 for 82.
+- **A thought's signature is counted apart:** `signature_tokens(messages)` is the signatures the earlier calls of a prompt carry, each at four bytes a token, rounded up, never digit by digit, for a caller to add to the prompt of a model that is sent them back. Neither `prompt_tokens` nor `call_tokens` counts one: a model that isn't sent them never reads them. Against the Gemini API's counts, the guess at the signature of a thought of a thousand tokens and more came to 1.03 to 1.28 times the tokens its answer wrote, and at one of a short thought, or of none, to 51 to 91 tokens more than the provider counted for it.
 - **Measured against two models' own counts,** for whole prompts, as guess ÷ count:
 
     | | English | Turkish | Python | Japanese | JSON full of numbers |
