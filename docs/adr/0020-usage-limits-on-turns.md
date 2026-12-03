@@ -571,3 +571,7 @@ Every number of the plans file, a plan's, a price's and the file's own `session_
 ### 2026-12-01: the end-to-end stack's `free` has 20 under way at once
 
 "And the end-to-end stack's `free` 10", in the revision "a plan says what a key may have under way at once", no longer holds: that file gives `free` 20, as many as its pace of 20 a minute lets through at once, so that its test of the pace holds the pace alone ([ADR 0017](0017-end-to-end-tests-on-the-real-stack.md), revision of this day). Its prices gain one for the stack's new model, `signed`, the same as `standard`'s. Nothing else of the plans file changes.
+
+### 2026-12-03: a turn whose model called a tool is counted
+
+The decision's row of what is counted, "Failed, at any point | Nothing. What it had written is kept", has an exception: a turn whose model called a tool, which a turn never offers, fails as `tool_not_offered` and is counted for what its model wrote, by guess, as a stopped turn is, since a question's words alone can bring it about. And "Passing 50, 75 or 90 percent of a window is said once, in the stream of the turn that passed it: … just before the stream finishes" holds for such a turn too, whose stream says it before its outcome's metadata and its error. The order of the four moments, and every other failure, are as they were. What was decided, why, and its price are in [ADR 0037](0037-a-chat-completions-model-may-call-its-programs-tools.md), revision of this day.

@@ -314,3 +314,15 @@ Since [ADR 0028](0028-a-model-names-those-that-stand-in-for-it.md) a model asked
 ### 2026-11-26: a turn that waits says behind how many answers
 
 A turn that waits at its model's gate ([ADR 0023](0023-answers-that-wait-their-turn.md)) streamed `start` and `start-step`, and then only the line that keeps a silent connection open. Its stream now has one more chunk of Actio's own, between `start-step` and the answer's first: `{"type":"data-waits","id":"waits","data":{"behind":2}}`, how many answers have to end before it starts, each time that changes, and `behind` 0 once its turn has come. It is not `transient`, and has the same `id` each time: the library keeps one part of the message for it, and replaces that part's `data`. A turn that didn't wait has none: the other recordings didn't change by a byte, and one was added (`waited.sse`). The reasons, the options and the tests are in ADR 0023's revision "a turn says that it waits, and behind how many answers".
+
+### 2026-12-03: the instructions say that the chat has no tools
+
+The instructions of the revision of 2026-11-14 get a third paragraph, after the date's, said to every model on every turn (`actio.chat.context.INSTRUCTIONS`):
+
+> You have no tools here: no web search, no browser, no way to run code. Never call one. If asked to, say that you can't, and answer from what you know.
+
+A turn offers no tools, and told nothing of it, Groq's `gpt-oss` models called one when a question asked for a search, a browser or code to be run, and their provider refused the answer after the model's thought. What was measured, the longer sentence that was tried and not chosen, and what a turn whose model calls a tool all the same does now, are in [ADR 0037](0037-a-chat-completions-model-may-call-its-programs-tools.md), revision of this day. The paragraph costs every turn's prompt 36 or 37 tokens by Actio's guess, by the date before it, and 31 by the fake model's count, which is all that changed in the recorded streams.
+
+### 2026-12-03: a turn whose model called a tool has a code of its own, and is counted
+
+Two sentences of this record no longer hold whole. The decision's "**A failed turn has a code:** `model_unavailable`, `model_missing`, `context_overflow`, `model_refused`, `answer_interrupted`, `model_error`, `internal_error`" has one more, `tool_not_offered`: the turn's model called a tool, which a turn never offers. And the revision "a turn is paid for"'s `data-usage-warning`, "sent just before `finish`", is sent by such a turn too, which is counted all the same, before its outcome's metadata and its `error`, whose words then say that what the model wrote was counted. One recording was added, `tool_not_offered.sse`. The reasons and the tests are in [ADR 0037](0037-a-chat-completions-model-may-call-its-programs-tools.md), revision of this day.

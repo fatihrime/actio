@@ -537,3 +537,22 @@ So a test is exposed where its own process asks the stack: Playwright's `request
     - six figures of this revision disagreed with each other as worded, among them "1,200 bursts" for 1,200 of each client, and five seconds for every request of `make smoke`, one of which is given ten.
 
     It also named something older than the change: the run without the script, against a stack kept on another port, went to port 8090. Hence the command the script prints.
+
+### 2026-12-03: the chat's instructions grew, and the tests' numbers with them
+
+The chat's instructions say since this day that the chat has no tools ([ADR 0014](0014-turns-streamed-in-the-ai-sdks-format.md), revision of this day): 31 words more in every turn's prompt by the fake's count, 56 where there were 25, and 36 or 37 tokens more by Actio's guess, by the date before them. So the numbers this record states of two tests no longer hold, and the tests were tuned again. Each new number is worked out with the repository's own code, the guess at a prompt (`actio_llm.prompt_tokens`) with the instructions of every day of a year and what a turn's credits are held by (`actio.usage.limits.held_for_prompt`), and the suite then run.
+
+**The usage limits** (`apps/web/e2e/usage.spec.ts`). "Two questions of 40 words cost 106 and 187 credits", "At 180 the whole answer fits, and at 290 the question alone is more than the plan allows" and "The test asks 220", of the revision of 2026-11-15, no longer hold.
+
+- **Two questions of 30 words cost 117 and 178 credits,** 295 of the session's 500, which passes half of it. The third doesn't fit: 344 to 348 credits are held for its prompt, by the date, and 205 are left.
+- **Of 30 words, no longer 40.** With 40, the question the test asks after the reload, "And now?", with the conversation before it, has 478 to 482 credits held for its prompt, which with the 64 of the shortest answer is more than a whole session: it was refused in other words, as a message too large for the plan, and the test failed. With 30 it is 403 to 407, and refused as the limit reached, on every day of the year.
+- **An answer is cut for a question of 200 words:** room is left for 125 to 128 of its answer's 201, and the turn costs 381 to 384 credits, past three quarters of the session. At 160 the whole answer fits, and at 260 the question alone is more than the plan allows. At 220, as before, the turn passed three quarters by 1 to 4 credits.
+
+**A model passed over for its room** (`apps/web/e2e/room.spec.ts`). Of the revision of 2026-12-02, the long question's "6,472 tokens by the guess on this day, 6,470 to 6,474 by the date", the short one's "67 by the guess that day, 65 to 69 by the date, and 34 by the fake's count", and "which are back in half a second" with "more than about two short questions a second" no longer hold.
+
+- **The long question** is 6,509 tokens by the guess on this day, 6,507 to 6,510 by the date: over `narrow`'s 5,000 by about 1,510, and under `standard`'s 8,192 by about 1,680. [ADR 0029](0029-a-model-is-passed-over-for-a-request-too-large.md)'s revision of 2026-12-02 states it as it was that day.
+- **The short question** is 104 by the guess on this day, 102 to 105 by the date, and 65 by the fake's count, 60 read and 5 written: it takes that guess of `narrow`'s 4,500 while its answer is written and 65 once it has ended, which are back in under a second, at 75 a second. A repeat that asks more than about one short question a second, for longer than the 4,500 last, spends them.
+
+**Two more numbers** follow the same 31 words: the sixty exchanges of `apps/web/e2e/newest-first.spec.ts` use 23,490 credits where they used 21,630 (worked out, not read from a run), and the window of `apps/web/e2e/context.spec.ts` is about 93 % full where it was about 92 %.
+
+**One test is new,** `apps/web/e2e/tool-not-offered.spec.ts`: a question that carries `[[error: tool_use_failed]]` in the chat. The fake ends its words with a provider's refusal of an answer for its use of tools, the turn fails as one whose model called a tool, and the page says so, with what the model wrote counted, also after a reload ([ADR 0037](0037-a-chat-completions-model-may-call-its-programs-tools.md), revision "a turn whose model called a tool says so, and is counted").
