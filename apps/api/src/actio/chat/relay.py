@@ -231,6 +231,7 @@ async def relay(
     reserved: Reserved,
     budgets: Budgets,
     tokens: int,
+    signatures: int = 0,
     halt: Halt,
     emit: Callable[[Handed], None] | None = None,
     one_call: bool = False,
@@ -241,10 +242,14 @@ async def relay(
 
     `chain` holds the models that can be asked now: the one the request names, `model`,
     when it is ready, and those that stand in for it, each with its own request. What
-    each request to a model takes of its budget is counted in `budgets`, from `tokens`,
-    the guess at the prompt that the request was admitted with, each by `clock`. At a
-    model's gate, the request waits as the answer of `account`, the id of the account
-    whose key asked. `reserved` holds the credits it may cost, under `request_id`.
+    each request to a model takes of its budget is counted in `budgets`, each by
+    `clock`, from the guess at the prompt that the request was admitted with, as that
+    model is sent it (`OfferedModel.reads`): `tokens`, what every model reads, and
+    `signatures`, the guess at the thoughts' signatures of its earlier calls, for a model
+    that is sent them. A request counted by guess is counted with the prompt as the
+    model that answered was sent it. At a model's gate, the request waits as the answer
+    of `account`, the id of the account whose key asked. `reserved` holds the credits it
+    may cost, under `request_id`.
 
     `halt` ends it early: `stopped`, when its program hung up, or `interrupted`, at a
     shutdown. Returns once what it cost is recorded. Raises `NotRecordedError` when that
@@ -288,6 +293,9 @@ async def relay(
     # Whether the request failed in a way its sender can bring about, and is counted all
     # the same (`used`): a call required and not made, or an answer refused for its tools.
     counted_though_failed = False
+    # The request as each model is sent it, by Actio's guess: with the signatures, for a
+    # model that is sent them.
+    reads = {asking.offered.name: asking.offered.reads(tokens, signatures) for asking in chain}
     # Each model is asked only once the request has passed its gate, and gives its place
     # back as soon as its last try's stream is closed: before the next one's gate is
     # waited at.
@@ -295,7 +303,7 @@ async def relay(
         [
             Link(
                 asking.offered.name,
-                asked_through(asking.offered, budgets, tokens, clock),
+                asked_through(asking.offered, budgets, reads[asking.offered.name], clock),
                 asking.request,
                 _through(asking.offered.gate, account, request_id, clock),
             )
@@ -476,6 +484,9 @@ async def relay(
                         reserved,
                         calls,
                         dropped_tokens=dropped_tokens,
+                        # By guess, the prompt as the model that answered was sent it.
+                        # When none answered, nothing was written, and nothing is guessed.
+                        prompt_tokens=None if walk.answered is None else reads[walk.answered.name],
                         counted_though_failed=counted_though_failed,
                     )
                 finally:
@@ -683,6 +694,7 @@ async def _record(
     calls: list[ToolCall],
     *,
     dropped_tokens: int = 0,
+    prompt_tokens: int | None = None,
     counted_though_failed: bool = False,
 ) -> tuple[int | None, Used | None]:
     """Write what the request used to the usage ledger, and add what it cost to what its
@@ -690,8 +702,9 @@ async def _record(
     were told, note that they were, in a transaction of its own. A request that used
     nothing is released instead, and adds nothing to its key. Returns what it cost, and
     the tokens counted: by guess, its answer's `calls` too, and the calls it dropped,
-    `dropped_tokens`. A request that failed is counted only when `counted_though_failed`
-    says its sender can bring the failure about (`used`), and the log says so.
+    `dropped_tokens`, with `prompt_tokens` read, or the reservation's guess when left
+    out. A request that failed is counted only when `counted_though_failed` says its
+    sender can bring the failure about (`used`), and the log says so.
 
     In that order, because the counters can be lost and are then rebuilt from the ledger,
     as for a turn (`answering`): what the counters weren't told, the worker tells them
@@ -701,6 +714,7 @@ async def _record(
         reserved,
         calls=calls,
         dropped_tokens=dropped_tokens,
+        prompt_tokens=prompt_tokens,
         counted_though_failed=counted_though_failed,
     )
     if counts is None:

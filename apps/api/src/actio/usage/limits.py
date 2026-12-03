@@ -148,7 +148,11 @@ class Reserved:
     price: Rates
     prompt_tokens: int
     """The guess at the prompt's size that was made before the request ran, without the
-    margin. It is what gets counted when the provider never reports a count."""
+    margin. It is what gets counted when the provider never reports a count, unless the
+    one who records it says the prompt as the model that answered read it: a gateway's
+    request, whose prompt is larger to a model that is sent the thoughts' signatures of
+    its earlier calls, and was held at the largest any model asked reads
+    (`answering.used`)."""
     max_output_tokens: int
     """How long the answer may be. Pass it on to the model."""
     capped: bool

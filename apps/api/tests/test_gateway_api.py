@@ -73,6 +73,7 @@ from actio_llm import (
     Finish,
     FinishReason,
     LLMError,
+    Message,
     ModelNotFoundError,
     MustCall,
     ProviderError,
@@ -3488,11 +3489,15 @@ async def test_what_a_request_with_tools_takes_of_its_models_budget_counts_them_
 ) -> None:
     """Without a provider's count: the guess at the prompt, the tools shown to the model
     in it, and what was handed on, a call as its name and its arguments' text."""
+    # A bucket's key lives in real time as long as the bucket takes to refill what was
+    # taken, while the test's clock stands still: of a day's 90,000 kept, about one token
+    # a second, so the hundred-odd tokens of these three requests live minutes. Of 9,000
+    # a minute they lived a tenth of a second, and a busy machine read nothing back.
     model = lineup.add(
         "standard",
         TextDelta("Fine."),
         Finish(FinishReason.STOP, None),
-        budget={"tokens_a_minute": 10_000},
+        budget={"tokens_a_day": 100_000},
     )
     catalog = lineup.catalog()
     opened = await gateway.opened(catalog)
@@ -3500,9 +3505,9 @@ async def test_what_a_request_with_tools_takes_of_its_models_budget_counts_them_
     question = [User("Weather in İzmir?")]
 
     async def took(body: Any) -> int:
-        before = (await taken(budgets, budget, clock.now))["tokens a minute"]
+        before = (await taken(budgets, budget, clock.now))["tokens a day"]
         assert (await opened.ask(body)).status_code == 200
-        return (await taken(budgets, budget, clock.now))["tokens a minute"] - before
+        return (await taken(budgets, budget, clock.now))["tokens a day"] - before
 
     plain = await took(asked("Weather in İzmir?"))
     offered = await took(with_tools())
@@ -5177,8 +5182,9 @@ async def test_the_call_kept_of_several_carries_its_own_signature_and_never_a_dr
 async def test_a_signature_on_an_earlier_call_adds_nothing_to_the_guess_at_the_prompt(
     gateway: Gateway, lineup: Any, db: AsyncSession
 ) -> None:
-    """The same request, its earlier call with a long signature and without: the same
-    credits held, and the same prompt counted by guess in the ledger."""
+    """The same request, its earlier call with a long signature and without, to a model
+    that isn't sent signatures: the same credits held, and the same prompt counted by
+    guess in the ledger."""
     hold = asyncio.Event()
     model = lineup.add("standard", TextDelta("Sunny."), hold, Finish(FinishReason.STOP, None))
     catalog = lineup.catalog()
@@ -5204,6 +5210,260 @@ async def test_a_signature_on_an_earlier_call_adds_nothing_to_the_guess_at_the_p
     assert holding[0] == holding[1] > 0
     assert (signed.input_tokens, signed.credits) == (unsigned.input_tokens, unsigned.credits)
     assert signed.input_tokens == prompt_tokens(model.requests[0].messages, [WEATHER_SPEC])
+
+
+# A model that is sent back the thoughts' signatures of a request's earlier calls reads
+# them: Actio's guess at a request to it counts them, at four bytes a token, and at a
+# request to any other model nothing (ADR 0038, revision of 2026-12-03).
+
+SIGNATURE = "Q2lj" * 100
+"""A thought's signature of 400 characters: 100 tokens by Actio's guess."""
+SIGNATURE_TOKENS = 100
+
+SENT_BACK: list[Message] = [
+    User("What is a derailleur?"),
+    Assistant("", tool_calls=(ToolCall("call_1", "get_weather", {}, SIGNATURE),)),
+    ToolResult("call_1", "get_weather", "Sunny, 18 degrees."),
+]
+"""The loop's second request (`looped`), as the models are sent it."""
+
+
+def looped(signature: str = SIGNATURE) -> Any:
+    """The loop's second request, which offers `WEATHER`: a question, an earlier answer's
+    call sent back with `signature`, or with none when it is empty, and its result."""
+    beside = signature_said(signature) if signature else {}
+    messages = [EARLIER, calling(called() | beside), result()]
+    return {"model": "standard", "messages": messages, "tools": [WEATHER]}
+
+
+@pytest.mark.parametrize(
+    "finish", [Finish(FinishReason.STOP, None), DONE], ids=["without a count", "with one"]
+)
+async def test_a_model_sent_signatures_has_them_held_and_counted_by_guess(
+    gateway: Gateway, lineup: Any, db: AsyncSession, finish: Finish
+) -> None:
+    """The same request, its earlier call with the signature and without: while the
+    answer is held, the credits held are for 100 tokens more with it. Finished without a
+    count, its row reads the prompt and the 100, and the other the prompt alone; with
+    its server's count, that count."""
+    hold = asyncio.Event()
+    model = lineup.add("standard", TextDelta("Sunny."), hold, finish, thought_signatures=True)
+    catalog = lineup.catalog()
+    opened = await gateway.opened(catalog, plans=gateway.limited(catalog))
+    holding: list[int] = []
+
+    for signature in ("", SIGNATURE):
+        hold.clear()
+        asking = opened.asking(looped(signature))
+        try:
+            await held(model)
+            holding.append((await opened.session())[1])
+        finally:
+            hold.set()
+        assert (await ended(asking)).status_code == 200
+
+    tokens = prompt_tokens(SENT_BACK, [WEATHER_SPEC])
+    assert model.requests[1].messages == SENT_BACK
+    assert holding[1] - holding[0] == held_for_prompt(tokens + SIGNATURE_TOKENS) - held_for_prompt(
+        tokens
+    )
+    unsigned, signed = await ledger(db)
+    if finish.usage is None:
+        assert (unsigned.input_tokens, unsigned.estimated) == (tokens, True)
+        assert (signed.input_tokens, signed.estimated) == (tokens + SIGNATURE_TOKENS, True)
+    else:
+        assert (signed.input_tokens, signed.output_tokens, signed.estimated) == (12, 5, False)
+
+
+@pytest.mark.parametrize("sent_them", [True, False], ids=["sent signatures", "not sent them"])
+async def test_what_a_request_takes_of_its_models_budget_is_the_request_as_that_model_is_sent_it(
+    gateway: Gateway, lineup: Any, clock: Any, budgets: Budgets, sent_them: bool
+) -> None:
+    """Read while the answer is held: the prompt, and the 100 tokens of the signature
+    for a model that is sent it. A day's bucket, of 90,000 kept, refills about a token a
+    second, so the take's key outlives the test by minutes, its clock standing still."""
+    hold = asyncio.Event()
+    model = lineup.add(
+        "standard",
+        TextDelta("Sunny."),
+        hold,
+        Finish(FinishReason.STOP, None),
+        budget={"tokens_a_day": 100_000},
+        thought_signatures=sent_them,
+    )
+    catalog = lineup.catalog()
+    opened = await gateway.opened(catalog)
+    budget = budget_of(catalog, "standard")
+
+    asking = opened.asking(looped())
+    try:
+        await held(model)
+        while_held = await taken(budgets, budget, clock.now)
+    finally:
+        hold.set()
+    assert (await ended(asking)).status_code == 200
+
+    tokens = prompt_tokens(SENT_BACK, [WEATHER_SPEC])
+    assert while_held == {"tokens a day": tokens + (SIGNATURE_TOKENS if sent_them else 0)}
+
+
+async def test_a_chain_holds_the_credits_by_the_largest_request_and_counts_by_the_one_answering(
+    gateway: Gateway,
+    lineup: Any,
+    db: AsyncSession,
+    server_ids: Any,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A model that isn't sent signatures, and a stand-in that is: the credits are held
+    for the request as the stand-in reads it, whoever answers. Answered by the first,
+    without a count, the row reads the prompt alone; answered by the stand-in, the first
+    having failed before its first word, the prompt and the signature's 100."""
+    hold = asyncio.Event()
+    first = lineup.add(
+        "standard", TextDelta("Sunny."), hold, Finish(FinishReason.STOP, None), then=["signed"]
+    )
+    lineup.add(
+        "signed", TextDelta("Sunny."), Finish(FinishReason.STOP, None), thought_signatures=True
+    )
+    catalog = lineup.catalog()
+    opened = await gateway.opened(catalog, plans=gateway.limited(catalog))
+
+    asking = opened.asking(looped())
+    try:
+        await held(first)
+        holding = (await opened.session())[1]
+    finally:
+        hold.set()
+    by_first = await ended(asking)
+    first.script = [ProviderUnavailableError("busy")]
+    by_stand_in = await opened.ask(looped())
+
+    tokens = prompt_tokens(SENT_BACK, [WEATHER_SPEC])
+    assert holding == held_for_prompt(tokens + SIGNATURE_TOKENS) + LONGEST
+    assert (by_first.json()["model"], by_stand_in.json()["model"]) == ("standard", "signed")
+    answered, stood_in = await ledger(db)
+    assert (answered.input_tokens, answered.estimated) == (tokens, True)
+    assert (stood_in.input_tokens, stood_in.estimated) == (tokens + SIGNATURE_TOKENS, True)
+    assert told(caplog, server_ids.made[-1]) == [
+        f"request {server_ids.made[-1]}: model standard failed (ProviderUnavailableError), and"
+        " signed is asked next",
+        f"request {server_ids.made[-1]}: model signed answered in place of standard",
+    ]
+
+
+async def test_a_program_that_hangs_up_pays_for_no_signature_its_answering_model_isnt_sent(
+    bare: Any, gateway: Gateway, lineup: Any, db: AsyncSession
+) -> None:
+    """The same chain, the first answering and held, and its program hanging up: what it
+    wrote is counted by guess, with the prompt as that model was sent it, without the
+    signature the stand-in would have read."""
+    never = asyncio.Event()
+    first = lineup.add("standard", TextDelta("Let me look. "), never, DONE, then=["signed"])
+    lineup.add("signed", TextDelta("Never."), DONE, thought_signatures=True)
+    catalog = lineup.catalog()
+    served: Bare = await bare(catalog, gateway.limited(catalog))
+    sent: list[Any] = []
+    hangs_up = asyncio.Event()
+    read = False
+
+    async def receive() -> Any:
+        nonlocal read
+        if not read:
+            read = True
+            body = looped() | {"stream": True}
+            return {"type": "http.request", "body": json.dumps(body).encode(), "more_body": False}
+        await hangs_up.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message: Any) -> None:
+        sent.append(message)
+
+    asking = asyncio.create_task(served.app(served.scope(), receive, send))
+    await held(first)
+    hangs_up.set()
+    await asyncio.wait_for(asking, PATIENCE_S)
+    await asyncio.wait_for(first.closed.wait(), PATIENCE_S)
+
+    [entry] = await ledger(db)
+    assert (entry.input_tokens, entry.output_tokens, entry.estimated) == (
+        prompt_tokens(SENT_BACK, [WEATHER_SPEC]),
+        tokens_in("Let me look. "),
+        True,
+    )
+
+
+async def test_a_model_sent_signatures_without_room_for_them_is_passed_over_for_one_that_isnt(
+    gateway: Gateway, lineup: Any, server_ids: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The asked model is sent signatures, and its room fits the prompt and not the
+    prompt with the signature; its stand-in isn't sent them, with the same room: the
+    stand-in answers, and the log says the first was passed over, with its room and the
+    request as it would have been sent it. No line holds the signature."""
+    caplog.set_level(logging.DEBUG)
+    tokens = prompt_tokens(SENT_BACK, [WEATHER_SPEC])
+    room = tokens + SIGNATURE_TOKENS // 2
+    signed = lineup.add(
+        "standard",
+        TextDelta("Never."),
+        DONE,
+        then=["plain"],
+        tokens_a_minute=room,
+        thought_signatures=True,
+    )
+    lineup.add("plain", TextDelta("Sunny."), DONE, tokens_a_minute=room)
+    opened = await gateway.opened(lineup.catalog())
+
+    response = await opened.ask(looped())
+
+    request_id = server_ids.made[-1]
+    assert response.json()["model"] == "plain"
+    assert signed.requests == []
+    assert told(caplog, request_id) == [
+        f"request {request_id}: model standard has room for {room} tokens, and the request is"
+        f" about {tokens + SIGNATURE_TOKENS}: it is passed over",
+        f"request {request_id}: model plain answered in place of standard",
+    ]
+    assert "Q2lj" not in caplog.text
+
+
+async def test_a_model_sent_signatures_without_budget_for_them_is_asked_after_one_that_isnt(
+    gateway: Gateway,
+    lineup: Any,
+    clock: Any,
+    budgets: Budgets,
+    server_ids: Any,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The asked model is sent signatures, and its bucket of tokens has room for the
+    prompt and half the signature: the look says it has no budget left for the request
+    as it is sent it, and its stand-in, which isn't sent them, is asked first, and
+    answers."""
+    tokens = prompt_tokens(SENT_BACK, [WEATHER_SPEC])
+    signed = lineup.add(
+        "standard",
+        TextDelta("Never."),
+        DONE,
+        then=["plain"],
+        budget={"tokens_a_day": 100_000},
+        thought_signatures=True,
+    )
+    lineup.add("plain", TextDelta("Sunny."), DONE)
+    catalog = lineup.catalog()
+    opened = await gateway.opened(catalog)
+    [day] = budget_of(catalog, "standard").buckets
+    # Of the 90,000 kept a day, a key that lives most of one: 50 tokens short are 48 s.
+    await budgets.add((day, day.size - tokens - SIGNATURE_TOKENS // 2), now=clock.now)
+
+    response = await opened.ask(looped())
+
+    request_id = server_ids.made[-1]
+    assert response.json()["model"] == "plain"
+    assert signed.requests == []
+    assert told(caplog, request_id) == [
+        f"request {request_id}: model standard has no budget left for the request for about"
+        " 48 s (tokens a day): it is asked after those that have",
+        f"request {request_id}: model plain answered in place of standard",
+    ]
 
 
 TOOLS_OF_THE_WRONG_FORM: list[tuple[Any, str, str]] = [

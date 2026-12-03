@@ -838,6 +838,10 @@ class OfferedModel:
     request is refused for now (`Chain.look`, `Chain.asked_with`). What each request to
     it takes is counted there (`counted`). `None`: the models file states none of its
     limits, and nothing is counted."""
+    thought_signatures: bool = False
+    """Whether it is sent back the thought's signature each earlier call of a tool came
+    with, as the models file says and its own client was told (ADR 0038): then a request
+    to it is larger, by Actio's guess, by those signatures (`reads`)."""
     breaker: Breaker = field(default_factory=Breaker, compare=False, repr=False)
     """Whether it keeps failing, from each try of it that ended (ADR 0031): a ready model
     whose breaker says so is asked after the models of its chain that aren't failing,
@@ -865,6 +869,16 @@ class OfferedModel:
         if self.tokens_a_minute is None:
             return self.context_window
         return min(self.context_window, self.tokens_a_minute)
+
+    def reads(self, tokens: int, signatures: int) -> int:
+        """How many tokens a request is to this model, by Actio's guess: `tokens`, the
+        prompt as every model reads it (`actio_llm.prompt_tokens`), and `signatures`, the
+        thoughts' signatures its earlier calls of tools carry
+        (`actio_llm.signature_tokens`), when the model is sent them
+        (`thought_signatures`), and not otherwise (ADR 0038, revision of 2026-12-03).
+        What its room is held against and its budget looked at and taken by, and what a
+        request it answered is counted as having read, by guess."""
+        return tokens + signatures if self.thought_signatures else tokens
 
 
 @dataclass(frozen=True, slots=True)
@@ -984,16 +998,27 @@ class Chain:
         """Those that aren't `ready`, in order."""
         return [(offered, status) for offered, status in self.models if status.state != "ready"]
 
-    async def look(self, budgets: Budgets, tokens: int, *, now: datetime) -> dict[str, Spent]:
+    async def look(
+        self, budgets: Budgets, tokens: int, *, signatures: int = 0, now: datetime
+    ) -> dict[str, Spent]:
         """Whether one request, with a prompt of about `tokens` by Actio's guess, fits
         the budget of each ready model of the chain that has one: those it doesn't fit
         now, by their names, each with how long until it does and the limit in the way.
-        A model that has no budget, or isn't ready, is never among them.
+        A model that has no budget, or isn't ready, is never among them. Each model is
+        looked at with the request as it is sent it: `signatures` more, the guess at the
+        thoughts' signatures of its earlier calls, for a model that is sent them
+        (`OfferedModel.reads`).
 
         One question to Valkey for the whole chain, and none when no ready model has a
         budget. It writes nothing. Raises `BudgetsUnavailableError` when Valkey doesn't
         answer."""
-        return await _looked((offered for offered, _ in self.ready), budgets, tokens, now=now)
+        return await _looked(
+            (offered for offered, _ in self.ready),
+            budgets,
+            tokens,
+            signatures=signatures,
+            now=now,
+        )
 
     def with_own_waits(self, spent: Mapping[str, Spent], now: datetime) -> dict[str, Spent]:
         """What a look said (`spent`, by name), with each ready model of the chain whose
@@ -1024,17 +1049,25 @@ class Chain:
         return found
 
     def asked_with(
-        self, tokens: int, spent: Mapping[str, Spent], failing: Mapping[str, Failing]
+        self,
+        tokens: int,
+        spent: Mapping[str, Spent],
+        failing: Mapping[str, Failing],
+        *,
+        signatures: int = 0,
     ) -> Asked:
         """Which of the ready models are asked for a request of about `tokens`, a guess
         at its prompt, in which order, and which are passed over for their room (ADR
         0029); or that the request is refused for now, when no model with room for it
         has budget left for it, which `spent` says (`look`, ADR 0030). `failing` says
         which models keep failing (`failing`, ADR 0031), and changes only the order.
+        `signatures`, the guess at the thoughts' signatures of the request's earlier
+        calls, is read by a model that is sent them alone (`OfferedModel.reads`).
 
-        The room first. A model has room when `tokens` is no larger than its `room`.
-        While at least one ready model has room, those that haven't are passed over;
-        when none has, every ready model is left, and none is passed over for its room.
+        The room first. A model has room when the request as it is sent it, `tokens`
+        and, if it is sent them, `signatures`, is no larger than its `room`. While at
+        least one ready model has room, those that haven't are passed over; when none
+        has, every ready model is left, and none is passed over for its room.
 
         Then the budget, of those left. A model has budget when `spent` doesn't name it:
         it has no budget, or the look said that the request fits it now, or the look
@@ -1064,9 +1097,13 @@ class Chain:
         wait is the refusal's. A chain with no ready model has none to ask, and is no
         refusal: its request is nobody's to refuse here."""
         ready = self.ready
-        roomy = [(offered, status) for offered, status in ready if tokens <= offered.room]
+
+        def has_room(offered: OfferedModel) -> bool:
+            return offered.reads(tokens, signatures) <= offered.room
+
+        roomy = [(offered, status) for offered, status in ready if has_room(offered)]
         left = roomy or ready
-        too_small = tuple(offered for offered, _ in ready if tokens > offered.room) if roomy else ()
+        too_small = tuple(offered for offered, _ in ready if not has_room(offered)) if roomy else ()
         budgeted = tuple((offered, status) for offered, status in left if offered.name not in spent)
         unbudgeted = tuple((offered, status) for offered, status in left if offered.name in spent)
         over = tuple((offered, spent[offered.name]) for offered, _ in unbudgeted)
@@ -1093,7 +1130,8 @@ async def look_at_chains(
     One question to Valkey for all of them, however many chains there are: each ready
     model with a budget is looked at once, whichever chains it is in, and none is asked
     when no ready model has a budget. For the list of models, which says what the
-    shortest question to each model would meet now (ADR 0032). It writes nothing. Raises
+    shortest question to each model would meet now (ADR 0032): a question with no
+    earlier calls, so no signatures to read. It writes nothing. Raises
     `BudgetsUnavailableError` when Valkey doesn't answer."""
     ready = {offered.name: offered for chain in chains.values() for offered, _ in chain.ready}
     spent = await _looked(ready.values(), budgets, tokens, now=now)
@@ -1106,15 +1144,21 @@ async def look_at_chains(
 
 
 async def _looked(
-    models: Iterable[OfferedModel], budgets: Budgets, tokens: int, *, now: datetime
+    models: Iterable[OfferedModel],
+    budgets: Budgets,
+    tokens: int,
+    *,
+    signatures: int = 0,
+    now: datetime,
 ) -> dict[str, Spent]:
     """The look of `Chain.look` and `look_at_chains`, written once: whether one request,
     with a prompt of about `tokens`, fits the budget of each of `models` that has one,
-    each taken to be ready. Those it doesn't fit now, by their names, each with how long
-    until it does and the limit in the way. One question to Valkey for all of them, and
-    none when none has a budget."""
+    each taken to be ready, and as each is sent it: with `signatures` more for a model
+    that is sent the thoughts' signatures (`OfferedModel.reads`). Those it doesn't fit
+    now, by their names, each with how long until it does and the limit in the way. One
+    question to Valkey for all of them, and none when none has a budget."""
     each = [
-        (offered, offered.budget.takes(requests=1, tokens=tokens))
+        (offered, offered.budget.takes(requests=1, tokens=offered.reads(tokens, signatures)))
         for offered in models
         if offered.budget is not None
     ]
@@ -1492,9 +1536,11 @@ def counted(
     offered: OfferedModel, budgets: Budgets, tokens: int, clock: Callable[[], datetime]
 ) -> ChatProvider:
     """The client to ask `offered` through, for requests whose prompt is about `tokens`
-    by Actio's guess, which its caller made once (ADR 0030). The model's own client when
-    it has no budget, and Valkey is asked nothing for it. Otherwise one around it, which
-    counts in the model's budget what each request takes:
+    by Actio's guess, which its caller made once (ADR 0030), as this model is sent it:
+    with the thoughts' signatures of its earlier calls, for a model that is sent them
+    (`OfferedModel.reads`). The model's own client when it has no budget, and Valkey is
+    asked nothing for it. Otherwise one around it, which counts in the model's budget
+    what each request takes:
 
     - when its `stream` is called, which the walk does once the model's gate is passed,
       and once for each try: one request from each bucket of requests, and the guess
@@ -1608,8 +1654,9 @@ def asked_through(
     """The client a turn, a title or a gateway's request asks `offered` through, in a
     link of its walk: one that records each try of it in its breaker (ADR 0031), around
     the one `counted` gives, which counts what each request takes of its budget, from
-    `tokens`, the guess its caller made once (ADR 0030). One call gives both, so that no
-    caller has one without the other.
+    `tokens`, the guess its caller made once at the request as this model is sent it
+    (ADR 0030, `OfferedModel.reads`). One call gives both, so that no caller has one
+    without the other.
 
     A try begins when its `stream` is called, which the walk does once the model's gate
     is passed, and once for each try; and it ends when that stream is over, however it
@@ -1854,6 +1901,7 @@ async def build(
                 then=entry.then,
                 tokens_a_minute=entry.tokens_a_minute,
                 budget=budget_of(entry.provider, entry.model, entry.stated),
+                thought_signatures=entry.thought_signatures,
                 breaker=breakers[entry.provider, entry.model],
                 own_wait=own_waits[entry.provider, entry.model],
             )

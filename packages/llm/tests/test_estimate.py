@@ -9,7 +9,14 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from actio_llm import Assistant, Message, System, ToolCall, ToolResult, ToolSpec, User
-from actio_llm.estimate import PER_MESSAGE, PER_PROMPT, call_tokens, prompt_tokens, tokens_in
+from actio_llm.estimate import (
+    PER_MESSAGE,
+    PER_PROMPT,
+    call_tokens,
+    prompt_tokens,
+    signature_tokens,
+    tokens_in,
+)
 
 
 @pytest.mark.parametrize(
@@ -103,9 +110,10 @@ def test_a_call_a_model_writes_counts_as_one_sent_back_in_a_prompt() -> None:
     assert prompt_tokens(with_call) - prompt_tokens([Assistant()]) == call_tokens(call)
 
 
-def test_a_calls_signature_adds_nothing_to_the_guess() -> None:
-    """What a model's server gave with a call goes back with it, and is counted by
-    nobody here: written or sent back, a call counts as its name and arguments alone."""
+def test_a_calls_signature_adds_nothing_to_a_calls_guess_or_a_prompts() -> None:
+    """What a model's server gave with a call goes back with it, and is counted apart
+    (`signature_tokens`), since only some models are sent it: written or sent back, a
+    call counts as its name and arguments alone, and a prompt as every model reads it."""
     call = ToolCall("call-1", "lookup", {"sku": "VC42"})
     signed = ToolCall("call-1", "lookup", {"sku": "VC42"}, "Q2lj" * 176)
     looped: list[Message] = [User("Is it in stock?"), Assistant(tool_calls=(call,))]
@@ -113,6 +121,75 @@ def test_a_calls_signature_adds_nothing_to_the_guess() -> None:
 
     assert call_tokens(signed) == call_tokens(call)
     assert prompt_tokens(looped_signed) == prompt_tokens(looped)
+
+
+def sent_back(*signatures: str) -> Assistant:
+    """An earlier answer whose calls carry these signatures, one call each."""
+    return Assistant(
+        tool_calls=tuple(
+            ToolCall(f"call-{n}", "lookup", {"sku": "VC42"}, signature)
+            for n, signature in enumerate(signatures)
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    ("signature", "tokens"),
+    [
+        ("", 0),
+        ("Q", 1),
+        ("Q2lj", 1),
+        ("Q2ljQ", 2),
+        ("Q2lj" * 100, 100),
+        ("\ud800", 1),  # half a surrogate pair: the three bytes it would take
+        ("ğ" * 6, 3),  # by its bytes, twelve, where its six characters would be two tokens
+    ],
+    ids=["empty", "1 byte", "4 bytes", "5 bytes", "400 bytes", "half a pair", "two-byte letters"],
+)
+def test_a_signature_sent_back_is_four_bytes_a_token_rounded_up(
+    signature: str, tokens: int
+) -> None:
+    messages: list[Message] = [User("Is it in stock?"), sent_back(signature)]
+
+    assert signature_tokens(messages) == tokens
+
+
+def test_eight_digits_of_a_signature_are_two_tokens_where_a_texts_are_eight() -> None:
+    """Never digit by digit, as `tokens_in` counts a text: a signature is base64, full of
+    digits and marks, and its server reads the thought it holds."""
+    assert (signature_tokens([sent_back("12345678")]), tokens_in("12345678")) == (2, 8)
+
+
+def test_a_prompt_without_a_signature_has_none_to_count() -> None:
+    """No call, and a call that carries none: a call's id, name and arguments are
+    `prompt_tokens`' to count."""
+    unsigned = Assistant(tool_calls=(ToolCall("call-1", "lookup", {"sku": "VC42"}),))
+
+    assert signature_tokens([]) == 0
+    assert signature_tokens([User("Is it in stock?"), Assistant("Let me look.")]) == 0
+    assert signature_tokens([User("Is it in stock?"), unsigned]) == 0
+
+
+def test_the_signatures_of_several_calls_are_each_rounded_up_and_added() -> None:
+    """Two calls of one answer, and a call of another answer: 1 byte, 5 bytes and 3, each
+    rounded up by itself, where the nine bytes joined would be 3 tokens."""
+    messages: list[Message] = [
+        User("Is it in stock?"),
+        sent_back("Q", "Q2ljQ"),
+        ToolResult("call-0", "lookup", "3 left"),
+        ToolResult("call-1", "lookup", "2 left"),
+        sent_back("Q2l"),
+    ]
+
+    assert signature_tokens(messages) == 1 + 2 + 1
+
+
+def test_a_signature_in_a_persons_words_is_no_signature() -> None:
+    """Only a call of an earlier answer carries one: the same text in a question is
+    `prompt_tokens`' to count, as any text."""
+    signature = "Q2lj" * 100
+
+    assert signature_tokens([User(signature), System(signature), Assistant(signature)]) == 0
 
 
 def test_a_prompt_counts_the_tools_offered_with_it() -> None:

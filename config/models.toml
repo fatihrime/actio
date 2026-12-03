@@ -93,7 +93,10 @@ kind = "ollama"
 #                    with the call (true or false), as the Gemini API's models do, which
 #                    refuse a call sent back without one. Then a call that has none,
 #                    such as one another server's model made, is sent with the stand-in
-#                    Google documents for it. Left out, false: no signature is sent. See
+#                    Google documents for it, and Actio's guess at a request to such a
+#                    model, by which its room and its budget are judged and its credits
+#                    held, counts the signatures it is sent, at four bytes a token. Left
+#                    out, false: no signature is sent, or counted. See
 #                    docs/adr/0038-a-thoughts-signature-travels-with-its-call.md:
 #
 #   thought_signatures = true

@@ -111,7 +111,7 @@ from actio.usage.limits import (
     UsageLimits,
     UsageUnavailableError,
 )
-from actio_llm import ChatRequest, prompt_tokens
+from actio_llm import ChatRequest, prompt_tokens, signature_tokens
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["gateway"])
@@ -367,20 +367,23 @@ async def create_chat_completion(
         if tools and not any(status.tools for _, status in chain.ready):
             raise Problem(400, CANT_CALL, param="tools")
         messages = openai_format.messages_of(body)
-        # Actio's guess at the prompt, made once: what the credits are held by, each model's
-        # room is held against, and a request is first counted as in a model's budget. The
-        # tools shown to the model are read with the messages.
+        # Actio's guess at the prompt, made once, as every model reads it: the tools shown
+        # to the model are read with the messages. And apart, the thoughts' signatures the
+        # earlier calls are sent back with, which a model that is sent them alone reads.
+        # By the two, each model's room is held against the request as it is sent it, its
+        # budget looked at and taken by that, and the credits held by the largest of them.
         tokens = prompt_tokens(messages, tools)
+        signatures = signature_tokens(messages)
         # As a turn's start does, in its order: the look, a provider's own wait, the
         # breakers, and the one rule.
         try:
-            spent = await chain.look(resources.budgets, tokens, now=now)
+            spent = await chain.look(resources.budgets, tokens, signatures=signatures, now=now)
             unread = None
         except BudgetsUnavailableError as error:
             spent, unread = {}, type(error.__cause__).__name__
         spent = chain.with_own_waits(spent, now)
         failing = chain.failing(now)
-        asked = chain.asked_with(tokens, spent, failing)
+        asked = chain.asked_with(tokens, spent, failing, signatures=signatures)
         if asked.refused is not None:
             # Before the credits are touched: nothing of the request is left behind. A
             # look that couldn't be had is said first, as `_say_how_asked` says it.
@@ -395,14 +398,15 @@ async def create_chat_completion(
             )
             raise _no_budget(asked.refused)
         # The credits are held for the asked model, at its price, whoever answers, and for no
-        # longer an answer than the request asks for.
+        # longer an answer than the request asks for; for a prompt as large as any model
+        # asked reads it, so that the hold doesn't come out short whoever answers.
         reserved = await _reserve(
             usage,
             db,
             key.holder,
             request_id,
             offered,
-            tokens,
+            max(model.reads(tokens, signatures) for model, _ in asked.models),
             openai_format.most_written(body),
             now,
         )
@@ -413,7 +417,7 @@ async def create_chat_completion(
         except Exception:
             await usage.release(reserved, now=now)  # the request never started
             raise
-        _say_how_asked(request_id, chain.passed_over, asked, tokens, unread)
+        _say_how_asked(request_id, chain.passed_over, asked, tokens, signatures, unread)
         stop = openai_format.stops(body)
         # Of any tool, or of the one named: passed on, and the answer held to it either way.
         must_call = openai_format.must_call(body) if tools else None
@@ -454,6 +458,7 @@ async def create_chat_completion(
                 reserved=reserved,
                 budgets=resources.budgets,
                 tokens=tokens,
+                signatures=signatures,
                 pieces=pieces,
                 one_call=openai_format.one_call(body),
                 under_way=under_way,
@@ -673,6 +678,7 @@ def _asked(
     reserved: Reserved,
     budgets: Budgets,
     tokens: int,
+    signatures: int = 0,
     pieces: _Pieces | None = None,
     one_call: bool = False,
     under_way: UnderWay | None = None,
@@ -680,10 +686,12 @@ def _asked(
     """The work the runner runs for the request: its models asked through `relay`, and
     how that ended handed to `outcome`, a mistake of Actio's own too, which the route
     raises, once, or says in a stream's last event. A cancellation from outside cancels
-    `outcome`. A streamed request's pieces, and calls, are handed to `pieces` as they
-    come, and their end once the outcome is in. `one_call`: the answer holds one call of
-    a tool at most. `under_way`, the request's place among what its key has under way,
-    is the relay's to renew, and to give back before the outcome is handed on."""
+    `outcome`. `tokens` and `signatures` are the guesses at the prompt and at its
+    earlier calls' signatures, which the relay gives each model as it is sent them. A
+    streamed request's pieces, and calls, are handed to `pieces` as they come, and their
+    end once the outcome is in. `one_call`: the answer holds one call of a tool at most.
+    `under_way`, the request's place among what its key has under way, is the relay's to
+    renew, and to give back before the outcome is handed on."""
 
     async def work(halt: Halt) -> None:
         try:
@@ -698,6 +706,7 @@ def _asked(
                 reserved=reserved,
                 budgets=budgets,
                 tokens=tokens,
+                signatures=signatures,
                 halt=halt,
                 emit=None if pieces is None else pieces.hand_on,
                 one_call=one_call,
@@ -920,11 +929,14 @@ def _say_how_asked(
     passed_over: Sequence[tuple[OfferedModel, ModelStatus]],
     asked: Asked,
     tokens: int,
+    signatures: int,
     unread: str | None,
 ) -> None:
     """Say in the log, as a turn's start does, which models are passed over, and why,
     which are asked after the others, and a look at the budgets that couldn't be had:
-    names and numbers alone, never a word of the messages."""
+    names and numbers alone, never a word of the messages. A model passed over for its
+    room is said with the request as it is sent it, `tokens` and, for a model that is
+    sent them, `signatures` (`OfferedModel.reads`)."""
     for passed, status in passed_over:
         logger.warning(
             "request %s: model %s is %s, and is passed over", request_id, passed.name, status.state
@@ -936,7 +948,7 @@ def _say_how_asked(
             request_id,
             passed.name,
             passed.room,
-            tokens,
+            passed.reads(tokens, signatures),
         )
     if unread is not None:
         _say_unread(request_id, unread)

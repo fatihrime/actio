@@ -414,6 +414,33 @@ def test_calls_dropped_beside_a_count_are_in_it(ending: Ending) -> None:
     assert counted == Used(12, 4, 5, estimated=False)
 
 
+@pytest.mark.parametrize(
+    "ending",
+    [
+        Ending("stopped", WRITTEN),
+        Ending("completed", WRITTEN, finish_reason="stop"),
+        Ending("failed", WRITTEN, error="tool_not_called"),
+    ],
+    ids=["stopped", "completed", "failed, told"],
+)
+def test_by_guess_the_prompt_is_the_one_given_or_else_the_reservations(ending: Ending) -> None:
+    """A gateway's request gives the prompt as the model that answered was sent it, with
+    the thoughts' signatures of its earlier calls when that model is sent them: by
+    guess, that prompt is counted; left out, the one the credits were held by. With its
+    server's count, the count is taken, whatever is given."""
+    told = ending.status == "failed"
+    written = tokens_in("Hm.") + tokens_in("It is sunny.")
+    counted = replace(ending, usage=COUNTED)
+
+    given = used(ending, RESERVED, prompt_tokens=140, counted_though_failed=told)
+    left_out = used(ending, RESERVED, counted_though_failed=told)
+    by_count = used(counted, RESERVED, prompt_tokens=140, counted_though_failed=told)
+
+    assert given == Used(140, 0, written, estimated=True)
+    assert left_out == Used(40, 0, written, estimated=True)
+    assert by_count == Used(12, 4, 5, estimated=False)
+
+
 def test_a_count_of_nothing_written_beside_calls_dropped_cant_be_right(
     caplog: pytest.LogCaptureFixture,
 ) -> None:

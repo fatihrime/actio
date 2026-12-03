@@ -52,7 +52,7 @@ from actio_llm.errors import (
     UnsupportedFeatureError,
     UnsupportedServerError,
 )
-from actio_llm.estimate import call_tokens, prompt_tokens, tokens_in
+from actio_llm.estimate import call_tokens, prompt_tokens, signature_tokens, tokens_in
 from actio_llm.ollama import LocalModel, ModelInfo, Ollama
 from actio_llm.openai_compatible import OpenAICompatible
 from actio_llm.router import Link, Walk, hands_on
@@ -105,5 +105,6 @@ __all__ = [
     "call_tokens",
     "hands_on",
     "prompt_tokens",
+    "signature_tokens",
     "tokens_in",
 ]

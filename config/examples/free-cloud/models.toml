@@ -147,7 +147,9 @@ thinking_on = { reasoning_effort = "medium" }
 # tool in an answer, and refuse the call sent back without it: `thought_signatures`
 # has each call sent back with its own, and a call that has none, as Groq's model or
 # the local one made it when it answered an earlier step of the program's loop, with
-# the stand-in Google documents.
+# the stand-in Google documents. Actio's guess at a request to either counts the
+# signatures it is sent, which hold the model's thought: a request to Groq's models,
+# which are sent none, doesn't.
 
 # The API sends this model's thoughts only when it is asked to, which `thinking_on`
 # does. A turn that asks for no reasoning is told Actio's own "none", which it takes.

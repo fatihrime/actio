@@ -674,8 +674,8 @@ class Lineup:
     of it (`state`), whether it can reason (`thinking`), and whether it can call tools
     (`tools`), as Ollama says of a model, which every other server is taken to
     (`ModelStatus.tools`). Each has a window of 4,096
-    tokens and answers of 512 at most, no limit of tokens a minute, and no budget, unless
-    a test says otherwise.
+    tokens and answers of 512 at most, no limit of tokens a minute, no budget, and is
+    sent no thoughts' signatures, unless a test says otherwise.
 
     Each is on a provider called `scripted`, as `scripted-<its name>`, unless a test
     gives it another name there (`on_server`): two models with the same name there that
@@ -717,6 +717,7 @@ class Lineup:
         tokens_a_minute: int | None = None,
         budget: Mapping[str, int] | None = None,
         on_server: str | None = None,
+        thought_signatures: bool = False,
     ) -> ScriptedModel:
         """Offer a model called `name` that follows `script`, behind `gate` if any. See
         `ScriptedModel` for `closes_when`, and `offer` for the rest."""
@@ -734,6 +735,7 @@ class Lineup:
             tokens_a_minute=tokens_a_minute,
             budget=budget,
             on_server=on_server,
+            thought_signatures=thought_signatures,
         )
         return model
 
@@ -752,6 +754,7 @@ class Lineup:
         tokens_a_minute: int | None = None,
         budget: Mapping[str, int] | None = None,
         on_server: str | None = None,
+        thought_signatures: bool = False,
     ) -> None:
         """Offer `chat` as the model called `name`, behind `gate` if any: for a model
         that is more than its script, such as one whose server can load it ahead. `then`
@@ -765,7 +768,10 @@ class Lineup:
         provider's limits, such as `{"requests_a_day": 10}`: each figure is kept as the
         catalog keeps it (`actio.catalog.budget_of`). `on_server` is its name on its
         server, `scripted-<name>` unless given, and the models with one name there share
-        one breaker and one provider's own wait."""
+        one breaker and one provider's own wait. `thought_signatures`: whether it is
+        sent the thoughts' signatures of earlier calls, as the models file would say,
+        which only makes a request larger to it by Actio's guess
+        (`OfferedModel.reads`): a scripted model's client is given whatever is asked."""
         model = on_server or f"scripted-{name}"
         self._offered[name] = OfferedModel(
             name=name,
@@ -779,6 +785,7 @@ class Lineup:
             then=tuple(then),
             tokens_a_minute=tokens_a_minute,
             budget=None if budget is None else budget_of(SCRIPTED, model, budget),
+            thought_signatures=thought_signatures,
             breaker=self._breakers.setdefault(model, Breaker()),
             own_wait=self._own_waits.setdefault(model, OwnWait()),
         )

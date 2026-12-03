@@ -459,6 +459,9 @@ async def test_the_example_that_offers_free_cloud_models_opens_with_their_keys(
             }
             for model in catalog
         }
+        signed = {model.name: model.thought_signatures for model in catalog}
+    async with catalogs.build(shipped, ollama_url="http://127.0.0.1:1") as catalog:
+        signed_shipped = {model.name: model.thought_signatures for model in catalog}
 
     assert (file.default, file.titles) == (shipped.default, shipped.titles)
     assert file.models[file.default] == shipped.models[shipped.default]
@@ -567,6 +570,10 @@ async def test_the_example_that_offers_free_cloud_models_opens_with_their_keys(
         "gemini-flash": True,
         "gemini-lite": True,
     }
+    # And the models on offer say so, by which Actio's guess at a request to them counts
+    # the signatures: the Gemini API's two alone, and none of the shipped file's.
+    assert signed == {name: model.thought_signatures for name, model in file.models.items()}
+    assert signed_shipped == {"standard": False}
 
 
 def test_a_file_says_which_models_run_where(tmp_path: Path) -> None:
@@ -597,6 +604,23 @@ def test_a_file_says_which_models_are_sent_their_thoughts_signatures(
 
     assert file.models["big"].thought_signatures is said
     assert file.models["standard"].thought_signatures is False
+
+
+@pytest.mark.parametrize("said", [True, False])
+async def test_a_model_on_offer_is_sent_signatures_as_its_file_says(said: bool) -> None:
+    """Which its client is told, and by which Actio's guess at a request to it counts
+    them (`OfferedModel.reads`)."""
+    file = parsed(
+        GOOD.replace(
+            "thinking = true", f"thinking = false\nthought_signatures = {str(said).lower()}"
+        )
+    )
+
+    async with catalogs.build(file, ollama_url="http://ollama") as catalog:
+        big, standard = catalog.get("big"), catalog.get("standard")
+
+    assert (big.thought_signatures, standard.thought_signatures) == (said, False)
+    assert big.reads(1000, 100) == (1100 if said else 1000)
 
 
 async def test_a_file_names_the_model_that_writes_titles_or_none(tmp_path: Path) -> None:
@@ -1158,10 +1182,12 @@ def offered(
     tokens_a_minute: int | None = None,
     budget: dict[str, int] | None = None,
     chat: Any = None,
+    thought_signatures: bool = False,
 ) -> OfferedModel:
     """A model on offer whose server is never asked, unless it is given a `chat`: for the
     rules that only read it. `budget` is what a models file would state of its provider's
-    limits, on a provider called `cloud`."""
+    limits, on a provider called `cloud`. `thought_signatures`: whether it is sent the
+    thoughts' signatures of earlier calls."""
     return OfferedModel(
         name=name,
         title=name.capitalize(),
@@ -1172,6 +1198,7 @@ def offered(
         chat=chat,
         tokens_a_minute=tokens_a_minute,
         budget=None if budget is None else budget_of("cloud", f"model-{name}", budget),
+        thought_signatures=thought_signatures,
     )
 
 
@@ -1276,6 +1303,39 @@ def test_a_model_that_isnt_ready_never_counts_as_one_with_room() -> None:
         ((small, READY), (smaller, READY)), ()
     )
     assert tiny_and_away.asked_with(5000, NONE_SPENT, NONE_FAILING) == Asked(((large, READY),), ())
+
+
+# A model that is sent back the thoughts' signatures of a request's earlier calls reads
+# them, and its room and its budget go by the request as it is sent it (ADR 0038,
+# revision of 2026-12-03).
+
+
+def test_a_request_to_a_model_sent_signatures_is_larger_by_them_and_to_another_not() -> None:
+    signed, plain = offered("signed", thought_signatures=True), offered("plain")
+
+    assert (signed.reads(1000, 100), plain.reads(1000, 100)) == (1100, 1000)
+    assert (signed.reads(1000, 0), plain.reads(1000, 0)) == (1000, 1000)
+
+
+def test_a_model_sent_signatures_has_room_for_the_request_with_them_or_is_passed_over() -> None:
+    """Two ready models of the same room, which the prompt fits and the prompt with the
+    signatures doesn't: the one that is sent them is passed over, and the other asked.
+    With no signatures, or none told, both are asked, and so are both at the room's
+    edge. Alone, it is asked all the same: a guess never refuses a request."""
+    signed = offered("signed", tokens_a_minute=1000, thought_signatures=True)
+    plain = offered("plain", tokens_a_minute=1000)
+    chain = Chain(((signed, READY), (plain, READY)))
+    both = Asked(((signed, READY), (plain, READY)), ())
+
+    assert chain.asked_with(950, NONE_SPENT, NONE_FAILING, signatures=100) == Asked(
+        ((plain, READY),), (signed,)
+    )
+    assert chain.asked_with(950, NONE_SPENT, NONE_FAILING, signatures=0) == both
+    assert chain.asked_with(950, NONE_SPENT, NONE_FAILING) == both
+    assert chain.asked_with(900, NONE_SPENT, NONE_FAILING, signatures=100) == both
+    assert Chain(((signed, READY), (plain, AWAY))).asked_with(
+        950, NONE_SPENT, NONE_FAILING, signatures=100
+    ) == Asked(((signed, READY),), ())
 
 
 # --- A model's budget, and who is asked for it ----------------------------------------
@@ -1837,6 +1897,27 @@ async def test_a_look_asks_valkey_nothing_when_no_ready_model_has_a_budget(
     assert await Chain(((plain, READY), (away, GONE))).look(budgets_away, 10, now=NOON) == {}
     with pytest.raises(BudgetsUnavailableError):
         await Chain(((away, READY),)).look(budgets_away, 10, now=NOON)
+
+
+async def test_a_look_at_a_model_sent_signatures_is_at_the_request_with_them(
+    budgets: Budgets,
+) -> None:
+    """Two models with the same budget on two servers, each with 200 tokens left of its
+    minute: a request of 150 tokens and 100 of signatures fits the one that isn't sent
+    them, and not the one that is, by its bucket of tokens. Left out, it fits both."""
+    signed = offered("signed", budget={"tokens_a_minute": 8000}, thought_signatures=True)
+    plain = offered("plain", budget={"tokens_a_minute": 8000})
+    [signed_tpm], [plain_tpm] = model_budget(signed).buckets, model_budget(plain).buckets
+    await budgets.add((signed_tpm, 7_000), (plain_tpm, 7_000), now=NOON)  # of 7,200 kept
+    chain = Chain(((signed, READY), (plain, READY)))
+
+    with_them = await chain.look(budgets, 150, signatures=100, now=NOON)
+    left_out = await chain.look(budgets, 150, now=NOON)
+
+    assert list(with_them) == ["signed"]
+    assert with_them["signed"].limit == signed_tpm
+    assert with_them["signed"].wait > timedelta(0)
+    assert left_out == {}
 
 
 class Looking(Budgets):

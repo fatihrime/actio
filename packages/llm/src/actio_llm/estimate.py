@@ -23,6 +23,14 @@ that JSON: under half.
 So the guess can be a third out either way, because tokenizers differ. A caller that
 must not come out short adds its own margin, and corrects itself with the provider's
 count when one arrives.
+
+A thought's signature that an earlier call of a tool is sent back with is guessed at
+apart (`signature_tokens`), by the third rule alone, four bytes to a token: only a model
+that is sent signatures reads them, and its server reads the thought a signature holds,
+never the signature's text digit by digit. Against the Gemini API's counts of
+2026-11-28 and 2026-12-01, for the signature of a thought of a thousand tokens and more
+it came to between 1.03 and 1.28 of the tokens of the answer that wrote it, and for one
+of a short thought, or of none, to 51 to 91 tokens more than the provider counted.
 """
 
 import json
@@ -66,13 +74,36 @@ def call_tokens(call: ToolCall) -> int:
     """About how many tokens a call of a tool is, as a model writes it, or is sent it
     back in an earlier answer: its name, and its arguments' JSON text, with its
     characters as they are. A model reads and writes the characters, never JSON's
-    escapes of them, which would count a letter outside ASCII several times over."""
+    escapes of them, which would count a letter outside ASCII several times over. Never
+    the thought's signature it may carry, which only some models are sent back
+    (`signature_tokens`)."""
     return tokens_in(call.name) + tokens_in(json.dumps(call.arguments, ensure_ascii=False))
 
 
+def signature_tokens(messages: Sequence[Message]) -> int:
+    """About how many tokens the thoughts' signatures of a prompt's earlier calls of
+    tools are, to a model that is sent them back: each call's signature as its text, at
+    `BYTES_PER_TOKEN` bytes a token, rounded up by itself, and an empty one nothing. A
+    model's server reads the thought a signature holds, never its digits and marks one
+    by one, as `tokens_in` would count them. Half of a surrogate pair counts as the
+    three bytes it would take: it never raises.
+
+    Apart from `prompt_tokens`, which every model reads: only some models are sent the
+    signatures. The stand-in a client writes itself for a call that has none is in no
+    message, and counts nothing: it holds no thought."""
+    total = 0
+    for message in messages:
+        if isinstance(message, Assistant):
+            for call in message.tool_calls:
+                size = len(call.signature.encode(errors="surrogatepass"))
+                total += math.ceil(size / BYTES_PER_TOKEN)
+    return total
+
+
 def prompt_tokens(messages: Sequence[Message], tools: Sequence[ToolSpec] = ()) -> int:
-    """About how many tokens a prompt is: its messages, the tools offered with it, and
-    what a chat template adds around them."""
+    """About how many tokens a prompt is, to every model: its messages, the tools offered
+    with it, and what a chat template adds around them. The thoughts' signatures its
+    earlier calls carry are not in it (`signature_tokens`)."""
     total = PER_PROMPT
     for message in messages:
         total += PER_MESSAGE + tokens_in(message.content)
