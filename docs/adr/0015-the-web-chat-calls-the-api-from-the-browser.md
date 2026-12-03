@@ -1174,3 +1174,64 @@ Made on purpose, the text put into the box by the element's prototype setter, wi
 - **A draw can no longer change the box's text.** Whatever is to change it later writes it by hand, through the one function.
 
 **Why now, and not at the start:** the box was given its `value` by the page since the chat page came, on 2026-11-14. The fault needs a commit inside one event's dispatch, and was seen in one engine on a busy machine, about once in a hundred loads. It was met on 2026-11-30, as a countdown that never came in a look, traced to the page on 2026-12-01, and to its commit on 2026-12-02.
+
+### 2026-12-03: how fast a model wrote is counted from its first piece on
+
+**The fault.** Under an answer the page says how fast its model wrote (revision "an answer says what it took"). Where the model's server says how long it took to write (`generation_ms`, which Ollama and Groq give), the page divides all of the answer's tokens by that. Where it says nothing of it, as the Gemini API's OpenAI-compatible layer, the page divided all of `output_tokens` by the time from `first_word_at` to `finished_at`. The Gemini API reasons before it sends a first piece, and its thoughts are in `output_tokens`, whether it sends them or not: the tokens written before the first piece were counted, and their time wasn't, so the rate read too high. [ADR 0027](0027-cloud-models-through-their-openai-compatible-layers.md) named it under "Known, and left".
+
+**What the server says.** The Gemini API's layer states a running count on every chunk of a stream: `usage`, with `prompt_tokens`, `completion_tokens` and `total_tokens`, of which `total_tokens` less `prompt_tokens` is everything written so far, thoughts included (measured below). The client's recorded answers hold the same: the first chunk of `thoughts.json` says 336 tokens written, of 1,887 at the end; the one piece of `reasoning_unseen.json`, `gemini-3.6-flash`'s, 166 of 166; the first of `answer.json`, 2 of 7.
+
+**Options considered:**
+
+1. **No rate for a turn that asked for reasoning,** the page alone.
+    - Con: it takes a figure away where it is 14 to 18 % off, with the thoughts shown, and leaves a model that reasons in a turn that asked for none as far off as its unseen thoughts are long, 7 to 8 times in the two answers measured: `gemini-3.6-flash` told nothing reasons so (`reasoning_unseen.json`), which the shipped example keeps from happening by telling it "none", and an installation's own file may not.
+2. **All the tokens over the time from the question,** `started_at` to `finished_at`.
+    - Con: wrong the other way. The server waited 1.8 to 10 s before its first piece, and had written 1 to 284 tokens by then, the unseen thoughts aside: of the five answers whose thoughts were shown or that didn't reason, this would say 122 to 215 tokens a second, where they were written at 290 to 394 after their first piece.
+3. **A time of writing reckoned by Actio,** a `generation_ms` made by the client or the API.
+    - Con: it would pass an estimate as the server's own time, which is what the record says that member is.
+4. **The count the server states with the first piece, carried to the page.** Chosen.
+
+**Decision: the count the model's server states with the first piece of the answer travels from the model client to the page, and the rate by the clock is the tokens written after the first piece, over the time from the first piece to the end.** Both numbers are the server's, and both moments Actio's clock's: the page still adds up nothing, it subtracts and divides.
+
+- **The client** (`actio_llm`) hands on `Finish.first_piece_tokens`: how many of `usage.output_tokens` the provider had counted when the first piece came, that piece's included. The OpenAI-compatible adapter reads it from the very chunk from which it first hands on an event, by the same reading as the answer's whole count, and only when that chunk carries a count it can read: never an earlier chunk's, nor a later one's. A chunk whose text is only a thought's opening tag hands on nothing, and is no first piece; a call of a tool alone is handed on with the finish, whose count is the whole answer's. A server that counts at the end alone, as Groq's layer and the fake model, gives none, unless its first piece and its count came in one chunk. The Ollama adapter gives none: Ollama says its own time. The client hands on what the server said, and judges nothing.
+- **The API** keeps it on the turn's record, `turns.first_word_tokens` (migration 0019, [ADR 0014](0014-turns-streamed-in-the-ai-sdks-format.md), revision "a turn says how many tokens its first word came with"), for a completed turn alone, only beside a count of the whole answer that the turn keeps (`believed`), and only when it can be right, from 0 to `output_tokens`: one rule, beside the one for the server's times (`_first_word_tokens` in `actio.chat.answering`). A count that can't be right is a warning by the turn's id, with the two numbers alone, and is not kept: it never keeps the answer from being recorded.
+- **The page** (`lib/chat/figures.ts`): by the server's own time, which comes first, all the tokens over `generation_ms`, as before. By the clock, `output_tokens` less `first_word_tokens`, over `first_word_at` to `finished_at`, said only over `SHORTEST_WRITING_MS` at least, as before. Its edges:
+    - **no count in the record,** as every turn stored before it has, and as a server that counts at the end alone, and so sends each token as it writes it, gives: all of `output_tokens`, as before, in the same words;
+    - **a count that can't be right,** more than `output_tokens` or less than none, which the API never stores: no rate;
+    - **nothing written after the first piece,** the count equal to all the tokens, as an answer of one piece: no rate, and never "0.0".
+
+**Tests:**
+
+- the client's rule, case by case (`packages/llm/tests/test_openai_compatible.py`): the first piece's own count; the first piece in a later chunk; a count before the first piece and none with it; a count at the end alone; a thought's opening tag alone, which is no piece; a thought first; a call alone, handed on with the finish; a count on the first piece's chunk that can't be read; the whole answer and its count in one chunk; and the count no part of the answer's. The recorded answers, read apart from the client (`test_cloud.py`): 336, 166 and 2 for the Gemini API's three above, 32 for its two calls, and none for Groq's two, and the client holds to the same reading of each;
+- the API's rule (`test_answering.py`): kept from 0 to all of the answer; not kept, and said, past it, below none and past what a row holds; and nothing kept and nothing said without a count, beside a count of the answer not believed or none, and without a first piece. Through the route (`test_turns_running_api.py`): the count in the stream's last chunk, the conversation read and the row, and none in its first chunk; a count that can't be right, and the answer recorded all the same; none beside a count of the answer not believed, or none; none for a stopped turn or a failed one; and a stand-in's own count;
+- the page's rule (`lib/chat/figures.test.ts`), each by its words: a count known; none, and a count of nothing; `generation_ms` before a count; the count equal to all the tokens, more than all, less than none; less than a quarter of a second after the first piece. A recording was added, of a model asked to think that thought unseen, with the first unseen answer measured below rounded to what a test's clock moves by (`thought_unseen.sse`): the line under it says "260 tokens a second · first word after 4.1 s · 1,700 credits", arrived and stored, and never the 1,864 of the rule before (`components/chat/figures.test.tsx`); the real `ai` package reads the member from it (`tests/contract/turn-stream.test.ts`).
+
+**Measured** on 2026-12-03, seven real answers of `gemini-3.5-flash-lite`, each chunk stamped by the client's clock:
+
+| Asked | Tokens written | First piece after | Counted at the first piece | Ended after | The page's rule before | Tokens after the first piece, over the time after it | All the tokens, over the time from the question |
+|---|---|---|---|---|---|---|---|
+| Thoughts shown, level high | 2,346 | 5,316 ms | 284 | 10,899 ms | 420 | 369 | 215 |
+| The same | 1,848 | 10,004 ms | 251 | 14,062 ms | 455 | 394 | 131 |
+| The same | 1,812 | 9,245 ms | 277 | 14,533 ms | 343 | 290 | 125 |
+| No reasoning | 477 | 1,764 ms | 2 | 3,298 ms | 311 | 309 | 145 |
+| The same | 720 | 3,554 ms | 1 | 5,884 ms | 309 | 309 | 122 |
+| Reasoning, level high, thoughts not asked for | 1,678 | 4,147 ms | 1,444 | 4,982 ms | 2,010 | 280 | 337 |
+| The same | 2,052 | 7,136 ms | 1,810 | 8,311 ms | 1,746 | 206 | 247 |
+
+- **With the thoughts shown, the rule before read 14 to 18 % too high** (420 for 369, 455 for 394, 343 for 290), **and with the thoughts unseen 7 to 8 times too high** (2,010 for 280, 1,746 for 206).
+- **Counting the time from the question is no fix:** the server waited 1.8 to 10 s before its first piece, and had written 1 to 284 tokens by then, the unseen thoughts aside, so that rule would say 122 to 215 of the five answers whose thoughts were shown or that didn't reason, which were written at 290 to 394 a second after their first piece. (The rates are worked out from the stamps to a tenth of a millisecond; the times in the table are rounded to one.)
+- **ADR 0027's own figure,** "544 tokens a second, where 270 is nearer", took the time from the question, so its 270 was too low. The fault is real, and its size was overstated for an answer whose thoughts are shown.
+- **Through the whole stack,** on the maintainer's own, with the cloud example's files, a guest in Chromium and `gemini-3.5-flash-lite` chosen in the picker, two answers:
+    - **with "Think before answering" on,** the line said "450 tokens a second · first word after 4.8 s · 2,471 credits · answered by Gemini 3.5 Flash-Lite". The turn's record: 2,431 tokens written, 292 of them counted by the first piece, which came 4,792 ms after the question, and the end 4,751 ms after that, so 2,139 tokens in that time. The rule before would have said 512 of it, and the time from the question 255;
+    - **with it off,** "315 tokens a second · first word after 6.3 s · 842 credits · answered by Gemini 3.5 Flash-Lite": 802 tokens, 2 by the first piece, and 2,541 ms from it to the end, where the rule before would have said 316;
+    - the same words after a reload, no warning in the API's log, and no error of the page. `gemini-3.6-flash` was not asked: its recorded answer states its count as flash-lite's do (`reasoning_unseen.json`), and a free account has 20 requests of it a day.
+- **Planted,** one at a time in a scratch copy of the tree: 30 mistakes, 7 in the client's reading of the count, 9 in the API's rule for keeping it, 6 in what passes it on and in the migration, and 8 in the page's rule. 28 each fail a test. The other two are no mistakes: without either of two of the page's guards, against a count above all the tokens and against nothing written after the first piece, the page says the same, since a rate of nothing or less is no figure by an older rule. Both stay, so that no rate is ever worked out from a count that can't be right.
+- **A count stated as `true`,** found at the review: the client took it for the number 1, as Python counts it, and a column of whole numbers stores it as 1, tried on a throwaway Postgres through the API's own driver. The client now takes no count that is no whole number, of an answer or of its first piece: an answer whose server states one is counted by guess, as one whose server states none.
+
+**What it leaves:**
+
+- **A server that states no count with its first piece, and writes before it,** as none we know does, is still timed too fast.
+- **A rate over a short tail after long unseen thoughts rests on few tokens:** 234 in 0.9 s of the recorded answer.
+- **Older turns have no count,** and keep the old rule's words.
+
+**Why now, and not at the start:** the rate came on 2026-11-23, and was measured with Ollama, which says its own time. The Gemini API's models came two days later, with ADR 0027, which named the fault and left it.

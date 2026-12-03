@@ -326,3 +326,15 @@ A turn offers no tools, and told nothing of it, Groq's `gpt-oss` models called o
 ### 2026-12-03: a turn whose model called a tool has a code of its own, and is counted
 
 Two sentences of this record no longer hold whole. The decision's "**A failed turn has a code:** `model_unavailable`, `model_missing`, `context_overflow`, `model_refused`, `answer_interrupted`, `model_error`, `internal_error`" has one more, `tool_not_offered`: the turn's model called a tool, which a turn never offers. And the revision "a turn is paid for"'s `data-usage-warning`, "sent just before `finish`", is sent by such a turn too, which is counted all the same, before its outcome's metadata and its `error`, whose words then say that what the model wrote was counted. One recording was added, `tool_not_offered.sse`. The reasons and the tests are in [ADR 0037](0037-a-chat-completions-model-may-call-its-programs-tools.md), revision of this day.
+
+### 2026-12-03: a turn says how many tokens its first word came with
+
+The page now says how fast a model wrote from its first piece on ([ADR 0015](0015-the-web-chat-calls-the-api-from-the-browser.md), revision "how fast a model wrote is counted from its first piece on"), and needs what the model's server had counted by that piece, which nothing in the record said.
+
+- **What is recorded:** `turns.first_word_tokens` (migration 0019), how many of `output_tokens` the model's server had counted when the first piece of the answer came, that piece's included, as its client hands it on (`actio_llm.Finish.first_piece_tokens`). A server that counts as it writes states it with every piece, as the Gemini API's layer does, and one that reasons before it sends anything has counted its thoughts by then.
+- **When:** with the turn's outcome, where every ending is written (`_end` in `actio.chat.turns`), for a completed turn whose count of the whole answer is kept, and only when it can be right, from 0 to `output_tokens` (`_first_word_tokens` in `actio.chat.answering`). One that can't be right is a warning by the turn's id with the two numbers alone, and is not kept.
+- **What has none:**
+    - **a turn whose model's server said no count with its first piece:** one that counts at the end alone, as Groq's layer, Ollama and the fake model; and one whose count of the whole answer wasn't believed, or wasn't said;
+    - **every other ending,** stopped, failed, interrupted, cut at its time or given up on: the model's last event, which says it, didn't come, or its process said nothing of it;
+    - **the turns there were before:** nothing had kept the count.
+- **Where it is said:** `TurnOut.first_word_tokens`, after `first_word_at`: in the stream's `start` chunk (empty), its `finish` chunk and the conversation read. Every recorded stream's turn has the member now, empty, and nothing else of them changed. One recording was added: a model asked to think, whose server says no time of its own and had counted 1,444 of its 1,678 tokens by its first piece, with a clock that moves between the question, the first piece and the end (`thought_unseen.sse`).
