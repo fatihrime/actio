@@ -234,10 +234,10 @@ def guess_at(question: str, clock: Any) -> int:
 
 def waited_for(limit: Bucket, amount: int) -> int:
     """How many whole seconds an empty bucket makes `amount` wait, rounded up and 1 at
-    the least: as long as `amount` moves its moment, in whole milliseconds rounded down,
+    the least: as long as `amount` moves its moment, in whole microseconds rounded down,
     as the budgets' script counts it."""
     assert amount <= limit.size  # more than a bucket holds waits for a full one
-    return max(1, math.ceil(amount * limit.period_ms // limit.size / 1000))
+    return max(1, math.ceil(amount * limit.period_ms * 1_000 // limit.size / 1_000_000))
 
 
 @pytest.fixture
@@ -382,7 +382,7 @@ async def test_a_model_is_asked_last_by_each_limit_of_its_budget_and_the_line_na
     [request] = stand_in.requests
     [limit] = budget.buckets
     amount = 1 if limit.counts == "requests" else prompt_tokens(request.messages)
-    seconds = max(1, math.ceil(amount * limit.period_ms // limit.size / 1000))
+    seconds = max(1, math.ceil(amount * limit.period_ms * 1_000 // limit.size / 1_000_000))
     turn_id = turn_of(response)["id"]
     assert told(caplog, turn_id) == [
         asked_last(turn_id, "standard", seconds, words),

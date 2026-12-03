@@ -18,6 +18,19 @@ time adds up. It does two things, and refuses nothing:
 
 Who is asked, and what a request takes, is decided above this, in `actio.catalog`.
 
+A call comes with a moment, which the caller stamps it with: a look the moment its
+request arrived, an add the moment it is made. So calls reach the script in another order
+than they were stamped in, and a look may come after the adds of requests that arrived
+after it. A bucket judges a call at the call's own moment, or at the moment the bucket
+was last written at when that is later by no more than `LATE_AT_MOST`: a call that much
+behind, or less, is judged at no earlier moment than that one. It is the moment of the
+bucket's last add, when that add left it short of full: one that left it full left
+nothing stored, and a call stamped before it is judged at its own moment. A moment later
+still is taken for another clock's: a caller's clock ran ahead, or the call was that long
+on its way, and the call is judged at its own moment. Moments are counted in whole
+microseconds, and an amount moves a bucket's by its share of the period, rounded down to
+a microsecond, to the unit for a bucket that holds fewer than 94,906,265.
+
 The rate limiter beside this (`rate_limit.py`) counts one attempt at a time, and refuses
 one that doesn't fit. A bucket here holds many tokens, more than one a millisecond in a
 large one, takes whole amounts, which may be put right later, and never refuses: a look
@@ -39,7 +52,18 @@ type Period = Literal["minute", "day"]
 _PERIODS_MS: dict[Period, int] = {"minute": 60_000, "day": 86_400_000}
 _PROVIDER = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
-_MILLISECOND = timedelta(milliseconds=1)
+_MICROSECOND = timedelta(microseconds=1)
+
+LATE_AT_MOST = timedelta(minutes=1)
+"""How much earlier than the moment a bucket was last written at a look or an add may be
+stamped, and still be judged at that moment (ADR 0030, revision of 2026-12-03). How far
+behind a call is stamped is made of how long its request takes to reach it, not of a
+budget's period: a look was seen to reach the script up to 1.0 s after its stamp, with
+120 requests at once, and on its way a request may wait 30 s for a database connection
+(SQLAlchemy's pool `timeout`, which `create_engine` in `actio.core.database` leaves as it
+is) and 10 s for a model's status (`Timeouts.request_s` in `actio_llm.wire`). Not the
+rate limiter's own: what lies between a stamp and a look is not what lies between a stamp
+and the limiter."""
 
 
 class BudgetsUnavailableError(Exception):
@@ -109,15 +133,27 @@ class Budgets:
         all, `timedelta(0)`, when it fits now. An amount larger than a bucket's size fits
         it when it is full. Writes nothing.
 
+        `now` is the moment the look's request arrived. Each bucket judges the look at
+        it, or at the moment that bucket was last written at, when that is later than
+        `now` by no more than `LATE_AT_MOST`, and counts the wait from the moment it
+        judged the look at, in whole microseconds.
+
         Raises `BudgetsUnavailableError` when Valkey doesn't answer."""
         if any(amount < 0 for _, amount in amounts):
             raise ValueError("a look is for an amount of 0 or more")
         waits = await self._call("look", amounts, now)
-        return [timedelta(milliseconds=wait) for wait in waits]
+        return [timedelta(microseconds=wait) for wait in waits]
 
     async def add(self, *amounts: tuple[Bucket, int], now: datetime) -> None:
         """Take each amount from its bucket, or give it back when it is negative. Never
         refused: a bucket goes no lower than empty, and no higher than full.
+
+        `now` is the moment of the add. Each bucket judges the add at it, or at the
+        moment that bucket was last written at, when that is later than `now` by no more
+        than `LATE_AT_MOST`, and, unless the add leaves it full, is written with the
+        moment it judged the add at. An amount moves the moment a bucket is full again by
+        its share of the period, rounded down to a whole microsecond, as the module's
+        own text says for which sizes to the unit.
 
         Raises `BudgetsUnavailableError` when Valkey doesn't answer."""
         await self._call("add", amounts, now)
@@ -130,10 +166,15 @@ class Budgets:
     ) -> list[int]:
         if not amounts:
             return []
-        # Whole milliseconds, without a float between.
-        args: list[str | int] = [operation, (now - _EPOCH) // _MILLISECOND]
+        # Whole microseconds, without a float between: the moment, the bound, and each
+        # period, its milliseconds times 1,000.
+        args: list[str | int] = [
+            operation,
+            (now - _EPOCH) // _MICROSECOND,
+            LATE_AT_MOST // _MICROSECOND,
+        ]
         for bucket, amount in amounts:
-            args += [bucket.size, bucket.period_ms, amount]
+            args += [bucket.size, bucket.period_ms * 1_000, amount]
         try:
             answered = await self._run(keys=[self.key(bucket) for bucket, _ in amounts], args=args)
         except (ValkeyError, OSError) as error:

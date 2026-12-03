@@ -1805,7 +1805,7 @@ async def test_a_request_no_model_has_budget_for_is_refused_for_now_before_its_c
     budget = budget_of(catalog, "standard")
     await spend(budgets, budget, clock.now)
     [limit] = budget.buckets
-    seconds = max(1, math.ceil(limit.period_ms // limit.size / 1000))
+    seconds = max(1, math.ceil(limit.period_ms * 1_000 // limit.size / 1_000_000))
 
     response = await opened.ask(asked())
 

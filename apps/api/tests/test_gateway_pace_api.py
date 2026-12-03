@@ -708,7 +708,7 @@ async def test_a_request_past_its_models_name_takes_its_token_whatever_its_answe
         budgets = Budgets(valkey, prefix=f"{settings.valkey_prefix}:b")
         await budgets.add(*((bucket, bucket.size) for bucket in budget.buckets), now=clock.now)
         [limit] = budget.buckets
-        seconds = max(1, math.ceil(limit.period_ms // limit.size / 1000))
+        seconds = max(1, math.ceil(limit.period_ms * 1_000 // limit.size / 1_000_000))
         said = openais(
             "No model can take this request right now: this installation has reached the"
             f" limits of its models' providers. Try again in {seconds} seconds.",

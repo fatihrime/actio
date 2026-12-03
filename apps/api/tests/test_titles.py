@@ -2539,7 +2539,7 @@ async def test_what_a_titles_request_takes_is_dated_by_the_workers_clock_as_it_g
     [minute] = budget.buckets
     async with open_resources(settings) as resources:
         [full_in] = await resources.budgets.look((minute, minute.size), now=clock.now)
-    assert full_in == timedelta(milliseconds=(420 - guess) * 60_000 // 900)
+    assert full_in == timedelta(microseconds=(420 - guess) * 60_000_000 // 900)
 
 
 async def test_the_log_says_who_is_passed_over_for_its_room_before_who_is_asked_last(

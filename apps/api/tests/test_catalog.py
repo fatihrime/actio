@@ -1805,7 +1805,7 @@ async def test_a_look_says_of_each_ready_model_with_a_budget_whether_a_request_f
     without, away = offered("without"), offered("away", budget={"requests_a_day": 1})
     rpm, tpm = model_budget(tokens_first).buckets
     other_rpm, other_tpm = model_budget(requests_first).buckets
-    # 500 tokens are 4,166 ms of 7,200 a minute, and a request 2,222 of 27.
+    # 500 tokens are 4,166,666 us of 7,200 a minute, and a request 2,222,222 of 27.
     await budgets.add((rpm, 27), (tpm, 7_000), (other_rpm, 27), (other_tpm, 6_900), now=NOON)
     await budgets.add((model_budget(away).buckets[0], 1), now=NOON)
     chain = Chain(
@@ -1821,8 +1821,8 @@ async def test_a_look_says_of_each_ready_model_with_a_budget_whether_a_request_f
     found = await chain.look(budgets, 500, now=NOON)
 
     assert found == {
-        "tokens": Spent(timedelta(milliseconds=2_499), tpm),
-        "requests": Spent(timedelta(milliseconds=2_222), other_rpm),
+        "tokens": Spent(timedelta(microseconds=2_499_999), tpm),
+        "requests": Spent(timedelta(microseconds=2_222_222), other_rpm),
     }
     assert found["requests"].seconds == 3
     assert Spent(timedelta(milliseconds=1), tpm).seconds == 1
@@ -2128,7 +2128,7 @@ async def test_each_part_of_what_a_request_takes_is_dated_when_it_happens(
     )
     # Nothing of the request is left a minute after it was taken: only the count's
     # difference, 200 tokens, taken a minute later.
-    assert waits == [timedelta(0), timedelta(milliseconds=200 * 60_000 // 900)]
+    assert waits == [timedelta(0), timedelta(microseconds=200 * 60_000_000 // 900)]
 
 
 async def test_a_take_that_cant_be_counted_fails_nothing_and_nothing_is_put_right(
