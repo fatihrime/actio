@@ -460,6 +460,11 @@ async def test_the_example_that_offers_free_cloud_models_opens_with_their_keys(
             for model in catalog
         }
         signed = {model.name: model.thought_signatures for model in catalog}
+        begins_within = {
+            model.name: model.chat.timeouts.first_event_s
+            for model in catalog
+            if isinstance(model.chat, OpenAICompatible)
+        }
     async with catalogs.build(shipped, ollama_url="http://127.0.0.1:1") as catalog:
         signed_shipped = {model.name: model.thought_signatures for model in catalog}
 
@@ -479,18 +484,46 @@ async def test_the_example_that_offers_free_cloud_models_opens_with_their_keys(
         "groq-large": ("gemini-lite", "standard")
     }
     # A cloud server that hasn't begun an answer in half a minute has more likely hung
-    # than is still loading: the model that stands in is asked sooner.
+    # than is still loading: the model that stands in is asked sooner. But for
+    # gemini-3.6-flash, which nothing stands in for, and whose answers were seen to begin
+    # after up to 95.4 s: the same server and key once more, on a table of its own that
+    # gives it two minutes, and the other model of that server on the first.
     assert {name: provider.begins_within_seconds for name, provider in file.providers.items()} == {
         "ollama": None,
         "groq": 30,
         "gemini": 30,
+        "gemini-patient": 120,
     }
-    # Nothing measured says that a cloud server needs another time for a whole answer
-    # than the client's five minutes.
+    assert {name: model.provider for name, model in file.models.items()} == {
+        "standard": "ollama",
+        "groq-large": "groq",
+        "groq-small": "groq",
+        "gemini-flash": "gemini-patient",
+        "gemini-lite": "gemini",
+    }
+    gemini, patient = file.providers["gemini"], file.providers["gemini-patient"]
+    assert (patient.kind, patient.url, patient.api_key_env) == (
+        gemini.kind,
+        gemini.url,
+        gemini.api_key_env,
+    )
+    assert begins_within == {
+        "groq-large": 30,
+        "groq-small": 30,
+        "gemini-flash": 120,
+        "gemini-lite": 30,
+    }
+    # Each a whole answer in the client's five minutes: of those measured at each model's
+    # longest, the slowest, gemini-3.6-flash's of 8,188 tokens, took 87.7 s.
     assert {
         name: (provider.answers_within_seconds, provider.timeouts.answer_s)
         for name, provider in file.providers.items()
-    } == {"ollama": (None, 300), "groq": (None, 300), "gemini": (None, 300)}
+    } == {
+        "ollama": (None, 300),
+        "groq": (None, 300),
+        "gemini": (None, 300),
+        "gemini-patient": (None, 300),
+    }
     # Each cloud model's own window, and the tokens a minute its free plan takes: a
     # request larger than those isn't sent there while another model has room for it.
     assert {
@@ -535,7 +568,7 @@ async def test_the_example_that_offers_free_cloud_models_opens_with_their_keys(
             "tokens_a_day": None,
         },
     }
-    # Nine tenths of each, under each model's own name on its server.
+    # Nine tenths of each, under each model's own name on its server, and its provider's.
     assert kept_to == {
         "standard": None,
         "groq-large": {
@@ -551,9 +584,9 @@ async def test_the_example_that_offers_free_cloud_models_opens_with_their_keys(
             "tokens a day": ("groq", "openai/gpt-oss-20b", 180_000),
         },
         "gemini-flash": {
-            "requests a minute": ("gemini", "gemini-3.6-flash", 4),
-            "requests a day": ("gemini", "gemini-3.6-flash", 18),
-            "tokens a minute": ("gemini", "gemini-3.6-flash", 225_000),
+            "requests a minute": ("gemini-patient", "gemini-3.6-flash", 4),
+            "requests a day": ("gemini-patient", "gemini-3.6-flash", 18),
+            "tokens a minute": ("gemini-patient", "gemini-3.6-flash", 225_000),
         },
         "gemini-lite": {
             "requests a minute": ("gemini", "gemini-3.5-flash-lite", 13),

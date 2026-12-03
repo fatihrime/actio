@@ -42,12 +42,17 @@ any of its limits. A model of the file on another server is asked nothing, and i
 limits are named as not checked.
 
 A model whose provider was too busy to answer its question, with 503, is no failure
-either: that says nothing of the key or of the file. It is said and counted, its window
-and its longest answer, which are read before the question, are held all the same, and
-the limits an answer's headers would have stated are named as not checked. Any other
-refusal of a question fails, and is printed with up to REFUSAL_SHOWN_AT_MOST characters
-of what the provider says: the Gemini API names the limit that was reached, and its
-value, only after three sentences of other text.
+either: that says nothing of the key or of the file. Nor is a model whose provider said
+nothing for REQUEST_S after its question: the provider took the key and listed the
+model before the question was asked, and the Gemini API was seen to begin an answer
+after more than a minute. Each is said, and counted apart from the other; its window and
+its longest answer, which are read before the question, are held all the same, and the
+limits an answer's headers would have stated are named as not checked. A list of models
+or a description that isn't answered in time still fails: what such a silence says of
+the key or the address is not known. So does a question that couldn't connect, or
+couldn't be sent, in time. Any other refusal of a question fails, and is printed with
+up to REFUSAL_SHOWN_AT_MOST characters of what the provider says: the Gemini API names
+the limit that was reached, and its value, only after three sentences of other text.
 
 Questions go to the providers' own addresses, written below, whatever url a table
 gives: a key goes nowhere a file names. A table whose url isn't its provider's
@@ -69,10 +74,10 @@ path are printed, with the key hidden in them as in a provider's text: what stan
 before its host's `@`, its query and its fragment are each printed as HIDDEN, since a
 url may carry a secret.
 
-Exit status: 0 when every check that had a key passed, a model too busy to answer
-failing nothing; 1 when one failed, a figure too large included, when none had a key,
-since a run that checked nothing is no pass, and when the models file can't be read; 2
-for arguments that can't be read.
+Exit status: 0 when every check that had a key passed, a model too busy to answer, or
+one that didn't answer in time, failing nothing; 1 when one failed, a figure too large
+included, when none had a key, since a run that checked nothing is no pass, and when
+the models file can't be read; 2 for arguments that can't be read.
 
 Usage: preflight.py [--models-file PATH] [PROVIDER[=MODEL,...] ...]   (--help says more)
 """
@@ -171,6 +176,21 @@ class TooBusyError(CheckError):
     seen to help, and each try may count against the account's limits."""
 
 
+class SilentError(CheckError):
+    """A provider said nothing for REQUEST_S after a request was sent: the HTTP client's
+    read timed out (`httpx2.ReadTimeout`). A failure, as every `CheckError` is, but for a
+    model's question, which `model_checked` takes for a `NotInTimeError`."""
+
+
+class NotInTimeError(CheckError):
+    """A model's provider said nothing for REQUEST_S after its question. The question is
+    asked only once the provider took the key and listed the model, so it says nothing of
+    the key, the account or the models file, and is no failure: the limits an answer's
+    headers would have stated aren't checked, and nothing is asked a second time. Seen on
+    2026-12-01 and 2026-12-03, `gemini-3.6-flash` began some of its answers after more
+    than a minute, and said nothing to other questions for four minutes."""
+
+
 @dataclass(frozen=True)
 class Stated:
     """What a provider stated of one of the models file's figures for a model: the
@@ -261,7 +281,8 @@ class Asking:
         """One request, whatever it is answered with. A request whose address can't be
         made, as with a page token longer than an address may hold, and a provider that
         can't be reached or doesn't answer in time, are failures, named by the error's
-        kind alone."""
+        kind alone. A provider that said nothing for REQUEST_S raises `SilentError`, which
+        a model's question alone takes for no failure."""
         name = self.provider.name
         try:
             return self.client.request(method, url, headers=headers, params=params, json=body)
@@ -271,8 +292,11 @@ class Asking:
             ) from None
         except httpx2.ConnectTimeout:
             raise CheckError(f"couldn't connect to {name} within {CONNECT_S:g} s") from None
-        except httpx2.TimeoutException:
-            raise CheckError(f"{name} didn't answer within {REQUEST_S:g} s") from None
+        except httpx2.TimeoutException as error:
+            late = f"{name} didn't answer within {REQUEST_S:g} s"
+            if isinstance(error, httpx2.ReadTimeout):
+                raise SilentError(late) from None
+            raise CheckError(late) from None
         except httpx2.TransportError as error:
             raise CheckError(f"can't reach {name} ({type(error).__name__})") from None
         except httpx2.RequestError as error:
@@ -442,6 +466,12 @@ def listing(asking: Asking, response: httpx2.Response) -> Any:
 # Why a limit an answer's headers state is held against nothing, when the model's
 # provider was too busy to answer.
 TOO_BUSY = "as the model was too busy to answer"
+# The same, when the model's provider said nothing for REQUEST_S after its question.
+NOT_IN_TIME = f"as the model didn't answer within {REQUEST_S:g} s"
+# What is said of a model whose question got no answer in a way that is no failure: after
+# what happened, and last.
+NO_FAILURE = "which is no failure of the key or the models file"
+AGAIN_LATER = "Nothing is asked twice: run this again later"
 
 
 def unreadable(provider: Provider) -> str:
@@ -622,6 +652,12 @@ def limits(asking: Asking, headers: httpx2.Headers) -> list[str]:
     return lines
 
 
+def not_stated(provider: Provider, why: str) -> dict[str, Stated]:
+    """The limits of the models file that an answer's headers would have stated, by key,
+    each as not stated, for `why`: of a question that got no answer."""
+    return {counted_by(kind, window): Stated(None, why) for kind, window in provider.counts.items()}
+
+
 def limits_stated(provider: Provider, headers: httpx2.Headers) -> dict[str, Stated]:
     """What an answer's headers state of the limits of the models file, by key: the
     limit of each header whose count the provider documents (`Provider.counts`)."""
@@ -679,10 +715,11 @@ def model_checked(
 ) -> Iterator[str]:
     """What a model's checks found, a line at a time as each is done. The first that
     fails raises it, and the model's checks end there; a question the provider was too
-    busy to answer raises `TooBusyError`, which is no failure. What the provider states
-    of the figures of the models file is put in `stated`, by key, as it is found: for a
-    model too busy to answer, what an answer's headers would have stated is put there as
-    not stated, with that reason."""
+    busy to answer raises `TooBusyError`, and one it said nothing to for REQUEST_S
+    `NotInTimeError`, neither of which is a failure. What the provider states of the
+    figures of the models file is put in `stated`, by key, as it is found: for a model
+    whose question got no answer so, what an answer's headers would have stated is put
+    there as not stated, with the reason."""
     provider = asking.provider
     listed = offered.get(model)
     if listed is None:
@@ -696,15 +733,16 @@ def model_checked(
         yield ", ".join(description.facts)
     question = {"model": model, "messages": [{"role": "user", "content": QUESTION}]}
     started = time.monotonic()
-    response = asking.call(
-        "POST", f"{provider.openai_at}/chat/completions", headers=asking.bearer(), body=question
-    )
+    try:
+        response = asking.call(
+            "POST", f"{provider.openai_at}/chat/completions", headers=asking.bearer(), body=question
+        )
+    except SilentError:
+        stated.update(not_stated(provider, NOT_IN_TIME))
+        raise NotInTimeError(f"didn't answer within {REQUEST_S:g} s") from None
     took_s = time.monotonic() - started
     if response.status_code == httpx2.codes.SERVICE_UNAVAILABLE:
-        stated.update(
-            (counted_by(kind, window), Stated(None, TOO_BUSY))
-            for kind, window in provider.counts.items()
-        )
+        stated.update(not_stated(provider, TOO_BUSY))
         raise TooBusyError(f"{refusal(asking, response)}{waits(asking, response)}")
     if response.status_code != 200:
         raise CheckError(
@@ -915,23 +953,26 @@ def elsewhere(file: CatalogFile) -> Iterator[str]:
 @dataclass(frozen=True)
 class Result:
     """How one check ended: whether it passed, how many figures of the models file it
-    didn't check, and how many of its models were too busy to answer."""
+    didn't check, how many of its models were too busy to answer, and how many didn't
+    answer in time."""
 
     passed: bool
     unchecked: int = 0
     busy: int = 0
+    late: int = 0
 
 
 def checked(asking: Asking, check: Check, out: TextIO) -> Result:
     """Checks one provider's key and models, as one table of the models file or as
     itself, writes what it found, and says how it ended. A model too busy to answer is
-    said and counted, and fails nothing: what its provider said of it before the
-    question, its window and its longest answer, is held against the file all the same."""
+    said and counted, and so is one that didn't answer in time, apart from it, and
+    neither fails anything: what its provider said of it before the question, its window
+    and its longest answer, is held against the file all the same."""
     provider = asking.provider
     out.write(f"\n{check.label}\n")
     for note in check.notes(asking.key):
         out.write(f"  {note}\n")
-    passed, unchecked, busy = True, 0, 0
+    passed, unchecked, busy, late = True, 0, 0, 0
     try:
         offered = provider.offered(asking)
     except CheckError as failure:
@@ -952,11 +993,14 @@ def checked(asking: Asking, check: Check, out: TextIO) -> Result:
                 for line in model_checked(asking, model, offered, stated):
                     out.write(f"    {line}\n")
             except TooBusyError as refused:
-                out.write(
-                    f"    too busy to answer, which is no failure of the key or the models "
-                    f"file ({refused}). Nothing is asked twice: run this again later\n"
-                )
+                out.write(f"    too busy to answer, {NO_FAILURE} ({refused}). {AGAIN_LATER}\n")
                 busy += 1
+            except NotInTimeError as silent:
+                out.write(
+                    f"    {silent}, {NO_FAILURE}: {provider.name} took the key and offers the "
+                    f"model. {AGAIN_LATER}\n"
+                )
+                late += 1
             except CheckError as failure:
                 out.write(f"    FAILED: {failure}\n")
                 passed = False
@@ -972,7 +1016,7 @@ def checked(asking: Asking, check: Check, out: TextIO) -> Result:
             f"  Not stated by {provider.name}'s API: {provider.unstated}. "
             f"Read them at {provider.limits_at}\n"
         )
-    return Result(passed, unchecked, busy)
+    return Result(passed, unchecked, busy, late)
 
 
 def outcome(
@@ -1060,10 +1104,11 @@ def chosen(arguments: Sequence[str]) -> Options:
             "states: a figure of the file larger than the provider's fails. One the\n"
             "provider doesn't state, such as Groq's requests a minute and tokens a day and\n"
             "every limit of the Gemini API, is named as not checked, with where to read it.\n"
-            "A model whose provider was too busy to answer (503) is said and counted, and\n"
-            "that is no failure. Its window and its longest answer are held all the same,\n"
-            "and one of them larger than the provider's still fails. Nothing is asked\n"
-            "twice: run the check again later.\n\n"
+            "A model whose provider was too busy to answer (503), or said nothing for\n"
+            f"{REQUEST_S:g} s after its question, is said and counted, and that is no\n"
+            "failure. Its window and its longest answer are held all the same, and one of\n"
+            "them larger than the provider's still fails. Nothing is asked twice: run the\n"
+            "check again later.\n\n"
             "Every provider is checked when none is named. A provider named with models\n"
             "after '=', separated by commas, asks those instead, in each of its checks.\n\n"
             "examples:\n"
@@ -1174,18 +1219,21 @@ def run(
 
 def summary(label: str, result: Result) -> str:
     """What the last line says of one check: whether it passed, and for one that did,
-    how many of its models were too busy to answer, and how many figures of the models
-    file it didn't check."""
+    how many of its models were too busy to answer, how many didn't answer in time, and
+    how many figures of the models file it didn't check."""
     if not result.passed:
         return f"{label} failed"
     left = []
     if result.busy:
         models = "model" if result.busy == 1 else "models"
         left.append(f"{result.busy} {models} too busy to answer")
+    if result.late:
+        models = "model" if result.late == 1 else "models"
+        left.append(f"{result.late} {models} that didn't answer in time")
     if result.unchecked:
         figures = "figure" if result.unchecked == 1 else "figures"
         left.append(f"{result.unchecked} {figures} of the models file not checked")
-    return f"{label} passed" + (f", with {' and '.join(left)}" if left else "")
+    return f"{label} passed" + (f", with {in_words(left)}" if left else "")
 
 
 def main(arguments: Sequence[str]) -> int:

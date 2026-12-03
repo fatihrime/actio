@@ -31,13 +31,18 @@ titles = "standard"
 [providers.ollama]
 kind = "ollama"
 
-# The two cloud providers are given 30 seconds to begin an answer, not the 90 a local
+# Groq and the Gemini API are given 30 seconds to begin an answer, not the 90 a local
 # server keeps for a model it loads first: a cloud server that hasn't begun after half
 # a minute has more likely hung than is still loading, and the model that stands in is
-# asked sooner. On 2026-11-25, the Gemini API's flash-lite began its answer to a prompt
-# of 113,754 tokens after 4.0 and 4.5 seconds, in two tries. For a whole answer they
-# keep the client's 300 seconds (`answers_within_seconds`): nothing measured says that
-# they need another time.
+# asked sooner. One model of the Gemini API's is given more, on a table of its own
+# below. On 2026-11-25, the Gemini API's flash-lite began its answer to a prompt of
+# 113,754 tokens after 4.0 and 4.5 seconds, in two tries, and on 2026-12-01 each of its
+# 76 answers began within 4.7 seconds. For a whole answer all of them keep the client's
+# 300 seconds (`answers_within_seconds`). On 2026-12-01 an answer as long as its
+# model's max_output_tokens below took 2.35 to 2.61 seconds from Groq's gpt-oss-20b and
+# 4.38 to 4.65 from its gpt-oss-120b, of 2,048 tokens; 40.83 to 47.73 from flash-lite,
+# of 8,192; and 87.7 from gemini-3.6-flash, once, of 8,188 tokens without reasoning,
+# 32.2 of them before it began.
 
 # Groq's OpenAI-compatible API. A key is made at https://console.groq.com/keys.
 [providers.groq]
@@ -53,6 +58,24 @@ kind = "openai-compatible"
 url = "https://generativelanguage.googleapis.com/v1beta/openai"
 api_key_env = "GEMINI_API_KEY"
 begins_within_seconds = 30
+
+# The same server and the same key once more, for gemini-3.6-flash alone, which is given
+# 120 seconds to begin an answer. Its answers began after 1.3, 4.8, 32.2, 66.2 and 67.5
+# seconds on 2026-12-01, and after 0.8, 1.2, 1.2, 1.3, 3.0, 11.3, 21.3, 25.7, 25.7, 37.7
+# and 95.4 on 2026-12-03: with 30, five of the sixteen would have been cut. And a free
+# key got little of it: on 2026-12-01, 5 answers of the 24 requests it took before it
+# refused for the day, and on 2026-12-03 11 of 20. The others were refused as too busy,
+# or said nothing for four minutes, or were cut at 30 seconds by this file as it was
+# then, or by `make preflight`. What the 120 seconds cost: a question to it that isn't
+# answered says so only after two minutes, where it was half a minute. Stop works
+# meanwhile, and nothing in this file stands in for the model. `make preflight` takes
+# both tables for the Gemini API's, and checks each as one: a model named on its command
+# line for the Gemini API is asked in both.
+[providers.gemini-patient]
+kind = "openai-compatible"
+url = "https://generativelanguage.googleapis.com/v1beta/openai"
+api_key_env = "GEMINI_API_KEY"
+begins_within_seconds = 120
 
 # The model Actio ships with, as config/models.toml offers it.
 [models.standard]
@@ -155,7 +178,7 @@ thinking_on = { reasoning_effort = "medium" }
 # does. A turn that asks for no reasoning is told Actio's own "none", which it takes.
 [models.gemini-flash]
 title = "Gemini 3.6 Flash"
-provider = "gemini"
+provider = "gemini-patient"
 model = "gemini-3.6-flash"
 context_window = 1048576
 tokens_a_minute = 250000

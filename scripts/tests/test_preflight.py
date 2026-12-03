@@ -14,7 +14,7 @@ its 503, the Gemini API's 403, and the 500 and the 502 of a server's other error
 are the bodies that are broken on purpose. A request the fake
 doesn't expect fails the test, and a test that must see no request at all gives it a
 fake that fails at any. What a run prints is read for the facts in its lines, not for
-their wording, but for its last line, which one test reads whole.
+their wording, but for its last line, which some tests read whole.
 
 Each run reads a models file that its test wrote under its own tmp_path and named, by
 default one without a table at either provider, as the shipped one is: each provider is
@@ -817,6 +817,10 @@ def connects_too_slowly(request: httpx2.Request) -> httpx2.Response:
     raise httpx2.ConnectTimeout("timed out", request=request)
 
 
+def writes_too_slowly(request: httpx2.Request) -> httpx2.Response:
+    raise httpx2.WriteTimeout("timed out", request=request)
+
+
 def cant_connect(request: httpx2.Request) -> httpx2.Response:
     raise httpx2.ConnectError("[Errno 8] nodename nor servname provided", request=request)
 
@@ -877,7 +881,9 @@ def cant_connect(request: httpx2.Request) -> httpx2.Response:
             ["500", "Internal error"],
         ),
         ("groq ask openai/gpt-oss-120b", cant_connect, ["can't reach Groq", "ConnectError"]),
-        ("gemini ask gemini-3.6-flash", times_out, ["didn't answer within 30 s"]),
+        # Only a question the provider said nothing to is no failure: any other time
+        # limit fails, as one of the connection does.
+        ("gemini ask gemini-3.6-flash", writes_too_slowly, ["didn't answer within 30 s"]),
         ("groq ask openai/gpt-oss-120b", connects_too_slowly, ["couldn't connect", "within 5 s"]),
     ],
 )
@@ -2004,13 +2010,23 @@ def test_the_example_holds_against_what_the_providers_were_seen_to_state() -> No
     assert status == 0, printed
     assert not failures(printed)
     assert providers.asked("groq") == ["openai/gpt-oss-120b", "openai/gpt-oss-20b"]
-    assert providers.asked("gemini") == ["gemini-3.6-flash", "gemini-3.5-flash-lite"]
-    # Groq's requests a minute and tokens a day of both models, and the three limits
-    # each of the Gemini API's two states.
+    # Two tables at the Gemini API's host, two checks in the file's order, each model
+    # asked once, on its own table: gemini-3.6-flash's gives it longer to begin.
+    assert providers.asked("gemini") == ["gemini-3.5-flash-lite", "gemini-3.6-flash"]
+    for table, model in [
+        ("gemini", "gemini-3.5-flash-lite (models.gemini-lite)"),
+        ("gemini-patient", "gemini-3.6-flash (models.gemini-flash)"),
+    ]:
+        assert model in section(printed, f"Gemini (providers.{table})")
+    # Groq's requests a minute and tokens a day of both models, and on each of the Gemini
+    # API's tables the three limits its model states.
     groq = summary(printed, "Groq (providers.groq)")
     assert re.search(r"\b4\b", groq), groq
-    gemini = summary(printed, "Gemini (providers.gemini)")
-    assert re.search(r"\b6\b", gemini), gemini
+    for table in ["gemini", "gemini-patient"]:
+        label = f"Gemini (providers.{table})"
+        assert summary(printed, label) == (
+            f"{label} passed, with 3 figures of the models file not checked"
+        )
     # Its cloud models are on tables the script knows: none is said to be on a server it
     # can't ask, and its local model states no limit.
     assert " on providers." not in printed
@@ -2180,6 +2196,14 @@ def test_a_model_too_busy_to_answer_fails_nothing_and_is_counted() -> None:
     busy = line_of(said, "too busy")
     for fact in ["503", "high demand", "no failure"]:
         assert fact in busy, busy
+    # The line whole: it shares its words with the line of a model that didn't answer in
+    # time, and a run without such a model prints what it printed before.
+    assert busy.strip() == (
+        "too busy to answer, which is no failure of the key or the models file (HTTP 503 "
+        "Service Unavailable: This model is currently experiencing high demand. Spikes in "
+        "demand are usually temporary. Please try again later.). Nothing is asked twice: run "
+        "this again later"
+    )
     assert "answered in" not in said
     # What the provider said of the model before the question is held all the same.
     assert "1,048,576" in line_of(said, "context_window")
@@ -2284,6 +2308,183 @@ def test_only_a_question_answered_with_503_is_a_model_too_busy(call: str, label:
     assert "503" in failed
     assert summary(printed, label) == f"{label} failed"
     assert "model too busy" not in printed
+
+
+# --- A question the provider says nothing to in time ----------------------------------
+#
+# Seen on 2026-12-01: `gemini-3.6-flash` said nothing to the run's question for its 30
+# seconds, and the run failed for that alone. The fake's silence is the HTTP client's
+# error for it, `times_out`'s `ReadTimeout`.
+
+
+def test_a_model_that_doesnt_answer_in_time_fails_nothing_and_is_counted() -> None:
+    providers = Providers()
+    providers.answers["gemini ask gemini-3.6-flash"] = times_out
+    models = models_file(
+        GEMINI_TABLE,
+        model_table("flash", "gemini", "gemini-3.6-flash", requests_a_day=20),
+        model_table("lite", "gemini", "gemini-3.5-flash-lite"),
+    )
+
+    status, printed = run("gemini", models=models, providers=providers)
+
+    assert status == 0
+    assert not failures(printed)
+    # Asked once, and the model after it as usual.
+    assert providers.asked("gemini") == ["gemini-3.6-flash", "gemini-3.5-flash-lite"]
+    assert "answered in" in under(printed, "gemini-3.5-flash-lite")
+    said = under(printed, "gemini-3.6-flash")
+    late = line_of(said, "didn't answer within 30 s")
+    for fact in [
+        "no failure of the key or the models file",
+        "Gemini took the key and offers the model",
+        "Nothing is asked twice",
+        "run this again later",
+    ]:
+        assert fact in late, late
+    # Nothing said that the model was too busy.
+    assert "busy" not in said
+    assert "answered in" not in said
+    # What the provider said of the model before the question is held all the same.
+    assert "1,048,576" in line_of(said, "context_window")
+    assert "65,536" in line_of(said, "max_output_tokens 2,048")
+    assert "requests_a_day 20" in line_of(said, "not checked")
+    assert summary(printed, "Gemini (providers.gemini)") == (
+        "Gemini (providers.gemini) passed, with 1 model that didn't answer in time and 1 "
+        "figure of the models file not checked"
+    )
+
+
+def test_a_figure_too_large_fails_though_its_model_didnt_answer_in_time() -> None:
+    providers = Providers()
+    providers.answers["gemini ask gemini-3.6-flash"] = times_out
+    models = one_model("gemini", "gemini-3.6-flash", max_output_tokens=70_000)
+
+    status, printed = run("gemini", models=models, providers=providers)
+
+    assert status == 1
+    [failed] = failures(printed)
+    for fact in ["models.big", "max_output_tokens", "70,000", "65,536"]:
+        assert fact in failed, failed
+    assert "didn't answer within 30 s" in under(printed, "gemini-3.6-flash")
+    assert summary(printed, "Gemini (providers.gemini)") == "Gemini (providers.gemini) failed"
+
+
+def test_the_limits_an_answer_would_have_stated_are_not_checked_when_none_came_in_time() -> None:
+    providers = Providers()
+    providers.answers["groq ask"] = times_out
+    limits = {"requests_a_day": 1000, "tokens_a_minute": 8000, "requests_a_minute": 30}
+    models = models_file(
+        GROQ_TABLE,
+        model_table("big", "groq", "openai/gpt-oss-120b", **limits),
+        model_table("small", "groq", "openai/gpt-oss-20b"),
+    )
+
+    status, printed = run("groq", models=models, providers=providers)
+
+    assert status == 0
+    assert not failures(printed)
+    said = under(printed, "openai/gpt-oss-120b")
+    # The two limits an answer's headers state: not checked, since no answer came, for
+    # that reason and not another's.
+    headers = line_of(said, "requests_a_day 1,000")
+    for fact in [
+        "not checked",
+        "tokens_a_minute 8,000",
+        "didn't answer within 30 s",
+        preflight.GROQ.limits_at,
+    ]:
+        assert fact in headers, headers
+    assert "busy" not in headers
+    assert "API" not in headers
+    # The one no answer states: not checked for the reason it never is.
+    never = line_of(said, "requests_a_minute 30")
+    assert "API" in never
+    assert "didn't answer" not in never
+    # Both models; and the three limits of the one that states any, with the other's
+    # longest answer, which the fake's list leaves out of its entry.
+    assert summary(printed, "Groq (providers.groq)") == (
+        "Groq (providers.groq) passed, with 2 models that didn't answer in time and 4 figures "
+        "of the models file not checked"
+    )
+
+
+def test_a_model_of_a_provider_without_a_table_that_doesnt_answer_in_time_fails_nothing() -> None:
+    providers = Providers()
+    providers.answers["gemini ask gemini-3.6-flash"] = times_out
+
+    status, printed = run("gemini", providers=providers)
+
+    assert status == 0
+    assert "didn't answer within 30 s" in under(printed, "gemini-3.6-flash")
+    assert "answered in" in under(printed, "gemini-3.5-flash-lite")
+    assert summary(printed, "Gemini") == "Gemini passed, with 1 model that didn't answer in time"
+
+
+@pytest.mark.parametrize(
+    ("call", "label"),
+    [
+        ("groq list", "Groq (providers.groq)"),
+        ("gemini list", "Gemini (providers.gemini)"),
+        ("gemini describe gemini-3.6-flash", "Gemini (providers.gemini)"),
+    ],
+)
+def test_only_a_question_not_answered_in_time_fails_nothing(call: str, label: str) -> None:
+    providers = Providers()
+    providers.answers[call] = times_out
+    models = models_file(
+        GROQ_TABLE,
+        GEMINI_TABLE,
+        model_table("big", "groq", "openai/gpt-oss-120b"),
+        model_table("flash", "gemini", "gemini-3.6-flash"),
+    )
+
+    status, printed = run(models=models, providers=providers)
+
+    # A list of models or a description that isn't answered in time fails its check, as
+    # it did, in the words it had.
+    assert status == 1
+    [failed] = failures(printed)
+    assert "didn't answer within 30 s" in failed
+    assert summary(printed, label) == f"{label} failed"
+    assert "no failure" not in printed
+    assert "in time" not in printed.splitlines()[-1]
+
+
+def test_the_last_line_says_the_models_that_didnt_answer_in_time_after_those_too_busy() -> None:
+    providers = Providers()
+    # Both of Groq's models silent; of the Gemini API's, one too busy and one silent.
+    providers.answers["groq ask"] = times_out
+    providers.answers["gemini ask gemini-3.6-flash"] = too_busy
+    providers.answers["gemini ask gemini-3.5-flash-lite"] = times_out
+    models = models_file(
+        GROQ_TABLE,
+        GEMINI_TABLE,
+        # Not checked: the three limits, two of them as no answer came, and the second
+        # model's longest answer, which the fake's list leaves out of its entry.
+        model_table(
+            "big",
+            "groq",
+            "openai/gpt-oss-120b",
+            requests_a_day=1000,
+            tokens_a_minute=8000,
+            requests_a_minute=30,
+        ),
+        model_table("small", "groq", "openai/gpt-oss-20b"),
+        # Not checked: the one limit, which the Gemini API never states.
+        model_table("flash", "gemini", "gemini-3.6-flash", requests_a_day=20),
+        model_table("lite", "gemini", "gemini-3.5-flash-lite"),
+    )
+
+    status, printed = run(models=models, providers=providers)
+
+    assert status == 0
+    assert printed.splitlines()[-1] == (
+        "Groq (providers.groq) passed, with 2 models that didn't answer in time and 4 "
+        "figures of the models file not checked; Gemini (providers.gemini) passed, with 1 "
+        "model too busy to answer, 1 model that didn't answer in time and 1 figure of the "
+        "models file not checked."
+    )
 
 
 def test_a_wait_that_isnt_one_is_cut_where_a_providers_other_text_is() -> None:
