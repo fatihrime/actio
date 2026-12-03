@@ -36,7 +36,6 @@ Actio tackles these problems end to end on a 16 GB laptop and free tiers.
   - a Telegram assistant;
   - a WhatsApp support bot for a fictional bike shop;
   - a race-free message pipeline with human takeover.
-- **Video generation:** durable background jobs on serverless GPUs.
 
 ## Engineering highlights
 
@@ -114,7 +113,7 @@ make dev         # starts the stack; open http://localhost:8080
 | 3 | Core chat UX | planned |
 | 4 | Knowledge + web search | planned |
 | 5 | Telegram + WhatsApp | planned |
-| 6 | Video pipeline | planned |
+| 6 | Video pipeline | after v1 |
 | 7 | Hardening + v1.0 | planned |
 
 **After v1:**
@@ -122,6 +121,7 @@ make dev         # starts the stack; open http://localhost:8080
 - artifacts and code analysis;
 - MCP connectors and deep research;
 - image generation;
+- video generation, as durable background jobs on serverless GPUs;
 - voice;
 - file creation.
 
