@@ -472,3 +472,7 @@ On 2026-12-03, by the supervisor, on the tree as built:
     - **The one that failed nothing** is the password put into React's state and drawn nowhere, which `apps/web/AGENTS.md` names among what no test holds.
     - **What the planting and the review changed:** at the first pass, the password written into an attribute of the form failed nothing, while a refused form still stood: the review found the same by reading, and the test of a wrong password now looks at the page's markup, its storage and its address there. The review also found that no test held a making to the account's own attempts alone: a test with one login an hour from an address was added, and the mistake it catches planted. Every other test was written before any planting.
 - **On a stack built from that copy with the check's answer not heeded,** `e2e/keys.spec.ts`'s test of a wrong password failed, at the sentence under the box, and the file's two other tests passed.
+
+### 2026-12-03: the counted requests hold a third failure
+
+"…two failures are counted for what their model wrote", in the revision "the requests a key's row says are the counted ones": they are three since this day, a call of a tool by a model that was offered none among them ([ADR 0037](0037-a-chat-completions-model-may-call-its-programs-tools.md), revision "at the gateway too, a call by a model that was offered no tools is counted"). The row's word, "counted", is as it was.

@@ -265,3 +265,11 @@ Decision 4, "`x-should-retry: false` goes with the usage limit's 429 alone", no 
 ### 2026-12-03: a turn has one code that the gateway doesn't answer by
 
 Decision 12's "by the code a turn's failure is stored under (`answering.code_for`)" no longer says all of it: a turn whose model called a tool is stored as `tool_not_offered`, a code the turn decides itself, and `code_for` never gives it ([ADR 0037](0037-a-chat-completions-model-may-call-its-programs-tools.md), revision "a turn whose model called a tool says so, and is counted"). The gateway answers by `code_for`, as decided here, and nothing it answers changed: a provider's refusal of an answer for its use of tools, and a call by a model that was offered no tools, are `model_error` there as before.
+
+### 2026-12-03: a call by a model that was offered no tools is counted
+
+The revision of 2026-11-30's "no longer hold for two failures", of decision 10's "failed, which costs nothing", is three failures now: a call of a tool by a model that was offered none is counted for what its model wrote too, by guess, the call by its guess, and is still `model_error`, the 502 "The model's server failed.", with the sentence that it was counted and `x-should-retry: false` ([ADR 0037](0037-a-chat-completions-model-may-call-its-programs-tools.md), revision "at the gateway too, a call by a model that was offered no tools is counted"). Every other failure, and a shutdown, costs nothing and leaves no row, as decided here.
+
+### 2026-12-03: a refusal for now says "this model"
+
+Step 6's words of a refusal for now, "No model can take this request right now: this installation has reached the limits of its models' providers. Try again in …", are now "This model can't take this request right now: this installation has reached a limit of its models' providers. Try again in …": the refusal is of the model the request names and those that stand in for it, and another model on offer may answer at once ([ADR 0021](0021-usage-limits-in-the-page.md), revision "a refusal for now names the model asked"). Its status, headers and `code` are as they were.

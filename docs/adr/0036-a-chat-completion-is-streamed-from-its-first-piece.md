@@ -190,3 +190,15 @@ A stream without a call, and without a call required, is byte for byte as before
 ### 2026-12-03: a stream says `no-store`
 
 Decision 1's first piece says `Cache-Control: no-store` now, where it said `no-cache`, as every response of the API's does: the reasons, the measurements and the tests are in [ADR 0009](0009-sessions-in-the-database.md)'s revision "no answer of the API's is kept".
+
+### 2026-12-03: an answer that broke off says what is known of it
+
+Decision 3's example of a stream's last event says "The answer broke off: the connection to the model was lost.": the words of `answer_interrupted`, the code of a model that failed after its first piece that a turn is stored under too, in the API (`answering.EXPLANATIONS`) and in the page (`lib/chat/outcomes.ts`). The code is what `code_for` gives every `StreamInterruptedError` that is no `TookTooLongError`, and those words were said of four causes: a connection that dropped; a server silent for too long; a stream that ended without its finish; and a server that reported an error in the middle of its answer, as the Gemini API does when its model is too busy, a 503, "This model is currently experiencing high demand", as plain lines after three thoughts (recorded from the real server, `packages/llm/tests/fixtures/gemini/thoughts_broken_off.json`). Of the last three, no connection was lost.
+
+**What was decided:** one sentence that is true of each, the same in the API and in the page, to the character: "The answer broke off: nothing more of it came from the model's server. Try again in a moment." The code, its status, 502, and everything else of the stream are as they were.
+
+**Why no kind of its own:** a kind for a server too busy in the middle of an answer would put right one of the three causes the old words were wrong for, by one provider's shapes, and the reader does the same after each: tries again. The model's client and its recordings are untouched. The sentence of a turn that is `interrupted`, "This answer broke off: the server that was writing it was restarted, or stopped answering.", is another, and stays.
+
+**What changed with it:** the two recordings that hold the words, by their recorders, the one sentence alone (`apps/api/tests/fixtures/turns/broke_off.sse`, `apps/api/tests/fixtures/gateway/broke_off.sse`), which the web app's contract tests and OpenAI's two SDKs read; and the tests that hold the sentence, in `test_gateway_api.py`, `test_gateway_sdk.py`, `test_turns_api.py`, `apps/web/tests/contract/turn-stream.test.ts` and `gateway-stream.test.ts`, `apps/web/e2e/turns.spec.ts` and `apps/web/e2e/gateway.spec.ts`.
+
+**Checked,** on 2026-12-03, in a scratch copy of the tree: with the old words put back in the API, a test of the turn's stream fails; and with them put back in the page, a test of the page's own words does (`lib/chat/outcomes.test.ts`), which was added for it: until then the page's copy of the sentence was held to the character by the end-to-end test alone. Nothing was asked of a real provider.
