@@ -1,21 +1,28 @@
 // A question refused for now, driven as a person would: no model that could answer it
 // has budget left for it, by Actio's count of what its models' providers take (ADR
 // 0030), and the page counts the wait down above the box until it is over (ADR 0021,
-// revision "a refusal for now is counted down").
+// revision "a refusal for now is counted down"), naming the model it refused, and
+// saying that another can be chosen where the picker is on the page (ADR 0021, revision
+// "a refusal for now names the model asked").
 //
 // Against the fake API (tests/fake-api.ts). The refusal is the one the API was recorded
-// giving (`no_budget.json`): a wait of 60 seconds, for the model "standard". The clock
-// is set, and timers run as ever: a test moves the clock, and waits for the page to look
-// at it, which it does every second.
-import { act, screen, waitFor } from "@testing-library/react";
+// giving (`no_budget.json`): a wait of 60 seconds, for the model "standard", which the
+// fake API's list offers alone, titled "Qwen 3.5 4B", unless a test says otherwise. The
+// clock is set, and timers run as ever: a test moves the clock, and waits for the page
+// to look at it, which it does every second.
+import { act, screen, waitFor, within } from "@testing-library/react";
+import type { UserEvent } from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 
 import { clockAt, MINUTE, SECOND } from "@/tests/clock";
 import {
+  answer,
   conversation,
   fakeApi,
+  freeModel,
   json,
   later,
+  model,
   problem,
   question,
   refused,
@@ -25,15 +32,19 @@ import {
 import type { Call, FakeApi } from "@/tests/fake-api";
 import { ask, open } from "@/tests/open";
 
+const MODELS = "GET /api/models";
 const TURNS = "POST /api/conversations/*/turns";
 const CONVERSATION = "GET /api/conversations/*";
 const NO_BUDGET = "no_budget.json";
 const QUESTION = "Why is the sky blue?";
 
-/** What the page says first, as a status. */
-const REFUSED = "No model can take this message right now.";
+/** What the page says first, as a status: of the model the refusal names, `standard`,
+ * by its title. */
+const REFUSED = "Qwen 3.5 4B can’t take this message right now.";
 /** What the API says of the same refusal, which the page doesn't. */
 const API_WORDS = "Try again in 60 seconds.";
+/** What the page says after the timer where another model can be chosen. */
+const ADVICE = ", or choose another model.";
 /** How long the page may take to notice that the clock was moved: it looks once a
  * second. */
 const SOON = { timeout: 3000 };
@@ -110,8 +121,9 @@ describe("a question refused for now", () => {
     expect(timer()).toHaveTextContent(/^in 1 minute$/);
     expect(timer().closest('[role="status"]')).toBeNull();
     expect(status).not.toContainElement(timer());
+    // With one model on offer, and so no picker, no other is said to be there to choose.
     expect(timer().parentElement).toHaveTextContent(
-      /^This installation has reached the limits of its models’ providers\. Try again in 1 minute\.$/,
+      /^This installation has reached a limit of its models’ providers\. Try again in 1 minute\.$/,
     );
     // The API's "in 60 seconds" would stand still beside it.
     expect(document.body).not.toHaveTextContent(API_WORDS);
@@ -320,19 +332,19 @@ describe("a question refused for now", () => {
     {
       wait: "of minutes, as ever",
       seconds: 12 * 60,
-      says: /^This installation has reached the limits of its models’ providers\. Try again in 12 minutes\.$/,
+      says: /^This installation has reached a limit of its models’ providers\. Try again in 12 minutes\.$/,
       timer: /^in 12 minutes$/,
     },
     {
       wait: "of hours",
       seconds: 4 * 3600 + 59 * 60,
-      says: /^This installation has reached the limits of its models’ providers\. Try again at 4:59\sPM, in 4 hours 59 minutes\.$/,
+      says: /^This installation has reached a limit of its models’ providers\. Try again at 4:59\sPM, in 4 hours 59 minutes\.$/,
       timer: /^in 4 hours 59 minutes$/,
     },
     {
       wait: "that ends on another day",
       seconds: 26 * 3600,
-      says: /^This installation has reached the limits of its models’ providers\. Try again on Wed, Nov 11, 2:00\sPM, in 26 hours\.$/,
+      says: /^This installation has reached a limit of its models’ providers\. Try again on Wed, Nov 11, 2:00\sPM, in 26 hours\.$/,
       timer: /^in 26 hours$/,
     },
   ])(
@@ -538,6 +550,178 @@ describe("a question refused for now", () => {
   });
 });
 
+/** An installation that offers two models, and so the picker: the default, titled
+ * "Qwen 3.5 4B", and "Local". */
+const twoModels = () =>
+  json(200, { default: "standard", models: [model(), freeModel()] });
+
+/** The picker's button, once it is there: the models are read, and more than one is on
+ * offer. */
+function picker(): Promise<HTMLElement> {
+  return screen.findByRole("button", { name: /^Model: / });
+}
+
+/** Open the picker's menu, and choose the model titled `title` in it. */
+async function choose(user: UserEvent, title: string): Promise<void> {
+  await user.click(await picker());
+  await user.click(
+    within(screen.getByRole("menu")).getByRole("menuitemradio", {
+      name: title,
+    }),
+  );
+}
+
+describe("a question refused for now names the model it refused", () => {
+  it.each([
+    {
+      wait: "of minutes",
+      seconds: 12 * 60,
+      says: /^This installation has reached a limit of its models’ providers\. Try again in 12 minutes, or choose another model\.$/,
+      timer: /^in 12 minutes$/,
+    },
+    {
+      wait: "of hours",
+      seconds: 4 * 3600 + 59 * 60,
+      says: /^This installation has reached a limit of its models’ providers\. Try again at 4:59\sPM, in 4 hours 59 minutes, or choose another model\.$/,
+      timer: /^in 4 hours 59 minutes$/,
+    },
+  ])(
+    "and with a choice of models says that another can be chosen, after the timer and outside it: a wait $wait",
+    async ({ seconds, says, timer: left }) => {
+      clockAt();
+      fakeApi()
+        .on(MODELS, twoModels)
+        .on(TURNS, () => noBudget(seconds))
+        .on(CONVERSATION, missing);
+      const user = open();
+      await picker();
+
+      await ask(user, QUESTION);
+
+      const status = await screen.findByText(REFUSED);
+      expect(status).toHaveAttribute("role", "status");
+      expect(status).not.toHaveTextContent(/choose/);
+      // The timer's own words, as without a choice: the advice is beside it.
+      expect(timer()).toHaveTextContent(left);
+      expect(timer().parentElement).toHaveTextContent(says);
+    },
+  );
+
+  it("and keeps naming it when the reader chooses another model while it stands", async () => {
+    clockAt();
+    fakeApi()
+      .on(MODELS, twoModels)
+      .on(TURNS, () => refused(NO_BUDGET))
+      .on(CONVERSATION, missing);
+    const user = open();
+    await picker();
+    await ask(user, QUESTION);
+    await refusedForNow();
+
+    await choose(user, "Local");
+
+    // The choice is made: the model that answers now is another.
+    expect(
+      await screen.findByRole("button", { name: "Model: Local" }),
+    ).toBeInTheDocument();
+    // The notice is of the question that was refused, and stays true.
+    expect(screen.getByText(REFUSED)).toHaveAttribute("role", "status");
+    expect(
+      screen.queryByText("Local can’t take this message right now."),
+    ).not.toBeInTheDocument();
+    expect(timer().parentElement).toHaveTextContent(
+      /Try again in 1 minute, or choose another model\.$/,
+    );
+  });
+
+  it("and says that another can be chosen by the picker alone, whatever the list says of the other models", async () => {
+    clockAt();
+    // The other model is at its provider's limit too, keeps failing, and would be given
+    // no question now: the notice follows none of what the list says of a model's
+    // state, as no notice does (ADR 0021, revision "a refusal for now names the model
+    // asked").
+    fakeApi()
+      .on(MODELS, () =>
+        json(200, {
+          default: "standard",
+          models: [
+            model(),
+            freeModel({ asked_first: null, retry_after: 600, failing: true }),
+          ],
+        }),
+      )
+      .on(TURNS, () => refused(NO_BUDGET))
+      .on(CONVERSATION, missing);
+    const user = open();
+    await picker();
+
+    await ask(user, QUESTION);
+
+    await refusedForNow();
+    expect(timer().parentElement).toHaveTextContent(
+      /Try again in 1 minute, or choose another model\.$/,
+    );
+  });
+
+  it("as “The model” when the page has no model of its id", async () => {
+    clockAt();
+    fakeApi()
+      .on(TURNS, () => refused(NO_BUDGET, { model: "retired" }))
+      .on(CONVERSATION, missing);
+    const user = open();
+    // The models are read: the empty chat says which answers.
+    expect(
+      await screen.findByText("Answered by Qwen 3.5 4B."),
+    ).toBeInTheDocument();
+
+    await ask(user, QUESTION);
+
+    expect(
+      await screen.findByText("The model can’t take this message right now."),
+    ).toHaveAttribute("role", "status");
+    expect(screen.queryByText(REFUSED)).not.toBeInTheDocument();
+    expect(timer().parentElement).toHaveTextContent(
+      /^This installation has reached a limit of its models’ providers\. Try again in 1 minute\.$/,
+    );
+  });
+
+  it("by the stored conversation's own read of the models until they are read, and says that another can be chosen once the picker comes", async () => {
+    clockAt();
+    const stored = "01900000-0000-7000-8000-0000000000c9";
+    const asked = "01900000-0000-7000-8000-0000000000c1";
+    const models = later(twoModels);
+    fakeApi()
+      .on(MODELS, models.answer)
+      .on(TURNS, () => refused(NO_BUDGET))
+      .on(CONVERSATION, () =>
+        json(
+          200,
+          conversation(stored, [
+            question(asked, "Hello?"),
+            answer("01900000-0000-7000-8000-0000000000c2", "Hi.", asked),
+          ]),
+        ),
+      );
+    const user = open(`/c/${stored}`);
+    expect(await screen.findByText("Hi.")).toBeInTheDocument();
+
+    await ask(user, QUESTION);
+
+    // The models aren't read yet: the conversation's read named them.
+    expect(await screen.findByText(REFUSED)).toHaveAttribute("role", "status");
+    expect(screen.queryByRole("button", { name: /^Model: / })).toBeNull();
+    expect(timer().parentElement).toHaveTextContent(/Try again in 1 minute\.$/);
+
+    models.release();
+
+    await picker();
+    await waitFor(() => {
+      expect(timer().parentElement).toHaveTextContent(ADVICE);
+    });
+    expect(screen.getByText(REFUSED)).toBeInTheDocument();
+  });
+});
+
 describe("a refusal that isn't for now", () => {
   it.each([
     {
@@ -563,12 +747,12 @@ describe("a refusal that isn't for now", () => {
     {
       what: "a 429 that names a model and no wait",
       refusal: () => refused(NO_BUDGET, { retry_after: undefined }),
-      said: "No model can take this message right now: this installation has reached the limits of its models' providers. Try again in 60 seconds.",
+      said: "Standard can't take this message right now: this installation has reached a limit of its models' providers. Try again in 60 seconds.",
     },
     {
       what: "a 429 that names a model, a wait, and a window that is no usage window's",
       refusal: () => refused(NO_BUDGET, { window: "month" }),
-      said: "No model can take this message right now: this installation has reached the limits of its models' providers. Try again in 60 seconds.",
+      said: "Standard can't take this message right now: this installation has reached a limit of its models' providers. Try again in 60 seconds.",
     },
     {
       what: "a 503 that names a model and a wait",

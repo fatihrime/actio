@@ -407,7 +407,8 @@ test("a streamed answer that breaks off is the SDK's error after its first words
     status: undefined,
     type: "server_error",
     code: null,
-    message: "The answer broke off: the connection to the model was lost.",
+    message:
+      "The answer broke off: nothing more of it came from the model's server. Try again in a moment.",
   });
 
   const failed = await refusal(

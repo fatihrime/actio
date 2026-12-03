@@ -435,7 +435,7 @@ describe("a recorded turn, read by the ai package", () => {
     const { states, errors } = await replay("broke_off.sse");
 
     expect(errors).toEqual([
-      "The answer broke off: the connection to the model was lost.",
+      "The answer broke off: nothing more of it came from the model's server. Try again in a moment.",
     ]);
     const message = last(states);
     expect(message.parts.at(-1)).toMatchObject({

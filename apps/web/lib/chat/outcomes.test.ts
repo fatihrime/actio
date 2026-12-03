@@ -37,20 +37,31 @@ function problem(
 describe("refusedForNow", () => {
   it("reads the API's refusal of a question no model has budget left for", () => {
     // It says 60 seconds, and names the model asked.
-    expect(refusedForNow(refusal("no_budget.json"), NOW)).toBe(NOW + 60_000);
+    expect(refusedForNow(refusal("no_budget.json"), NOW)).toEqual({
+      model: "standard",
+      until: NOW + 60_000,
+    });
+  });
+
+  it("says the model the refusal names, by its id", () => {
+    expect(
+      refusedForNow(refusal("no_budget.json", { model: "groq-large" }), NOW),
+    ).toEqual({ model: "groq-large", until: NOW + 60_000 });
   });
 
   it("counts the wait from the moment the refusal arrived", () => {
     const later = NOW + 7 * 60_000;
 
     expect(
-      refusedForNow(refusal("no_budget.json", { retry_after: 15 }), later),
+      refusedForNow(refusal("no_budget.json", { retry_after: 15 }), later)
+        ?.until,
     ).toBe(later + 15_000);
   });
 
   it("takes a wait of a day as it is", () => {
     expect(
-      refusedForNow(refusal("no_budget.json", { retry_after: 86_400 }), NOW),
+      refusedForNow(refusal("no_budget.json", { retry_after: 86_400 }), NOW)
+        ?.until,
     ).toBe(NOW + 86_400_000);
   });
 
@@ -101,7 +112,7 @@ describe("refusedForNow", () => {
 
   it("takes a window of nothing for none", () => {
     expect(
-      refusedForNow(refusal("no_budget.json", { window: null }), NOW),
+      refusedForNow(refusal("no_budget.json", { window: null }), NOW)?.until,
     ).toBe(NOW + 60_000);
   });
 
@@ -260,6 +271,17 @@ describe("outcomeOf, of a turn that failed", () => {
       expect(canRetry(counted, answered)).toBe(true);
     },
   );
+
+  it("says of an answer that broke off what is known of it, and never that a connection was lost", () => {
+    // A connection that dropped, a server that fell silent, and one that said in the
+    // middle of its answer that it was too busy are stored under the one code.
+    const brokeOff = turn({ status: "failed", error: "answer_interrupted" });
+
+    expect(outcomeOf(brokeOff, true)).toBe(
+      "The answer broke off: nothing more of it came from the model's server. Try again in a moment.",
+    );
+    expect(canRetry(brokeOff, true)).toBe(true);
+  });
 
   it("says that it was counted of any failed turn the server counted, and of none other", () => {
     expect(

@@ -60,9 +60,13 @@ test("a question no model has budget left for is refused for now, and the page c
       postData: JSON.stringify({ ...asked, model: RATIONED }),
     });
   });
-  const refused = page.getByText("No model can take this message right now.", {
-    exact: true,
-  });
+  // The notice names the model it refused, by its title in the stack's models file.
+  const refused = page.getByText(
+    "Rationed can’t take this message right now.",
+    {
+      exact: true,
+    },
+  );
   const timer = page.getByRole("timer");
   await chat.open();
 
@@ -139,9 +143,13 @@ test("a question no model has budget left for is refused for now, and the page c
     model: RATIONED,
   });
 
-  // The page's words, with the time left.
+  // The page's words, with the time left. The stack offers many models, so the picker
+  // is on the page, and the sentence says, after the timer, that another can be chosen.
   await expect(refused).toBeVisible();
   await expect(timer).toHaveText(/^in (1 minute|\d{1,2} seconds)$/);
+  await expect(timer.locator("xpath=..")).toHaveText(
+    /^This installation has reached a limit of its models’ providers\. Try again in (1 minute|\d{1,2} seconds), or choose another model\.$/,
+  );
   // The question was never asked: it is back in the box, and can be sent again at once.
   await expect(chat.box).toHaveValue(question);
   await expect(chat.send).toBeEnabled();

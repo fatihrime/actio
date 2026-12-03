@@ -17,7 +17,7 @@ import { flushSync } from "react-dom";
 import { Notice, NoticeButton } from "@/components/notice";
 import { LimitReached, UsagePassed } from "@/components/usage/limit";
 import { ApiProblem, cancelTurn, getConversation } from "@/lib/api/client";
-import type { Conversation, Model, Turn } from "@/lib/api/client";
+import type { Conversation, Model, ModelTitle, Turn } from "@/lib/api/client";
 import { contextFill } from "@/lib/chat/context";
 import { fromStored, hasContent, hasWords, turnOf } from "@/lib/chat/messages";
 import type { ChatMessage } from "@/lib/chat/messages";
@@ -302,10 +302,14 @@ export function Chat({
   // (`writeBox`).
   const [written, setWritten] = useState(false);
   const [problem, setProblem] = useState<unknown>(null);
-  // A refusal for now, and when the wait it asks for is over, by this browser's clock.
-  // It is said for as long as that refusal is the `problem`: whatever takes the
-  // problem's place, or clears it, takes the wait's too.
-  const [wait, setWait] = useState<{ of: unknown; until: number } | null>(null);
+  // A refusal for now, the model it refused, by its id, and when the wait it asks for is
+  // over, by this browser's clock. It is said for as long as that refusal is the
+  // `problem`: whatever takes the problem's place, or clears it, takes the wait's too.
+  const [wait, setWait] = useState<{
+    of: unknown;
+    model: string;
+    until: number;
+  } | null>(null);
   // The error that broke off a reading after it had begun. The server had the turn
   // by then, and the page reads along with it again (`resync`): once it does, the
   // notice of the break is no longer true.
@@ -461,11 +465,12 @@ export function Chat({
       ) {
         setProblem(error);
         reported.current = error;
-        // A refusal for now says how long to wait, counted from now, the moment it
-        // arrived. The newer wait takes the place of an older one.
-        const until = refusedForNow(error, Date.now());
-        if (until !== null) {
-          setWait({ of: error, until });
+        // A refusal for now names the model it refused, and says how long to wait,
+        // counted from now, the moment it arrived. The newer wait takes the place of an
+        // older one.
+        const refused = refusedForNow(error, Date.now());
+        if (refused !== null) {
+          setWait({ of: error, ...refused });
         }
         // A question refused because its model can't answer: the models as the page
         // last read them may say otherwise, and they are read again at once, so that
@@ -816,6 +821,15 @@ export function Chat({
   // wait whose refusal another problem, or none, has taken the place of is no longer
   // said, and its end changes nothing.
   const waiting = wait !== null && wait.of === problem ? wait : null;
+  // The models whose titles the page has: the list once it is read, and until then the
+  // stored conversation's own read of them, as the answers' lines have them.
+  const titles: readonly ModelTitle[] | null = models ?? storedTitles;
+  // The title of the model a refusal for now refused, whichever answers now: nothing
+  // when the page has no model of its id.
+  const refusedTitle =
+    waiting === null
+      ? null
+      : (titles?.find((one) => one.id === waiting.model)?.title ?? null);
 
   return (
     // What an answer took names the model that wrote it by its title, where a reader
@@ -825,7 +839,7 @@ export function Chat({
     // conversation's own: one of two objects that are there already, never one made
     // anew here. Only the names: everything else that follows the models, the window
     // under the box among it, has the list alone.
-    <ModelsOnOffer value={models ?? storedTitles}>
+    <ModelsOnOffer value={titles}>
       <div className="relative flex min-h-0 flex-1 flex-col">
         <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto">
           <div
@@ -953,6 +967,9 @@ export function Chat({
         {waiting !== null ? (
           <RefusedForNow
             until={waiting.until}
+            title={refusedTitle}
+            // Another model can be chosen where the picker is on the page.
+            choice={picker !== null}
             onDismiss={() => {
               setProblem(null);
               // Where the refused question waits.

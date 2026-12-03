@@ -2,5 +2,5 @@ data: {"id":"chatcmpl-01900000-0000-7000-8000-000000000002","object":"chat.compl
 
 data: {"id":"chatcmpl-01900000-0000-7000-8000-000000000002","object":"chat.completion.chunk","created":1794312000,"model":"standard","choices":[{"index":0,"delta":{"content":"Half an "},"logprobs":null,"finish_reason":null}]}
 
-data: {"error":{"message":"The answer broke off: the connection to the model was lost.","type":"server_error","param":null,"code":null}}
+data: {"error":{"message":"The answer broke off: nothing more of it came from the model's server. Try again in a moment.","type":"server_error","param":null,"code":null}}
 

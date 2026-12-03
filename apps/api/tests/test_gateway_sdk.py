@@ -768,7 +768,7 @@ USAGE = (12, 5, 17, 0)
 """The tokens the recorded answers were counted by, where they are said."""
 WORDS = "A chain, a crank and a saddle."
 BROKE_OFF = (
-    "The answer broke off: the connection to the model was lost.",
+    "The answer broke off: nothing more of it came from the model's server. Try again in a moment.",
     "server_error",
     None,
     False,

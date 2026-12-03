@@ -860,7 +860,7 @@ def _no_budget(refused: Spent) -> Problem:
         headers["x-should-retry"] = "false"
     return Problem(
         429,
-        "No model can take this request right now: this installation has reached the limits"
+        "This model can't take this request right now: this installation has reached a limit"
         f" of its models' providers. Try again in {in_words(seconds)}.",
         headers=headers,
     )

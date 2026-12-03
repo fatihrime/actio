@@ -713,8 +713,8 @@ async def test_a_request_past_its_models_name_takes_its_token_whatever_its_answe
         [limit] = budget.buckets
         seconds = max(1, math.ceil(limit.period_ms * 1_000 // limit.size / 1_000_000))
         said = openais(
-            "No model can take this request right now: this installation has reached the"
-            f" limits of its models' providers. Try again in {seconds} seconds.",
+            "This model can't take this request right now: this installation has reached a"
+            f" limit of its models' providers. Try again in {seconds} seconds.",
             kind="rate_limit_error",
             code="rate_limit_exceeded",
         )

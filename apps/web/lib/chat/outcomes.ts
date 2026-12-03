@@ -17,7 +17,7 @@ const FAILURES: Record<string, string> = {
     "This conversation has become too long for the model. Start a new one, or ask again in fewer words.",
   model_refused: "The model's server refused the request.",
   answer_interrupted:
-    "The answer broke off: the connection to the model was lost.",
+    "The answer broke off: nothing more of it came from the model's server. Try again in a moment.",
   model_too_slow: "The model took too long, and wrote no answer.",
   model_error: "The model's server failed.",
   tool_not_offered:
@@ -163,17 +163,28 @@ export function explain(error: unknown): string {
   return "Actio's server can't be reached. Check that it is running, and your connection.";
 }
 
-/** When the wait that a refusal for now asks for is over, by this browser's clock, if
- * `error` is one; nothing otherwise. That is the API's 429 of a question that no model
- * with room for it has budget left for, by Actio's count of what its models' providers
- * take (ADR 0030, revision of 2026-11-26): it names the model asked and how long to
- * wait, and no window. A usage limit names a window, too many messages names no model,
- * and too many answers at once no wait.
+/** A question refused for now: the model it was refused, and when the wait is over. */
+export interface RefusalForNow {
+  /** The model the question asked, which was refused, by its id. */
+  model: string;
+  /** When the wait is over, by this browser's clock. */
+  until: number;
+}
+
+/** The model a refusal for now refused, and when the wait it asks for is over, by this
+ * browser's clock, if `error` is one; nothing otherwise. That is the API's 429 of a
+ * question that no model with room for it has budget left for, by Actio's count of what
+ * its models' providers take (ADR 0030, revision of 2026-11-26): it names the model
+ * asked and how long to wait, and no window. A usage limit names a window, too many
+ * messages names no model, and too many answers at once no wait.
  *
  * `now` is the moment the refusal arrived, and the wait is counted from there, as a
  * usage limit's is (`reachedBy` in `lib/usage.ts`): this browser's clock may be wrong by
  * minutes, and the length of a wait is the same on every clock. */
-export function refusedForNow(error: unknown, now: number): number | null {
+export function refusedForNow(
+  error: unknown,
+  now: number,
+): RefusalForNow | null {
   if (!(error instanceof ApiProblem) || error.status !== 429) {
     return null;
   }
@@ -186,7 +197,7 @@ export function refusedForNow(error: unknown, now: number): number | null {
   ) {
     return null;
   }
-  return now + wait * 1000;
+  return { model, until: now + wait * 1000 };
 }
 
 /** Whether an error means the session is gone, so nothing will work until a new one

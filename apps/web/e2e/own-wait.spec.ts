@@ -71,9 +71,13 @@ test("a question to a model whose provider said to wait is refused for what is l
 }) => {
   test.setTimeout(90_000);
   const picker = pickerOf(page);
-  const refused = page.getByText("No model can take this message right now.", {
-    exact: true,
-  });
+  // The notice names the model it refused, by its title in the stack's models file.
+  const refused = page.getByText(
+    "Throttled can’t take this message right now.",
+    {
+      exact: true,
+    },
+  );
   const timer = page.getByRole("timer");
   await chat.open();
   await picker.button.click();

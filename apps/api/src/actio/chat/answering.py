@@ -140,7 +140,10 @@ EXPLANATIONS = {
         "Start a new one, or ask again in fewer words."
     ),
     "model_refused": "The model's server refused the request.",
-    "answer_interrupted": "The answer broke off: the connection to the model was lost.",
+    "answer_interrupted": (
+        "The answer broke off: nothing more of it came from the model's server. "
+        "Try again in a moment."
+    ),
     "model_too_slow": "The model took too long, and wrote no answer.",
     "model_error": "The model's server failed.",
     TOOL_NOT_OFFERED: (

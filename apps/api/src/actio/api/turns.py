@@ -285,7 +285,7 @@ async def start_turn(
             asked.refused.seconds,
             asked.waits(),
         )
-        raise _no_budget(offered.name, asked.refused)
+        raise _no_budget(offered, asked.refused)
     # Before anything is committed: a turn that is refused here leaves nothing behind.
     # The credits are held for the asked model, at its price, whoever answers.
     reserved = await _reserve(usage, db, principal, begun, offered, tokens, now)
@@ -552,20 +552,22 @@ def _too_many_answers(running: int, at_once: int) -> Problem:
     return Problem(429, said, at_once=at_once)
 
 
-def _no_budget(model: str, refused: Spent) -> Problem:
+def _no_budget(offered: OfferedModel, refused: Spent) -> Problem:
     """The 429 for a turn that is refused for now (`Asked.refused`): some ready models
-    have room for it, and none of those has budget left for it, by the look or by its
-    provider's own wait. It says how long until one has, by what refused it, and the
-    model asked, as the 503 names it. No `window`: it is no usage limit of the
-    account's, and the provider's limit stays in the log."""
+    of the chain of `offered`, the model asked, have room for it, and none of those has
+    budget left for it, by the look or by its provider's own wait. It says how long until
+    one has, by what refused it, and the model asked, as the 503 names it: in its words
+    by its title, and as `model` by its name. Another model on offer may answer at once.
+    No `window`: it is no usage limit of the account's, and the provider's limit stays
+    in the log."""
     seconds = refused.seconds
     return Problem(
         429,
-        "No model can take this message right now: this installation has reached the limits"
-        f" of its models' providers. Try again in {in_words(seconds)}.",
+        f"{offered.title} can't take this message right now: this installation has reached"
+        f" a limit of its models' providers. Try again in {in_words(seconds)}.",
         headers={"Retry-After": str(seconds)},
         retry_after=seconds,
-        model=model,
+        model=offered.name,
     )
 
 

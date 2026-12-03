@@ -154,7 +154,7 @@ const STREAMS: Record<string, Read> = {
   "cut_off.sse": { ...answer("One, two, three"), reasons: ["length"] },
   "nothing.sse": answer(""),
   "broke_off.sse": brokeOff(
-    "The answer broke off: the connection to the model was lost.",
+    "The answer broke off: nothing more of it came from the model's server. Try again in a moment.",
     "server_error",
   ),
   "stopping.sse": brokeOff(

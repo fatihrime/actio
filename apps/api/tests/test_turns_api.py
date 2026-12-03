@@ -465,7 +465,7 @@ async def test_a_model_that_wrote_nothing_before_its_time_was_over_fails_the_tur
 ) -> None:
     """Its server sent lines with no word in them. No model stands in for it here, and
     the turn fails, as any that wrote nothing: it costs nothing, and says why in words
-    of its own, not those of an answer whose connection was lost."""
+    of its own, not those of an answer that broke off."""
     _, browser = await scripted(TextDelta(""), TookTooLongError("still answering, 4471"))
     chat = Chat(browser)
 
@@ -654,7 +654,8 @@ async def test_an_answer_that_breaks_off_keeps_what_had_arrived(chat: Chat) -> N
     ]
     assert said(response) == "Echo: one "
     assert chunk(response, "error")["errorText"] == (
-        "The answer broke off: the connection to the model was lost."
+        "The answer broke off: nothing more of it came from the model's server. Try again in a"
+        " moment."
     )
     answered = (await chat.read())["messages"][1]
     assert answered["parts"] == [{"type": "text", "text": "Echo: one "}]

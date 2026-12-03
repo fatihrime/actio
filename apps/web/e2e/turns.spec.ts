@@ -157,7 +157,7 @@ test("an answer that breaks off keeps what had arrived", async ({
   await chat.ask("[[drop: 3]] one two three four five");
 
   const brokeOff = page.getByText(
-    "The answer broke off: the connection to the model was lost.",
+    "The answer broke off: nothing more of it came from the model's server. Try again in a moment.",
   );
   await expect(brokeOff).toBeVisible();
   await expect(chat.answers).toHaveText("Echo: one two");

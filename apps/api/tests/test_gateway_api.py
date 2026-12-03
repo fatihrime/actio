@@ -137,6 +137,11 @@ TWO_KEYS = (
 NO_SUCH_MODEL = "No model is called that. GET /v1/models lists them."
 NOT_CAUGHT = "Something went wrong on the server. Its log says what happened."
 """What a mistake of the API's own is answered with, an exception nobody caught."""
+BROKE_OFF = (
+    "The answer broke off: nothing more of it came from the model's server. Try again in a moment."
+)
+"""What a request whose model's answer broke off (`answer_interrupted`) is answered with:
+whole, and as a stream's last event."""
 
 
 def never_made() -> str:
@@ -1650,7 +1655,7 @@ FAILED: list[tuple[LLMError, int, str, str, str | None, str | None]] = [
         StreamInterruptedError("cut"),
         502,
         "server_error",
-        "The answer broke off: the connection to the model was lost.",
+        BROKE_OFF,
         None,
         None,
     ),
@@ -1822,7 +1827,7 @@ async def test_a_request_no_model_has_budget_for_is_refused_for_now_before_its_c
     assert response.headers["retry-after"] == str(seconds)
     assert "x-should-retry" not in response.headers
     assert response.json() == openais(
-        "No model can take this request right now: this installation has reached the limits"
+        "This model can't take this request right now: this installation has reached a limit"
         f" of its models' providers. Try again in {seconds} seconds.",
         kind="rate_limit_error",
         code="rate_limit_exceeded",
@@ -3013,7 +3018,7 @@ async def test_a_request_that_handed_a_piece_on_is_a_stream_however_late_the_rou
         of({"role": "assistant", "content": ""}),
         of({"content": "Half an "}),
         openais(
-            "The answer broke off: the connection to the model was lost.",
+            BROKE_OFF,
             kind="server_error",
             code=None,
         ),
@@ -3777,7 +3782,7 @@ async def test_a_model_that_fails_after_a_call_ends_the_stream_with_its_error_an
         of({"role": "assistant", "content": ""}),
         of({"tool_calls": [{"index": 0, **IZMIR_SAID}]}),
         openais(
-            "The answer broke off: the connection to the model was lost.",
+            BROKE_OFF,
             kind="server_error",
             code=None,
         ),
@@ -3799,7 +3804,7 @@ async def test_a_model_that_fails_after_a_call_fails_a_whole_answer_and_no_stand
 
     assert (response.status_code, response.headers["content-type"]) == (502, JSON)
     assert response.json() == openais(
-        "The answer broke off: the connection to the model was lost.",
+        BROKE_OFF,
         kind="server_error",
         code=None,
     )
@@ -4572,7 +4577,7 @@ async def test_a_model_that_fails_while_words_wait_for_the_call_required_is_its_
 
     assert (response.status_code, response.headers["content-type"]) == (502, JSON)
     assert response.json() == openais(
-        "The answer broke off: the connection to the model was lost.",
+        BROKE_OFF,
         kind="server_error",
         code=None,
     )
@@ -5033,7 +5038,7 @@ async def test_only_a_failure_its_sender_can_bring_about_is_counted_and_says_so(
         said[name] = (response.json()["error"]["message"], response.headers.get("x-should-retry"))
 
     assert said == {
-        "broke off": ("The answer broke off: the connection to the model was lost.", None),
+        "broke off": (BROKE_OFF, None),
         "failed": ("The model's server failed.", None),
         "refused for its tools": (f"The model's server failed. {COUNTED}", "false"),
     }

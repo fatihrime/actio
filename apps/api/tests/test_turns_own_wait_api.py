@@ -186,10 +186,11 @@ def refused_for(conversation_id: Any, seconds: int, *waits: tuple[str, int, str]
 
 
 def refusal(wait: str) -> str:
-    """What the API says of a question no model has budget for: `wait` in words."""
+    """What the API says of a question to `standard` that no model has budget for: the
+    model asked by its title, "Standard", and `wait` in words."""
     return (
-        "No model can take this message right now: this installation has reached the"
-        f" limits of its models' providers. Try again in {wait}."
+        "Standard can't take this message right now: this installation has reached a limit"
+        f" of its models' providers. Try again in {wait}."
     )
 
 

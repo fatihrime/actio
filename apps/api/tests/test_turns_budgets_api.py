@@ -207,11 +207,11 @@ def asked_last(turn_id: str, model: str, seconds: int, limit: str) -> str:
 
 
 def refusal(wait: str) -> str:
-    """What the API says of a question no model has budget for: `wait` is how long, in
-    words."""
+    """What the API says of a question to `standard` that no model has budget for: the
+    model asked by its title, "Standard", and `wait`, how long, in words."""
     return (
-        "No model can take this message right now: this installation has reached the"
-        f" limits of its models' providers. Try again in {wait}."
+        "Standard can't take this message right now: this installation has reached a limit"
+        f" of its models' providers. Try again in {wait}."
     )
 
 
@@ -668,8 +668,9 @@ async def test_a_question_no_model_has_budget_for_is_refused_for_now_with_how_lo
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """One request a minute, spent at this very moment: a minute to wait. The refusal
-    names the model asked, as the 503 does, and nothing of a usage limit, nor of answers
-    at once. The log says it, by the conversation."""
+    names the model asked, as the 503 does, in its words by its title and as `model` by
+    its name, and nothing of a usage limit, nor of answers at once. The log says it, by
+    the conversation."""
     assert migrated
     asked = lineup.add("standard", TextDelta("Never."), DONE, budget={"requests_a_minute": 1})
     chat = Chat(await guest_on(start_app, settings, lineup))
@@ -684,8 +685,8 @@ async def test_a_question_no_model_has_budget_for_is_refused_for_now_with_how_lo
         "type": "about:blank",
         "title": "Too Many Requests",
         "status": 429,
-        "detail": "No model can take this message right now: this installation has reached"
-        " the limits of its models' providers. Try again in 60 seconds.",
+        "detail": "Standard can't take this message right now: this installation has reached"
+        " a limit of its models' providers. Try again in 60 seconds.",
         "retry_after": 60,
         "model": "standard",
     }
@@ -907,6 +908,8 @@ async def test_of_two_models_without_budget_the_refusal_waits_for_the_one_that_h
 
     assert response.status_code == 429
     assert (response.json()["retry_after"], response.json()["model"]) == (60, "standard")
+    # In its words too, by its title: the model asked, never the one whose wait it is.
+    assert response.json()["detail"].startswith("Standard can't take this message right now: ")
     assert (asked.requests, stand_in.requests) == ([], [])
     minute, day = (60, "requests a minute"), (86_400, "requests a day")
     waits = (minute, day) if sooner == "standard" else (day, minute)

@@ -185,7 +185,7 @@ def test_a_call_handed_to_a_turn_is_a_failure_of_its_own_kind_that_says_its_gues
         (RequestRejectedError("no such option"), "model_refused"),
         (StreamInterruptedError("connection lost"), "answer_interrupted"),
         # Its kind of its own, though it is an answer that broke off to whoever doesn't
-        # know it: that one's words say the connection was lost.
+        # know it: that one's words say that nothing more came, and not why.
         (TookTooLongError("still answering after 300 s"), "model_too_slow"),
         (ProviderError("HTTP 500"), "model_error"),
         (UnsupportedServerError("Ollama 0.31 is too old"), "model_error"),
