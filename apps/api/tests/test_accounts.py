@@ -2,12 +2,14 @@
 
 from datetime import UTC, datetime, timedelta
 
+import argon2.profiles
 import pytest
 from argon2 import PasswordHasher
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from actio.core.ids import new_id
 from actio.identity import accounts, sessions
 from actio.identity.accounts import (
     EmailTakenError,
@@ -208,6 +210,60 @@ async def test_the_password_changes_only_for_who_knows_the_current_one(
 
     assert await sessions.authenticate(db, token, now=NOON) == principal
     assert await accounts.log_in(db, passwords, email=EMAIL, password=PASSWORD, now=NOON)
+
+
+class Checks(Passwords):
+    """The tests' cheap hasher, noting each password it was asked to check: whether it
+    had a hash to check it against."""
+
+    def __init__(self) -> None:
+        super().__init__(PasswordHasher.from_parameters(argon2.profiles.CHEAPEST))
+        self.against: list[bool] = []
+
+    async def verify(self, password_hash: str | None, password: str) -> bool:
+        self.against.append(password_hash is not None)
+        return await super().verify(password_hash, password)
+
+
+async def test_a_password_is_an_accounts_only_when_it_is_and_one_that_is_gone_has_none(
+    db: AsyncSession, passwords: Passwords
+) -> None:
+    """The right one yes, a wrong one no, and for an account that is gone no after the
+    same work: one check, against the hasher's decoy. Nothing is written."""
+    _, principal = await sign_up(db, passwords)
+    await db.commit()
+    user = await db.get(User, principal.user_id)
+    assert user is not None
+    hashed = user.password_hash
+    checks = Checks()
+
+    right = await accounts.has_password(db, checks, user_id=principal.user_id, password=PASSWORD)
+    wrong = await accounts.has_password(
+        db, checks, user_id=principal.user_id, password="wrong horse battery staple"
+    )
+    gone = await accounts.has_password(db, checks, user_id=new_id(), password=PASSWORD)
+
+    assert (right, wrong, gone) == (True, False, False)
+    assert checks.against == [True, True, False]
+    assert not db.dirty
+    assert user.password_hash == hashed
+
+
+async def test_whether_a_password_is_an_accounts_upgrades_no_hash(
+    db: AsyncSession, passwords: Passwords
+) -> None:
+    """A login replaces a hash made with weaker parameters; asking whether a password is
+    the account's doesn't."""
+    _, principal = await sign_up(db, passwords)
+    user = await db.get(User, principal.user_id)
+    assert user is not None
+    old_hash = user.password_hash
+    stronger = Passwords(PasswordHasher(time_cost=2, memory_cost=16, parallelism=1))
+
+    assert await accounts.has_password(db, stronger, user_id=principal.user_id, password=PASSWORD)
+
+    assert user.password_hash == old_hash
+    assert stronger.needs_rehash(old_hash or "")
 
 
 async def test_an_accounts_session_lives_while_it_is_used(

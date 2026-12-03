@@ -65,6 +65,14 @@ it("asks of an API key's name what the API asks", () => {
   });
 });
 
+it("lets the password a key is made with be as long as the API does, and asks no least length of it", () => {
+  const password = field("MakeKey", "password");
+  expect(password.maxLength).toBe(PASSWORD_MAX);
+  // A wrong password is simply wrong, as at a login: the page asks only that there is
+  // one.
+  expect(password.minLength).toBeUndefined();
+});
+
 it("lets an email address be as long as the API does", () => {
   expect(EMAIL_MAX).toBe(field("SignUp", "email").maxLength);
   expect(EMAIL_MAX).toBe(field("LogIn", "email").maxLength);

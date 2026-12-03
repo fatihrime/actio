@@ -13,7 +13,12 @@ import { flushSync } from "react-dom";
 
 import { ChevronDownIcon, ChevronUpIcon } from "@/components/icons";
 import { Notice, NoticeButton } from "@/components/notice";
-import { KEY_NAME_MAX, KEY_NAME_MIN, keyNameProblem } from "@/lib/account";
+import {
+  KEY_NAME_MAX,
+  KEY_NAME_MIN,
+  keyNameProblem,
+  PASSWORD_MAX,
+} from "@/lib/account";
 import { afterPaint } from "@/lib/after-paint";
 import { ApiProblem, makeKey, revokeKey } from "@/lib/api/client";
 import type { ApiKey, KeyList, RevokedKey } from "@/lib/api/client";
@@ -67,12 +72,21 @@ function allowed({ keys, at_most: atMost }: KeyList): string {
     : "Your plan allows none now: the keys below are refused until it does.";
 }
 
-/** What came of a try at making a key: whether it was made, and when it wasn't, what
- * is wrong with its name, if the API refused it for that. Anything else that went
- * wrong is said in the section's notice. */
+/** What is wrong with what was typed into the form, under the box it is about. */
+interface Wrong {
+  name: string | null;
+  password: string | null;
+}
+
+const NOTHING_WRONG: Wrong = { name: null, password: null };
+
+/** What came of a try at making a key: whether it was made, and when it wasn't, what is
+ * wrong with its name or its password, if the API refused it for that, or what the
+ * plan says, under the name's box. Anything else that went wrong is said in the
+ * section's notice. */
 interface Tried {
   made: boolean;
-  wrong: string | null;
+  wrong: Wrong;
 }
 
 /** The id of a key's "Revoke", by which the keyboard is put on it. */
@@ -80,11 +94,12 @@ function revokeButtonId(keyId: string): string {
   return `revoke-key-${keyId}`;
 }
 
-/** The account's API keys: what its plan allows, the form that makes one, a key just
- * made, shown whole once, the list, where each says what it has spent and can be
- * revoked, and last, behind a button, the keys the account revoked (ADR 0033, revisions
- * "an account's keys in its place on the page" and "the page says what each key spent,
- * and lists the revoked keys").
+/** The account's API keys: what its plan allows, the form that makes one with the
+ * account's password, a key just made, shown whole once, the list, where each says what
+ * it has spent and can be revoked, and last, behind a button, the keys the account
+ * revoked (ADR 0033, revisions "an account's keys in its place on the page", "the page
+ * says what each key spent, and lists the revoked keys" and "making a key asks for the
+ * account's password, and the password's attempts pace it").
  *
  * What is listed is what the API said last (`lib/api-keys.ts`). After anything that may
  * have changed the keys, they are read again, and nothing is inserted, taken out or
@@ -95,10 +110,13 @@ function revokeButtonId(keyId: string): string {
  * session, and left as it is by every reading of the keys. */
 export function ApiKeys({
   holder,
+  email,
   onSessionEnded,
 }: {
   /** What the session's data is held under (`Session.holder`). */
   holder: string | null;
+  /** The account's address: whose password the form asks for, to a password manager. */
+  email: string;
   /** Called when this browser's session turns out to have ended. */
   onSessionEnded: () => void;
 }) {
@@ -182,30 +200,41 @@ export function ApiKeys({
     }
   }, [place]);
 
-  /** Make a key called `name`. What is wrong with the name, when the API refused it
-   * for that, is said under the box. */
-  async function make(name: string): Promise<Tried> {
+  /** Make a key called `name`, with the account's `password`. What is wrong with the
+   * name or the password, when the API refused it for that, is said under its box. */
+  async function make(name: string, password: string): Promise<Tried> {
     setProblem(null);
     try {
-      const answer = await makeKey(name);
+      const answer = await makeKey(name, password);
       setMade({ name: answer.name, key: answer.key });
-      return { made: true, wrong: null };
+      return { made: true, wrong: NOTHING_WRONG };
     } catch (error) {
       if (error instanceof ApiProblem && error.invalid.includes("name")) {
         return {
           made: false,
-          wrong: `Use ${String(KEY_NAME_MIN)} to ${String(KEY_NAME_MAX)} characters.`,
+          wrong: {
+            name: `Use ${String(KEY_NAME_MIN)} to ${String(KEY_NAME_MAX)} characters.`,
+            password: null,
+          },
         };
+      }
+      if (
+        error instanceof ApiProblem &&
+        error.status === 403 &&
+        error.invalid.includes("password")
+      ) {
+        // The password is wrong: in the API's words, under its own box.
+        return { made: false, wrong: { name: null, password: error.message } };
       }
       if (
         error instanceof ApiProblem &&
         (error.status === 403 || error.status === 409)
       ) {
         // The plan allows none, or no more: in the API's words, which name it.
-        return { made: false, wrong: error.message };
+        return { made: false, wrong: { name: error.message, password: null } };
       }
       setProblem(error);
-      return { made: false, wrong: null };
+      return { made: false, wrong: NOTHING_WRONG };
     } finally {
       // After every try, made or not. A refusal says that the list was out of date,
       // and an answer that never arrived may have made a key all the same, which the
@@ -310,7 +339,7 @@ export function ApiKeys({
         </p>
       )}
       {made !== null && <MadeKey made={made} onDone={done} />}
-      {place === "form" && <MakeForm ref={form} onMake={make} />}
+      {place === "form" && <MakeForm ref={form} email={email} onMake={make} />}
       {place === "as-many" && (
         <p className="text-sm">
           You have as many keys as your plan allows. Revoke one to make another.
@@ -335,35 +364,48 @@ export function ApiKeys({
   );
 }
 
-/** The form that makes a key: its name, and the button. */
+/** The form that makes a key: its name, the account's password, and the button. The
+ * password is read from its box at the sending, as the name is, and goes into the
+ * request alone: never into the state. */
 function MakeForm({
   ref,
+  email,
   onMake,
 }: {
   ref: Ref<HTMLFormElement>;
-  /** Make a key of this name, and say what came of it. */
-  onMake: (name: string) => Promise<Tried>;
+  /** The account's address, for a password manager. */
+  email: string;
+  /** Make a key of this name with this password, and say what came of it. */
+  onMake: (name: string, password: string) => Promise<Tried>;
 }) {
-  const [wrong, setWrong] = useState<string | null>(null);
+  const [wrong, setWrong] = useState<Wrong>(NOTHING_WRONG);
   const [busy, setBusy] = useState(false);
 
   async function submit(form: HTMLFormElement) {
-    const name = typed(new FormData(form), "name").trim();
-    const found = keyNameProblem(name);
+    const data = new FormData(form);
+    const name = typed(data, "name").trim();
+    // As it was typed, spaces and all: a password is never tidied.
+    const password = typed(data, "password");
+    const found: Wrong = {
+      name: keyNameProblem(name),
+      password: password === "" ? "Enter your password." : null,
+    };
     setWrong(found);
-    if (found !== null) {
-      focusOn(form, "name");
+    if (found.name !== null || found.password !== null) {
+      // The first box that needs fixing.
+      focusOn(form, found.name !== null ? "name" : "password");
       return;
     }
     setBusy(true);
-    const tried = await onMake(name);
+    const tried = await onMake(name, password);
     // Made, the form is gone, and the key is in its place, with the keyboard.
     setBusy(false);
     setWrong(tried.wrong);
     if (!tried.made) {
-      // Refused for its name, or failed for another reason, which the notice says: the
-      // name is still in the box, to be changed or sent again.
-      focusOn(form, "name");
+      // Refused for its password, which is said under its box; or for its name, for
+      // the plan, or failed for another reason, which the notice says: what was typed
+      // is still in the boxes, to be changed or sent again.
+      focusOn(form, tried.wrong.password !== null ? "password" : "name");
     }
   }
 
@@ -385,8 +427,26 @@ function MakeForm({
         // No password's and no address's: nothing for a browser to fill in.
         autoComplete="off"
         maxLength={KEY_NAME_MAX}
-        error={wrong}
+        error={wrong.name}
         hint="What to call the key, so that you can tell it from your others."
+      />
+      {/* For a password manager: whose password this is. Nobody sees or types it. */}
+      <input
+        type="email"
+        name="email"
+        autoComplete="username"
+        value={email}
+        readOnly
+        hidden
+      />
+      <Field
+        label="Password"
+        name="password"
+        type="password"
+        autoComplete="current-password"
+        maxLength={PASSWORD_MAX}
+        error={wrong.password}
+        hint="Your account’s password. Making a key asks for it, so that a browser left logged in isn’t enough to make one."
       />
       <SubmitButton busy={busy} whileBusy="Making…">
         Make a key

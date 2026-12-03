@@ -60,7 +60,8 @@ def on_the_gateway(path: str) -> bool:
 class ProblemDocument(Described):
     """An error, as RFC 9457 problem details. Every error this API answers looks like
     this, but under `/v1/`, where it is OpenAI's (`OpenAIErrorResponse`). Some carry
-    more members: `errors` (422: what is wrong with the request, and where),
+    more members: `errors` (422: what is wrong with the request, and where; and 403, a
+    password that is wrong, by the member that holds it),
     `retry_after` (429: seconds to wait), `window`, `resets_at` and `alternatives`
     (429: the usage limit that is reached, when it starts over, and the
     models that cost nothing), `at_once` (429: how many answers the plan allows to be

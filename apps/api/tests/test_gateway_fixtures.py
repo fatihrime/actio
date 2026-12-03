@@ -121,7 +121,7 @@ async def keyed(program: httpx.AsyncClient, db: AsyncSession) -> dict[str, str]:
     assert (await program.post("/api/account", json=ACCOUNT)).status_code == 201
     await accounts.put_on_plan(db, email=ACCOUNT["email"], plan="dev")
     await db.commit()
-    made = await program.post("/api/keys", json={"name": "Script"})
+    made = await program.post("/api/keys", json={"name": "Script", "password": ACCOUNT["password"]})
     assert made.status_code == 201, made.text
     program.cookies.clear()
     return {"Authorization": f"Bearer {made.json()['key']}"}

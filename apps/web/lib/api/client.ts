@@ -58,7 +58,8 @@ export class ApiProblem extends Error {
     return typeof seconds === "number" ? seconds : undefined;
   }
 
-  /** For a 422: the fields of the request the API found wrong, such as `email`. */
+  /** The fields of the request the API found wrong, such as `email`: a 422's, and a
+   * 403's that names the one it is about, as the wrong password of a key's making. */
   get invalid(): string[] {
     const errors: unknown = this.problem.errors;
     if (!Array.isArray(errors)) {
@@ -215,10 +216,11 @@ export async function listKeys(): Promise<KeyList> {
   return answered(await api().GET("/api/keys"));
 }
 
-/** Make an API key called `name`. The answer holds the whole key, and is the only one
+/** Make an API key called `name`, with the account's `password`, which goes into the
+ * request's body and nowhere else. The answer holds the whole key, and is the only one
  * that ever will: the API keeps only what recognizes it. */
-export async function makeKey(name: string): Promise<NewKey> {
-  return answered(await api().POST("/api/keys", { body: { name } }));
+export async function makeKey(name: string, password: string): Promise<NewKey> {
+  return answered(await api().POST("/api/keys", { body: { name, password } }));
 }
 
 /** Revoke an API key: from then on it is refused, as a key that never was. There is no

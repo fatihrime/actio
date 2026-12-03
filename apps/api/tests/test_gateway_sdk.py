@@ -163,7 +163,9 @@ async def gateway(
         assert signed_up.status_code == 201, signed_up.text
         await accounts.put_on_plan(db, email=DENIZ["email"], plan="dev")
         await db.commit()
-        made = await browser.post("/api/keys", json={"name": "The SDK"})
+        made = await browser.post(
+            "/api/keys", json={"name": "The SDK", "password": DENIZ["password"]}
+        )
         assert made.status_code == 201, made.text
         models = {"standard": standard, "rationed": rationed}
         yield Gateway(app, settings, made.json()["key"], db, models, [])

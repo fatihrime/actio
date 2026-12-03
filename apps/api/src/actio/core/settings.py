@@ -113,8 +113,9 @@ class Settings(PlanSettings):
     """Login attempts from one address, whichever accounts they are for."""
 
     limit_logins_per_email: RateSetting = Rate.parse("10/hour")
-    """Password attempts for one email address, wherever they come from: logins, and
-    changes of the password, which ask for the current one."""
+    """Password attempts for one email address, wherever they come from: logins, changes
+    of the password, which ask for the current one, and makings of an API key, which ask
+    for it too."""
 
     limit_turns_per_user: RateSetting = Rate.parse("120/hour")
     """Messages one account, a guest included, may send to a model."""

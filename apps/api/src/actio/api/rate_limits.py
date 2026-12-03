@@ -8,7 +8,8 @@ never starts: a refused login costs one question to Valkey, and no password hash
 
 Attempts are counted per client address. Password attempts are also counted per email
 address, wherever they come from, so that guessing one account's password from many
-addresses is limited too. The rates are settings: see `Settings.limit_*`. A key's pace
+addresses is limited too: a login, a change of the password and the making of an API
+key, which each ask for it. The rates are settings: see `Settings.limit_*`. A key's pace
 is the one rate that isn't: the plan of the key's account says it
 (`Plan.key_requests_a_minute`).
 
@@ -102,6 +103,13 @@ class RateLimits:
     async def change_password(self, email: str) -> None:
         """Count an attempt at an account's current password. It shares the bucket of
         logins to that account: both are guesses at the same password."""
+        await self._spend("Too many password attempts.", self._password_attempt(email))
+
+    async def make_key(self, email: str) -> None:
+        """Count an attempt at an account's password made to make an API key, in the same
+        bucket and words as a change of the password: all of them are guesses at the same
+        password. So making keys has no bucket of its own: it is paced as password
+        attempts are (ADR 0033, revision of 2026-12-03)."""
         await self._spend("Too many password attempts.", self._password_attempt(email))
 
     async def turn(self, user_id: uuid.UUID) -> None:

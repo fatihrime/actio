@@ -106,6 +106,13 @@ STREAM = "text/event-stream; charset=utf-8"
 DENIZ = {"email": "deniz@example.com", "password": "a long password"}
 DEV = {"dev": {"title": "Developer", "api_keys": 2}}
 """A plan beside the tests' two, `guest` and `member`, which allow no keys: two at once."""
+
+
+def making(name: str, who: dict[str, str] = DENIZ) -> dict[str, str]:
+    """The body that makes a key called `name`, with the password of the account `who`."""
+    return {"name": name, "password": who["password"]}
+
+
 PATHS = ["/v1/models", "/v1/models/standard"]
 """The gateway's two routes, as a program asks them of the tests' one model."""
 COMPLETIONS = "/v1/chat/completions"
@@ -219,7 +226,7 @@ class Gateway:
         signed_up = await browser.post("/api/account", json=DENIZ)
         assert signed_up.status_code == 201, signed_up.text
         await self.put_on("dev")
-        made = await browser.post("/api/keys", json={"name": "Script"})
+        made = await browser.post("/api/keys", json=making("Script"))
         assert made.status_code == 201, made.text
         program: httpx.AsyncClient = await self.start_app(
             self.settings, catalog=catalog, plans=plans
@@ -2239,7 +2246,7 @@ async def keyed(browser: httpx.AsyncClient, db: AsyncSession) -> str:
     assert (await browser.post("/api/account", json=DENIZ)).status_code == 201
     await accounts.put_on_plan(db, email=DENIZ["email"], plan="dev")
     await db.commit()
-    made = await browser.post("/api/keys", json={"name": "Script"})
+    made = await browser.post("/api/keys", json=making("Script"))
     assert made.status_code == 201, made.text
     browser.cookies.clear()
     key: str = made.json()["key"]
@@ -5450,7 +5457,7 @@ async def bare(
             assert (await browser.post("/api/account", json=DENIZ)).status_code == 201
             await accounts.put_on_plan(db, email=DENIZ["email"], plan="dev")
             await db.commit()
-            made = await browser.post("/api/keys", json={"name": "Script"})
+            made = await browser.post("/api/keys", json=making("Script"))
             assert made.status_code == 201, made.text
             return Bare(app, browser, made.json()["key"])
 
@@ -5977,7 +5984,7 @@ async def test_each_row_of_a_chat_completion_names_the_key_that_asked_it(
     lineup.add("standard", TextDelta("Fine."), DONE)
     catalog = lineup.catalog()
     opened = await gateway.opened(catalog, plans=gateway.limited(catalog))
-    made = await opened.browser.post("/api/keys", json={"name": "Nightly export"})
+    made = await opened.browser.post("/api/keys", json=making("Nightly export"))
     assert made.status_code == 201, made.text
     second = made.json()["key"]
     ids = {name: key_id for name, (key_id, _) in (await keys_listed(opened.browser)).items()}
@@ -6057,13 +6064,13 @@ async def test_a_keys_requests_add_to_it_alone_and_its_accounts_turn_to_no_key(
     catalog = lineup.catalog()
     plans = gateway.limited(catalog)
     opened = await gateway.opened(catalog, plans=plans)
-    assert (await opened.browser.post("/api/keys", json={"name": "Second"})).status_code == 201
+    assert (await opened.browser.post("/api/keys", json=making("Second"))).status_code == 201
     ece = await gateway.start_app(gateway.settings, catalog=catalog, plans=plans)
     ece_signs_up = {"email": "ece@example.com", "password": "another long password"}
     assert (await ece.post("/api/account", json=ece_signs_up)).status_code == 201
     await accounts.put_on_plan(db, email="ece@example.com", plan="dev")
     await db.commit()
-    assert (await ece.post("/api/keys", json={"name": "Ece's"})).status_code == 201
+    assert (await ece.post("/api/keys", json=making("Ece's", ece_signs_up))).status_code == 201
 
     asked_with_the_key = [await opened.ask(asked()) for _ in range(2)]
     turn = await opened.browser.post(
@@ -6395,7 +6402,7 @@ async def test_the_log_says_which_key_asked_first_of_all_a_request_says(
     lineup.add("away", state="unreachable")
     catalog = lineup.catalog()
     opened = await gateway.opened(catalog, plans=gateway.limited(catalog))
-    made = await opened.browser.post("/api/keys", json={"name": "Nightly export"})
+    made = await opened.browser.post("/api/keys", json=making("Nightly export"))
     assert made.status_code == 201, made.text
     key, key_id = made.json()["key"], made.json()["id"]
     me = (await opened.browser.get("/api/me")).json()["id"]

@@ -172,14 +172,15 @@ class Opened:
 
     db: AsyncSession
     email: str
+    password: str
     browser: httpx.AsyncClient
     app: FastAPI
     program: httpx.AsyncClient
     key: Key
 
     async def made(self, name: str) -> Key:
-        """One more key of the account's, made in its browser."""
-        made = await self.browser.post("/api/keys", json={"name": name})
+        """One more key of the account's, made in its browser, with its password."""
+        made = await self.browser.post("/api/keys", json={"name": name, "password": self.password})
         assert made.status_code == 201, made.text
         return Key(made.json()["key"], made.json()["id"], name)
 
@@ -306,11 +307,13 @@ class Gateway:
         assert signed_up.status_code == 201, signed_up.text
         await accounts.put_on_plan(self.db, email=account["email"], plan="dev")
         await self.db.commit()
-        made = await browser.post("/api/keys", json={"name": "Script"})
+        made = await browser.post(
+            "/api/keys", json={"name": "Script", "password": account["password"]}
+        )
         assert made.status_code == 201, made.text
         app, program = await self.app(program_settings or self.settings, catalog, plans)
         key = Key(made.json()["key"], made.json()["id"], "Script")
-        return Opened(self.db, account["email"], browser, app, program, key)
+        return Opened(self.db, account["email"], account["password"], browser, app, program, key)
 
 
 @pytest.fixture
@@ -723,7 +726,7 @@ async def keyed(browser: httpx.AsyncClient, db: AsyncSession) -> Key:
     assert (await browser.post("/api/account", json=DENIZ)).status_code == 201
     await accounts.put_on_plan(db, email=DENIZ["email"], plan="dev")
     await db.commit()
-    made = await browser.post("/api/keys", json={"name": "Script"})
+    made = await browser.post("/api/keys", json={"name": "Script", "password": DENIZ["password"]})
     assert made.status_code == 201, made.text
     browser.cookies.clear()
     return Key(made.json()["key"], made.json()["id"], "Script")

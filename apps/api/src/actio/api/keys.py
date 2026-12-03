@@ -1,13 +1,16 @@
 """Routes for API keys.
 
-- `POST /api/keys`: make a key, shown whole in this answer alone;
+- `POST /api/keys`: make a key, with the account's password, shown whole in this answer
+  alone;
 - `GET /api/keys`: the account's keys, how many its plan allows, and the keys it
   revoked last;
 - `DELETE /api/keys/{key_id}`: revoke one, whose row is kept, without its hash;
 - `GET /api/key`: what the key a request carries is, whose, and on which plan.
 
 The first three take a session, never a key: a key can't make, list or revoke keys. The
-fourth takes a key, and ignores a session's cookie (`CurrentKey`). How many keys an
+first takes the account's password too, so that a session alone can't make a key, and
+counts the attempt as a login's (ADR 0033, revision of 2026-12-03). The fourth takes a
+key, and ignores a session's cookie (`CurrentKey`). How many keys an
 account may have is its plan's to say, asked when a key is made and at every use of
 one: a guest has none, whatever its plan says (ADR 0033). Each key says what the
 requests asked with it have cost, and how many were counted, as its row has them
@@ -19,7 +22,7 @@ from datetime import datetime
 from typing import Annotated
 
 from fastapi import APIRouter
-from pydantic import StringConstraints
+from pydantic import Field, StringConstraints
 
 from actio.api.body import Body
 from actio.api.dependencies import (
@@ -30,15 +33,19 @@ from actio.api.dependencies import (
     Database,
     NewId,
     Now,
+    PasswordHashing,
     Usage,
     keys_allowed,
     no_keys_on,
 )
 from actio.api.described import Described
+from actio.api.identity import TOO_MANY
 from actio.api.problems import Problem
+from actio.api.rate_limits import Limits
 from actio.api.usage import PlanOut
-from actio.identity import keys
+from actio.identity import accounts, keys
 from actio.identity.models import ApiKey
+from actio.identity.passwords import MAX_LENGTH
 
 router = APIRouter(tags=["keys"])
 
@@ -48,6 +55,10 @@ NAME_MAX = 64
 REVOKED_LISTED = 50
 """How many of an account's revoked keys `GET /api/keys` lists at the most, the one
 revoked last first. Those revoked before them are kept, and not listed."""
+
+WRONG_PASSWORD = "The password is wrong."  # noqa: S105 - words for people, no password
+"""Why a key isn't made, when the password sent with it isn't the account's: said as the
+403's `detail`, and as the problem of the member it names in `errors`."""
 
 
 class KeySpent(Described):
@@ -160,6 +171,11 @@ class MakeKey(Body):
     ]
     """What to call the key, so that you can tell it from your others: 1 to 64
     characters, without the spaces around them. Two keys may have the same name."""
+    password: str = Field(max_length=MAX_LENGTH)
+    """Your account's password, asked again: a session alone, as a browser left logged
+    in or a cookie that was stolen, can't make a key. Each try counts against the
+    password attempts of your account, as a login does, whether the password is right or
+    wrong."""
 
 
 @router.post(
@@ -167,8 +183,12 @@ class MakeKey(Body):
     status_code=201,
     responses={
         **NO_SESSION,
-        403: {"description": "A guest can't make API keys, nor an account whose plan allows none."},
+        403: {
+            "description": "A guest can't make API keys, nor an account whose plan allows"
+            " none; or the password is wrong, and `errors` names `body.password`."
+        },
         409: {"description": "You have as many API keys as your plan allows, or more."},
+        **TOO_MANY,
     },
 )
 async def make_key(
@@ -176,21 +196,40 @@ async def make_key(
     principal: CurrentPrincipal,
     db: Database,
     usage: Usage,
+    passwords: PasswordHashing,
+    limits: Limits,
     now: Now,
     new_id: NewId,
 ) -> NewKey:
-    """Make an API key. The answer holds the whole key, `key`, and no other answer ever
-    will: keep it.
+    """Make an API key, with your account's password. The answer holds the whole key,
+    `key`, and no other answer ever will: keep it.
 
-    403 for a guest, and for an account whose plan allows no keys; 409 when the account
-    has as many keys as its plan allows, or more. Nothing is made then."""
-    if principal.is_guest:
+    403 for a guest, and for an account whose plan allows no keys, which cost no
+    password attempt; then the attempt is counted, and 429 after too many password
+    attempts for this account, logins and changes of the password included: every
+    attempt counts, right or wrong, and a refused one isn't checked, so the right
+    password gets a 429 too. 403 for a wrong password, whose `errors` names
+    `body.password`; 409 when the account has as many keys as its plan allows, or more.
+    Nothing is made then."""
+    # An account always has an address, and a guest never has one.
+    if principal.is_guest or principal.email is None:
         raise Problem(403, "A guest can't make API keys. Sign up first, with POST /api/account.")
     plan, at_most = keys_allowed(
         usage.plans, is_guest=principal.is_guest, own_plan=principal.own_plan
     )
     if at_most == 0:
         raise Problem(403, no_keys_on(plan))
+    # Counted before the work, right or wrong, as a login is; refused, it is never
+    # checked (ADR 0033, revision of 2026-12-03).
+    await limits.make_key(principal.email)
+    if not await accounts.has_password(
+        db, passwords, user_id=principal.user_id, password=body.password
+    ):
+        raise Problem(
+            403,
+            WRONG_PASSWORD,
+            errors=[{"where": "body.password", "problem": WRONG_PASSWORD}],
+        )
     try:
         text, made = await keys.make(
             db,

@@ -207,11 +207,16 @@ export interface paths {
         put?: never;
         /**
          * Make Key
-         * @description Make an API key. The answer holds the whole key, `key`, and no other answer ever
-         *     will: keep it.
+         * @description Make an API key, with your account's password. The answer holds the whole key,
+         *     `key`, and no other answer ever will: keep it.
          *
-         *     403 for a guest, and for an account whose plan allows no keys; 409 when the account
-         *     has as many keys as its plan allows, or more. Nothing is made then.
+         *     403 for a guest, and for an account whose plan allows no keys, which cost no
+         *     password attempt; then the attempt is counted, and 429 after too many password
+         *     attempts for this account, logins and changes of the password included: every
+         *     attempt counts, right or wrong, and a refused one isn't checked, so the right
+         *     password gets a 429 too. 403 for a wrong password, whose `errors` names
+         *     `body.password`; 409 when the account has as many keys as its plan allows, or more.
+         *     Nothing is made then.
          */
         post: operations["make_key"];
         delete?: never;
@@ -1401,6 +1406,14 @@ export interface components {
              *     characters, without the spaces around them. Two keys may have the same name.
              */
             name: string;
+            /**
+             * Password
+             * @description Your account's password, asked again: a session alone, as a browser left logged
+             *     in or a cookie that was stolen, can't make a key. Each try counts against the
+             *     password attempts of your account, as a login does, whether the password is right or
+             *     wrong.
+             */
+            password: string;
         };
         /**
          * Me
@@ -2048,7 +2061,8 @@ export interface components {
          * Problem
          * @description An error, as RFC 9457 problem details. Every error this API answers looks like
          *     this, but under `/v1/`, where it is OpenAI's (`OpenAIErrorResponse`). Some carry
-         *     more members: `errors` (422: what is wrong with the request, and where),
+         *     more members: `errors` (422: what is wrong with the request, and where; and 403, a
+         *     password that is wrong, by the member that holds it),
          *     `retry_after` (429: seconds to wait), `window`, `resets_at` and `alternatives`
          *     (429: the usage limit that is reached, when it starts over, and the
          *     models that cost nothing), `at_once` (429: how many answers the plan allows to be
@@ -2693,7 +2707,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description A guest can't make API keys, nor an account whose plan allows none. */
+            /** @description A guest can't make API keys, nor an account whose plan allows none; or the password is wrong, and `errors` names `body.password`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -2713,6 +2727,24 @@ export interface operations {
             };
             /** @description The request doesn't have the expected form. `errors` lists what is wrong, and where. */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many attempts. `Retry-After` says how long to wait. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Attempts can't be counted right now, so this one is refused. */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

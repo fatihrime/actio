@@ -47,7 +47,12 @@ export function Account({
       <LogOut onLoggedOut={onLoggedOut} />
       {/* One session's: nothing of it, a key shown once least of all, outlives the
           session it was made in. */}
-      <ApiKeys key={holder} holder={holder} onSessionEnded={onLoggedOut} />
+      <ApiKeys
+        key={holder}
+        holder={holder}
+        email={me.email ?? ""}
+        onSessionEnded={onLoggedOut}
+      />
     </Panel>
   );
 }

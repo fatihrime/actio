@@ -1,5 +1,5 @@
-"""Lasting accounts: signing up, logging in, changing the password, and the plan an
-account is on of its own.
+"""Lasting accounts: signing up, logging in, whether a password is an account's,
+changing the password, and the plan an account is on of its own.
 
 There is no email sending here, so no "confirm your address" and no "forgot my
 password" link: whoever knows the password owns the account.
@@ -95,6 +95,20 @@ async def log_in(
     if passwords.needs_rehash(known_hash):
         user.password_hash = await passwords.hash(password)
     return await sessions.start_session(db, user, now=now)
+
+
+async def has_password(
+    db: AsyncSession, passwords: Passwords, *, user_id: uuid.UUID, password: str
+) -> bool:
+    """Whether `password` is the password of the account with this id, as making an API
+    key asks (ADR 0033, revision of 2026-12-03).
+
+    An account that is gone, and a guest, which has no password, are told no after the
+    same work. Nothing is written: a hash made with weaker parameters is replaced when
+    its owner logs in (`log_in`), not here."""
+    user = await db.get(User, user_id)
+    known_hash = user.password_hash if user is not None else None
+    return await passwords.verify(known_hash, password)
 
 
 async def change_password(

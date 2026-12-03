@@ -188,10 +188,23 @@ function linesOf(row: HTMLElement): string[] {
   );
 }
 
-/** Name a key and make it, as a person does. */
+/** Name a key and make it, with the account's password, as a person does. */
 async function make(user: UserEvent, name: string): Promise<void> {
   await user.type(await screen.findByLabelText("Name"), name);
+  await user.type(passwordBox(), GOOD_PASSWORD);
   await user.click(screen.getByRole("button", { name: "Make a key" }));
+}
+
+/** The box of the form that takes the account's password. */
+function passwordBox(): HTMLInputElement {
+  return screen.getByLabelText<HTMLInputElement>("Password");
+}
+
+/** What the API answers a making whose password is wrong. */
+function wrongPassword(): Response {
+  return problem(403, "The password is wrong.", {
+    errors: [{ where: "body.password", problem: "The password is wrong." }],
+  });
 }
 
 /** Everything this browser keeps for the page, by name and value. */
@@ -721,7 +734,10 @@ describe("making a key", () => {
 
     const box = await newKeyBox("Deploy script");
     expect(api.to(MAKE)).toHaveLength(1);
-    expect(api.to(MAKE)[0]?.body).toEqual({ name: "Deploy script" });
+    expect(api.to(MAKE)[0]?.body).toEqual({
+      name: "Deploy script",
+      password: GOOD_PASSWORD,
+    });
     expect(box).toHaveValue(made.key);
     expect(box).toHaveAttribute("readonly");
     expect(box).toHaveAccessibleDescription(
@@ -1178,12 +1194,17 @@ describe("a name that won't do", () => {
       });
       expect(box).toHaveAttribute("aria-invalid", "true");
       expect(box).toHaveFocus();
-      // Under the box, and nowhere else.
+      // Under the box, and nowhere else: never under the password's.
       expect(screen.getAllByText(words)).toHaveLength(1);
+      expect(passwordBox()).not.toHaveAttribute("aria-invalid");
+      expect(passwordBox()).not.toHaveAccessibleDescription(
+        expect.stringContaining(words),
+      );
       await waitFor(() => {
         expect(api.to(KEYS)).toHaveLength(2);
       });
       expect(box).toHaveValue("Deploy script");
+      expect(passwordBox()).toHaveValue(GOOD_PASSWORD);
     },
   );
 
@@ -1258,6 +1279,162 @@ describe("a name that won't do", () => {
   });
 });
 
+describe("the account's password", () => {
+  it("is asked for in a password's box, beside the address for a password manager", async () => {
+    asAda(keyList([], 2));
+
+    open("/account");
+
+    await screen.findByLabelText("Name");
+    const box = passwordBox();
+    expect(box).toHaveAttribute("type", "password");
+    expect(box).toHaveAttribute("autocomplete", "current-password");
+    expect(box).toHaveAttribute("maxlength", "256");
+    expect(box).toHaveAccessibleDescription(
+      "Your account’s password. Making a key asks for it, so that a browser left logged in isn’t enough to make one.",
+    );
+    const form = formOf(box);
+    expect(
+      within(form).getByRole("button", { name: "Show the password" }),
+    ).toHaveTextContent("Show");
+    const address = form.querySelector<HTMLInputElement>(
+      'input[autocomplete="username"]',
+    );
+    expect(address).not.toBeNull();
+    expect(address).toHaveValue(ADA.email);
+    expect(address).not.toBeVisible();
+    expect(address).toHaveAttribute("readonly");
+    // The password comes after the name, and the button after both.
+    const boxes = Array.from(form.querySelectorAll("input:not([hidden])"));
+    expect(boxes.map((each) => each.getAttribute("name"))).toEqual([
+      "name",
+      "password",
+    ]);
+  });
+
+  it("goes as it was typed, spaces and all, beside the name without its spaces", async () => {
+    const made = madeKey({ name: "Deploy script" });
+    const api = asAda(keyList([], 2), keyList([asListed(made)], 2)).on(
+      MAKE,
+      () => json(201, made),
+    );
+    const user = open("/account");
+
+    await user.type(await screen.findByLabelText("Name"), "  Deploy script ");
+    await user.type(passwordBox(), " correct horse  battery ");
+    await user.click(screen.getByRole("button", { name: "Make a key" }));
+
+    await newKeyBox("Deploy script");
+    expect(api.to(MAKE).map((call) => call.body)).toEqual([
+      { name: "Deploy script", password: " correct horse  battery " },
+    ]);
+  });
+
+  it("asks for a password when there is none, and sends nothing", async () => {
+    const api = asAda(keyList([], 2));
+    const user = open("/account");
+    await user.type(await screen.findByLabelText("Name"), "Deploy script");
+
+    await user.click(screen.getByRole("button", { name: "Make a key" }));
+
+    const box = passwordBox();
+    expect(box).toHaveAttribute("aria-invalid", "true");
+    expect(box).toHaveAccessibleDescription(
+      expect.stringContaining("Enter your password."),
+    );
+    expect(box).toHaveFocus();
+    expect(screen.getByLabelText("Name")).not.toHaveAttribute("aria-invalid");
+    await afterAMoment();
+    expect(api.to(MAKE)).toHaveLength(0);
+  });
+
+  it("says both when neither the name nor the password is given, with the keyboard on the name's box", async () => {
+    const api = asAda(keyList([], 2));
+    const user = open("/account");
+    const name = await screen.findByLabelText("Name");
+
+    await user.click(screen.getByRole("button", { name: "Make a key" }));
+
+    expect(name).toHaveAccessibleDescription(
+      expect.stringContaining("Give the key a name."),
+    );
+    expect(passwordBox()).toHaveAccessibleDescription(
+      expect.stringContaining("Enter your password."),
+    );
+    expect(name).toHaveFocus();
+    await afterAMoment();
+    expect(api.to(MAKE)).toHaveLength(0);
+  });
+
+  it("says a wrong one under its own box, in the API's words, with the keyboard there, and reads the keys again", async () => {
+    const api = asAda(keyList([], 2)).on(MAKE, wrongPassword);
+    const user = open("/account");
+
+    await make(user, "Deploy script");
+
+    const box = passwordBox();
+    await waitFor(() => {
+      expect(box).toHaveAccessibleDescription(
+        expect.stringContaining("The password is wrong."),
+      );
+    });
+    expect(box).toHaveAttribute("aria-invalid", "true");
+    expect(box).toHaveFocus();
+    // Under its box alone: not under the name's, and not in the notice.
+    expect(screen.getAllByText("The password is wrong.")).toHaveLength(1);
+    const name = screen.getByLabelText("Name");
+    expect(name).not.toHaveAttribute("aria-invalid");
+    expect(name).not.toHaveAccessibleDescription(
+      expect.stringContaining("The password is wrong."),
+    );
+    expect(
+      screen.queryByRole("textbox", { name: /Your new key/ }),
+    ).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(api.to(KEYS)).toHaveLength(2);
+    });
+    // What was typed stays, to be put right and sent again.
+    expect(name).toHaveValue("Deploy script");
+    expect(box).toHaveValue(GOOD_PASSWORD);
+    // In its box, and nowhere else, while the form still stands: no attribute and no
+    // text of the page holds it, as a box whose value the page set would hold it, and
+    // nothing the browser keeps for the page does.
+    expect(document.documentElement.outerHTML).not.toContain(GOOD_PASSWORD);
+    expect(stored().join("\n")).not.toContain(GOOD_PASSWORD);
+    expect(window.location.href).not.toContain(
+      encodeURIComponent(GOOD_PASSWORD),
+    );
+  });
+
+  it("is in no box of the page once the key is made, nor in what the browser keeps, and both boxes are empty after Done", async () => {
+    const made = madeKey({ name: "Deploy script" });
+    asAda(keyList([], 2), keyList([asListed(made)], 2)).on(MAKE, () =>
+      json(201, made),
+    );
+    const user = open("/account");
+
+    await make(user, "Deploy script");
+    await newKeyBox("Deploy script");
+    await waitFor(() => {
+      expect(namesListed()).toEqual(["Deploy script"]);
+    });
+
+    expect(screen.queryByDisplayValue(GOOD_PASSWORD)).not.toBeInTheDocument();
+    expect(document.documentElement.outerHTML).not.toContain(GOOD_PASSWORD);
+    expect(stored().join("\n")).not.toContain(GOOD_PASSWORD);
+    expect(window.location.href).not.toContain(
+      encodeURIComponent(GOOD_PASSWORD),
+    );
+
+    await user.click(screen.getByRole("button", { name: "Done" }));
+
+    expect(screen.getByLabelText("Name")).toHaveValue("");
+    expect(passwordBox()).toHaveValue("");
+    expect(screen.queryByDisplayValue(GOOD_PASSWORD)).not.toBeInTheDocument();
+    expect(stored().join("\n")).not.toContain(GOOD_PASSWORD);
+  });
+});
+
 describe("making a key that goes wrong", () => {
   it("is sent once, however often the button is pressed meanwhile", async () => {
     const made = madeKey({ name: "Deploy script" });
@@ -1317,6 +1494,28 @@ describe("making a key that goes wrong", () => {
     // The name is still there, with the keyboard on it: to be sent again.
     expect(box).toHaveValue("Deploy script");
     expect(box).toHaveFocus();
+  });
+
+  it("says too many password attempts in the section's notice, under no box, with the keyboard on the name's", async () => {
+    const words = "Too many password attempts. Try again in 6 minutes.";
+    const api = asAda(keyList([], 2)).on(MAKE, () =>
+      problem(429, words, { retry_after: 360 }),
+    );
+    const user = open("/account");
+
+    await make(user, "Deploy script");
+
+    expect(await screen.findByText(words)).toBeVisible();
+    expect(screen.getAllByText(words)).toHaveLength(1);
+    const name = screen.getByLabelText("Name");
+    expect(name).not.toHaveAttribute("aria-invalid");
+    expect(passwordBox()).not.toHaveAttribute("aria-invalid");
+    expect(name).toHaveFocus();
+    await waitFor(() => {
+      expect(api.to(KEYS)).toHaveLength(2);
+    });
+    expect(name).toHaveValue("Deploy script");
+    expect(passwordBox()).toHaveValue(GOOD_PASSWORD);
   });
 
   it("starts a new session when this one turns out to have ended", async () => {

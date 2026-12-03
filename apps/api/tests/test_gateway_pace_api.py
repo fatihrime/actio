@@ -122,13 +122,14 @@ class Opened:
 
     db: AsyncSession
     email: str
+    password: str
     browser: httpx.AsyncClient
     program: httpx.AsyncClient
     key: Key
 
     async def made(self, name: str) -> Key:
-        """One more key of the account's, made in its browser."""
-        made = await self.browser.post("/api/keys", json={"name": name})
+        """One more key of the account's, made in its browser, with its password."""
+        made = await self.browser.post("/api/keys", json={"name": name, "password": self.password})
         assert made.status_code == 201, made.text
         return Key(made.json()["key"], made.json()["id"], name)
 
@@ -207,13 +208,15 @@ class Gateway:
         assert signed_up.status_code == 201, signed_up.text
         await accounts.put_on_plan(self.db, email=account["email"], plan="dev")
         await self.db.commit()
-        made = await browser.post("/api/keys", json={"name": "Script"})
+        made = await browser.post(
+            "/api/keys", json={"name": "Script", "password": account["password"]}
+        )
         assert made.status_code == 201, made.text
         program: httpx.AsyncClient = await self.start_app(
             program_settings or self.settings, catalog=catalog, plans=plans
         )
         key = Key(made.json()["key"], made.json()["id"], "Script")
-        return Opened(self.db, account["email"], browser, program, key)
+        return Opened(self.db, account["email"], account["password"], browser, program, key)
 
 
 @pytest.fixture

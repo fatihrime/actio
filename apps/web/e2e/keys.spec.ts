@@ -1,7 +1,9 @@
 // An account's API keys, made and revoked in its place on the page, through the whole
 // stack (ADR 0033, revision "an account's keys in its place on the page"): the key the
 // page shows once is the real one, the browser's clipboard takes it, and a key revoked
-// there is refused. The stack's plan for accounts allows two keys
+// there is refused. Making one asks for the account's password, which the API checks
+// (the revision "making a key asks for the account's password, and the password's
+// attempts pace it"). The stack's plan for accounts allows two keys
 // (deploy/e2e/config/plans.toml). What the section says in each of its states is the
 // component tests' (components/account/api-keys.test.tsx).
 import type { APIRequestContext } from "@playwright/test";
@@ -97,6 +99,36 @@ test("a key made in the account's place is shown once, selected, copied, and is 
   await expect(listed).toContainText("Deploy script");
   await expect(listed).toContainText(`${key.slice(0, 12)}…`);
   expect(await page.content()).not.toContain(key);
+});
+
+test("a key is made only with the account's password: a wrong one is said under its box, and makes none", async ({
+  chat,
+  page,
+}) => {
+  // Two of the ten password attempts an hour the stack gives an account.
+  const { keys } = await anAccountsKeys(chat, page);
+  const password = keys.getByLabel("Password", { exact: true });
+  await keys.getByLabel("Name", { exact: true }).fill("Deploy script");
+  await password.fill("not the password at all");
+
+  await keys.getByRole("button", { name: "Make a key" }).click();
+
+  await expect(password).toHaveAccessibleDescription(/The password is wrong\./);
+  await expect(password).toHaveAttribute("aria-invalid", "true");
+  await expect(password).toBeFocused();
+  await expect(keys.getByRole("textbox", { name: /Your new key/ })).toHaveCount(
+    0,
+  );
+  const listed = await page.request.get("/api/keys");
+  expect(listed.status()).toBe(200);
+  expect(((await listed.json()) as { keys: unknown[] }).keys).toEqual([]);
+
+  // The right one makes it.
+  await make(keys, "Deploy script");
+  await keys.getByRole("button", { name: "Done" }).click();
+  await expect(
+    keys.getByRole("list", { name: "Your API keys" }).getByRole("listitem"),
+  ).toHaveCount(1);
 });
 
 test("a second key reaches the plan's number, and one revoked through its question is refused", async ({

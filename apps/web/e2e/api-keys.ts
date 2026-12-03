@@ -6,6 +6,7 @@ import type { Locator, Page } from "@playwright/test";
 
 import { Chat, expect } from "./chat";
 
+/** Every such account's password, which making a key asks for too. */
 const PASSWORD = "correct horse battery";
 
 /** A key's form (ADR 0033): `act_`, 8 digits and ASCII letters, `_`, and 43 more. */
@@ -26,9 +27,12 @@ export async function anAccountsKeys(
   return { email, keys: page.getByRole("region", { name: "API keys" }) };
 }
 
-/** Make a key in the section, and hand back the whole of it, as the page shows it. */
+/** Make a key in the section, with the account's password, and hand back the whole of
+ * it, as the page shows it. Each making is one of the ten password attempts an hour the
+ * stack gives an account. */
 export async function make(keys: Locator, name: string): Promise<string> {
   await keys.getByLabel("Name", { exact: true }).fill(name);
+  await keys.getByLabel("Password", { exact: true }).fill(PASSWORD);
   await keys.getByRole("button", { name: "Make a key" }).click();
   const box = keys.getByRole("textbox", { name: `Your new key, “${name}”` });
   await expect(box).toHaveValue(A_KEY);

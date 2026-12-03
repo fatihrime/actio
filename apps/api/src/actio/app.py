@@ -33,8 +33,9 @@ Actio's HTTP API, which its web app is built on.
   the routes that start a session, `DELETE /api/session`, and those that take an API
   key. A session lives in a cookie: start one with `POST /api/session/guest`. Without
   one the answer is 401.
-- **API keys.** An account makes them in its session, with `POST /api/keys`, as many as
-  its plan allows, and that answer is the only one that holds a key whole. A request
+- **API keys.** An account makes them in its session, with `POST /api/keys` and its
+  password, which counts as a password attempt as a login does, as many as its plan
+  allows, and that answer is the only one that holds a key whole. A request
   sends a key as `Authorization: Bearer act_…` or in `x-api-key`. `GET /api/key`, which
   says what the key is, and the routes under `/v1`, which list the models on offer and
   answer a chat completion in the form OpenAI's API has, take a key and no session:

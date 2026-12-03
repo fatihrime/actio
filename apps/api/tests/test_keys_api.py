@@ -13,9 +13,12 @@ from collections.abc import Callable
 from datetime import timedelta
 from typing import Any
 
+import argon2.profiles
 import httpx
 import psycopg
 import pytest
+from argon2 import PasswordHasher
+from pydantic import SecretStr
 from sqlalchemy import event, func, select, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,9 +26,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from actio.api.keys import REVOKED_LISTED
 from actio.core.database import create_engine, create_session_factory
 from actio.core.ids import new_id
+from actio.core.rate_limit import Rate
 from actio.core.settings import Settings
 from actio.identity import accounts, keys
 from actio.identity.models import ApiKey
+from actio.identity.passwords import Passwords
 from actio.usage.plans import Plans
 
 pytestmark = pytest.mark.anyio
@@ -38,6 +43,11 @@ DEV = {"dev": {"title": "Developer", "api_keys": 2}}
 """A plan beside the tests' two, `guest` and `member`, which allow no keys: two at once."""
 GUESTS_WITH_KEYS = {"title": "Guest", "api_keys": 2}
 """The guests' plan, in the place of the tests' own, as a file that gives guests keys."""
+ROOMY = {"dev": {"title": "Developer", "api_keys": 10}}
+"""`dev` with room for more keys than a test's attempts allow it to make."""
+GUESS = "a guess at the password"
+"""A password that is no account's."""
+WRONG_PASSWORD = "The password is wrong."
 
 FORM = re.compile(r"act_[0-9A-Za-z]{8}_[0-9A-Za-z]{43}")
 """A key's form, as ADR 0033 states it."""
@@ -54,6 +64,24 @@ TWO_KEYS = (
 NO_SUCH_KEY = "You have no API key with this id, or it is revoked already."
 
 
+def attempts(settings: Settings, rate: str) -> Settings:
+    """These settings with the password attempts for one account at `rate`, such as
+    `"2/hour"`: what logins, changes of the password and makings of a key share."""
+    return settings.model_copy(update={"limit_logins_per_email": Rate.parse(rate)})
+
+
+class CountingPasswords(Passwords):
+    """The cheap hasher, counting how many passwords it was asked to check."""
+
+    def __init__(self) -> None:
+        super().__init__(PasswordHasher.from_parameters(argon2.profiles.CHEAPEST))
+        self.checked = 0
+
+    async def verify(self, password_hash: str | None, password: str) -> bool:
+        self.checked += 1
+        return await super().verify(password_hash, password)
+
+
 def never_made() -> str:
     """A text of a key's form that no key has: drawn now, as a key is."""
     drawn = string.ascii_letters + string.digits
@@ -67,17 +95,28 @@ def never_made() -> str:
 class Keys:
     """Browsers and programs on apps that share this test's database, its clock and its
     plans: an account signs up in a browser, and a program carries a key, with no
-    cookie."""
+    cookie. The apps check passwords with `passwords`, or the tests' cheap hasher."""
 
-    def __init__(self, start_app: Any, settings: Settings, plans: Plans, db: AsyncSession) -> None:
+    def __init__(
+        self,
+        start_app: Any,
+        settings: Settings,
+        plans: Plans,
+        db: AsyncSession,
+        passwords: Passwords | None = None,
+    ) -> None:
         self.start_app = start_app
         self.settings = settings
         self.plans = plans
         self.db = db
+        self.passwords = passwords
         self._program: httpx.AsyncClient | None = None
+        self._password_of: dict[httpx.AsyncClient, str] = {}
 
     async def browser(self) -> httpx.AsyncClient:
-        client: httpx.AsyncClient = await self.start_app(self.settings, plans=self.plans)
+        client: httpx.AsyncClient = await self.start_app(
+            self.settings, plans=self.plans, passwords=self.passwords
+        )
         return client
 
     async def account(
@@ -87,9 +126,15 @@ class Keys:
         browser = await self.browser()
         signed_up = await browser.post("/api/account", json=who)
         assert signed_up.status_code == 201, signed_up.text
+        self._password_of[browser] = who["password"]
         if plan is not None:
             await self.put_on(who, plan)
         return browser
+
+    def making(self, browser: httpx.AsyncClient, name: str = "Script") -> dict[str, str]:
+        """The body that makes a key called `name` in `browser`, with the password of the
+        account it signed up as."""
+        return {"name": name, "password": self._password_of[browser]}
 
     async def put_on(self, who: dict[str, str], plan: str | None) -> None:
         """Put the account on `plan` of its own, as `actio plan` does, or with `None`
@@ -98,7 +143,7 @@ class Keys:
         await self.db.commit()
 
     async def made(self, browser: httpx.AsyncClient, name: str = "Script") -> dict[str, Any]:
-        response = await browser.post("/api/keys", json={"name": name})
+        response = await browser.post("/api/keys", json=self.making(browser, name))
         assert response.status_code == 201, response.text
         made: dict[str, Any] = response.json()
         return made
@@ -143,7 +188,7 @@ async def test_a_key_is_made_and_shown_whole_this_once(
 ) -> None:
     browser = await lot.account()
 
-    response = await browser.post("/api/keys", json={"name": "  Nightly export  "})
+    response = await browser.post("/api/keys", json=lot.making(browser, "  Nightly export  "))
     listed = await lot.listed(browser)
 
     assert response.status_code == 201
@@ -185,8 +230,8 @@ async def test_keys_are_listed_oldest_first_and_two_may_share_a_name(lot: Keys, 
 async def test_a_key_needs_a_name_of_1_to_64_characters(lot: Keys, name: object) -> None:
     browser = await lot.account()
 
-    refused = await browser.post("/api/keys", json={"name": name})
-    longest = await browser.post("/api/keys", json={"name": "x" * 64})
+    refused = await browser.post("/api/keys", json=lot.making(browser) | {"name": name})
+    longest = await browser.post("/api/keys", json=lot.making(browser, "x" * 64))
 
     assert refused.status_code == 422
     assert [error["where"] for error in refused.json()["errors"]] == ["body.name"]
@@ -309,7 +354,7 @@ async def test_a_revoked_key_counts_for_nothing_against_the_plans_number(lot: Ke
     await lot.made(browser, "Fourth")
     await lot.made(browser, "Fifth")
 
-    refused = await browser.post("/api/keys", json={"name": "Sixth"})
+    refused = await browser.post("/api/keys", json=lot.making(browser, "Sixth"))
     listed = await lot.listed(browser)
 
     assert (refused.status_code, refused.json()["detail"]) == (
@@ -589,7 +634,7 @@ async def test_a_sessions_cookie_is_no_key_and_a_key_is_no_session(lot: Keys) ->
 
     with_a_cookie = await browser.get("/api/key")
     with_a_key = [
-        await program.post("/api/keys", json={"name": "Another"}, headers=as_bearer),
+        await program.post("/api/keys", json=lot.making(browser, "Another"), headers=as_bearer),
         await program.get("/api/keys", headers=as_bearer),
         await program.delete(f"/api/keys/{made['id']}", headers=as_bearer),
         await program.get("/api/keys", headers={"x-api-key": made["key"]}),
@@ -662,13 +707,15 @@ async def test_every_refusal_of_a_key_says_bearer_and_never_repeats_the_key(
 async def test_a_guest_has_no_keys_and_cannot_make_one(
     start_app: Any, settings: Settings, migrated: str, plans_with: Any, db: AsyncSession
 ) -> None:
-    """Whatever its plan says: here the guests' plan allows two."""
+    """Whatever its plan says: here the guests' plan allows two. Whatever password is
+    sent, nothing is checked: a guest has none."""
     assert migrated
-    lot = Keys(start_app, settings, plans_with(plans={"guest": GUESTS_WITH_KEYS}), db)
+    passwords = CountingPasswords()
+    lot = Keys(start_app, settings, plans_with(plans={"guest": GUESTS_WITH_KEYS}), db, passwords)
     guest = await lot.browser()
     await guest.post("/api/session/guest")
 
-    refused = await guest.post("/api/keys", json={"name": "Script"})
+    refused = await guest.post("/api/keys", json={"name": "Script", "password": GUESS})
     listed = await lot.listed(guest)
 
     assert (refused.status_code, refused.json()["detail"]) == (
@@ -677,6 +724,7 @@ async def test_a_guest_has_no_keys_and_cannot_make_one(
     )
     assert listed == {"keys": [], "at_most": 0, "revoked": [], "more_revoked": False}
     assert await lot.count() == 0
+    assert passwords.checked == 0
 
 
 async def test_a_key_a_guests_row_was_given_by_hand_is_no_key(
@@ -704,25 +752,40 @@ async def test_a_key_a_guests_row_was_given_by_hand_is_no_key(
     assert refused.headers["www-authenticate"] == "Bearer"
 
 
-async def test_an_account_whose_plan_allows_none_cannot_make_one(lot: Keys) -> None:
+async def test_an_account_whose_plan_allows_none_cannot_make_one(
+    start_app: Any, settings: Settings, migrated: str, plans_with: Any, db: AsyncSession
+) -> None:
+    """With the right password and a wrong one alike: nothing is checked, and no attempt
+    is counted, so the one attempt its address has left still logs it in."""
+    assert migrated
+    passwords = CountingPasswords()
+    lot = Keys(start_app, attempts(settings, "1/hour"), plans_with(plans=DEV), db, passwords)
     browser = await lot.account(plan=None)  # the accounts' plan, `member`
 
-    refused = await browser.post("/api/keys", json={"name": "Script"})
+    refused = [
+        await browser.post("/api/keys", json=lot.making(browser)),
+        await browser.post("/api/keys", json={"name": "Script", "password": GUESS}),
+    ]
     listed = await lot.listed(browser)
+    checked = passwords.checked
+    logged_in = await (await lot.browser()).post("/api/session", json=DENIZ)
 
-    assert (refused.status_code, refused.json()["detail"]) == (
-        403,
-        'Your plan, "Member", allows no API keys.',
-    )
+    for each in refused:
+        assert (each.status_code, each.json()["detail"]) == (
+            403,
+            'Your plan, "Member", allows no API keys.',
+        )
     assert listed == {"keys": [], "at_most": 0, "revoked": [], "more_revoked": False}
     assert await lot.count() == 0
+    assert checked == 0
+    assert logged_in.status_code == 200
 
 
 async def test_an_account_at_its_plans_number_makes_no_more(lot: Keys) -> None:
     browser = await lot.account()
     made = [await lot.made(browser), await lot.made(browser)]
 
-    refused = await browser.post("/api/keys", json={"name": "A third"})
+    refused = await browser.post("/api/keys", json=lot.making(browser, "A third"))
 
     assert (refused.status_code, refused.json()["detail"]) == (
         409,
@@ -743,7 +806,7 @@ async def test_an_account_with_the_one_key_its_plan_allows_is_told_of_one_key(
     browser = await one.account()
     await one.made(browser)
 
-    refused = await browser.post("/api/keys", json={"name": "A second"})
+    refused = await browser.post("/api/keys", json=one.making(browser, "A second"))
 
     assert (refused.status_code, refused.json()["detail"]) == (
         409,
@@ -770,7 +833,7 @@ async def test_an_account_past_its_plans_number_is_told_how_many_to_revoke(
     again = await lowered.browser()  # the same session, on an app that read the new file
     again.cookies.set("actio_session", browser.cookies["actio_session"])
 
-    refused = await again.post("/api/keys", json={"name": "A fifth"})
+    refused = await again.post("/api/keys", json=roomy.making(browser, "A fifth"))
 
     assert (refused.status_code, refused.json()["detail"]) == (
         409,
@@ -818,7 +881,7 @@ async def test_an_account_on_a_plan_the_file_does_not_have_is_held_to_the_accoun
 
     await lot.put_on(DENIZ, "gold")
     used = await lot.use(made["key"])
-    another = await browser.post("/api/keys", json={"name": "Another"})
+    another = await browser.post("/api/keys", json=lot.making(browser, "Another"))
 
     assert (used.status_code, used.json()["detail"]) == (
         403,
@@ -863,7 +926,7 @@ async def test_two_keys_made_at_once_one_short_of_the_plans_number_make_one(
                 {"email": DENIZ["email"]},
             )
             asked = [
-                asyncio.create_task(browser.post("/api/keys", json={"name": name}))
+                asyncio.create_task(browser.post("/api/keys", json=lot.making(browser, name)))
                 for name in ("Second", "Also second")
             ]
             try:
@@ -878,6 +941,238 @@ async def test_two_keys_made_at_once_one_short_of_the_plans_number_make_one(
 
     assert sorted(response.status_code for response in answered) == [201, 409]
     assert await lot.count() == 2
+
+
+# --- The account's password, and its attempts ------------------------------------------
+
+
+@pytest.fixture
+def counted(
+    start_app: Any, settings: Settings, migrated: str, plans_with: Any, db: AsyncSession
+) -> Callable[[str], tuple[Keys, CountingPasswords]]:
+    """Call with a rate of password attempts for one account, such as `"2/hour"`, for
+    apps at that rate whose plan `dev` allows ten keys, and the hasher they check
+    passwords with, which counts its checks."""
+    assert migrated == settings.database_url.get_secret_value()
+
+    def make(rate: str) -> tuple[Keys, CountingPasswords]:
+        passwords = CountingPasswords()
+        return Keys(start_app, attempts(settings, rate), plans_with(plans=ROOMY), db, passwords), (
+            passwords
+        )
+
+    return make
+
+
+async def test_a_key_asked_for_without_a_password_is_refused_for_its_form_and_costs_no_attempt(
+    counted: Callable[[str], tuple[Keys, CountingPasswords]],
+) -> None:
+    """The 422, which names the member, and nothing is made or counted: the one attempt
+    the account has then makes the key."""
+    lot, passwords = counted("1/hour")
+    browser = await lot.account()
+
+    refused = await browser.post("/api/keys", json={"name": "Script"})
+    made = await browser.post("/api/keys", json=lot.making(browser))
+
+    assert refused.status_code == 422
+    assert [error["where"] for error in refused.json()["errors"]] == ["body.password"]
+    assert made.status_code == 201, made.text
+    assert await lot.count() == 1
+    assert passwords.checked == 1
+
+
+async def test_a_wrong_password_makes_no_key_and_the_right_one_makes_one_that_works(
+    lot: Keys, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The 403 names the member that is wrong, so that a page can say it under its box,
+    and holds nothing of what was sent, nor does the log."""
+    browser = await lot.account()
+
+    with caplog.at_level("DEBUG"):
+        refused = await browser.post("/api/keys", json={"name": "Script", "password": GUESS})
+    nothing = await lot.count()
+    made = await lot.made(browser)
+
+    assert refused.status_code == 403
+    assert refused.headers["content-type"] == PROBLEM
+    assert refused.json() == {
+        "type": "about:blank",
+        "title": "Forbidden",
+        "status": 403,
+        "detail": WRONG_PASSWORD,
+        "errors": [{"where": "body.password", "problem": WRONG_PASSWORD}],
+    }
+    assert GUESS not in refused.text
+    assert GUESS not in caplog.text
+    assert nothing == 0
+    assert (await lot.use(made["key"])).status_code == 200
+    assert [key["id"] for key in (await lot.listed(browser))["keys"]] == [made["id"]]
+
+
+async def test_a_making_its_accounts_attempts_refuse_is_never_checked_and_makes_nothing(
+    counted: Callable[[str], tuple[Keys, CountingPasswords]],
+) -> None:
+    """Counted before the work, as a login is: with the account's one attempt spent by a
+    wrong login elsewhere, the right password is refused too, unchecked."""
+    lot, passwords = counted("1/hour")
+    browser = await lot.account()
+    elsewhere = await lot.browser()
+    assert (await elsewhere.post("/api/session", json=DENIZ | {"password": GUESS})).status_code == (
+        401
+    )
+    checked = passwords.checked
+
+    refused = await browser.post("/api/keys", json=lot.making(browser))
+
+    assert refused.status_code == 429
+    assert refused.headers["content-type"] == PROBLEM
+    assert refused.headers["retry-after"] == "3600"
+    assert refused.json() == {
+        "type": "about:blank",
+        "title": "Too Many Requests",
+        "status": 429,
+        "detail": "Too many password attempts. Try again in 60 minutes.",
+        "retry_after": 3600,
+    }
+    assert passwords.checked == checked == 1
+    assert await lot.count() == 0
+
+
+async def test_makings_spend_the_attempts_a_login_has_and_not_another_accounts(
+    counted: Callable[[str], tuple[Keys, CountingPasswords]],
+) -> None:
+    lot, _ = counted("2/hour")
+    deniz = await lot.account(DENIZ)
+    await lot.account(ECE)
+    await lot.made(deniz, "First")
+    await lot.made(deniz, "Second")
+    elsewhere = await lot.browser()
+
+    deniz_logs_in = await elsewhere.post("/api/session", json=DENIZ)
+    ece_logs_in = await elsewhere.post("/api/session", json=ECE)
+
+    assert deniz_logs_in.status_code == 429
+    assert deniz_logs_in.json()["detail"] == "Too many login attempts. Try again in 30 minutes."
+    assert ece_logs_in.status_code == 200
+
+
+async def test_a_making_takes_nothing_of_the_login_attempts_its_clients_address_has(
+    start_app: Any, settings: Settings, migrated: str, plans_with: Any, db: AsyncSession
+) -> None:
+    """The account's own attempts alone, as a change of the password takes them: with
+    one login an hour from an address, a making leaves that one to a login from it."""
+    assert migrated == settings.database_url.get_secret_value()
+    one_from_an_address = settings.model_copy(
+        update={"limit_logins_per_address": Rate.parse("1/hour")}
+    )
+    lot = Keys(start_app, one_from_an_address, plans_with(plans=ROOMY), db)
+    deniz = await lot.account(DENIZ)
+    await lot.made(deniz, "First")
+    elsewhere = await lot.browser()
+
+    logs_in = await elsewhere.post("/api/session", json=DENIZ)
+    once_more = await elsewhere.post("/api/session", json=DENIZ)
+
+    assert logs_in.status_code == 200, logs_in.text
+    # The address had the one: a second login from it is refused, so the limit held.
+    assert once_more.status_code == 429
+
+
+async def test_logins_and_a_change_of_the_password_spend_the_attempts_a_making_has(
+    counted: Callable[[str], tuple[Keys, CountingPasswords]],
+) -> None:
+    """A wrong login elsewhere and a wrong current password leave the account no attempt
+    to make a key with; another account makes its own."""
+    lot, _ = counted("2/hour")
+    deniz = await lot.account(DENIZ)
+    ece = await lot.account(ECE)
+    elsewhere = await lot.browser()
+    wrong_login = await elsewhere.post("/api/session", json=DENIZ | {"password": GUESS})
+    wrong_change = await deniz.put(
+        "/api/account/password",
+        json={"current_password": GUESS, "new_password": "a longer password still"},
+    )
+
+    refused = await deniz.post("/api/keys", json=lot.making(deniz))
+    ece_makes = await ece.post("/api/keys", json=lot.making(ece))
+
+    assert (wrong_login.status_code, wrong_change.status_code) == (401, 403)
+    assert refused.status_code == 429
+    assert refused.json()["detail"] == "Too many password attempts. Try again in 30 minutes."
+    assert ece_makes.status_code == 201, ece_makes.text
+    assert await lot.count() == 1
+
+
+async def test_every_making_is_an_attempt_whether_its_password_is_right_or_wrong(
+    counted: Callable[[str], tuple[Keys, CountingPasswords]],
+) -> None:
+    """Of three attempts an hour, a plan of ten keys: right, wrong and right spend them,
+    and the next, with the right password, is refused before it is checked."""
+    lot, passwords = counted("3/hour")
+    browser = await lot.account()
+
+    answers = [
+        await browser.post("/api/keys", json=lot.making(browser)),
+        await browser.post("/api/keys", json={"name": "Script", "password": GUESS}),
+        await browser.post("/api/keys", json=lot.making(browser)),
+        await browser.post("/api/keys", json=lot.making(browser)),
+    ]
+
+    assert [answer.status_code for answer in answers] == [201, 403, 201, 429]
+    assert passwords.checked == 3
+    assert await lot.count() == 2
+
+
+async def test_a_making_whose_attempt_cant_be_counted_is_refused_and_makes_nothing(
+    lot: Keys, start_app: Any, settings: Settings
+) -> None:
+    """Valkey away, the 503 in the limits' words, with the right password: an outage is
+    not the moment the attempts go uncounted."""
+    browser = await lot.account()
+    cut_off = settings.model_copy(update={"valkey_url": SecretStr("valkey://127.0.0.1:1/0")})
+    away: httpx.AsyncClient = await start_app(cut_off, plans=lot.plans)
+    away.cookies.set("actio_session", browser.cookies["actio_session"])
+
+    refused = await away.post("/api/keys", json=lot.making(browser))
+
+    assert refused.status_code == 503
+    assert refused.json()["detail"] == "This can't be done right now. Try again in a moment."
+    assert await lot.count() == 0
+
+
+async def test_the_password_is_checked_before_the_keys_are_counted(lot: Keys) -> None:
+    """At the plan's number, a wrong password is its 403, and the right one the 409."""
+    browser = await lot.account()
+    await lot.made(browser, "First")
+    await lot.made(browser, "Second")
+
+    wrong = await browser.post("/api/keys", json={"name": "Third", "password": GUESS})
+    right = await browser.post("/api/keys", json=lot.making(browser, "Third"))
+
+    assert (wrong.status_code, wrong.json()["detail"]) == (403, WRONG_PASSWORD)
+    assert right.status_code == 409
+    assert await lot.count() == 2
+
+
+async def test_a_password_longer_than_any_accounts_is_refused_for_its_form_unchecked(
+    counted: Callable[[str], tuple[Keys, CountingPasswords]],
+) -> None:
+    """256 characters at the most, as at a login: one request can't make the server hash
+    megabytes. One of 256 is checked, and wrong."""
+    lot, passwords = counted("10/hour")
+    browser = await lot.account()
+
+    too_long = await browser.post("/api/keys", json={"name": "Script", "password": "x" * 257})
+    checked = passwords.checked
+    longest = await browser.post("/api/keys", json={"name": "Script", "password": "x" * 256})
+
+    assert too_long.status_code == 422
+    assert [error["where"] for error in too_long.json()["errors"]] == ["body.password"]
+    assert checked == 0
+    assert longest.status_code == 403
+    assert passwords.checked == 1
+    assert await lot.count() == 0
 
 
 # --- When a key was last used ---------------------------------------------------------
@@ -983,3 +1278,17 @@ async def test_the_routes_are_in_the_api_description(client: httpx.AsyncClient) 
         assert "unless it is revoked already" in said(schemas[name]["properties"]["id"])
         assert "while it worked" in said(schemas[name]["properties"]["last_used_at"])
     assert "revoked already" in said(paths["/api/keys/{key_id}"]["delete"]["responses"]["404"])
+    # Making one takes the account's password, as many characters at the most as a
+    # login's and no least length, a wrong one being simply wrong; and says each refusal.
+    making = schemas["MakeKey"]
+    assert making["required"] == ["name", "password"]
+    password = making["properties"]["password"]
+    assert (password["type"], password["maxLength"]) == ("string", 256)
+    assert "minLength" not in password
+    assert "a session alone, as a browser left logged in" in said(password)
+    assert "Each try counts against the password attempts" in said(password)
+    made_with = paths["/api/keys"]["post"]["responses"]
+    assert {"401", "403", "409", "422", "429", "503"} <= set(made_with)
+    assert "the password is wrong, and `errors` names `body.password`" in said(made_with["403"])
+    assert said(made_with["429"])
+    assert said(made_with["503"])

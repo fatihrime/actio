@@ -463,7 +463,9 @@ async def a_key_at(browser: httpx2.AsyncClient, address: str, db: AsyncSession) 
     assert (await browser.post(f"{address}/api/account", json=account)).status_code == 201
     await accounts.put_on_plan(db, email=account["email"], plan="dev")
     await db.commit()
-    made = await browser.post(f"{address}/api/keys", json={"name": "Script"})
+    made = await browser.post(
+        f"{address}/api/keys", json={"name": "Script", "password": account["password"]}
+    )
     assert made.status_code == 201, made.text
     key: str = made.json()["key"]
     return key
