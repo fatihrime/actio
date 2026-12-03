@@ -9,7 +9,9 @@
 // its pace allows and as many at once as it may have under way; and the gateway's
 // refusals are OpenAI's errors, which the SDK reads, the proxy's refusal of a body too
 // large among them, and so is a model's server's refusal of an answer for its use of
-// tools. What each route answers, member by member, is the API's tests'
+// tools; and the proxy's refusal is in the form the API answers the same path in, odd
+// paths that aren't the gateway's among them. What each route answers, member by
+// member, is the API's tests'
 // (apps/api/tests/test_gateway_api.py, apps/api/tests/test_gateway_pace_api.py,
 // apps/api/tests/test_gateway_at_once_api.py).
 import { randomInt } from "node:crypto";
@@ -1020,6 +1022,70 @@ test("a key no row has is the SDK's authentication error, and a body too large f
     error: {
       message:
         "This is too much to send at once: Actio takes at most 2 MB in one request.",
+      type: "invalid_request_error",
+      param: null,
+      code: null,
+    },
+  });
+});
+
+test("the proxy refuses a body too large in the form the API answers the same path in: a problem document at /V1/ and //v1/, and OpenAI's error under /v1/", async ({
+  baseURL,
+  request,
+}) => {
+  // The proxy sends all three to the API, and the API takes a path for the gateway's by
+  // its text: neither of the first two is. Each address is built whole, since a path
+  // that starts with "//" would be read as a host's name.
+  const origin = new URL(baseURL ?? "").origin;
+  const tooLarge = {
+    data: "a".repeat(2_500_000),
+    headers: { "Content-Type": "application/json" },
+  };
+  const said =
+    "This is too much to send at once: Actio takes at most 2 MB in one request.";
+  for (const path of ["/V1/models", "//v1/models"]) {
+    const missing = await request.get(`${origin}${path}`);
+    expect(missing.status(), path).toBe(404);
+    expect(missing.headers()["content-type"], path).toBe(
+      "application/problem+json",
+    );
+    expect(await missing.json(), path).toEqual({
+      type: "about:blank",
+      title: "Not Found",
+      status: 404,
+      detail: "Not Found",
+    });
+    const refused = await request.post(`${origin}${path}`, tooLarge);
+    expect(refused.status(), path).toBe(413);
+    expect(refused.headers()["content-type"], path).toBe(
+      "application/problem+json",
+    );
+    expect(await refused.json(), path).toEqual({
+      type: "about:blank",
+      title: "Content Too Large",
+      status: 413,
+      detail: `${said} Shorten the message, and send it again.`,
+    });
+  }
+
+  const nowhere = `${origin}/v1/nothing/here`;
+  const missing = await request.get(nowhere);
+  expect(missing.status()).toBe(404);
+  expect(missing.headers()["content-type"]).toBe("application/json");
+  expect(await missing.json()).toEqual({
+    error: {
+      message: "Not Found",
+      type: "invalid_request_error",
+      param: null,
+      code: null,
+    },
+  });
+  const refused = await request.post(nowhere, tooLarge);
+  expect(refused.status()).toBe(413);
+  expect(refused.headers()["content-type"]).toBe("application/json");
+  expect(await refused.json()).toEqual({
+    error: {
+      message: said,
       type: "invalid_request_error",
       param: null,
       code: null,

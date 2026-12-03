@@ -1,4 +1,5 @@
-"""Fixtures shared by every test suite: throwaway Valkey and Postgres servers.
+"""Fixtures shared by every test suite: throwaway Valkey and Postgres servers, and the
+way they are run, for a suite that runs a container of its own (`throwaway_container`).
 
 Tests use a server you already run when its URL is given:
 
@@ -19,7 +20,7 @@ import shutil
 import subprocess
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 
 import psycopg
@@ -98,6 +99,14 @@ def _container(
         yield address
     finally:
         _docker("rm", "--force", container)
+
+
+@pytest.fixture(scope="session")
+def throwaway_container() -> Callable[..., AbstractContextManager[str]]:
+    """Run a throwaway container of a suite's own, as the two servers below are run
+    (`_container`): skipped without Docker, and a failure without it under
+    ACTIO_REQUIRE_DOCKER=1. The proxy's tests in deploy/tests run it in its own image."""
+    return _container
 
 
 def _container_log(container: str) -> str:

@@ -14,6 +14,7 @@ import os
 import re
 import subprocess
 from datetime import timedelta
+from http import HTTPStatus
 from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import urlsplit
@@ -414,6 +415,20 @@ def caddy_duration(written: str) -> timedelta:
     return int(found[1]) * units[found[2]]
 
 
+def gateway_matcher(caddyfile: str) -> tuple[str, str]:
+    """What the proxy's matcher of the developer gateway's paths tests, a placeholder's
+    name, and the text it tests the start of that against: its one definition, in the
+    site's block, which the error routes inside the block use, an expression of the form
+    `{placeholder}.startsWith("text")`."""
+    site = without_comments(caddy_block(caddyfile, ":8080 {"))
+    [expression] = re.findall(
+        r"^\s*@gateway\s+expression\s+`([^`]*)`\s*$", site, flags=re.MULTILINE
+    )
+    found = re.fullmatch(r'\{([\w.]+)\}\.startsWith\(("(?:[^"\\]|\\.)*")\)', expression)
+    assert found is not None, f'{expression!r}: of the form {{placeholder}}.startsWith("text")'
+    return found[1], json.loads(found[2])
+
+
 def test_the_proxy_takes_every_request_the_api_would_and_refuses_much_larger_ones() -> None:
     """The API reads a request's body whole before it can say that it is too large.
     So the proxy refuses a body over a size of its own, for the API's routes, first.
@@ -425,11 +440,15 @@ def test_the_proxy_takes_every_request_the_api_would_and_refuses_much_larger_one
     `json.dumps` does). The API counts it as one character.
 
     And the refusal is in the API's own form: a problem document, as every error of the
-    API is, so that the page has words to show; and on the developer gateway, `/v1/…`,
-    OpenAI's error, as every error there is, so that an SDK reads it, with the same
-    sentence but for the chat's advice. The gateway's matcher is written from the API's
-    own rule for its paths: Caddy's also takes other letters' case and a doubled slash,
-    which no SDK sends. See ADR 0023 and ADR 0034."""
+    API is, so that the page has words to show; and on the developer gateway OpenAI's
+    error, as every error there is, so that an SDK reads it, with the same sentence but
+    for the chat's advice. The gateway's paths are told by the API's own rule, by an
+    expression on the request's path: its text starts with `problems.GATEWAY`, read as
+    the API's server reads it, percent-decoded and nothing else tidied. Caddy's path
+    matcher ignores the letters' case, merges doubled slashes and resolves dots before it
+    matches, and took paths for the gateway's that the API doesn't. What the proxy
+    answers, path by path, is `test_proxy.py`'s. See ADR 0023 and ADR 0034, with its
+    revision of 2026-12-03."""
     room_for_the_rest = 64 * 1024  # ids, a model's name, a flag, 16 parts' keys: far less
     longest_character = len(json.dumps("\U0001f6b2")) - 2  # a bicycle: two escapes
     caddyfile = (ROOT / "deploy/caddy/Caddyfile").read_text()
@@ -438,7 +457,6 @@ def test_the_proxy_takes_every_request_the_api_would_and_refuses_much_larger_one
         r"request_body\s*\{\s*max_size\s+(\d+)([KM]?i?B)\s*\}", api_routes
     )
     refusal = without_comments(caddy_block(caddyfile, "handle_errors 413 {"))
-    [gateway] = re.findall(r"@gateway\s+path\s+(\S+)", refusal)
     on_the_gateway = caddy_block(refusal, "handle @gateway {")
     elsewhere = caddy_block(refusal, "handle {")
     [body] = re.findall(r"respond `(.+)` 413", elsewhere)
@@ -456,7 +474,9 @@ def test_the_proxy_takes_every_request_the_api_would_and_refuses_much_larger_one
     assert "header Content-Type application/problem+json" in elsewhere
     assert set(problem) == {"type", "title", "status", "detail"}
     assert (problem["type"], problem["status"]) == ("about:blank", 413)
-    assert gateway == f"{problems.GATEWAY}*"  # Caddy's `*` at a path's end: anything
+    # The request's path, percent-decoded and nothing else tidied: `test_proxy.py` holds
+    # that it is read as the API's server reads it.
+    assert gateway_matcher(caddyfile) == ("http.request.uri.path", problems.GATEWAY)
     assert "header Content-Type application/json" in on_the_gateway
     assert error == {
         "error": {
@@ -469,6 +489,62 @@ def test_the_proxy_takes_every_request_the_api_would_and_refuses_much_larger_one
     assert (
         problem["detail"] == f"{error['error']['message']} Shorten the message, and send it again."
     )
+
+
+def test_the_proxys_own_502_is_in_the_form_of_the_surface_on_the_apis_routes_alone() -> None:
+    """When the API doesn't answer, nothing listening at its port, its container gone, or
+    a connection closed without a word, the proxy answers 502 itself. On the API's routes
+    it does so in the API's own forms, so that an SDK and the page have words to read: on
+    the gateway's paths OpenAI's error, `type` by the API's own table, by the matcher the
+    refusal of a body too large goes by (above), and on the other paths the API is sent a
+    problem document, both with the same sentence. Both are chosen inside `@api`, the
+    matcher that sends the API its routes, and nothing else is handled: so a page's path
+    gets the 502 as before, with no body, whatever its text. By `@gateway` alone, a path
+    the web app is sent whose text starts with `/v1/`, as `/v1/../chat` does, got
+    OpenAI's error. And no header but the body's type: an SDK tries a 502 twice more by
+    itself, which is right while a server restarts. What the proxy answers is
+    `test_proxy.py`'s. See ADR 0034, revision of 2026-12-03."""
+    caddyfile = (ROOT / "deploy/caddy/Caddyfile").read_text()
+    site = without_comments(caddy_block(caddyfile, ":8080 {"))
+    away = without_comments(caddy_block(caddyfile, "handle_errors 502 {"))
+    to_the_api = caddy_block(away, "handle @api {")
+
+    def said(handled: str) -> tuple[list[list[str]], Any]:
+        """A `handle`'s directives but its answer, and the body it answers with."""
+        [body] = re.findall(r"^\s*respond `(.+)` 502\s*$", handled, flags=re.MULTILINE)
+        others = [words for words in caddy_directives(handled) if words[0] != "respond"]
+        return others, json.loads(body)
+
+    gateways_headers, error = said(caddy_block(to_the_api, "handle @gateway {"))
+    others_headers, problem = said(caddy_block(to_the_api, "handle {"))
+
+    # What goes to the API, and nothing else: a page's path meets no `handle`.
+    assert [" ".join(words) for words in caddy_directives(away)] == ["handle @api"]
+    # Of that, the gateway's paths first, then every other.
+    assert [" ".join(words) for words in caddy_directives(to_the_api)] == [
+        "handle @gateway",
+        "handle",
+    ]
+    assert gateway_matcher(caddyfile) == ("http.request.uri.path", problems.GATEWAY)
+    # The one that sends the API its routes: Caddy takes no second definition of it.
+    assert re.findall(r"^\s*@api\s+(.+?)\s*$", site, flags=re.MULTILINE) == ["path /api/* /v1/*"]
+    assert gateways_headers == [["header", "Content-Type", "application/json"]]
+    assert others_headers == [["header", "Content-Type", problems.MEDIA_TYPE]]
+    assert error == {
+        "error": {
+            "message": error["error"]["message"],
+            "type": openai_format.error_type(502),
+            "param": None,
+            "code": None,
+        }
+    }
+    assert set(problem) == {"type", "title", "status", "detail"}
+    assert (problem["type"], problem["title"], problem["status"]) == (
+        "about:blank",
+        HTTPStatus(502).phrase,
+        502,
+    )
+    assert problem["detail"] == error["error"]["message"]
 
 
 def test_the_proxy_compresses_the_apis_json_and_never_an_answers_stream() -> None:
@@ -540,8 +616,8 @@ def test_the_proxy_closes_a_kept_connection_a_minute_before_its_server_would(
     after a time of its own. A request the proxy sends on a kept connection in the instant
     its server closes that connection gets no answer: one that may be repeated, as a GET,
     the proxy sends again by itself, on a new connection, and any other, as a POST, is a
-    502 of the proxy's own, with no body and nothing in either log. uvicorn's own time, 5
-    seconds, and Node's, 6, were the shorter ones, and a POST met it now and then.
+    502 of the proxy's own, with nothing in either log. uvicorn's own time, 5 seconds, and
+    Node's, 6, were the shorter ones, and a POST met it now and then.
 
     So the proxy, the side that sends, closes first, and each server keeps a connection
     `SERVERS_KEEP_LONGER_BY` longer at the least. Every `reverse_proxy` says its

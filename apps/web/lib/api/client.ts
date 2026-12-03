@@ -74,8 +74,10 @@ export class ApiProblem extends Error {
     );
   }
 
-  /** What a refused response says. Every error of the API is a problem document; a
-   * proxy in front of it may answer with something else, such as an empty 502. */
+  /** What a refused response says. Every error of the API is a problem document, and
+   * so are its own proxy's on the API's routes; a request the proxy refuses before any
+   * route, and another proxy in front of both, may answer with something else, such as
+   * plain text or nothing. */
   static async from(response: Response): Promise<ApiProblem> {
     let body: unknown;
     try {
