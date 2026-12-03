@@ -39,12 +39,13 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
+from actio.api.no_store import NO_STORE
 from actio.chat.answering import Closed, Opened, Step, Waits
 
 MEDIA_TYPE = "text/event-stream"
 
 HEADERS = {
-    "Cache-Control": "no-cache",
+    "Cache-Control": NO_STORE,  # nothing may keep it, whoever sends it (`actio.api.no_store`)
     "X-Accel-Buffering": "no",  # asks a proxy in between to pass each event on at once
     "x-vercel-ai-ui-message-stream": "v1",
 }

@@ -140,7 +140,7 @@ async def test_a_question_is_answered_as_a_stream(chat: Chat, server_ids: Any) -
     assert response.status_code == 200
     assert response.headers["content-type"] == "text/event-stream; charset=utf-8"
     assert response.headers["x-vercel-ai-ui-message-stream"] == "v1"
-    assert response.headers["cache-control"] == "no-cache"
+    assert response.headers["cache-control"] == "no-store"
     assert response.headers["x-accel-buffering"] == "no"
     assert kinds(response) == [
         "start",

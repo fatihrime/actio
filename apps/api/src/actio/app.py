@@ -11,6 +11,7 @@ from fastapi import FastAPI
 from actio import __version__, worker
 from actio.api import catalog as catalog_routes
 from actio.api import conversations, gateway, health, identity, keys, problems, turns, usage
+from actio.api.no_store import NoStore
 from actio.api.same_origin import SameOriginOnly
 from actio.catalog import Catalog, open_catalog
 from actio.chat.events import TurnEvents
@@ -159,6 +160,9 @@ def create_app(
     app.state.passwords = passwords or Passwords()
     problems.install(app)
     app.add_middleware(SameOriginOnly, origin=settings.public_url)
+    # Added last, so it is the outer of the two: the refusal of a request from another
+    # site's page says that nothing may keep it too.
+    app.add_middleware(NoStore)
     app.include_router(health.router)
     app.include_router(identity.router)
     app.include_router(keys.router)

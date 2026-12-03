@@ -42,6 +42,7 @@ from starlette.exceptions import HTTPException
 
 from actio.api import openai_format
 from actio.api.described import Described
+from actio.api.no_store import NO_STORE
 
 MEDIA_TYPE = "application/problem+json"
 
@@ -249,5 +250,7 @@ def install(app: FastAPI) -> None:
         # middleware raises the exception again afterwards, so the server logs it with
         # its trace, once, as it always did: no line of the log here, which would say it
         # twice. Nothing of the exception is said, its text or its kind: its text may
-        # quote what people wrote. Never a cancellation, which is no `Exception`.
-        return error_response(request, 500, NOT_CAUGHT)
+        # quote what people wrote. Never a cancellation, which is no `Exception`. It says
+        # `no-store` itself: it is sent outside every middleware the app adds, the one
+        # that says it of every other response among them (`actio.api.no_store`).
+        return error_response(request, 500, NOT_CAUGHT, headers={"Cache-Control": NO_STORE})

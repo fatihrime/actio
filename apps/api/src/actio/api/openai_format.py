@@ -105,6 +105,7 @@ from pydantic_core import PydanticCustomError
 
 from actio.api.body import Body
 from actio.api.described import Described
+from actio.api.no_store import NO_STORE
 from actio.chat.answering import Kind
 from actio.chat.parts import Part, ReasoningPart, TextPart
 from actio.core.text import NESTED_AT_MOST, TooDeepError, storable_json
@@ -1133,7 +1134,7 @@ STREAM_MEDIA_TYPE = "text/event-stream"
 """What a streamed answer is sent as: server-sent events, in UTF-8."""
 
 STREAM_HEADERS = {
-    "Cache-Control": "no-cache",
+    "Cache-Control": NO_STORE,  # nothing may keep it, whoever sends it (`actio.api.no_store`)
     "X-Accel-Buffering": "no",  # asks a proxy in between to pass each event on at once
 }
 

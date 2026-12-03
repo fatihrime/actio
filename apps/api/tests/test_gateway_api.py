@@ -2553,7 +2553,7 @@ async def test_a_streamed_answer_is_openais_chunks_one_for_each_piece_and_counte
     assert response.status_code == 200, response.text
     assert response.headers["content-type"] == STREAM
     assert (response.headers["cache-control"], response.headers["x-accel-buffering"]) == (
-        "no-cache",
+        "no-store",
         "no",
     )
     assert "x-vercel-ai-ui-message-stream" not in response.headers
