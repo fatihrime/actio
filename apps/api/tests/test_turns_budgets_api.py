@@ -835,7 +835,9 @@ async def test_once_the_wait_is_over_the_same_question_under_the_same_id_is_answ
         ("requests_a_minute", 1, "requests a minute"),
         ("requests_a_day", 1, "requests a day"),
         ("tokens_a_minute", 1_000, "tokens a minute"),
-        ("tokens_a_day", 100, "tokens a day"),
+        # Of which 135 are kept, more than the question's prompt with the instructions,
+        # about 103 tokens by the guess, and few enough that its wait is a day's hours.
+        ("tokens_a_day", 150, "tokens a day"),
     ],
 )
 async def test_each_limit_of_a_budget_refuses_a_question_for_its_own_wait(

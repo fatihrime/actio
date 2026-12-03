@@ -49,6 +49,7 @@ from actio_llm import (
     TextDelta,
     Timings,
     TookTooLongError,
+    ToolUseFailedError,
     Usage,
 )
 
@@ -272,6 +273,25 @@ async def test_an_answer_of_no_words_that_was_counted_streams_what_was_recorded(
     response = await turn(browser, "Say nothing.")
 
     as_recorded("no_words.sse", response.text)
+
+
+async def test_an_answer_refused_for_its_use_of_tools_streams_what_was_recorded(
+    scripted: Any,
+) -> None:
+    """Its model thought, and then called a tool, which a turn never offers: its server
+    refused the answer at the end of its stream, as Groq's does. The turn fails with a
+    code of its own, and is counted by guess for the thought, which its error says after
+    its own words. For the web app, which says both under the thought, with what the
+    answer cost, and offers another try."""
+    _, browser = await scripted(
+        ReasoningDelta("They want the news. "),
+        ReasoningDelta("A web search would do."),
+        ToolUseFailedError("Tool choice is none, but model called a tool"),
+    )
+
+    response = await turn(browser, "Search the web for news about bicycles.", thinking=True)
+
+    as_recorded("tool_not_offered.sse", response.text)
 
 
 async def test_an_answer_that_passes_half_of_a_usage_limit_streams_what_was_recorded(

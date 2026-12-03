@@ -719,7 +719,7 @@ describe("the model picker", () => {
     const meter = await screen.findByRole("meter", { name: "Context" });
     expect(meter).toHaveAttribute(
       "aria-valuetext",
-      "under 1% full: 36 of 8,192 tokens",
+      "under 1% full: 67 of 8,192 tokens",
     );
 
     await choose(user, "Local");
@@ -732,7 +732,7 @@ describe("the model picker", () => {
 
     expect(screen.getByRole("meter", { name: "Context" })).toHaveAttribute(
       "aria-valuetext",
-      "under 1% full: 36 of 8,192 tokens",
+      "under 1% full: 67 of 8,192 tokens",
     );
   });
 });

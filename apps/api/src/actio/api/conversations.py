@@ -110,8 +110,11 @@ class TurnOut(Described):
     error: str | None
     """For a failed turn, what went wrong, as a code: `model_unavailable`,
     `model_missing`, `context_overflow`, `model_refused`, `answer_interrupted`,
-    `model_too_slow`, `model_error`, `internal_error`. `model_too_slow`: its server's
-    time for a whole answer was over before the model had written anything."""
+    `model_too_slow`, `model_error`, `tool_not_offered`, `internal_error`.
+    `model_too_slow`: its server's time for a whole answer was over before the model had
+    written anything. `tool_not_offered`: the model tried to use a tool, such as a web
+    search, which the chat doesn't have; what it wrote is counted all the same, as
+    `credits` says."""
     input_tokens: int | None
     cached_input_tokens: int | None
     output_tokens: int | None
@@ -129,8 +132,9 @@ class TurnOut(Described):
     credits: int | None
     """What the turn cost you, in credits: see `GET /api/usage`. `0` for a model that
     costs nothing. Empty while it runs, and when nothing was counted for it: a turn that
-    failed or was interrupted, or one that wrote nothing and whose model's server
-    counted nothing."""
+    failed, but for one whose model tried to use a tool (`tool_not_offered`), a turn
+    that was interrupted, or one that wrote nothing and whose model's server counted
+    nothing."""
     capped_by_usage: bool
     """Whether a usage limit left the answer less room than the model allows. With the
     `finish_reason` `length`, that is why the answer was cut."""

@@ -121,7 +121,7 @@ describe("how full the model's window is", () => {
 
     await ask(user, "Why is the sky blue?");
 
-    // 30 tokens read and 6 written, at the end of a conversation of one question.
+    // 61 tokens read and 6 written, at the end of a conversation of one question.
     const shown = await screen.findByRole("meter", { name: "Context" });
     expect(place()).toContainElement(shown);
     expect(shown).toHaveAttribute("aria-valuemin", "0");
@@ -129,11 +129,11 @@ describe("how full the model's window is", () => {
     expect(shown).toHaveAttribute("aria-valuenow", "0");
     expect(shown).toHaveAttribute(
       "aria-valuetext",
-      "under 1% full: 36 of 8,192 tokens",
+      "under 1% full: 67 of 8,192 tokens",
     );
     // The words a person reads repeat what the meter says: a screen reader is told it
     // once, by the meter, which the word before it names.
-    expect(words()).toHaveTextContent(/^under 1% full · 36 of 8,192 tokens$/);
+    expect(words()).toHaveTextContent(/^under 1% full · 67 of 8,192 tokens$/);
     expect(within(place()).getByText("Context")).not.toHaveAttribute(
       "aria-hidden",
     );
@@ -162,8 +162,8 @@ describe("how full the model's window is", () => {
   it("says the server's figure of an answer that thought, not what the model read and wrote together", async () => {
     // The thought isn't kept for the next question.
     const record = recordedTurn("reasoning.sse");
-    expect(record).toMatchObject({ input_tokens: 35, output_tokens: 10 });
-    expect(record.context_tokens).toBe(40);
+    expect(record).toMatchObject({ input_tokens: 66, output_tokens: 10 });
+    expect(record.context_tokens).toBe(71);
     fakeApi().on(TURNS, () => streamed("reasoning.sse"));
     const user = open();
 
@@ -172,7 +172,7 @@ describe("how full the model's window is", () => {
     await waitFor(() => {
       expect(meter()).toHaveAttribute(
         "aria-valuetext",
-        "under 1% full: 40 of 8,192 tokens",
+        "under 1% full: 71 of 8,192 tokens",
       );
     });
   });

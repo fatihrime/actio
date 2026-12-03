@@ -3,7 +3,12 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
-import type { Conversation, StoredMessage } from "@/lib/api/client";
+import type {
+  Conversation,
+  MessageMetadata,
+  StoredMessage,
+  Turn,
+} from "@/lib/api/client";
 import { isId } from "@/lib/ids";
 import {
   answer,
@@ -55,6 +60,47 @@ const STOOD_IN_FILLED =
   "Another model answered in place of the one you asked, and the conversation has filled its context window: the answer stops here. Try again, or start a new chat to go on.";
 const STOOD_IN_FILLED_EMPTY =
   "Another model answered in place of the one you asked, and the conversation has filled its context window: it wrote no answer. Try again, or start a new chat to go on.";
+/** The code of a turn whose model tried to use a tool, which a turn never offers, and
+ * what the page says of it: then, where the server counted it all the same, more. */
+const TOOL_NOT_OFFERED = "tool_not_offered";
+const NO_TOOLS =
+  "The model tried to use a tool, such as a web search, which this chat doesn't have. Try again, or ask in other words.";
+const COUNTED = "What the model wrote was counted against your usage.";
+
+/** The recorded answer as a model left it that thought and wrote no words, of `by`. */
+function thoughtAlone(
+  by: Turn,
+  parentId: string = RECORDED.question,
+): StoredMessage {
+  return {
+    ...answer(RECORDED.answer, "", parentId, by),
+    parts: [
+      { type: "reasoning", text: "They want the news. A web search would do." },
+    ],
+  };
+}
+
+/** The turn a recorded stream that failed ends with, as its last metadata says it: what
+ * the conversation says of it once it is stored. */
+function failedTurnOf(name: string): Turn {
+  const ended = recorded(name)
+    .split("\n\n")
+    .map((event) => event.replace(/^data: /, ""))
+    .filter((payload) => payload.startsWith("{"))
+    .map(
+      (payload) =>
+        JSON.parse(payload) as {
+          type: string;
+          messageMetadata?: MessageMetadata;
+        },
+    )
+    .filter((chunk) => chunk.type === "message-metadata")
+    .at(-1)?.messageMetadata?.turn;
+  if (ended === undefined || ended === null) {
+    throw new Error(`${name} ends with no turn`);
+  }
+  return ended;
+}
 
 /** What the page posted to start a turn. */
 interface Posted {
@@ -1003,6 +1049,112 @@ describe("an answer that doesn't arrive whole", () => {
       await screen.findByText("The model took too long, and wrote no answer."),
     ).toBeVisible();
     expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
+  });
+
+  it("says that a model tried to use a tool, and that what it wrote was counted, under its stored thought, with what it cost", async () => {
+    // Its model thought, then called a tool, which a turn never offers: the turn failed,
+    // and the server counted the thought all the same.
+    fakeApi().on(CONVERSATION, () =>
+      json(
+        200,
+        conversation(RECORDED.conversation, [
+          question(
+            RECORDED.question,
+            "Search the web for news about bicycles.",
+          ),
+          thoughtAlone(
+            turn({
+              status: "failed",
+              error: TOOL_NOT_OFFERED,
+              thinking: true,
+              finish_reason: null,
+              input_tokens: null,
+              cached_input_tokens: null,
+              output_tokens: null,
+              credits: 119,
+            }),
+          ),
+        ]),
+      ),
+    );
+
+    open(`/c/${RECORDED.conversation}`);
+
+    expect(await screen.findByText(`${NO_TOOLS} ${COUNTED}`)).toBeVisible();
+    expect(screen.getByText("Thought before answering")).toBeInTheDocument();
+    const took = await screen.findByRole("list", {
+      name: "What this answer took",
+    });
+    expect(within(took).getByText("119 credits")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
+  });
+
+  it("says that a model tried to use a tool, and nothing of a count, where the server counted nothing", async () => {
+    // Its model's server refused the answer before the model had written anything.
+    fakeApi().on(CONVERSATION, () =>
+      json(
+        200,
+        conversation(
+          RECORDED.conversation,
+          [
+            question(
+              RECORDED.question,
+              "Search the web for news about bicycles.",
+            ),
+          ],
+          turn({ status: "failed", error: TOOL_NOT_OFFERED, credits: null }),
+        ),
+      ),
+    );
+
+    open(`/c/${RECORDED.conversation}`);
+
+    expect(await screen.findByText(NO_TOOLS)).toBeVisible();
+    await afterAMoment();
+    expect(screen.queryByText(/was counted/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
+  });
+
+  it("says so as it arrives, with what the answer cost under its thought, and reads the usage again", async () => {
+    // The stream ends in an error, and the page reads the conversation, which has the
+    // thought as the recorded turn kept it.
+    const ended = failedTurnOf("tool_not_offered.sse");
+    expect(ended).toMatchObject({ status: "failed", error: TOOL_NOT_OFFERED });
+    const api = fakeApi();
+    api
+      .on(TURNS, () => streamed("tool_not_offered.sse"))
+      .on(CONVERSATION, (call) =>
+        json(
+          200,
+          conversation(conversationOf(call), [
+            question(
+              sentQuestion(api),
+              "Search the web for news about bicycles.",
+            ),
+            thoughtAlone(ended, sentQuestion(api)),
+          ]),
+        ),
+      );
+    const user = open();
+    await screen.findByLabelText("Message");
+    await waitFor(() => {
+      expect(api.to(USAGE)).not.toHaveLength(0);
+    });
+    const usageRead = api.to(USAGE).length;
+
+    await ask(user, "Search the web for news about bicycles.");
+
+    expect(await screen.findByText(`${NO_TOOLS} ${COUNTED}`)).toBeVisible();
+    const took = await screen.findByRole("list", {
+      name: "What this answer took",
+    });
+    expect(
+      within(took).getByText(`${String(ended.credits)} credits`),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
+    await waitFor(() => {
+      expect(api.to(USAGE).length).toBeGreaterThan(usageRead);
+    });
   });
 
   it("says when it was a usage limit that left an answer no more room", async () => {

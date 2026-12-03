@@ -50,6 +50,7 @@ from actio_llm import (
     ReasoningDelta,
     TextDelta,
     ToolCall,
+    ToolUseFailedError,
     Usage,
     User,
 )
@@ -806,6 +807,36 @@ async def test_a_turn_that_ends_after_it_was_given_up_on_is_left_as_it_was(
     assert said(reader) == "Sorry I'm late."  # whoever read along saw it written
 
 
+async def test_a_turn_given_up_on_whose_model_then_called_a_tool_is_counted_nothing(
+    scripted: Any, db: AsyncSession, clock: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """As above, with an ending that would have been counted otherwise: its model's
+    server refused the answer for its use of tools, after a word (`tool_not_offered`).
+    The turn's record is what giving up wrote, and the log says nothing of a count."""
+    hold = asyncio.Event()
+    model, browser = await scripted(
+        TextDelta("Sorry "),
+        hold,
+        ToolUseFailedError("Tool choice is none, but model called a tool"),
+    )
+    chat = Chat(browser)
+    asked = chat.asking()
+    await held(model)
+
+    clock.advance(seconds=60)  # no beat in the meantime: under test they are 15 real seconds apart
+    given_up_on = (await chat.read())["unanswered"]
+    hold.set()
+    await ended(asked)
+    usage = (await browser.get("/api/usage")).json()
+
+    assert given_up_on["status"] == "interrupted"
+    assert (await chat.read())["unanswered"] == given_up_on
+    assert "it ended after it had been given up on" in caplog.text
+    assert "counted all the same" not in caplog.text
+    assert await count(db, UsageEntry) == 0
+    assert [(w["used"], w["reserved"]) for w in usage["windows"]] == [(0, 0), (0, 0)]
+
+
 async def test_a_turn_that_ends_after_the_worker_gave_up_on_it_is_left_as_it_was(
     scripted: Any,
     settings: Settings,
@@ -1446,7 +1477,7 @@ async def test_the_next_turn_waits_until_the_model_before_it_has_closed_its_stre
 
     assert asked_while_closing == []
     assert chunk(first_reader, "message-metadata")["messageMetadata"]["turn"]["error"] == (
-        "model_error"
+        "tool_not_offered"
     )
     assert said(second_reader) == "The next answer."
 

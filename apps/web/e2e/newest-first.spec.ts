@@ -38,7 +38,8 @@ const MESSAGES = 2 * EXCHANGES;
  * little markdown. Few words, since the whole conversation is sent with each
  * question, and counted: there a guest may use 100,000 credits a session, at a credit
  * a word (deploy/e2e/config/plans.toml). A row of the table without spaces is one
- * word: the sixty exchanges used 21,630 credits, where rows with spaces between their
+ * word: the sixty exchanges use 23,490 credits, 31 a turn more since the instructions
+ * say that the chat has no tools (21,630 before), where rows with spaces between their
  * cells went past the limit at eighty. */
 function questionOf(index: number): string {
   const number = String(index + 1);

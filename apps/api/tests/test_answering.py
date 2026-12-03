@@ -18,7 +18,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from valkey.asyncio import Valkey
 
 from actio.chat import answering, context, turns
-from actio.chat.answering import Answer, Closed, Opened, Used, Wrote, code_for, used
+from actio.chat.answering import (
+    Answer,
+    Closed,
+    Opened,
+    ToolNotOfferedError,
+    Used,
+    Wrote,
+    code_for,
+    used,
+)
 from actio.chat.models import Message, Turn
 from actio.chat.parts import Part, ReasoningPart, TextPart
 from actio.chat.turns import Ending
@@ -148,6 +157,19 @@ def test_a_tool_call_nobody_asked_for_is_the_models_error() -> None:
         answer.take(ToolCall("call-1", "get_weather", {"city": "Izmir"}))
 
 
+def test_a_call_handed_to_a_turn_is_a_failure_of_its_own_kind_that_says_its_guess_alone() -> None:
+    """In the same words, and with Actio's guess at the call, which a turn counts, and
+    nothing else of it."""
+    call = ToolCall("call-1", "get_weather", {"city": "Izmir"})
+
+    failure = ToolNotOfferedError(call)
+
+    assert isinstance(failure, ProviderError)
+    assert str(failure) == "the model asked for a tool, and none was offered to it"
+    assert failure.tokens == call_tokens(call)
+    assert "Izmir" not in repr(failure)
+
+
 # --- Naming what went wrong -----------------------------------------------------------
 
 
@@ -167,9 +189,11 @@ def test_a_tool_call_nobody_asked_for_is_the_models_error() -> None:
         (TookTooLongError("still answering after 300 s"), "model_too_slow"),
         (ProviderError("HTTP 500"), "model_error"),
         (UnsupportedServerError("Ollama 0.31 is too old"), "model_error"),
-        # A turn offers no tools: its model's server refusing what it did with them is
-        # its failure, as a call it makes of none is.
+        # A model's server refusing what it did with tools, and a call by a model offered
+        # none, are its failures here, as the gateway answers them: a turn says them by a
+        # code of its own, which it decides itself (`TOOL_NOT_OFFERED`).
         (ToolUseFailedError("refused for its use of tools"), "model_error"),
+        (ToolNotOfferedError(ToolCall("call-1", "get_weather", {})), "model_error"),
         (LLMError("something new"), "model_error"),
     ],
 )
@@ -178,6 +202,31 @@ def test_every_failure_of_a_model_call_has_a_code_and_an_explanation(
 ) -> None:
     assert code_for(error) == code
     assert answering.EXPLANATIONS[code].endswith(".")
+
+
+def test_every_code_a_turn_fails_with_has_words_for_a_person() -> None:
+    """Those `code_for` gives, and the two a turn decides itself: a model that called a
+    tool, and a mistake of Actio's own."""
+    codes = {
+        "model_unavailable",
+        "model_missing",
+        "context_overflow",
+        "model_refused",
+        "answer_interrupted",
+        "model_too_slow",
+        "model_error",
+        "tool_not_offered",
+        "internal_error",
+    }
+
+    assert set(answering.EXPLANATIONS) == codes
+    assert all(said.endswith(".") for said in answering.EXPLANATIONS.values())
+    assert answering.TOOL_NOT_OFFERED == "tool_not_offered"
+    assert answering.EXPLANATIONS["tool_not_offered"] == (
+        "The model tried to use a tool, such as a web search, which this chat doesn't have."
+        " Try again, or ask in other words."
+    )
+    assert answering.COUNTED == "What the model wrote was counted against your usage."
 
 
 # --- Which limit an answer reached ----------------------------------------------------
@@ -490,7 +539,9 @@ def test_a_model_is_told_the_day_and_shown_the_text_of_the_branch() -> None:
         System(
             "You are a helpful assistant.\n\n"
             "Today's date is Thursday, 5 March 2026. Use it when a question depends on the date. "
-            "Otherwise, don't mention it."
+            "Otherwise, don't mention it.\n\n"
+            "You have no tools here: no web search, no browser, no way to run code. Never call "
+            "one. If asked to, say that you can't, and answer from what you know."
         ),
         User("Name a bike part."),
         Assistant("The saddle."),  # without what it thought
@@ -504,11 +555,29 @@ def test_the_day_is_not_all_a_model_is_told() -> None:
     to use it."""
     told = context.instructions(datetime(2026, 3, 5, 9, 0, tzinfo=UTC))
 
-    who, about_the_day = told.split("\n\n")
+    who, about_the_day, _ = told.split("\n\n")
     assert who == "You are a helpful assistant."
     # With the day of the week: a small model that has to work it out gets it wrong.
     assert about_the_day.startswith("Today's date is Thursday, 5 March 2026.")
     assert "don't mention it" in about_the_day
+
+
+def test_a_model_is_told_last_that_the_chat_has_no_tools() -> None:
+    """Not told, a model asked for a search called a tool nobody offered, and its turn
+    failed. The words are the ones that were measured, to the character: a longer
+    sentence had a small model refuse to write code at all (ADR 0037, revision of
+    2026-12-03)."""
+    told = context.instructions(datetime(2026, 12, 3, 9, 0, tzinfo=UTC))
+
+    *_, no_tools = told.split("\n\n")
+    assert no_tools == (
+        "You have no tools here: no web search, no browser, no way to run code. Never call"
+        " one. If asked to, say that you can't, and answer from what you know."
+    )
+    assert told == (
+        "You are a helpful assistant.\n\nToday's date is Thursday, 3 December 2026. Use it"
+        " when a question depends on the date. Otherwise, don't mention it.\n\n" + no_tools
+    )
 
 
 def test_a_model_is_told_the_same_all_day() -> None:

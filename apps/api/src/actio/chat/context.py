@@ -20,7 +20,9 @@ from actio_llm import Message as ModelMessage
 INSTRUCTIONS = (
     "You are a helpful assistant.\n\n"
     "Today's date is {day}. Use it when a question depends on the date. "
-    "Otherwise, don't mention it."
+    "Otherwise, don't mention it.\n\n"
+    "You have no tools here: no web search, no browser, no way to run code. Never call "
+    "one. If asked to, say that you can't, and answer from what you know."
 )
 """What a model is told before the conversation.
 
@@ -29,6 +31,21 @@ model takes the date for its subject: asked for some Python, it answered "Hello!
 is November 14, 2026", and then wrote code that printed the date. So the date comes
 after who the model is, and with when to use it. See ADR 0014's revision of 2026-11-14
 for what was measured.
+
+A turn offers no tools, and the last paragraph says so. Not told, Groq's `gpt-oss`
+models called a tool all the same when a question asked for a search, a browser, code
+to be run or a tool by name, and Groq refused the answer at the end of its stream,
+after the model's thought: the 20b 6 times of 7 such questions, the 120b 4 of 7; and
+the Gemini API's flash-lite had its client hand over a call of a tool nobody offered, 2
+times of 4, for a question that typed a model's own call markers. Told it, none of
+them did, 0 of 21 at the 20b: they said in words what they can't do, and went on from
+what they know. Ordinary questions, a plain coding one among them, were answered as
+before: no answer of the local model's 36, nor of the 12 of Groq's two, mentioned
+tools, browsing or running code. A longer sentence, which told it never to call a tool
+or a function, whatever is asked, had the local model answer that plain coding question
+with "I cannot execute code" 3 times of 6: so this one, as it was measured. It costs
+every turn's prompt 36 or 37 tokens by Actio's guess, by the date before it. See ADR
+0037's revision of 2026-12-03.
 """
 
 

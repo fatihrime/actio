@@ -25,8 +25,10 @@ A request may offer its program's tools to the model, in its requests to the mod
 (`ChatRequest.tools`), and the model may call them (ADR 0037). Nothing here runs a tool:
 a call is collected, made storable where it comes in, and handed on, as a piece is, and
 the answer holds it (`Relayed.calls`). A call by a model that was offered no tools is
-its failure, as for a turn. A request that takes one call at most (`one_call`) keeps the
-model's first, and drops the others, which the log counts. And a request that requires a
+its failure, `model_error`, which costs nothing (`Answer.take`): a turn, which offers
+none, fails for it with a code of its own, and is counted (ADR 0037, revision of
+2026-12-03). A request that takes one call at most (`one_call`) keeps the model's
+first, and drops the others, which the log counts. And a request that requires a
 call (`ChatRequest.must_call`) is held to it here, whoever answered and whatever its
 server made of it. With a tool named, a call of any other is dropped, and counted in
 the log. A call dropped, of either kind, is counted by guess as it is dropped, its name
@@ -63,8 +65,10 @@ from both (`Answer`, `code_for`, `reason_for`, `believed`, `used`):
   dropped: `completed`, with the reason `time_limit`, counted by guess, held to a call
   required as any completed answer is, and so `failed`, `TOOL_NOT_CALLED`, counted by
   guess, without it, as an answer of dropped calls alone always is;
-- **the model fails:** `failed`, with the code a turn's failure is stored under, which
-  costs nothing;
+- **the model fails:** `failed`, with the code a turn's failure is stored under
+  (`code_for`), which costs nothing. Not where a turn's model called a tool, which the
+  turn decides itself (`answering.TOOL_NOT_OFFERED`): here a provider's refusal for its
+  use of tools is said above, and a call by a model offered none is `model_error`;
 - **halted** (`Halt`): `stopped`, when its program hung up, with what was written
   counted by guess; `interrupted`, when the process is shutting down, which costs
   nothing. A cancellation from outside is `interrupted` too.
@@ -258,8 +262,9 @@ async def relay(
 
     A model offered tools, by its own request's `tools`, may call them: each call is
     made storable and kept, in the order made, and handed on as it comes. A call by a
-    model offered none fails the request, as it fails a turn. `one_call`: the answer
-    holds the model's first call at most, and those after it are dropped. A request that
+    model offered none fails the request, `model_error`, which costs nothing, where a
+    turn is counted for it. `one_call`: the answer holds the model's first call at most,
+    and those after it are dropped. A request that
     requires a call (`ChatRequest.must_call`) drops a call of any tool but the one it
     names, if it names one. A call dropped is counted by guess as it is dropped, in what
     the model wrote, and nothing else of it is kept. A request that requires a call

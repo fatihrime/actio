@@ -130,8 +130,8 @@ test("in a window 320 px wide the line is one line, as high as in a wide one, an
   page,
 }) => {
   // A conversation that nearly fills the window, for the longest line there is. The
-  // fake model counts a word a token: the instructions' 25 and the question's 5,500,
-  // and an echo cut at the model's 2,048 (deploy/e2e/config/models.toml). About 92%.
+  // fake model counts a word a token: the instructions' 56 and the question's 5,500,
+  // and an echo cut at the model's 2,048 (deploy/e2e/config/models.toml). About 93%.
   const question = Array.from({ length: 5_500 }, () => "spoke").join(" ");
   await page.setViewportSize({ width: 320, height: 640 });
   await chat.open();

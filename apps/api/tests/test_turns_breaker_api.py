@@ -35,6 +35,8 @@ from actio_llm import (
     TextDelta,
     ToolUseFailedError,
     Usage,
+    prompt_tokens,
+    tokens_in,
 )
 
 pytestmark = pytest.mark.anyio
@@ -536,7 +538,7 @@ async def test_a_request_too_large_ten_times_running_never_has_its_model_asked_l
 @pytest.mark.parametrize(
     ("error", "code"),
     [
-        (ToolUseFailedError(f"refused for its use of tools: {SECRET}"), "model_error"),
+        (ToolUseFailedError(f"refused for its use of tools: {SECRET}"), "tool_not_offered"),
         (StreamInterruptedError(f"broke off: {SECRET}"), "answer_interrupted"),
     ],
     ids=["refused for its tools", "broke off"],
@@ -551,12 +553,13 @@ async def test_answers_refused_for_their_tools_ten_times_running_never_have_thei
     clock: Any,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Each after a thought: a failed turn, by the code of its model's failure, which
-    costs nothing, a refusal for its tools too: a turn offers none, and its reader brought
-    nothing about, where a gateway's request so refused is counted. A model's server
-    refusing what an answer did with its tools is no failed try of the model's: ten
-    leave its breaker closed, and nothing is said of it. Ten that broke off after a
-    thought open it at the fifth."""
+    """Each after a thought: a failed turn. One refused for its tools fails with a code of
+    its own, a model that called a tool, which a turn never offers, and is counted for
+    the thought by guess: a question's words alone can bring it about. One that broke
+    off is its model's failure, and costs nothing. A model's server refusing what an
+    answer did with its tools is no failed try of the model's: ten leave its breaker
+    closed, and nothing is said of it. Ten that broke off after a thought open it at the
+    fifth."""
     assert migrated
     model = lineup.add("standard", ReasoningDelta("Hm."), error)
     browser = await guest_on(start_app, settings, lineup)
@@ -564,7 +567,10 @@ async def test_answers_refused_for_their_tools_ten_times_running_never_have_thei
     answers = await asked(browser, 10)
 
     assert [(turn_of(a)["status"], turn_of(a)["error"]) for a in answers] == [("failed", code)] * 10
-    assert [turn_of(a)["credits"] for a in answers] == [None] * 10
+    # The same question each time, in a conversation of its own, on the same day.
+    guessed = prompt_tokens(model.requests[0].messages) + tokens_in("Hm.")
+    counted = guessed if isinstance(error, ToolUseFailedError) else None
+    assert [turn_of(a)["credits"] for a in answers] == [counted] * 10
     assert len(model.requests) == 10
     breaker = lineup.catalog().get("standard").breaker
     if isinstance(error, ToolUseFailedError):

@@ -228,6 +228,64 @@ describe("meetsInShort", () => {
   });
 });
 
+describe("outcomeOf, of a turn that failed", () => {
+  /** What the page says of a model that tried to use a tool, which a turn never offers. */
+  const NO_TOOLS =
+    "The model tried to use a tool, such as a web search, which this chat doesn't have. Try again, or ask in other words.";
+  /** What it says after that, when the server counted the turn all the same. */
+  const COUNTED = "What the model wrote was counted against your usage.";
+
+  it.each([true, false])(
+    "says a model that tried to use a tool in words of its own, and offers another try (with words: %s)",
+    (answered) => {
+      // Refused before it wrote anything: nothing was counted.
+      const free = turn({ status: "failed", error: "tool_not_offered" });
+
+      expect(free.credits).toBeNull();
+      expect(outcomeOf(free, answered)).toBe(NO_TOOLS);
+      expect(canRetry(free, answered)).toBe(true);
+    },
+  );
+
+  it.each([true, false])(
+    "says after the failure's words that what the model wrote was counted, by the turn's credits alone (with words: %s)",
+    (answered) => {
+      const counted = turn({
+        status: "failed",
+        error: "tool_not_offered",
+        credits: 119,
+      });
+
+      expect(outcomeOf(counted, answered)).toBe(`${NO_TOOLS} ${COUNTED}`);
+      expect(canRetry(counted, answered)).toBe(true);
+    },
+  );
+
+  it("says that it was counted of any failed turn the server counted, and of none other", () => {
+    expect(
+      outcomeOf(
+        turn({ status: "failed", error: "model_error", credits: 7 }),
+        true,
+      ),
+    ).toBe(`The model's server failed. ${COUNTED}`);
+    expect(
+      outcomeOf(turn({ status: "failed", error: "model_error" }), true),
+    ).toBe("The model's server failed.");
+    // Counted for no credits, as of a model that costs nothing: nothing was taken from
+    // the usage, and nothing is said of it.
+    expect(
+      outcomeOf(
+        turn({ status: "failed", error: "tool_not_offered", credits: 0 }),
+        true,
+      ),
+    ).toBe(NO_TOOLS);
+    // A stopped answer is counted too, and says nothing of it: its words are its own.
+    expect(outcomeOf(turn({ status: "stopped", credits: 7 }), true)).toBe(
+      "This answer was stopped before it was finished.",
+    );
+  });
+});
+
 describe("outcomeOf, of a limit that ended an answer", () => {
   /** What the page says of a turn asked of the default model, and its other try. */
   function said(

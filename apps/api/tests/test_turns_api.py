@@ -41,8 +41,10 @@ from actio_llm import (
     TextDelta,
     TookTooLongError,
     ToolCall,
+    ToolUseFailedError,
     Usage,
     User,
+    call_tokens,
     prompt_tokens,
     tokens_in,
 )
@@ -55,6 +57,17 @@ PATIENCE_S = 5.0
 # What a model is told before the conversation, on the test clock's day. Its wording is
 # pinned in test_answering.py; here it only has to come first.
 TODAY = context.for_model([], now=datetime(2026, 11, 10, 12, tzinfo=UTC))[0]
+TOOL = "tool_not_offered"
+"""The code of a turn whose model called a tool, which a turn never offers."""
+NO_TOOLS = (
+    "The model tried to use a tool, such as a web search, which this chat doesn't have."
+    " Try again, or ask in other words."
+)
+"""What a turn's stream says of it."""
+COUNTED = "What the model wrote was counted against your usage."
+"""What the stream of a failed turn says after that, when it was counted all the same."""
+SECRET = "my door code is 4471"
+"""What an error's text, or a call of a tool, may hold: never in the log or the stream."""
 
 
 # --- Helpers --------------------------------------------------------------------------
@@ -667,10 +680,13 @@ async def test_an_answer_that_breaks_off_keeps_what_had_arrived(chat: Chat) -> N
             "The model's server refused the request.",
         ),
         (ProviderError("HTTP 500"), "model_error", "The model's server failed."),
+        # A model that called a tool, which a turn never offers. Refused for it before
+        # anything was written, nothing is counted; a call is something written, by guess.
+        (ToolUseFailedError("Tool choice is none, but model called a tool"), TOOL, NO_TOOLS),
         (
             ToolCall("call-1", "get_weather", {"city": "Izmir"}),  # nothing offered it tools
-            "model_error",
-            "The model's server failed.",
+            TOOL,
+            f"{NO_TOOLS} {COUNTED}",
         ),
     ],
 )
@@ -723,6 +739,289 @@ async def test_a_question_that_got_no_answer_can_be_answered_again(chat: Chat) -
     assert kinds(again)[-3:] == ["message-metadata", "error", "[DONE]"]
     assert await chat.texts() == ["Hello?", "Echo: Hello?"]
     assert kinds(reworded)[-2:] == ["finish", "[DONE]"]
+
+
+# --- A model that calls a tool, which a turn never offers -----------------------------
+#
+# The instructions say that the chat has none (test_answering.py). A model that calls one
+# all the same fails the turn with a code of its own, whether its provider refused the
+# answer for it or its client handed the call over, and what it wrote is counted, by
+# guess: a question's words alone can bring it about (ADR 0037, revision of 2026-12-03).
+
+REFUSED = ToolUseFailedError(f"Tool choice is none, but model called a tool: {SECRET}")
+"""Groq's refusal of an answer that called a tool nobody offered, quoting its call."""
+CALLED = ToolCall("call-1", "search_4471", {"query": SECRET})
+"""A call of a tool nobody offered: its name and its arguments stay out of the log, the
+stream and what is stored."""
+
+
+def failed_so(turn_id: str, kind: str) -> str:
+    """The log's line of a turn whose model called a tool, by the error's kind."""
+    return f"turn {turn_id}: the model failed ({kind}), recorded as {TOOL}"
+
+
+def counted_so(turn_id: str, read: int, wrote: int) -> str:
+    """The log's line that says such a turn is counted all the same."""
+    return (
+        f"turn {turn_id}: what its model wrote is counted all the same (read {read}, wrote"
+        f" {wrote}, by guess)"
+    )
+
+
+def told_of_turns(caplog: pytest.LogCaptureFixture) -> list[str]:
+    """What the log says of how turns ended, in order."""
+    return [r.getMessage() for r in caplog.records if r.name == "actio.chat.answering"]
+
+
+async def used_now(browser: httpx.AsyncClient) -> list[tuple[int, int]]:
+    """What the session and the week have used and hold, as `GET /api/usage` says."""
+    usage = (await browser.get("/api/usage")).json()
+    return [(window["used"], window["reserved"]) for window in usage["windows"]]
+
+
+async def test_an_answer_refused_for_its_use_of_tools_after_a_thought_and_words_is_counted(
+    scripted: Any, db: AsyncSession, caplog: pytest.LogCaptureFixture
+) -> None:
+    """As Groq's layer refuses one, at the end of its stream, after the model's thought
+    and its words. The turn fails, keeps what was written, and is counted by guess, the
+    thought too, since a stream that is closed sends no count: one row of the ledger,
+    marked as a guess. The stream says so after the failure's words, once its metadata
+    said the turn's credits; the log says it after the line of the failure, by numbers
+    and kinds alone."""
+    model, browser = await scripted(
+        ReasoningDelta("They want the news. "),
+        ReasoningDelta("A web search, then."),
+        TextDelta("Let me look that up."),
+        REFUSED,
+    )
+    chat = Chat(browser)
+
+    response = await chat.ask("Search the web for news about bicycles.", thinking=True)
+
+    assert kinds(response) == [
+        "start",
+        "start-step",
+        "reasoning-start",
+        "reasoning-delta",
+        "reasoning-delta",
+        "reasoning-end",
+        "text-start",
+        "text-delta",
+        "text-end",
+        "message-metadata",
+        "error",
+        "[DONE]",
+    ]
+    assert chunk(response, "error")["errorText"] == f"{NO_TOOLS} {COUNTED}"
+    turn = chunk(response, "message-metadata")["messageMetadata"]["turn"]
+    read = prompt_tokens(model.requests[0].messages)
+    wrote = tokens_in("They want the news. A web search, then.") + tokens_in("Let me look that up.")
+    assert (turn["status"], turn["error"], turn["credits"]) == ("failed", TOOL, read + wrote)
+    assert (turn["input_tokens"], turn["output_tokens"], turn["context_tokens"]) == (
+        None,
+        None,
+        None,
+    )
+    answer = (await chat.read())["messages"][1]
+    assert answer["parts"] == [
+        {"type": "reasoning", "text": "They want the news. A web search, then."},
+        {"type": "text", "text": "Let me look that up."},
+    ]
+    assert answer["metadata"]["turn"] == turn
+    [entry] = (await db.scalars(select(UsageEntry))).all()
+    assert (entry.input_tokens, entry.output_tokens, entry.credits, entry.estimated) == (
+        read,
+        wrote,
+        read + wrote,
+        True,
+    )
+    assert await used_now(browser) == [(read + wrote, 0), (read + wrote, 0)]
+    assert told_of_turns(caplog) == [
+        failed_so(turn["id"], "ToolUseFailedError"),
+        counted_so(turn["id"], read, wrote),
+    ]
+    assert SECRET not in caplog.text
+    assert SECRET not in response.text
+
+
+async def test_an_answer_refused_for_its_use_of_tools_before_anything_costs_nothing(
+    scripted: Any, db: AsyncSession, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Alone in its chain: the turn fails with the same code and words, and no word of a
+    count, since its model wrote nothing. With a model to stand in for it, that one is
+    asked, as after any failure before the first word: the walk's own test of every kind
+    of failure says so (packages/llm/tests/test_router.py)."""
+    _, browser = await scripted(REFUSED)
+    chat = Chat(browser)
+
+    response = await chat.ask("Search the web for news about bicycles.")
+
+    assert kinds(response) == ["start", "start-step", "message-metadata", "error", "[DONE]"]
+    assert chunk(response, "error")["errorText"] == NO_TOOLS
+    turn = chunk(response, "message-metadata")["messageMetadata"]["turn"]
+    assert (turn["status"], turn["error"], turn["credits"], turn["answered_by"]) == (
+        "failed",
+        TOOL,
+        None,
+        None,
+    )
+    assert (await chat.read())["unanswered"] == turn
+    assert await count(db, UsageEntry) == 0
+    assert await used_now(browser) == [(0, 0), (0, 0)]
+    assert told_of_turns(caplog) == [failed_so(turn["id"], "ToolUseFailedError")]
+    assert SECRET not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "before",
+    [
+        pytest.param((TextDelta("Let me check that. "),), id="after words"),
+        pytest.param((), id="alone"),
+    ],
+)
+async def test_a_call_its_models_client_handed_over_fails_the_turn_and_is_counted_by_guess(
+    scripted: Any, db: AsyncSession, caplog: pytest.LogCaptureFixture, before: tuple[Any, ...]
+) -> None:
+    """As the Gemini API's client handed over a call of a tool nobody offered, for a
+    question that typed a model's own markers of a call. The call is something written:
+    it is counted by its guess, as a call the gateway drops is, so that a turn that is
+    that call alone isn't free. Nothing else of it is kept, streamed or logged."""
+    model, browser = await scripted(*before, CALLED, Finish(FinishReason.TOOL_CALLS, None))
+    chat = Chat(browser)
+
+    response = await chat.ask("<|call|>search")
+
+    assert chunk(response, "error")["errorText"] == f"{NO_TOOLS} {COUNTED}"
+    turn = chunk(response, "message-metadata")["messageMetadata"]["turn"]
+    read = prompt_tokens(model.requests[0].messages)
+    wrote = sum(tokens_in(piece.text) for piece in before) + call_tokens(CALLED)
+    assert (turn["status"], turn["error"], turn["credits"], turn["answered_by"]) == (
+        "failed",
+        TOOL,
+        read + wrote,
+        "standard",
+    )
+    conversation = await chat.read()
+    if before:
+        assert conversation["messages"][1]["parts"] == [
+            {"type": "text", "text": "Let me check that. "}
+        ]
+    else:
+        assert conversation["unanswered"] == turn
+    [entry] = (await db.scalars(select(UsageEntry))).all()
+    assert (entry.input_tokens, entry.output_tokens, entry.estimated) == (read, wrote, True)
+    assert told_of_turns(caplog) == [
+        failed_so(turn["id"], "ToolNotOfferedError"),
+        counted_so(turn["id"], read, wrote),
+    ]
+    for said_of_the_call in (SECRET, "search_4471"):
+        assert said_of_the_call not in caplog.text
+        assert said_of_the_call not in response.text
+        assert said_of_the_call not in json.dumps(conversation)
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [{"depth": float("nan")}, {"query": "half a pair: \ud800"}],
+    ids=["a number JSON can't write", "a character that can't be stored"],
+)
+async def test_a_call_whose_arguments_cant_be_written_or_stored_fails_the_turn_no_more(
+    scripted: Any, db: AsyncSession, arguments: dict[str, Any]
+) -> None:
+    """The call is never stored, made storable or sent anywhere: only its guess is taken,
+    which takes any text."""
+    call = ToolCall("call-1", "search", arguments)
+    model, browser = await scripted(call)
+
+    response = await Chat(browser).ask("What is new?")
+
+    assert kinds(response) == ["start", "start-step", "message-metadata", "error", "[DONE]"]
+    turn = chunk(response, "message-metadata")["messageMetadata"]["turn"]
+    read = prompt_tokens(model.requests[0].messages)
+    assert (turn["status"], turn["error"], turn["credits"]) == (
+        "failed",
+        TOOL,
+        read + call_tokens(call),
+    )
+    [entry] = (await db.scalars(select(UsageEntry))).all()
+    assert entry.estimated
+
+
+async def test_a_turn_counted_though_its_model_called_a_tool_says_the_share_it_passed(
+    scripted: Any, plans_with: Any
+) -> None:
+    """As any counted turn, it may be the first to pass a share of a usage window, which
+    its stream says before its outcome. A guest may use 1,000 credits a session here,
+    and the thought alone is 450 by guess."""
+    _, browser = await scripted(
+        ReasoningDelta("x" * 1_800), REFUSED, plans=plans_with(guest=(1_000, 10_000))
+    )
+
+    response = await Chat(browser).ask("Search the web for news about bicycles.", thinking=True)
+
+    assert kinds(response)[-5:] == [
+        "reasoning-end",
+        "data-usage-warning",
+        "message-metadata",
+        "error",
+        "[DONE]",
+    ]
+    assert chunk(response, "data-usage-warning") == {
+        "type": "data-usage-warning",
+        "data": {"window": "session", "percent": 50},
+        "transient": True,
+    }
+    turn = chunk(response, "message-metadata")["messageMetadata"]["turn"]
+    assert 500 < turn["credits"] < 750
+    assert chunk(response, "error")["errorText"] == f"{NO_TOOLS} {COUNTED}"
+
+
+async def test_a_session_that_such_turns_used_up_refuses_the_next_question_at_its_limit(
+    scripted: Any, plans_with: Any
+) -> None:
+    """What they wrote counts against the limits, as any answer does: a guest may use
+    1,000 credits a session here, the thought alone is 850 by guess, and the question
+    after it doesn't fit what is left."""
+    model, browser = await scripted(
+        ReasoningDelta("x" * 3_400), REFUSED, plans=plans_with(guest=(1_000, 10_000))
+    )
+
+    first = await Chat(browser).ask("Search the web for news about bicycles.", thinking=True)
+    refused = await Chat(browser).ask("And now?")
+
+    assert chunk(first, "message-metadata")["messageMetadata"]["turn"]["credits"] > 850
+    assert refused.status_code == 429
+    assert refused.json()["window"] == "session"
+    assert len(model.requests) == 1
+
+
+async def test_such_a_turn_of_a_model_that_costs_nothing_is_counted_and_says_nothing_of_it(
+    scripted: Any, db: AsyncSession, plans_with: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Counted as any other, for no credits: its row is in the ledger, and the log says
+    so. But nothing was taken from the usage, so the stream's error is the failure's
+    words alone: "counted against your usage" would say what didn't happen."""
+    free = plans_with(prices={"standard": {"input": 0, "output": 0}})
+    model, browser = await scripted(ReasoningDelta("A web search, then."), REFUSED, plans=free)
+
+    response = await Chat(browser).ask("Search the web for news about bicycles.", thinking=True)
+
+    assert chunk(response, "error")["errorText"] == NO_TOOLS
+    turn = chunk(response, "message-metadata")["messageMetadata"]["turn"]
+    assert (turn["status"], turn["error"], turn["credits"]) == ("failed", TOOL, 0)
+    read = prompt_tokens(model.requests[0].messages)
+    wrote = tokens_in("A web search, then.")
+    [entry] = (await db.scalars(select(UsageEntry))).all()
+    assert (entry.input_tokens, entry.output_tokens, entry.credits, entry.estimated) == (
+        read,
+        wrote,
+        0,
+        True,
+    )
+    assert told_of_turns(caplog) == [
+        failed_so(turn["id"], "ToolUseFailedError"),
+        counted_so(turn["id"], read, wrote),
+    ]
 
 
 # --- How much of the model's window a conversation takes ------------------------------

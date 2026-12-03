@@ -141,8 +141,8 @@ describe("a recorded turn, read by the ai package", () => {
       finish_reason: "stop",
       error: null,
       output_tokens: 6,
-      // How much of the window the conversation takes after it: 30 read, 6 written.
-      context_tokens: 36,
+      // How much of the window the conversation takes after it: 61 read, 6 written.
+      context_tokens: 67,
     });
   });
 
@@ -152,9 +152,9 @@ describe("a recorded turn, read by the ai package", () => {
     expect(errors).toEqual([]);
     // What the model thought isn't kept for the next question, nor counted.
     expect(last(states).metadata?.turn).toMatchObject({
-      input_tokens: 35,
+      input_tokens: 66,
       output_tokens: 10,
-      context_tokens: 40,
+      context_tokens: 71,
     });
     expect(last(states).parts).toEqual([
       { type: "step-start" },
@@ -215,8 +215,8 @@ describe("a recorded turn, read by the ai package", () => {
       credits: null,
       capped_by_usage: false,
     });
-    // The fake model read 30 tokens and wrote 6, at a credit each.
-    expect(last(states).metadata?.turn.credits).toBe(36);
+    // The fake model read 61 tokens and wrote 6, at a credit each.
+    expect(last(states).metadata?.turn.credits).toBe(67);
   });
 
   it("carries in the metadata what the page says an answer took", async () => {
@@ -447,6 +447,36 @@ describe("a recorded turn, read by the ai package", () => {
       error: "answer_interrupted",
     });
     expect(message.metadata?.versions).toEqual([ANSWER_ID]); // the half answer was kept
+  });
+
+  it("reports a model that called a tool as an error that says it was counted, with the turn's outcome and its credits", async () => {
+    // Its model thought, then called a tool, which a turn never offers, and its server
+    // refused the answer: the thought is kept, and counted by guess.
+    const { states, errors } = await replay("tool_not_offered.sse");
+
+    expect(errors).toEqual([
+      "The model tried to use a tool, such as a web search, which this chat doesn't have. Try again, or ask in other words. What the model wrote was counted against your usage.",
+    ]);
+    const message = last(states);
+    expect(message.parts).toEqual([
+      { type: "step-start" },
+      {
+        type: "reasoning",
+        id: "reasoning-0",
+        text: "They want the news. A web search would do.",
+        state: "done",
+      },
+    ]);
+    expect(message.metadata?.turn).toMatchObject({
+      status: "failed",
+      error: "tool_not_offered",
+      answered_by: "standard",
+      // A stream that is closed sends no count: what was written is counted by guess.
+      output_tokens: null,
+      context_tokens: null,
+    });
+    expect(message.metadata?.turn.credits).toBeGreaterThan(0);
+    expect(message.metadata?.versions).toEqual([ANSWER_ID]); // the thought was kept
   });
 });
 

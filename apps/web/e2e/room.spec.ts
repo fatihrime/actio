@@ -13,7 +13,7 @@ import { figuresOf, pickerOf } from "./models";
 import { lastTurn } from "./turns";
 import type { Turn } from "./turns";
 
-/** The short question: 65 to 69 tokens by Actio's guess with the instructions, by the
+/** The short question: 102 to 105 tokens by Actio's guess with the instructions, by the
  * date in them, well inside Narrow's room of 5,000 (deploy/e2e/config/models.toml). */
 const SHORT = "Name a bike part.";
 

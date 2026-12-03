@@ -13,6 +13,11 @@ turn doesn't stay `running`:
   were asked already, and the turn is `failed`, as `model_too_slow`;
 - the model fails: `failed`, with a short code for what went wrong, and whatever it
   had written until then;
+- the model calls a tool, which a turn never offers: `failed` too, with a code of its
+  own, `tool_not_offered`, whether its provider refused the answer for it
+  (`actio_llm.ToolUseFailedError`) or its client handed the call over
+  (`ToolNotOfferedError`). A question's words alone can bring it about, so what the
+  model wrote is counted all the same, by guess (`used`'s `counted_though_failed`);
 - the turn is halted (`Halt`): `stopped`, when whoever asked stopped it, or
   `interrupted`, when the process is shutting down. Either way with what had arrived.
   Halting closes the connection to the model, which stops generating.
@@ -106,6 +111,7 @@ from actio_llm import (
     Timings,
     TookTooLongError,
     ToolCall,
+    ToolUseFailedError,
     Usage,
     Walk,
     call_tokens,
@@ -116,6 +122,14 @@ from actio_quota import UsageWarning
 logger = logging.getLogger(__name__)
 
 type Kind = Literal["reasoning", "text"]
+
+TOOL_NOT_OFFERED = "tool_not_offered"
+"""The code a turn fails with when its model called a tool, which a turn never offers:
+its provider refused the answer for it (`actio_llm.ToolUseFailedError`), or its client
+handed the call over (`ToolNotOfferedError`). A turn's alone, decided in `answer`:
+`code_for` never gives it, so that a request of the developer gateway's, which may offer
+tools, answers both as it did (ADR 0037, revision of 2026-12-03). A question's words
+alone can bring it about: what the model wrote for it is counted all the same."""
 
 EXPLANATIONS = {
     "model_unavailable": "The model's server can't be reached, or is too busy. Try again in a moment.",
@@ -128,13 +142,43 @@ EXPLANATIONS = {
     "answer_interrupted": "The answer broke off: the connection to the model was lost.",
     "model_too_slow": "The model took too long, and wrote no answer.",
     "model_error": "The model's server failed.",
+    TOOL_NOT_OFFERED: (
+        "The model tried to use a tool, such as a web search, which this chat doesn't have. "
+        "Try again, or ask in other words."
+    ),
     "internal_error": "Something went wrong while the answer was being written.",
 }
 """What went wrong in a failed turn: the code that is stored, and what to tell a person."""
 
+COUNTED = "What the model wrote was counted against your usage."
+"""Said after a failed turn's explanation when the turn was counted all the same, and
+cost credits: a turn whose model called a tool, and wrote something
+(`TOOL_NOT_OFFERED`). Not of a model that costs nothing, whose turn is counted for no
+credits: nothing was taken from the usage."""
+
+
+class ToolNotOfferedError(ProviderError):
+    """The model's client handed a turn a call of a tool, and a turn offers none: its
+    model's failure, which `answer` raises where it reads the model's events, with the
+    words `Answer.take` says it in. `tokens` is Actio's guess at the call, as it came
+    (`actio_llm.call_tokens`), which is what is counted of it, as a call the gateway
+    drops is. Nothing else of the call is kept, so one whose arguments JSON can't write,
+    or that can't be stored, fails nothing more.
+
+    A turn's alone: a gateway's request, whose model may be offered tools, has a call by
+    one offered none raised by `Answer.take` as a plain `ProviderError`, and its log
+    names that kind as before (`actio.chat.relay`)."""
+
+    def __init__(self, call: ToolCall) -> None:
+        super().__init__("the model asked for a tool, and none was offered to it")
+        self.tokens = call_tokens(call)
+        """Actio's guess at the call, its name and its arguments' text."""
+
 
 def code_for(error: LLMError) -> str:
-    """The code a model call's failure is stored under."""
+    """The code a model call's failure is stored under. Never `TOOL_NOT_OFFERED`, which
+    a turn decides itself: a provider's refusal for its use of tools, and a call by a
+    model offered none, are `model_error` here, as the developer gateway answers them."""
     match error:
         case ContextOverflowError():
             return "context_overflow"
@@ -390,6 +434,11 @@ async def answer(
     ending: Ending | None = None
     # When the first piece of the answer was taken: noted once, before it is handed on.
     first_word: datetime | None = None
+    # Whether the model called a tool, and the turn is counted all the same (`used`): a
+    # question's words alone can have it do so. And the guess at a call its client
+    # handed over, which is never kept, and is counted as a call the gateway drops is.
+    counted_though_failed = False
+    dropped_tokens = 0
     # Each model is asked only once the turn has passed its gate, and gives its place
     # back as soon as its last try's stream is closed: before the next one's gate is
     # waited at.
@@ -415,6 +464,10 @@ async def answer(
         with halt.scope:
             async with aclosing(walk.stream()) as events:
                 async for event in events:
+                    if isinstance(event, ToolCall):
+                        # A turn offers no tools: a call is its model's failure, of a kind
+                        # of its own, which the turn counts by the call's guess.
+                        raise ToolNotOfferedError(event)
                     steps = collected.take(event)
                     if first_word is None and any(isinstance(step, Wrote) for step in steps):
                         first_word = clock()
@@ -459,9 +512,16 @@ async def answer(
                 "completed", collected.parts, finish_reason="time_limit", first_word_at=first_word
             )
         else:
+            # A model that called a tool, which a turn never offers, by its provider's
+            # refusal or by its client's call: the turn's own code, decided here and never
+            # by `code_for`, which the gateway answers by too.
+            called = isinstance(error, ToolUseFailedError | ToolNotOfferedError)
+            failed_as = TOOL_NOT_OFFERED if called else code_for(error)
+            counted_though_failed = called
+            if isinstance(error, ToolNotOfferedError):
+                dropped_tokens = error.tokens
             # Its kind, never its text: that can quote what the model had written, or
             # what its server said of the request (ADR 0008, revision of 2026-11-23).
-            failed_as = code_for(error)
             logger.warning(
                 "turn %s: the model failed (%s), recorded as %s",
                 turn_id,
@@ -506,6 +566,8 @@ async def answer(
                     usage,
                     reserved,
                     ask_for_title=ask_for_title,
+                    dropped_tokens=dropped_tokens,
+                    counted_though_failed=counted_though_failed,
                 )
     return Ended(ending, finished, recorded, credits, warnings)
 
@@ -705,8 +767,9 @@ async def _beat(
 def _costs_nothing(ending: Ending, *, counted_though_failed: bool = False) -> bool:
     """Whether a turn, or a gateway's request, that ended this way is free whatever it
     wrote: one that a shutdown interrupted, always, and one that failed, unless it is told
-    that its failure is one its sender can bring about (`counted_though_failed`). The
-    others are the model's, its server's or Actio's own."""
+    that its failure is one whoever asked can bring about (`counted_though_failed`): a
+    turn whose model called a tool, or a gateway's request that failed for its use of
+    tools. The others are the model's, its server's or Actio's own."""
     if ending.status == "interrupted":
         return True
     return ending.status == "failed" and not counted_though_failed
@@ -817,16 +880,18 @@ def used(
 
     - **A failed turn costs nothing,** and neither does one that a shutdown
       interrupted. The fault was the model's, its server's, or Actio's own.
-    - **But a gateway's request whose failure its sender can bring about is counted all
-      the same,** when told so (`counted_though_failed`): a call of a tool required and
-      not made, or an answer its model's server refused for its use of tools
-      (`actio.chat.relay`). What its model wrote is counted as the same answer would
-      have been, had it been given, by the rules below: by its count when it holds one,
-      and otherwise by guess. It is counted for what its model wrote, so one whose
-      model wrote nothing costs nothing: by its server's count, when that says nothing
-      was written and nothing was kept or dropped, the reading alone; and without a
-      count, when nothing was kept or dropped. A turn is never told so, and a shutdown
-      is never counted, whatever it is told.
+    - **But a failure whoever asked can bring about is counted all the same,** when
+      told so (`counted_though_failed`): of a gateway's request, a call of a tool
+      required and not made, or an answer its model's server refused for its use of
+      tools (`actio.chat.relay`); and of a turn, its model's call of a tool, which a
+      turn never offers, its provider's refusal for it or the call its client handed
+      over (`TOOL_NOT_OFFERED`), which a question's words alone can bring about. What
+      its model wrote is counted as the same answer would have been, had it been
+      given, by the rules below: by its count when it holds one, and otherwise by
+      guess. It is counted for what its model wrote, so one whose model wrote nothing
+      costs nothing: by its server's count, when that says nothing was written and
+      nothing was kept or dropped, the reading alone; and without a count, when
+      nothing was kept or dropped. A shutdown is never counted, whatever it is told.
     - **A provider's count is taken as it is.** One that couldn't be right was dropped
       when the turn ended (`believed`), and never gets here.
     - **Without one, what was written is counted by guess,** with the guess at the
@@ -837,8 +902,9 @@ def used(
       that is closed never sends its count. So stopping an answer at its last word
       doesn't make it free.
     - **A turn that wrote nothing, and has no count, costs nothing.** Nobody can say
-      whether the model had even begun to read. A turn has no calls, and is told of
-      none, kept or dropped.
+      whether the model had even begun to read. A turn keeps no calls, and is told of a
+      dropped one only for a call its model's client handed over, by its guess alone
+      (`ToolNotOfferedError.tokens`).
     """
     if _costs_nothing(ending, counted_though_failed=counted_though_failed):
         return None
@@ -867,6 +933,8 @@ async def _record(
     reserved: Reserved,
     *,
     ask_for_title: bool = False,
+    dropped_tokens: int = 0,
+    counted_though_failed: bool = False,
 ) -> tuple[turns.Recorded, int | None, tuple[UsageWarning, ...]]:
     """Write how the turn ended, and what it used, in one transaction, with the job that
     asks for the conversation's title when it is due (`turns.finish`). Then tell the
@@ -874,11 +942,20 @@ async def _record(
     own. Returns what became of the outcome, as `turns.finish` says it, what the turn
     cost, and the warnings the counters gave.
 
+    A turn that failed is counted only when `counted_though_failed` says that its model
+    called a tool (`used`), with `dropped_tokens`, the guess at a call its model's client
+    handed over, in what was written; and the log says so, once its row is written.
+
     In that order, because the counters can be lost and are then rebuilt from the
     ledger: what they have counted must be in the ledger already. What they weren't
     told, the worker tells them later: the ledger's row is still noted as not counted.
     """
-    counts = used(ending, reserved)
+    counts = used(
+        ending,
+        reserved,
+        dropped_tokens=dropped_tokens,
+        counted_though_failed=counted_though_failed,
+    )
     credits = None
     try:
         async with open_session() as db:
@@ -921,6 +998,15 @@ async def _record(
     if credits is None:
         await usage.release(reserved, now=now)
         return recorded, None, ()
+    if ending.status == "failed" and counts is not None:  # counted: its row is written
+        # Once its row is written, and after the line that says how it failed: numbers
+        # alone. A failed turn holds no count of its server's, so it is a guess.
+        logger.warning(
+            "turn %s: what its model wrote is counted all the same (read %d, wrote %d, by guess)",
+            turn_id,
+            counts.input_tokens,
+            counts.output_tokens,
+        )
     warnings = await usage.settle(reserved, credits, now=now)
     if warnings is None:
         return recorded, credits, ()  # the counters weren't told: `settle` said so in the log

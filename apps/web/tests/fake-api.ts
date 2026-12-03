@@ -462,6 +462,11 @@ export function turn(changes: Partial<Turn> = {}): Turn {
   if (!("context_tokens" in changes) && made.status !== "completed") {
     made.context_tokens = null;
   }
+  // A failed turn costs nothing, but one whose model called a tool, which the API counts
+  // for what it wrote: a test of that says its credits.
+  if (!("credits" in changes) && made.status === "failed") {
+    made.credits = null;
+  }
   // The model asked wrote its answer, but for a turn that is still running and one that
   // was interrupted. Of an interrupted turn there are two: one the API gave up on, whose
   // process said nothing of it, names no model, and one that a shutdown interrupted

@@ -763,9 +763,17 @@ async def _write(
         begun, answer_id, _ended(running, ended), ended.at, written=bool(ended.ending.parts)
     )
     if ended.ending.status == "failed":
+        # A failed turn that was counted all the same, as one whose model called a tool,
+        # can be the first to pass a share of a window, as any counted turn: said first.
+        for warning in ended.warnings:
+            await out.send(ui_stream.usage_warning(warning.bucket, warning.percent))
         # The details first: the chunk after them ends the stream for the reader.
         await out.send({"type": "message-metadata", "messageMetadata": about})
         explanation = answering.EXPLANATIONS[ended.ending.error or "internal_error"]
+        if ended.credits:
+            # Counted, and it cost something. A model that costs nothing is counted too,
+            # for no credits: nothing was taken from the usage, so nothing is said of it.
+            explanation = f"{explanation} {answering.COUNTED}"
         await out.send({"type": "error", "errorText": explanation})
     else:
         for warning in ended.warnings:

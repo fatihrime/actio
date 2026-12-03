@@ -62,14 +62,17 @@ test("a limit that is reached is said, with when it resets, and a model that cos
   );
   await signUp(chat);
 
-  // Two questions fit: 106 credits, then 187, of the session's 500. The second takes
+  // Two questions fit: 117 credits, then 178, of the session's 500. The second takes
   // the session past half of what it allows, which the server says once, in that
-  // answer's stream.
-  await chat.ask(words(40));
+  // answer's stream. Of 30 words: with 40, since the instructions say that the chat has
+  // no tools, the question asked after the reload below needs more than a whole session
+  // by Actio's guess at it, the conversation included, and is refused in other words
+  // (worked out from the guess on 2026-12-03, for every day of a year).
+  await chat.ask(words(30));
   await expect(chat.answers).toHaveCount(1);
   await chat.answered();
   await expect.poll(() => used(chat, "Session")).toBeGreaterThan(10);
-  await chat.ask(words(40));
+  await chat.ask(words(30));
   await expect(chat.answers).toHaveCount(2);
   await chat.answered();
   await expect(
@@ -79,13 +82,13 @@ test("a limit that is reached is said, with when it resets, and a model that cos
   const before = await used(chat, "Session");
 
   // The third doesn't: the server refuses it, and keeps nothing of it.
-  await chat.ask(words(40));
+  await chat.ask(words(30));
   await expect(reached).toBeVisible();
   await expect(page.getByRole("timer")).toHaveText(
     /^in (5 hours|4 hours 5\d minutes)$/,
   );
   await expect(chat.questions).toHaveCount(2);
-  await expect(chat.box).toHaveValue(words(40));
+  await expect(chat.box).toHaveValue(words(30));
   await expect(chat.send).toBeDisabled();
   expect(await used(chat, "Session")).toBe(before);
 
@@ -116,10 +119,13 @@ test("an answer the limit leaves little room for is cut short, and says why", as
 }) => {
   await signUp(chat);
 
-  // The question fits, with room for two thirds of its answer: 146 of its 221 words.
-  // At 180 words the whole answer would fit, and at 290 the question alone would be
-  // more than the plan allows (measured: ADR 0017, revision of 2026-11-15).
-  await chat.ask(words(220));
+  // The question fits, with room for about two thirds of its answer: 125 to 128 of its
+  // 201 words, by the date in the instructions, and the turn costs 381 to 384 credits.
+  // At 160 words the whole answer would fit, and at 260 the question alone would be
+  // more than the plan allows (worked out from Actio's guess on 2026-12-03, after the
+  // instructions grew: ADR 0017, revision of that day; first measured: its revision of
+  // 2026-11-15).
+  await chat.ask(words(200));
   await chat.answered();
 
   await expect(

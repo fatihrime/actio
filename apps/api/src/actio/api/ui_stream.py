@@ -98,7 +98,8 @@ def usage_warning(window: str, percent: int) -> dict[str, Any]:
 
     A data part of Actio's own: the library hands it to the page as it arrives. It is
     `transient`, so it doesn't become part of the message. It is sent once per window
-    and share, just before the stream finishes.
+    and share, just before the turn's outcome: its `finish`, or the metadata and the
+    error of a failed turn that was counted all the same.
     """
     return {
         "type": "data-usage-warning",

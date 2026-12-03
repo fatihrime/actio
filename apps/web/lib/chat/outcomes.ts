@@ -20,14 +20,26 @@ const FAILURES: Record<string, string> = {
     "The answer broke off: the connection to the model was lost.",
   model_too_slow: "The model took too long, and wrote no answer.",
   model_error: "The model's server failed.",
+  tool_not_offered:
+    "The model tried to use a tool, such as a web search, which this chat doesn't have. Try again, or ask in other words.",
   internal_error: "Something went wrong while the answer was being written.",
 };
+
+/** Said after a failed turn's words when the server counted it all the same, and it
+ * cost credits, as it counts a turn whose model tried to use a tool and wrote something
+ * (ADR 0037, revision of 2026-12-03). */
+const COUNTED = "What the model wrote was counted against your usage.";
 
 /** Why a turn left no answer, or not all of one. Nothing when it went well, or is
  * still running. `answered` says whether the conversation has an answer of the turn's
  * with words in it: a turn can complete without one, when its model wrote nothing, or
  * thought and then wrote nothing. The server stores no empty answer, and the turn's
  * record alone doesn't say.
+ *
+ * A failed turn that the server counted all the same, which its record says by its
+ * `credits`, says so after the failure's words when it cost any: by the record alone,
+ * since the page adds up no credits. One counted for no credits, as of a model that
+ * costs nothing, says the failure's words alone.
  *
  * Three limits can end an answer, and the server says which (ADR 0014, revision "a turn
  * says which limit its answer reached"): the end of the model's context window, which
@@ -44,11 +56,16 @@ const FAILURES: Record<string, string> = {
  * room is said as it is, whoever answered. */
 export function outcomeOf(turn: Turn, answered: boolean): string | null {
   switch (turn.status) {
-    case "failed":
-      return (
+    case "failed": {
+      const failure =
         FAILURES[turn.error ?? ""] ??
-        "Something went wrong while the answer was being written."
-      );
+        "Something went wrong while the answer was being written.";
+      // Counted, and for more than nothing: a model that costs nothing is counted for
+      // no credits, and took nothing from the usage.
+      return turn.credits !== null && turn.credits > 0
+        ? `${failure} ${COUNTED}`
+        : failure;
+    }
     case "stopped":
       return "This answer was stopped before it was finished.";
     case "interrupted":
