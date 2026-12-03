@@ -102,4 +102,4 @@ The same run's figure for Stop was the driver's too, and stood on this page unti
 
 - **One machine.** They compare builds on the same laptop. On other hardware the figures differ, and the comparisons should hold.
 - **A lab, not the field.** A phone here is a slowed CPU and a slowed connection in a desktop browser, not a phone. Nobody's real visits are measured.
-- **Without a model.** The fake model answers at once, at whatever speed the run sets. With a local model, the time to the first word is the model's: seconds on a first question while it loads, a fraction of a second after.
+- **Without a model.** The fake model answers at once, at whatever speed the run sets. With a local model, the time to the first word is the model's and its server's: seconds on a first question while it loads, a fraction of a second once it is loaded, and with the shipped model longer at a question that follows an answer, which its server reads again first, by about a quarter to a third of a second for each hundred tokens of that answer: 1.1 s after an answer of 359 tokens, and 3.3 s after one of 1,253 ([getting started](getting-started.md#models)).

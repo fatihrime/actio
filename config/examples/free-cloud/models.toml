@@ -83,7 +83,7 @@ title = "Qwen 3.5 4B"
 provider = "ollama"
 model = "qwen3.5:4b-q4_K_M"
 context_window = 8192
-max_output_tokens = 2048
+max_output_tokens = 4096
 
 # Each of these two models holds 131,072 tokens, as Groq's list of models says: its
 # context_window. Groq's free plan takes, for each of them, 8,000 tokens a minute and

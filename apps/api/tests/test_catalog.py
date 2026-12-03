@@ -186,6 +186,10 @@ def test_the_file_in_the_repository_is_valid() -> None:
     assert file.providers[standard.provider].kind == "ollama"
     assert file.providers[standard.provider].at_once == 1  # one answer at a time
     assert standard.model == "qwen3.5:4b-q4_K_M"
+    # Its longest answer holds a thought and the words after it: asked to reason, the
+    # model thought past 2,048 tokens at four of thirty plain questions (ADR 0013,
+    # revision of 2026-12-04).
+    assert (standard.context_window, standard.max_output_tokens) == (8_192, 4_096)
     assert file.titles == "standard"
     # Its server keeps the client's own time to begin an answer, which covers a cold load,
     # and its own time for a whole answer, five minutes.

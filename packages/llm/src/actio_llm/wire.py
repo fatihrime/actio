@@ -43,8 +43,8 @@ class Timeouts:
     """Between two lines of an answer."""
     answer_s: float = 300.0
     """From sending a chat request to the end of its answer, by the clock: the caller's
-    own time between two lines counts too. A full answer of 2,048 tokens in 300 seconds
-    is 6.8 tokens a second. The first line has to come within it as well."""
+    own time between two lines counts too. A full answer of 4,096 tokens in 300 seconds
+    is 13.7 tokens a second. The first line has to come within it as well."""
     after_last_s: float = 0.25
     """From an answer's last event to the end of its body, which is read so that the
     connection is kept for the next request: past it, the connection is closed, and the

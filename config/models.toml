@@ -62,9 +62,9 @@ titles = "standard"
 #   written nothing by then counts as failing, and the models that stand in for it are
 #   asked. The first line of an answer has to come within it too, and so has a load of
 #   a model ahead of the first question. A number greater than 0. Left out, it is 300
-#   seconds, in which a full answer of 2,048 tokens needs more than 6.8 tokens a second,
-#   since loading the model and reading the conversation count too: on a machine that
-#   writes more slowly, raise it:
+#   seconds, in which an answer at the longest the model below may write, 4,096 tokens,
+#   needs more than 13.7 tokens a second, since loading the model and reading the
+#   conversation count too: on a machine that writes more slowly, raise it:
 #
 #   answers_within_seconds = 600
 
@@ -172,7 +172,20 @@ kind = "ollama"
 title = "Qwen 3.5 4B"
 provider = "ollama"
 # Get it with: ollama pull qwen3.5:4b-q4_K_M  (3.3 GB)
+#
+# Ollama reads this model's last answer again at each next question of a conversation,
+# about a quarter to a third of a second for each hundred tokens of it on a MacBook Pro
+# (M1 Pro): the prompt it writes for Qwen 3.5 ends in an empty thought that the answer,
+# sent back, no longer follows, so what it kept of the conversation ends before the
+# answer. A model whose prompt has no such thought, as granite4:micro, which can't
+# reason, is read on from where it stopped. See
+# docs/adr/0007-local-models-through-ollamas-native-api.md, revision of 2026-12-04.
 model = "qwen3.5:4b-q4_K_M"
 # Ollama sizes the model's memory by this: 3.3 GB here, 4.2 GB at 32768.
 context_window = 8192
-max_output_tokens = 2048
+# Its thought counts too, when a turn asks it to reason, and a thought is long: about
+# 900 tokens before a plain question's answer, and more than 2,048 at four of thirty
+# such questions. With 2,048 here, five of thirty answers stopped at it, four of them
+# before their first word; with 4,096, one, whose thought didn't end. See
+# docs/adr/0013-the-models-on-offer-are-a-file.md, revision of 2026-12-04.
+max_output_tokens = 4096
