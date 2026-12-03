@@ -256,3 +256,7 @@ On 2026-12-02, on an M1 Pro at a load of 5 to 9, in the scratch stack above, thr
     - a 502 of the proxy's own still leaves nothing in its log at the default level, for the reason under "Context": that is named in the backlog, for a step of its own;
     - no end-to-end test holds it. The fault showed in 6 of 1,200 requests sent at the right moment, and a test can't fail on it reliably: the rule is held where the three numbers are in view.
 - **How to reverse it:** take `transport http` out of both `reverse_proxy` blocks, `timeout_keep_alive` out of `actio.cli` and `KEEP_ALIVE_TIMEOUT` out of `compose.yaml`, with the tests that hold them. The proxy keeps its 2 minutes either way; the servers go back to 5 and 6 seconds, and the 502s come back with them.
+
+### 2026-12-03: the proxy's own 502 has a body on the API's routes
+
+That the proxy's own 502 has no body, as the revision above says it under "Context" and "Measured", holds for a page's path alone since [ADR 0034](0034-the-gateway-answers-in-openais-form.md)'s revision of 2026-12-03. On the API's routes it is in the form of the request's surface: OpenAI's error on the developer gateway's paths, and a problem document on the others, each with the words "The server isn't answering right now. Try again in a moment.", so that the page and an SDK have something to say. When the proxy answers 502 is as it was, a request sent on a kept connection in the instant its server closes it among them, and so is what its log says of one.

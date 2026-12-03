@@ -168,3 +168,110 @@ On 2026-11-28, on the development machine, with OpenAI's Python SDK 3.46.0 and i
 - **A 429 whose raiser gave no code says `rate_limit_exceeded`** (`openai_format.CODES`), as a 401's says `invalid_api_key`: a refusal for now, which a provider's budget makes. A usage limit's 429 gives its own, `insufficient_quota`.
 
 "Nothing under `/v1` answers a question" and "a request that isn't of the expected form has no form of its own there", under "What it leaves", no longer hold. **Tests:** `test_gateway_api.py`, a body's refusal through a small app on the gateway and beside it, a `Problem`'s `param` said under `/v1/` alone, and a 429's code by its status; `test_api_description.py`, the new route's errors as OpenAI's and no 422 claimed under `/v1/`.
+
+### 2026-12-03: an error nobody gave a form leaves in its surface's
+
+Two things this decision left are done, in the backlog's group for the developer gateway, which comes before the phase's tag: an exception nobody caught, answered 500 in plain text on every route ("Also as it is", under "Decision", and "What it leaves"), and the proxy's refusal of a body too large, which took the gateway's form by Caddy's own path matcher and not by the API's rule (6, "The proxy", and "The proxy's matcher" under "Measured"). A third was found while the first was looked at: the proxy's own 502, when the API doesn't answer, had no body at all. Each leaves in the form of the surface it was asked on now.
+
+#### Context
+
+- **An exception nobody caught** was answered by the framework's outermost middleware itself, Starlette's `ServerErrorMiddleware`: 500, `text/plain`, `Internal Server Error`, on every route. `problems.install` registered handlers for `Problem`, the framework's `HTTPException` and `RequestValidationError`, and none for `Exception`. An SDK of OpenAI's raised its error for the status, with no words and no `type`, and the page said "The server didn't answer as expected (500)." Read in the source of Starlette 1.10.0 and FastAPI 0.162.0, and then run:
+    - a handler registered for `Exception` becomes that middleware's handler, and the middleware is the outermost, around `SameOriginOnly` too;
+    - it is called for an `Exception`, never for a `BaseException` such as a cancellation;
+    - its response is sent only when no response has begun, and the exception is raised again in every case ("We always continue to raise the exception", `starlette/middleware/errors.py`): so the server logs it as before, and a test's client that raises the app's exceptions still raises it.
+- **The proxy chose the form of its 413 by its path matcher,** `@gateway path /v1/*`, inside `handle_errors 413`. Caddy's `path` matcher ignores the letters' case, merges doubled slashes and resolves dots before it matches. The API's rule is the path's text (`problems.on_the_gateway`), on the path as its server hands it to the app, which is percent-decoded (uvicorn: `urllib.parse.unquote` of the raw path) and nothing else tidied. The two disagreed on six odd paths of seventeen (under "Options considered").
+- **When the API doesn't answer, the proxy answers 502 itself,** and that 502 had no body and no `Content-Type`, on every path tried. Each of four kinds of "doesn't answer" is a 502 of the proxy's own ("Measured"): nothing listening at the port, a name nobody has, as of a container that is gone, a connection that is never made, and a connection taken and closed without a word, as in the race of [ADR 0004](0004-local-development-stack.md)'s revision of 2026-12-02. It is what a program meets while the API restarts: an SDK raised its error for the status, with no words, and the page said "The server didn't answer as expected (502)."
+
+#### Options considered
+
+**Which matcher tells the gateway's paths, for the proxy's own errors.** Each was run inside `handle_errors 413`, in the pinned image, with a body over the limit sent to each path as it is written, beside the form of the API's own 404 for the same path, under uvicorn ("Measured"):
+
+| Path | The API's 404 | A: `path /v1/*` | B: `path_regexp ^/v1/` | C: the expression |
+|---|---|---|---|---|
+| `/v1/x` | OpenAI's | OpenAI's | OpenAI's | OpenAI's |
+| `/api/x` | problem | problem | problem | problem |
+| `/v10/x` | problem | not refused (the web app's) | the same | the same |
+| `/V1/x` | problem | **OpenAI's** | problem | problem |
+| `//v1/x` | problem | **OpenAI's** | **OpenAI's** | problem |
+| `/v1//x` | OpenAI's | OpenAI's | OpenAI's | OpenAI's |
+| `/%761/x` | OpenAI's | OpenAI's | OpenAI's | OpenAI's |
+| `/v1%2Fx` | OpenAI's | OpenAI's | OpenAI's | OpenAI's |
+| `/x/../v1/x` | problem | **OpenAI's** | **OpenAI's** | problem |
+| `/v1/../api/x` | OpenAI's | **problem** | **problem** | OpenAI's |
+| `/./v1/x` | problem | **OpenAI's** | **OpenAI's** | problem |
+| `/api/../v1/x` | problem | **OpenAI's** | **OpenAI's** | problem |
+| `/v1/` | OpenAI's | OpenAI's | OpenAI's | OpenAI's |
+| `/v1` | problem | not refused (the web app's) | the same | the same |
+| `/v1/x?a=/v1/` | OpenAI's | OpenAI's | OpenAI's | OpenAI's |
+| `/API/x` | problem | problem | problem | problem |
+| `/v1/%00` | OpenAI's | OpenAI's | OpenAI's | OpenAI's |
+
+1. **A: Caddy's path matcher, as it was.**
+    - Con: it disagrees with the API on 6 of the 17. It takes `/V1/x`, `//v1/x`, `/x/../v1/x`, `/./v1/x` and `/api/../v1/x` for the gateway's, and `/v1/../api/x` for none of it.
+2. **B: a regular expression on the path,** as tried at the decision.
+    - Con: it disagrees on 5: it reads the path as Caddy tidied it, but for the letters' case.
+3. **C: an expression on the request's path,** `{http.request.uri.path}.startsWith("/v1/")`. Chosen.
+    - Pro: it agrees with the API on all 17. Caddy hands it the path percent-decoded, as uvicorn hands it to the app, and nothing else tidied.
+    - Pro: its text is the API's rule, `problems.GATEWAY`, which a test holds.
+4. **D: the same on the path as the client first sent it,** `{http.request.orig_uri.path}`.
+    - It answered as C on all 17. C is the one written: it is the path as the proxy would pass it on.
+
+#### Decision
+
+**1. A mistake of the API's own is answered in the form of the request's surface.** `problems.install` registers one more handler, for `Exception`, which answers `error_response(request, 500, NOT_CAUGHT)`: under `/v1/` OpenAI's error, `type` `server_error` by `openai_format.error_type(500)`, `param` and `code` `null`, and elsewhere a problem document; with no header.
+
+- **The words** are a constant of `actio.api.problems`, `NOT_CAUGHT`: "Something went wrong on the server. Its log says what happened." The page shows a problem's `detail` to people as it is.
+- **Nothing of the exception is in the response,** neither its text nor its kind: its text may quote what people wrote.
+- **The handler logs nothing:** the server logs the trace once, as before, and a line of the handler's own would say it twice.
+- **Nothing else changes.** A `Problem`, the framework's 404 and 405 and a body's refusal are answered as they were. A response that has begun is left as it is: the gateway's stream still ends with a failed answer's words as its last event after its first piece. The gateway's route still raises a mistake of Actio's own, once, and what answers it is now this handler. The API's description doesn't change: no route lists a 500.
+
+**Why:** an SDK reads OpenAI's error, and the page a problem's `detail`, and plain text gave neither anything to say. The framework's own place for it answers only while nothing has been sent, and raises the exception again, so the log is as it was: a middleware of Actio's own that caught `Exception` would have had to do both again.
+
+**2. The proxy tells the gateway's paths by the API's own rule.** In `deploy/caddy/Caddyfile`, in the site's block beside `@api`: `@gateway expression` with C's text, written from `problems.GATEWAY`, which both of the proxy's error routes use. A site's named matchers are seen inside its `handle_errors`, and Caddy refuses one that is defined there again ("Measured"): so one definition serves both routes. `@api path /api/* /v1/*`, which sends requests to the API, stays as it is: what it sends there that isn't the gateway's by the API's rule, such as `/V1/x`, the API answers with a problem document, and so does the proxy now.
+
+**Why:** C alone agrees with the API on every path tried, and its text is the API's own.
+
+**3. The proxy's own 502 has the surface's form on the API's routes.** A second error route, `handle_errors 502`, beside the one for 413, which handles what `@api` takes and nothing else, and inside that:
+
+- **on the gateway's paths,** by `@gateway`, first: `application/json`, exactly `{"error":{"message":"The server isn't answering right now. Try again in a moment.","type":"server_error","param":null,"code":null}}`, its `type` by `openai_format.error_type(502)`;
+- **on the other paths that go to the API:** `application/problem+json`, exactly `{"type":"about:blank","title":"Bad Gateway","status":502,"detail":"The server isn't answering right now. Try again in a moment."}`;
+- **on every other path,** the web app's, the 502 as it was, with no body: a page's path gets no JSON, whatever its text. That is why both forms are chosen inside `@api`, which says where the request went. As this was first built, the gateway's form was chosen by `@gateway` alone, and a path the web app is sent whose text starts with `/v1/`, as `/v1/../chat` does, got OpenAI's error: the review found it, and a test holds it now ("Measured"). The 413's route needs no such care: only a request that `@api` took is refused for its size;
+- **no header beside `Content-Type`:** an SDK tries a 502 twice more by itself, which is right while a server restarts;
+- **an error route is for the proxy's own errors:** what the API answers, a 502 of its own among them, as for a call required and not made, with its words and its `x-should-retry: false`, is passed on as it is, headers and all ("Measured");
+- **502 alone:** it is the one status the proxy was seen to answer for a server that is away. Its `reverse_proxy` has no time limit of its own and no health check, from which a 504 or a 503 of the proxy's own would come. Whoever adds one gives its status its two forms there, as the comment at the block says.
+
+**Why:** what a program meets while the API restarts, and the page while it can't reach it, is said in words each reads, in the form the other errors of the same path have.
+
+#### Tests
+
+- **`apps/api/tests/test_gateway_api.py`:** routes of the small app that raise a mistake that is no `Problem`, under `/v1/` and under `/api/`, asked through a client that lets a mistake of the app's out as the response a program would get (`raise_app_exceptions=False`): on each surface 500, its media type and its body, whole and exact; neither the exception's text nor its kind's name in the body or a header; neither `Retry-After` nor `x-should-retry`; and through a client that raises the app's exceptions, the same request raises it. A chat completion asked whole whose model's script raises such a mistake, read through a client that lets it out: 500, OpenAI's error, these words. The two tests of a chat completion's mistake that hold "raised by the route, once" pass unchanged, and one of them holds a stream that has begun as it was, its last event a failed answer's words after a piece.
+- **`apps/api/tests/test_gateway_sdk.py`:** the same chat completion, the SDK's transport told not to raise the app's exceptions, is the SDK's `InternalServerError`, with its status, its message, its `type` and its `code`.
+- **`apps/api/tests/test_turns_live.py`,** the app under uvicorn on a port: the mistake is answered 500 in OpenAI's form, and exactly one record of the log carries its trace, the server's "Exception in ASGI application", and nothing else is said at a warning or above.
+- **`deploy/tests/test_compose_policy.py`,** read from the Caddyfile: the one `@gateway` tests the request's path, `http.request.uri.path`, against `problems.GATEWAY`; the 502's error route handles what `@api` takes and nothing else, and inside that the gateway's paths first, then every other; each of the two has its `Content-Type` and no other header; its two bodies parse, the gateway's exactly the four members with `type` by `openai_format.error_type(502)`, and the problem's `title` `HTTPStatus(502).phrase`, both with the same sentence; and `@api` is defined once, as `path /api/* /v1/*`.
+- **`deploy/tests/test_proxy.py`, new:** the proxy run alone, in the image its Dockerfile's `FROM` line names, with the tree's Caddyfile mounted, and as its upstreams its own health listener, a server that is there, or a port where nothing listens, one that is away; each request sent with its path as it is written, by `http.client`. A request whose head says a body over 2 MB, with none of the body sent, at each of the 15 paths of the table that go to the API, is refused 413 in OpenAI's form exactly when `problems.on_the_gateway` says so of the path as the API's server hands it to the app, its query left off and percent-decoded, and in a problem document otherwise, both bodies whole: the proxy refuses by the length said, so nothing rests on how much of a body the sockets on the way hold while nobody reads it. Such a body sent whole to `/v10/x` and `/v1`, the web app's, is passed on. With the server away, `GET /v1/models` and `POST /v1/chat/completions` are OpenAI's error, `GET /api/models` and `GET /V1/models` the problem document, each whole and exact, with its type, and `/`, `/chat` and `/v1/../chat`, a page's path whose text starts as the gateway's do, a 502 with no body; none says `Retry-After` or `x-should-retry`. With the server there, the same requests are passed on. Without Docker it is skipped, and under `ACTIO_REQUIRE_DOCKER=1` it fails, as the tests on Postgres and Valkey are: it runs the proxy through the root `conftest.py`'s `throwaway_container`.
+- **`apps/web/e2e/gateway.spec.ts`,** through the real stack: for `/V1/models` and `//v1/models`, the API's own 404 and the proxy's 413 are each a problem document, and for a path under `/v1/` that no route has, both are OpenAI's error. Its test of a call required of a model that answers in words reads the API's own 502 through the proxy, its words and its `x-should-retry: false`, as before.
+
+#### Measured
+
+On 2026-12-03, on the development machine, at a load of 3.7 to 9.9, with Starlette 1.10.0, FastAPI 0.162.0 and uvicorn 0.54.0, and Caddy 2.11.9 in its pinned image.
+
+- **An exception nobody caught, under uvicorn:** five mistakes, a route's under `/v1/` and under `/api/`, a dependency's, and two after a streamed response had begun, left five "Exception in ASGI application" with five traces in the log, as before and with the handler alike. With the handler, the three that had sent nothing were answered in their surface's form; the two that had begun were as before, their connection closed in the middle.
+- **The matchers,** in the table above: a limit of 1 kB in each, a body over it, each path sent as it is written (`curl --path-as-is`); the API's side, `problems.install` on an app with no route, under uvicorn.
+- **A server that is away.** As it was, with nothing listening at the upstream's port, the proxy answered 502 with no body and no `Content-Type` on every path tried, the gateway's, the API's other routes' and a page's. With an error route for the API's routes, each of four ways was a 502 in the surface's form there, `/V1/models` with the problem document, and one with no body on a page's path: a port where nothing listens; a name nobody has; an address that never answers a connection, after the probe's dial of 2 s; and an upstream that takes the connection and closes it without a word.
+- **What the API answers is passed on,** with error routes for 502 and for 413 in the site's block: an upstream's own 502, with its body and its `x-should-retry: false`, and its own 413, each as the upstream wrote it, headers included.
+- **A named matcher of the site's block can't be defined again inside its `handle_errors`:** `caddy validate` refused a Caddyfile with `@api` defined in `handle_errors 502` too, "matcher is defined more than once: @api", and took the repository's, with `@gateway` defined beside `@api` alone, which both error routes use.
+- **The repository's Caddyfile, run alone in the pinned image** as `test_proxy.py` runs it, answered within about a second. With its upstream its own health listener, every request it passed on was answered 200; with its upstream a port where nothing listens, 502. A body over 2 MB that says its length was refused 413 before anything was passed on, with either; one sent in chunks only once its upstream read it, which the health listener never does.
+- **The proxy refuses by the length a request says.** A request whose head said a body of 2.2 MB, with none of it sent, was answered 413 at once on five paths of the API's. On `/v10/x` and `/v1`, which it passes on, the same head with none of the body, and with the body's first 1 byte to 64 kB, was not answered within 5 s, in 52 requests of 52. With the 2.2 MB sent whole, as a program sends them, each of the two was answered 200 at once, and a path of the gateway's and one of the API's other routes 413, 300 times of 300 each.
+- **A page's path whose text starts with `/v1/`,** `/v1/../chat`, which the proxy sends the web app, with the server away: OpenAI's error while the 502's forms were chosen by `@gateway` alone, where the test of that path failed, and a 502 with no body once they were chosen inside `@api`.
+- **On the stack as `make up` runs it,** the proxy's server refuses some requests before any route: a header of 200 kB, and a path of 100 kB under `/v1/`, 431; a request line that isn't HTTP, and a bad escape in the path, `/v1/%zz`, 400; each as `text/plain`, which no line of the config changes.
+
+#### Consequences
+
+- **Easier:** a program meets an error it can read, with words, on every path of the gateway, for a mistake of Actio's own and for the API away for a moment, which an SDK tries again by itself; and the page has a sentence to show for both.
+- **Harder:** the proxy's own 502 is written twice, once in each form, as its 413 is, and the tests hold the two together.
+- **What it leaves:**
+    - **a page's path still gets an empty 502** from the proxy, when the web app doesn't answer;
+    - **a request the proxy refuses before any route** is answered in its server's own plain text, 431 or 400: a header of 200 kB, a request line that isn't HTTP, a bad escape in the path. No line of the config changes that, and no SDK sends such a request;
+    - **a 504 or a 503 of the proxy's own** has no form, since none can come today: whoever gives its `reverse_proxy` a time limit or a health check gives its status its two forms.
+- **No longer hold:** "Also as it is: an exception nobody caught is answered 500 in plain text, on every route", under "Decision"; in its 6, the matcher `@gateway path /v1/*` inside `handle_errors 413`, which is "the one by which the proxy sends `/v1/*` to the API", and that it "is not the API's rule to the letter"; and "an exception nobody caught is answered in plain text", under "What it leaves".
+- **How to reverse it:** take the handler for `Exception` and `NOT_CAUGHT` out of `actio.api.problems`; put `@gateway path /v1/*` back inside `handle_errors 413`, in the place of the site's `@gateway`, and take `handle_errors 502` out of the Caddyfile; with the tests above, `deploy/tests/test_proxy.py` and the root `conftest.py`'s `throwaway_container` among them.
