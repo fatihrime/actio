@@ -41,7 +41,7 @@ Rules for the supervisor:
     5. Verify once, on the tree as it will be committed:
 
         - run `make lint`, `make test` and `make build` yourself, and `make e2e` too when the step changes the chat, a route, what a turn streams, the containers or the fake model. Send the output to a file, and read the summaries and whatever failed;
-        - make the new checks fail on purpose, in a scratch copy and never in the working tree, to see that they catch a mistake;
+        - make the new checks fail on purpose, in a scratch copy and never in the working tree, to see that they catch a mistake: every new check where the step changes what is counted or charged, a limit, who may do what, or what is stored, and elsewhere a few, those of what the step is there for;
         - look at a change to the chat once at http://localhost:8080.
 
     6. Prepare the commit, and leave it to the maintainer: humans commit (`AGENTS.md`). Hand over the commands to copy, `git add` with the exact paths and `git commit` with a Conventional Commits message, and make sure they pass the commit hooks as given.
