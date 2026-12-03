@@ -232,3 +232,7 @@ That is all of it while a request's stamp is less than one interval older than t
 ### 2026-12-03: the budgets' script judges by the same rule
 
 "The two scripts beside it are as they were", in the revision above, no longer holds for `budget.lua`. Its `look` and its `add` judge a call, at each bucket by itself, at the call's own moment, or at the moment that bucket was last written at when that is later by no more than a minute, by a bound its own module holds (`LATE_AT_MOST` in `actio.core.budget`, not the limiter's, imported); a bucket is two numbers, as here; and its moments are kept in microseconds ([ADR 0030](0030-the-providers-budgets-are-counted.md), revision of 2026-12-03, with the reasons and the figures). `at_once.lua` is as it was.
+
+### 2026-12-03: making an API key is a password attempt
+
+The table's row of `ACTIO_LIMIT_LOGINS_PER_EMAIL` counts makings of an API key too: `POST /api/keys` asks for the account's password, and takes a token of the address's `logins-email` bucket before it checks it, as a login and a change of the password do (`limits.make_key`). No bucket and no setting of its own: making is paced at the same ten an hour by default ([ADR 0033](0033-api-keys-kept-as-their-hashes.md), revision "making a key asks for the account's password, and the password's attempts pace it").

@@ -103,3 +103,7 @@ An account can now make API keys ([ADR 0033](0033-api-keys-kept-as-their-hashes.
 
 - **After a change made for a password that leaked,** whoever had it could have made a key meanwhile: `GET /api/keys` lists the account's keys, each with when it was made and when it was last used, to revoke those that aren't its owner's.
 - **Making a key asks for no password:** whoever holds a session of the account can make one.
+
+### 2026-12-03: making a key asks for the password
+
+"Making a key asks for no password", in the revision above, no longer holds: `POST /api/keys` takes the account's password, and each making is a password attempt, counted before the work with the logins and the changes of the password, right or wrong. Whoever holds only a session can no longer make a key to outlive it. See [ADR 0033](0033-api-keys-kept-as-their-hashes.md)'s revision "making a key asks for the account's password, and the password's attempts pace it".

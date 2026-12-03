@@ -94,3 +94,59 @@ An account can now make API keys, and a request that carries one is recognized a
 ### 2026-11-28: under `/v1/`, an error is OpenAI's
 
 "Errors use one format, RFC 9457 problem details, whichever part of the application raises them" holds beside the developer gateway alone. Under `/v1/` the same error, raised as ever, leaves in the form OpenAI's API answers one, which its SDKs read: `{"error": {"message", "type", "param", "code"}}`, with the same status and headers. The form is chosen where the response is made, from the request's path ([ADR 0034](0034-the-gateway-answers-in-openais-form.md)).
+
+### 2026-12-03: no answer of the API's is kept
+
+The API's answers said nothing of being kept, but for its two streams' `Cache-Control: no-cache`. So a browser, or a cache between, could keep a conversation, what an account used of its limits, or its list of keys; and two browsers did ("Measured"). The backlog's row `p1-14`.
+
+#### Context
+
+- **A browser kept the API's answers,** and answered the page's next request for one from its HTTP cache alone: Chromium and Firefox, `GET /api/models`, `GET /api/conversations` and `GET /api/usage`. WebKit kept none of the three.
+- **A cache between may keep them too.** RFC 9111, section 3: "A cache MUST NOT store a response to a request unless: … the no-store cache directive is not present in the response …; if the cache is shared: the Authorization header field is not present in the request … or a response directive is present that explicitly allows shared caching …; and the response contains at least one of the following: … a status code that is defined as heuristically cacheable". RFC 9110, section 15.1, names those: 200, 203, 204, 206, 300, 301, 308, 404, 405, 410, 414 and 501. The page's requests carry the session's cookie and no `Authorization`: so a shared cache may store a 200 answered to one.
+- **`no-cache` doesn't keep anything from being stored.** RFC 9111, section 5.2.2.4: it "indicates that the response MUST NOT be used to satisfy any other request without forwarding it for validation", so it may be stored. Section 5.2.2.5: with `no-store`, "a cache MUST NOT store any part of either the immediate request or the response". A turn's stream that a reader joins is read by GET (`GET /api/conversations/{conversation_id}/turns/{turn_id}/stream`), and an event stream read by GET that said `no-cache`, or nothing, was kept by Chromium and Firefox.
+
+#### Decision
+
+**Every response the API's app sends says `Cache-Control: no-store`,** in one line, whatever its status.
+
+- **One constant, one rule.** `actio.api.no_store` holds the value, `NO_STORE`, and a pure ASGI middleware, `NoStore`, written as `SameOriginOnly` is. When a response starts, it gives the header to every HTTP response that says no `Cache-Control` of its own, by the name in any case of its letters. It hands every message on at once, a body's as it came and a start with all of its own header lines, which it reads once, since ASGI lets them be an iterable that can be read only once, and gathers nothing of a body: the streams end, are stopped and hear their reader leave as the framework's own response has them do. Never `BaseHTTPMiddleware`, which runs the app in a task of its own and reads the response through a stream of its own. A scope that is no HTTP request passes untouched.
+- **It is added after `SameOriginOnly` in `create_app`,** so it is outside it: the refusal of a request from another site's page, which that middleware sends itself, says it too.
+- **The 500 of an exception nobody caught says it itself,** in the handler for `Exception` that `problems.install` registers, on both surfaces ([ADR 0034](0034-the-gateway-answers-in-openais-form.md), revision "an error nobody gave a form leaves in its surface's"). The framework's outermost middleware, `ServerErrorMiddleware`, sends that answer, outside every middleware the app adds (Starlette 1.10.0, `Starlette.build_middleware_stack`, read in the installed source).
+- **The two streams say `no-store` in place of `no-cache`,** from the same constant: a turn's and a reader's (`ui_stream.HEADERS`) and a streamed chat completion (`openai_format.STREAM_HEADERS`). A stream is right by itself, whoever sends it.
+- **A response that says a `Cache-Control` of its own keeps it,** and gets no second line. No route says another today.
+- **Nothing changes at the proxy.** Its own answers, the 413 of a body too large and the 502 of an API that doesn't answer, hold nothing of anyone's, and neither status is heuristically cacheable: a cache may not store one that says nothing of it.
+
+**Why:** what the API answers is someone's, and `no-store` is the one directive that keeps a browser and a cache between from storing any of it, where `no-cache` only asks them to check before they use it again. Every response, and not only those that hold an account's data: a rule by route is one that a route added later can miss.
+
+#### Tests
+
+- **`apps/api/tests/test_no_store.py`, new.** Through the app, with its real routes: a 200 of JSON, a guest's list of conversations; a 201; a 204; a problem document, a 401; the 422 of a body that isn't of the expected form; the framework's own 404 and 405; OpenAI's error under `/v1/`, a 401, and a 404 there; `/api/openapi.json` and `/api/docs`: each says exactly `no-store`, in one line. Every operation of the API's description, asked with no cookie and no key, its path's parameters made up, says it, and none is answered 5xx. The refusal of a request from another site's page says it. The 500 of an exception nobody caught says it, on each surface, through a client that lets the mistake out as a server's response (`raise_app_exceptions=False`). The two streams' own headers say it, and so do a turn's stream and the stream of a reader who joins it while it is written. And the middleware alone, around an app of the test's own: a response that says none is given it as its last line, one with no `headers` at all too; one that says its own, the name in any case, keeps it and gets no second; headers that can be read only once are all handed on, with the header and with the response's own; a body sent in several messages is handed on each before the next is sent; a lifespan's and a websocket's scope pass untouched, the very scope, `receive` and `send`.
+- **`apps/api/tests/test_turns_api.py` and `test_gateway_api.py`:** a turn's stream and a streamed chat completion say `no-store`, where they said `no-cache`.
+- **`apps/web/e2e/not-kept.spec.ts`, new,** through the real stack in Chromium: a guest opens the page and asks one short question; once it is answered, every response the page got from a path under `/api/` said `no-store` in one line, the list of conversations and the turn's stream among them; then, from the page, `fetch("/api/conversations", { cache: "only-if-cached", mode: "same-origin" })` rejects. And a request of the test's own to `/v1/models` with no key, a 401, says it too.
+
+#### Measured
+
+Before the build, on 2026-12-03:
+
+- **On the stack of `make up` at `7db66dd`, through Caddy, in Playwright's Chromium, Firefox and WebKit,** each as a new guest who opened the page: Chromium and Firefox each answered `GET /api/models`, `GET /api/conversations` and `GET /api/usage` from their HTTP caches alone afterwards. A `fetch` with `cache: "only-if-cached"` answered 200, and with `cache: "force-cache"` no new request reached the stack. WebKit kept none of the three.
+- **With `Cache-Control: no-store` given to those answers,** by a proxy put in front of the stack, none of the three browsers kept any of them: `only-if-cached` rejected, and `force-cache` made a new request.
+- **An event stream read by GET,** from a server of the probe's own: one that said `no-cache`, as a turn's stream did, and one that said nothing, were kept by Chromium and by Firefox; one that said `no-store`, by none of the three.
+- **The page's place in the back/forward cache:** in a Chromium that keeps pages there (Playwright's, without the switch by which it turns that cache off), the page left for another and come back to by history came back with `pageshow`'s `persisted` true, before and with `no-store` on the API's answers, twice each, in turns.
+
+After the build, the same day, by the supervisor:
+
+- **On the stack of `make up` built from this tree, through Caddy, in the same three browsers,** each as a new guest who opened the page: none of them answered `GET /api/models`, `GET /api/conversations` or `GET /api/usage` from its cache (`only-if-cached` rejected, and `force-cache` made a new request). In the Chromium that keeps pages, the page left and come back to by history came back with `persisted` true, twice of two.
+- **Every answer the page got from a path under `/api/` said `no-store`,** on the end-to-end stack built from this tree, while an account signed up, made a key with a wrong password and then the right one, and pressed "Done": 14 answers in Chromium, 15 in Firefox and 15 in WebKit, a 403 among them. And 15 of 15 on the stack of `make up`, in Chromium, where a request with a key to `GET /api/key` said it too.
+- **Mistakes planted** in a scratch copy, one at a time, each run until a first test failed: 15 in this revision's source, each of which failed a test of `test_no_store.py`. The middleware not added; added inside the check of a request's site; the 500 without the header; either stream saying `no-cache`, and a turn's stream leaving the header to the middleware; a second line beside a response's own; the name compared in one case of its letters; the constant saying `no-cache`; errors, or the gateway's paths, left out; a scope that is no HTTP request given the wrapped `send`; the response's own headers replaced; a body's messages held back until the last; and the header lines read twice. The tests were written before any planting, but for the last one's: the review found by reading that a response whose headers can be read only once would lose them, the middleware was changed to read them once, and the test and the mistake were written then.
+- **On a stack built from that copy without the middleware,** `e2e/not-kept.spec.ts` failed at the first answer it looked at, that of `POST /api/session/guest`, which said nothing of being kept.
+
+#### Consequences
+
+- **Easier:** nothing the API answered stays behind in a browser's cache, or in a cache between, once it was read: not a conversation, the usage or the list of keys, on a machine that several people use or behind a proxy that keeps.
+- **What it costs:** nothing measured. The one cost looked for, the page's place in the back/forward cache, was the same with `no-store` on the API's answers as without ("Measured").
+- **What it leaves:**
+    - **the web app's own pages and files,** which hold nothing of a session: what may keep them is Next's to say;
+    - **the fake model's stream** (`packages/fakellm`), which says `no-cache`: it is a model server's, not the API's, and serves the tests alone;
+    - **the proxy's own 413 and 502,** which say nothing of being kept (above).
+- **No longer hold:** in [ADR 0036](0036-a-chat-completion-is-streamed-from-its-first-piece.md), decision 1's `Cache-Control: no-cache` for a first piece; in [ADR 0034](0034-the-gateway-answers-in-openais-form.md)'s revision "an error nobody gave a form leaves in its surface's", that the 500 is answered "with no header". Each has a dated line that points here.
+- **How to reverse it:** take `actio.api.no_store` out, with its line in `create_app`, take the header out of `problems.install`'s handler for `Exception`, and give the two streams `no-cache` again; with the tests above.

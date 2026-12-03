@@ -275,3 +275,7 @@ On 2026-12-03, on the development machine, at a load of 3.7 to 9.9, with Starlet
     - **a 504 or a 503 of the proxy's own** has no form, since none can come today: whoever gives its `reverse_proxy` a time limit or a health check gives its status its two forms.
 - **No longer hold:** "Also as it is: an exception nobody caught is answered 500 in plain text, on every route", under "Decision"; in its 6, the matcher `@gateway path /v1/*` inside `handle_errors 413`, which is "the one by which the proxy sends `/v1/*` to the API", and that it "is not the API's rule to the letter"; and "an exception nobody caught is answered in plain text", under "What it leaves".
 - **How to reverse it:** take the handler for `Exception` and `NOT_CAUGHT` out of `actio.api.problems`; put `@gateway path /v1/*` back inside `handle_errors 413`, in the place of the site's `@gateway`, and take `handle_errors 502` out of the Caddyfile; with the tests above, `deploy/tests/test_proxy.py` and the root `conftest.py`'s `throwaway_container` among them.
+
+### 2026-12-03: the 500 of a mistake nobody caught says `no-store`
+
+The 500 of the revision before has one header now, `Cache-Control: no-store`, where it had none: its handler says it itself, since no middleware the app adds sees that answer. The reasons, the measurements and the tests are in [ADR 0009](0009-sessions-in-the-database.md)'s revision "no answer of the API's is kept".

@@ -168,9 +168,9 @@ An account can make API keys, for a program that works as that account. A key sa
 - **A key is shown once,** when it is made: keep it as you keep a password. Actio keeps only its hash, and lists a key by its first twelve characters, its prefix: `act_` and eight more.
 - **A key works until it is revoked,** and only while its account is on a plan that allows keys: taken off `dev`, the account has its keys refused until it is put back. A change of password and logging out everywhere leave the keys as they are.
 
-In the page, logged in to the account: open the account's place, by its address at the top right, and find **API keys**, last, which says how many keys the plan allows. Give a key a name, and press **Make a key**. The key is shown once, whole, with all of it selected: press **Copy**, or copy it with your keyboard, and then **Done**. Where the browser gives the page no clipboard, as at a plain http address other than `localhost`, **Copy** says so, and leaves the key selected for your keyboard. The list under it names each key by its name and its prefix, `act_…`, and says when it was made, when it was last used and what it has spent, "Spent 9 credits in 2 counted requests": a request that was refused, or whose model failed, cost nothing and isn't counted, but for the two failures a program can bring about with its tools, which are counted (see "A program's own tools", below). **Revoke** asks first, and revokes it. Once the account has revoked a key, **Revoked keys**, last, shows the keys it revoked, the one revoked last first, each with when it was revoked and what it had spent: the 50 revoked last at the most, and it says when there are more.
+In the page, logged in to the account: open the account's place, by its address at the top right, and find **API keys**, last, which says how many keys the plan allows. Give a key a name, type the account's password, and press **Make a key**: a browser left logged in isn't enough to make one, and each making counts as a password attempt, as a login does, ten an hour by default. The key is shown once, whole, with all of it selected: press **Copy**, or copy it with your keyboard, and then **Done**. Where the browser gives the page no clipboard, as at a plain http address other than `localhost`, **Copy** says so, and leaves the key selected for your keyboard. The list under it names each key by its name and its prefix, `act_…`, and says when it was made, when it was last used and what it has spent, "Spent 9 credits in 2 counted requests": a request that was refused, or whose model failed, cost nothing and isn't counted, but for the two failures a program can bring about with its tools, which are counted (see "A program's own tools", below). **Revoke** asks first, and revokes it. Once the account has revoked a key, **Revoked keys**, last, shows the keys it revoked, the one revoked last first, each with when it was revoked and what it had spent: the 50 revoked last at the most, and it says when there are more.
 
-From a shell, with the stack running: sign up, put the account on `dev`, and make a key. For an account that is there already, log in instead, with the same body sent to `POST /api/session`.
+From a shell, with the stack running: sign up, put the account on `dev`, and make a key, with the account's password. For an account that is there already, log in instead, with the same body sent to `POST /api/session`.
 
 ```sh
 jar=$(mktemp)
@@ -179,13 +179,13 @@ curl --silent --write-out '\n' --cookie-jar "$jar" --header 'Content-Type: appli
   http://localhost:8080/api/account
 make plan email=ada@example.com plan=dev
 made=$(curl --silent --cookie "$jar" --header 'Content-Type: application/json' \
-  --data '{"name": "My script"}' http://localhost:8080/api/keys)
+  --data '{"name": "My script", "password": "a long password"}' http://localhost:8080/api/keys)
 echo "$made"
 key=$(echo "$made" | sed -E 's/.*"key":"([^"]+)".*/\1/')
 id=$(echo "$made" | sed -E 's/.*"id":"([^"]+)".*/\1/')
 ```
 
-The answer holds the whole key, `key`, beside its `id`, `name` and `prefix`, and no other answer ever will. A program sends it in either of two headers:
+The answer holds the whole key, `key`, beside its `id`, `name` and `prefix`, and no other answer ever will. A wrong password is answered 403, "The password is wrong.", and makes nothing; past the account's password attempts, logins and changes of the password included, the answer is 429, with how long to wait ([ADR 0033](adr/0033-api-keys-kept-as-their-hashes.md), revision "making a key asks for the account's password, and the password's attempts pace it"). A program sends the key in either of two headers:
 
 ```sh
 curl --silent --write-out '\n' --header "Authorization: Bearer $key" http://localhost:8080/api/key
@@ -201,7 +201,7 @@ curl --silent --cookie "$jar" --request DELETE "http://localhost:8080/api/keys/$
 
 Each key in the list says what it has spent, `spent`: its chat completions' cost, in credits as the usage limits count them, and how many of them were counted. A request that was refused, or whose model failed, cost nothing and isn't among them, but for a call required and not made, and an answer the provider refused for the model's use of tools, which are counted for what the model wrote. `GET /api/key` says the same of the key it is asked with ([ADR 0041](adr/0041-what-a-key-spent-is-kept-on-its-row-and-the-ledger-names-the-key-that-asked.md)). The API's log says which key a chat completion was asked with, by the key's `id`, for each one that got past its key's own limits, also one that then failed and cost nothing: under `make up`, `docker compose logs api | grep "asked with the API key"`. Once the key is revoked, it is answered 401, as a key that never was. The list goes on saying it, apart from the others, under `revoked`, the one revoked last first, with what it had spent and when it was revoked: a chat completion that was under way when it was revoked is added once it ends ([ADR 0042](adr/0042-a-revoked-keys-row-is-kept-without-its-hash.md)). It lists 50 of them at the most, and `more_revoked` says whether you have revoked more.
 
-In a browser that is logged in to Actio, <http://localhost:8080/api/docs> does the same. **POST /api/keys**, under *keys*, then *Try it out* and *Execute*, makes a key with the browser's session, and shows it this once. **Authorize**, at the top of the page, takes the key in either of its two boxes, and **GET /api/key** then sends it.
+In a browser that is logged in to Actio, <http://localhost:8080/api/docs> does the same. **POST /api/keys**, under *keys*, then *Try it out*, the account's password in the body beside the key's name, and *Execute*, makes a key with the browser's session, and shows it this once. **Authorize**, at the top of the page, takes the key in either of its two boxes, and **GET /api/key** then sends it.
 
 ### The models, as OpenAI's API lists them
 
@@ -390,7 +390,7 @@ New guests, sign-ups and password attempts are rate-limited, and so is what one 
 ACTIO_LIMIT_GUESTS_PER_ADDRESS=30/hour   # new guests from one address
 ACTIO_LIMIT_SIGNUPS_PER_ADDRESS=10/hour  # sign-up attempts from one address
 ACTIO_LIMIT_LOGINS_PER_ADDRESS=30/hour   # login attempts from one address
-ACTIO_LIMIT_LOGINS_PER_EMAIL=10/hour     # password attempts for one account, from anywhere
+ACTIO_LIMIT_LOGINS_PER_EMAIL=10/hour     # password attempts for one account, from anywhere, API keys made among them
 ACTIO_LIMIT_TURNS_PER_USER=120/hour      # messages one account, a guest included, sends to a model
 ACTIO_LIMIT_WARM_UPS_PER_USER=120/hour   # requests of one account to have a model loaded ahead
 ```

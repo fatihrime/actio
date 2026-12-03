@@ -186,3 +186,7 @@ A stream without a call, and without a call required, is byte for byte as before
 ### 2026-11-29: what a key has under way, for a streamed request too
 
 "No limit of the gateway's own, neither a pace for a key nor answers at once", under "What it leaves", no longer holds for what one key has under way at once, where its account's plan says how many, `key_answers_at_once` ([ADR 0040](0040-a-key-has-only-so-many-chat-completions-under-way-at-once.md)). A streamed request past the number is refused as a whole answer's is, the 429 as its status and JSON, before a model is asked: no stream begins. One that runs holds its place until it is recorded, which is before its last chunk, its usage and `[DONE]` are sent: a program that asks again the moment it has read `[DONE]` has its place back. **Tests:** those named in ADR 0040.
+
+### 2026-12-03: a stream says `no-store`
+
+Decision 1's first piece says `Cache-Control: no-store` now, where it said `no-cache`, as every response of the API's does: the reasons, the measurements and the tests are in [ADR 0009](0009-sessions-in-the-database.md)'s revision "no answer of the API's is kept".
