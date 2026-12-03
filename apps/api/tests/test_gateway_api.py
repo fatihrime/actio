@@ -4093,6 +4093,208 @@ async def test_a_call_required_of_an_answer_cut_at_its_servers_time_holds_it_too
     )
 
 
+# A call that is dropped, of another tool than the one named, or after the first of a
+# request that takes one at most, is counted by guess as it is dropped, and nothing else
+# of it is kept: an answer of dropped calls alone is never free (ADR 0037, revision of
+# 2026-12-03).
+
+
+def no_call_line(request_id: uuid.UUID) -> str:
+    """The log's line for a request whose answer ended without the call it requires."""
+    return (
+        f"request {request_id}: the model's answer holds no call of the tool its request"
+        " requires, and it is answered as tool_not_called"
+    )
+
+
+def dropped_line(request_id: uuid.UUID, how_many: int, *, of_others: bool) -> str:
+    """The log's line for the calls a request dropped: of other tools than the one it
+    names, or after the first."""
+    if of_others:
+        return (
+            f"request {request_id}: dropped {how_many} of the model's calls, of other tools"
+            " than the one its request requires"
+        )
+    return (
+        f"request {request_id}: dropped {how_many} of the model's calls, after the first: its"
+        " request takes one at most"
+    )
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
+@pytest.mark.parametrize(
+    "finish",
+    [Finish(FinishReason.TOOL_CALLS, None), Finish(FinishReason.TOOL_CALLS, Usage(12, 0))],
+    ids=["without a count", "with a count of nothing written"],
+)
+async def test_an_answer_of_a_call_of_another_tool_than_the_one_named_alone_is_counted_by_guess(
+    gateway: Gateway,
+    lineup: Any,
+    db: AsyncSession,
+    server_ids: Any,
+    caplog: pytest.LogCaptureFixture,
+    finish: Finish,
+    stream: bool,
+) -> None:
+    """No call was kept: the 502 of a call not made, with `param` `tool_choice`, the
+    sentence that it was counted and `x-should-retry: false`, as a status for a stream
+    too. The call dropped is what the model wrote, by guess, in the request's row of the
+    ledger, which names its key, in the key's sums and in the account's usage; a count
+    of nothing written can't be right beside it, as beside a call kept. The log says how
+    the request failed, how many calls were dropped, and what is counted, by numbers
+    alone."""
+    lineup.add("standard", THE_TIME, finish)
+    catalog = lineup.catalog()
+    opened = await gateway.opened(catalog, plans=gateway.limited(catalog))
+    [(key_id, _)] = (await keys_listed(opened.browser)).values()
+
+    response = await opened.ask(
+        asked(tools=[WEATHER, CLOCK_TOOL], tool_choice=NAMED, stream=stream, **WITH_USAGE)
+    )
+
+    request_id = server_ids.made[-1]
+    assert (response.status_code, response.headers["content-type"]) == (502, JSON)
+    assert response.headers["x-should-retry"] == "false"
+    assert response.json() == openais(
+        f"{NOT_CALLED} {COUNTED}", kind="server_error", code=None, param="tool_choice"
+    )
+    read = prompt_tokens([User("Name a bike part.")], [WEATHER_SPEC, CLOCK_SPEC])
+    written = call_tokens(THE_TIME)
+    [entry] = await ledger(db)
+    assert (entry.reservation_id, entry.key_id, entry.credits) == (
+        request_id,
+        key_id,
+        read + written,
+    )
+    assert (entry.input_tokens, entry.output_tokens, entry.estimated) == (read, written, True)
+    assert await sums(db) == {key_id: (read + written, 1)}
+    assert await opened.session() == (read + written, 0)
+    cant_be_right = (
+        []
+        if finish.usage is None
+        else [
+            f"request {request_id}: its model's server reported counts that can't be right"
+            " (read 12, 0 of that from its cache, wrote 0); it is counted by guess"
+        ]
+    )
+    assert told(caplog, request_id) == [
+        no_call_line(request_id),
+        *cant_be_right,
+        dropped_line(request_id, 1, of_others=True),
+        counted_line(request_id, read, written, guessed=True),
+    ]
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
+async def test_an_answer_cut_at_its_servers_time_after_a_call_dropped_alone_is_no_call_counted(
+    gateway: Gateway,
+    lineup: Any,
+    db: AsyncSession,
+    server_ids: Any,
+    caplog: pytest.LogCaptureFixture,
+    stream: bool,
+) -> None:
+    """A call dropped was written: the answer is no longer the 504 of a model that wrote
+    nothing in its time, but one cut there without the call its request requires, the
+    502 of a call not made, counted by guess, with the sentence and the header. The log
+    says that the answer was cut, that it holds no call, how many calls were dropped,
+    and what is counted, in that order."""
+    lineup.add("standard", THE_TIME, TookTooLongError("over"))
+    catalog = lineup.catalog()
+    opened = await gateway.opened(catalog, plans=gateway.limited(catalog))
+    [(key_id, _)] = (await keys_listed(opened.browser)).values()
+
+    response = await opened.ask(
+        asked(tools=[WEATHER, CLOCK_TOOL], tool_choice=NAMED, stream=stream)
+    )
+
+    request_id = server_ids.made[-1]
+    assert (response.status_code, response.headers["content-type"]) == (502, JSON)
+    assert response.headers["x-should-retry"] == "false"
+    assert response.json() == openais(
+        f"{NOT_CALLED} {COUNTED}", kind="server_error", code=None, param="tool_choice"
+    )
+    read = prompt_tokens([User("Name a bike part.")], [WEATHER_SPEC, CLOCK_SPEC])
+    written = call_tokens(THE_TIME)
+    [entry] = await ledger(db)
+    assert (entry.reservation_id, entry.key_id) == (request_id, key_id)
+    assert (entry.input_tokens, entry.output_tokens, entry.estimated) == (read, written, True)
+    assert await sums(db) == {key_id: (read + written, 1)}
+    assert await opened.session() == (read + written, 0)
+    assert told(caplog, request_id) == [
+        f"request {request_id}: model standard was still writing when its server's time for an"
+        " answer was over, and the answer stops here",
+        no_call_line(request_id),
+        dropped_line(request_id, 1, of_others=True),
+        counted_line(request_id, read, written, guessed=True),
+    ]
+
+
+WITHOUT_A_COUNT = Finish(FinishReason.TOOL_CALLS, None)
+"""An answer's last event when its model called tools, and its provider counted
+nothing."""
+
+
+@pytest.mark.parametrize(
+    ("script", "more", "dropped"),
+    [
+        (
+            (IZMIR, THE_TIME, THE_TIME, WITHOUT_A_COUNT),
+            {"parallel_tool_calls": False},
+            [THE_TIME, THE_TIME],
+        ),
+        (
+            (THE_TIME, IZMIR, ToolCall("call_4", "get_time", {}), WITHOUT_A_COUNT),
+            {"tool_choice": NAMED},
+            [THE_TIME, ToolCall("call_4", "get_time", {})],
+        ),
+        (
+            (ToolCall("call_3", "get_time", {"zone": math.nan}), IZMIR, WITHOUT_A_COUNT),
+            {"tool_choice": NAMED},
+            [ToolCall("call_3", "get_time", {"zone": math.nan})],
+        ),
+    ],
+    ids=[
+        "one call at most, two after the first",
+        "a tool named, another's before it and after it",
+        "a tool named, another's whose arguments JSON can't write",
+    ],
+)
+async def test_calls_dropped_beside_the_call_kept_are_counted_by_guess_with_it(
+    gateway: Gateway,
+    lineup: Any,
+    db: AsyncSession,
+    server_ids: Any,
+    caplog: pytest.LogCaptureFixture,
+    script: Any,
+    more: Any,
+    dropped: list[ToolCall],
+) -> None:
+    """The answer holds the call kept alone, and its provider counted nothing: what the
+    model wrote is that call and each call dropped, by guess. A call dropped is never
+    made storable: one whose arguments JSON can't write fails nothing, and is counted as
+    it came."""
+    lineup.add("standard", *script)
+    catalog = lineup.catalog()
+    opened = await gateway.opened(catalog, plans=gateway.limited(catalog))
+    [(key_id, _)] = (await keys_listed(opened.browser)).values()
+
+    response = await opened.ask(asked(tools=[WEATHER, CLOCK_TOOL], **more))
+
+    request_id = server_ids.made[-1]
+    assert message_of(response)["tool_calls"] == [IZMIR_SAID]
+    read = prompt_tokens([User("Name a bike part.")], [WEATHER_SPEC, CLOCK_SPEC])
+    written = call_tokens(IZMIR) + sum(call_tokens(call) for call in dropped)
+    assert response.json()["usage"]["completion_tokens"] == written
+    [entry] = await ledger(db)
+    assert (entry.reservation_id, entry.key_id) == (request_id, key_id)
+    assert (entry.input_tokens, entry.output_tokens, entry.estimated) == (read, written, True)
+    assert await sums(db) == {key_id: (read + written, 1)}
+    assert told(caplog, request_id) == [
+        dropped_line(request_id, len(dropped), of_others="tool_choice" in more)
+    ]
+
+
 # The loop's second request: an earlier answer's calls, and their results, sent back.
 
 ODD_IDS = [
@@ -4518,7 +4720,7 @@ async def test_a_refusal_for_its_tools_after_the_call_required_was_handed_on_is_
 
 
 @pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
-async def test_a_refusal_for_its_tools_after_a_call_of_another_than_the_one_named_is_no_call(
+async def test_a_refusal_for_its_tools_after_a_call_of_another_than_the_one_named_is_counted(
     gateway: Gateway,
     lineup: Any,
     db: AsyncSession,
@@ -4528,10 +4730,12 @@ async def test_a_refusal_for_its_tools_after_a_call_of_another_than_the_one_name
 ) -> None:
     """A call of another tool was dropped as it came: no call was kept, and the request is
     the 502 of a call not made, its status for a stream too, with `x-should-retry:
-    false`. A call dropped isn't counted, and nothing else was written: nothing is
-    counted, and the error says nothing of it."""
+    false`. The call dropped was counted by guess as it was dropped, and nothing else was
+    written: it alone is counted, which the error says once."""
     lineup.add("standard", THE_TIME, refused_for_its_tools())
-    opened = await gateway.opened(lineup.catalog())
+    catalog = lineup.catalog()
+    opened = await gateway.opened(catalog, plans=gateway.limited(catalog))
+    [(key_id, _)] = (await keys_listed(opened.browser)).values()
 
     response = await opened.ask(
         asked(tools=[WEATHER, CLOCK_TOOL], tool_choice=NAMED, stream=stream)
@@ -4541,14 +4745,26 @@ async def test_a_refusal_for_its_tools_after_a_call_of_another_than_the_one_name
     assert (response.status_code, response.headers["content-type"]) == (502, JSON)
     assert response.headers["x-should-retry"] == "false"
     assert response.json() == openais(
-        NOT_CALLED, kind="server_error", code=None, param="tool_choice"
+        f"{NOT_CALLED} {COUNTED}", kind="server_error", code=None, param="tool_choice"
     )
-    assert await ledger(db) == []
+    read = prompt_tokens([User("Name a bike part.")], [WEATHER_SPEC, CLOCK_SPEC])
+    written = call_tokens(THE_TIME)
+    [entry] = await ledger(db)
+    assert (entry.reservation_id, entry.key_id, entry.credits) == (
+        request_id,
+        key_id,
+        read + written,
+    )
+    assert (entry.input_tokens, entry.output_tokens, entry.estimated) == (read, written, True)
+    assert await sums(db) == {key_id: (read + written, 1)}
+    assert await opened.session() == (read + written, 0)
     assert told(caplog, request_id) == [
         refused_line(request_id),
         f"request {request_id}: dropped 1 of the model's calls, of other tools than the one"
         " its request requires",
+        counted_line(request_id, read, written, guessed=True),
     ]
+    assert "QUOTEDMARK" not in caplog.text
 
 
 @pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
@@ -5787,6 +6003,60 @@ async def test_a_program_that_hangs_up_while_the_words_wait_for_the_call_stops_i
     assert await served.session() == (entry.credits, 0)
     assert [m for m in caplog.messages if m.endswith("its model was stopped")] == [
         f"request {entry.reservation_id}: its program hung up, and its model was stopped"
+    ]
+    assert [named(prefix) for prefix in ("request-", "hang-up-", "hold-")] == [[], [], []]
+
+
+async def test_a_program_that_hangs_up_after_a_call_dropped_alone_pays_for_that_call(
+    bare: Any,
+    gateway: Gateway,
+    lineup: Any,
+    db: AsyncSession,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The model is held after a call of another tool than the one named, which was
+    dropped: nothing was kept, and nothing sent. The program hangs up: the 499, the model
+    stopped, and the call dropped is what it wrote, counted by guess, the hold given
+    back. The log says how many calls were dropped, then that the program hung up."""
+    never = asyncio.Event()
+    model = lineup.add("standard", THE_TIME, never, IZMIR, CALLS_DONE)
+    catalog = lineup.catalog()
+    served: Bare = await bare(catalog, gateway.limited(catalog))
+    sent: list[Any] = []
+    hangs_up = asyncio.Event()
+    read = False
+
+    async def receive() -> Any:
+        nonlocal read
+        if not read:
+            read = True
+            body = asked(tools=[WEATHER, CLOCK_TOOL], tool_choice=NAMED, stream=True)
+            return {"type": "http.request", "body": json.dumps(body).encode(), "more_body": False}
+        await hangs_up.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message: Any) -> None:
+        sent.append(message)
+
+    asking = asyncio.create_task(served.app(served.scope(), receive, send))
+    await held(model)
+    hangs_up.set()
+    await asyncio.wait_for(asking, PATIENCE_S)
+    await asyncio.wait_for(model.closed.wait(), PATIENCE_S)
+
+    assert [m.get("status") for m in sent if m["type"] == "http.response.start"] == [499]
+    assert bodies(sent) == ""
+    prompt = prompt_tokens([User("Name a bike part.")], [WEATHER_SPEC, CLOCK_SPEC])
+    [entry] = await ledger(db)
+    assert (entry.input_tokens, entry.output_tokens, entry.estimated) == (
+        prompt,
+        call_tokens(THE_TIME),
+        True,
+    )
+    assert await served.session() == (entry.credits, 0)
+    assert told(caplog, entry.reservation_id) == [
+        dropped_line(entry.reservation_id, 1, of_others=True),
+        f"request {entry.reservation_id}: its program hung up, and its model was stopped",
     ]
     assert [named(prefix) for prefix in ("request-", "hang-up-", "hold-")] == [[], [], []]
 

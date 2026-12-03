@@ -5,6 +5,7 @@ records how it ended all the same."""
 
 import asyncio
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -322,6 +323,116 @@ def test_a_shutdown_costs_nothing_whatever_it_is_told(told: bool) -> None:
 def test_being_told_changes_nothing_of_an_ending_that_didnt_fail(ending: Ending) -> None:
     assert used(ending, RESERVED, counted_though_failed=True) == used(ending, RESERVED)
     assert used(ending, RESERVED) is not None
+
+
+# A gateway's request may drop some of its model's calls: those of another tool than the
+# one it names, and those after the first when it takes one at most. Each is counted by
+# guess as it is dropped, and `used` and `believed` are told that guess alone.
+
+DROPPED = call_tokens(ToolCall("call_2", "get_time", {})) + call_tokens(
+    ToolCall("call_3", "get_time", {"zone": "Europe/Istanbul"})
+)
+"""The guess at two calls a request dropped, as the relay adds it up."""
+
+
+@pytest.mark.parametrize(
+    "ending",
+    [
+        Ending("stopped", []),
+        Ending("completed", [], finish_reason="tool_calls"),
+        Ending("failed", [], error="tool_not_called"),
+        Ending("failed", [], error="model_error"),
+    ],
+    ids=[
+        "stopped",
+        "completed",
+        "failed for want of its call, told",
+        "refused for its tools, told",
+    ],
+)
+def test_calls_dropped_are_counted_by_guess_alone_and_beside_what_was_kept(
+    ending: Ending,
+) -> None:
+    """Without a count, what was written is the parts, each call kept and the calls
+    dropped: an answer of dropped calls alone is never free. A failed ending is told that
+    it is its sender's; the others aren't told anything."""
+    told = ending.status == "failed"
+
+    alone = used(ending, RESERVED, dropped_tokens=DROPPED, counted_though_failed=told)
+    beside = used(
+        replace(ending, parts=WRITTEN),
+        RESERVED,
+        calls=(CALL,),
+        dropped_tokens=DROPPED,
+        counted_though_failed=told,
+    )
+
+    assert alone == Used(40, 0, DROPPED, estimated=True)
+    assert beside == Used(
+        40,
+        0,
+        tokens_in("Hm.") + tokens_in("It is sunny.") + call_tokens(CALL) + DROPPED,
+        estimated=True,
+    )
+
+
+@pytest.mark.parametrize(
+    ("ending", "told"),
+    [
+        (Ending("failed", [], error="tool_not_called"), False),
+        (Ending("failed", [], error="model_error"), False),
+        (Ending("failed", [], error="answer_interrupted"), False),
+        (Ending("interrupted", []), False),
+        (Ending("interrupted", []), True),
+    ],
+    ids=[
+        "failed for want of its call, not told",
+        "refused for its tools, not told",
+        "broke off",
+        "a shutdown",
+        "a shutdown, told",
+    ],
+)
+def test_calls_dropped_cost_nothing_where_the_ending_is_free(ending: Ending, told: bool) -> None:
+    assert used(ending, RESERVED, dropped_tokens=DROPPED, counted_though_failed=told) is None
+
+
+@pytest.mark.parametrize(
+    "ending",
+    [
+        Ending("completed", [], finish_reason="tool_calls", usage=COUNTED),
+        Ending("failed", [], error="tool_not_called", usage=COUNTED),
+    ],
+    ids=["completed", "failed for want of its call, told"],
+)
+def test_calls_dropped_beside_a_count_are_in_it(ending: Ending) -> None:
+    """By the count, as it is: what was dropped is never added to it."""
+    told = ending.status == "failed"
+
+    counted = used(ending, RESERVED, dropped_tokens=DROPPED, counted_though_failed=told)
+
+    assert counted == Used(12, 4, 5, estimated=False)
+
+
+def test_a_count_of_nothing_written_beside_calls_dropped_cant_be_right(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """As beside a call kept: the request is counted by guess, and the log says what the
+    server reported. With nothing dropped, and nothing written, the same count is taken:
+    the model only read. And a count of something written is taken beside calls
+    dropped."""
+    nothing = Usage(input_tokens=12, output_tokens=0)
+    whose = "request 7"
+
+    beside_dropped = answering.believed(nothing, [], RESERVED, whose, dropped_tokens=DROPPED)
+    alone = answering.believed(nothing, [], RESERVED, whose)
+    something = answering.believed(COUNTED, [], RESERVED, whose, dropped_tokens=DROPPED)
+
+    assert (beside_dropped, alone, something) == (None, nothing, COUNTED)
+    assert caplog.messages == [
+        "request 7: its model's server reported counts that can't be right (read 12, 0 of"
+        " that from its cache, wrote 0); it is counted by guess"
+    ]
 
 
 # --- What a model is shown ------------------------------------------------------------

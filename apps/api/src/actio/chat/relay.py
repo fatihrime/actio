@@ -29,7 +29,10 @@ its failure, as for a turn. A request that takes one call at most (`one_call`) k
 model's first, and drops the others, which the log counts. And a request that requires a
 call (`ChatRequest.must_call`) is held to it here, whoever answered and whatever its
 server made of it. With a tool named, a call of any other is dropped, and counted in
-the log. Nothing is handed on before the first call that is kept: the pieces before it
+the log. A call dropped, of either kind, is counted by guess as it is dropped, its name
+and its arguments' text (`actio_llm.call_tokens`), into what the model wrote, as a call
+kept is: nothing else of it is kept, and it is never made storable, handed on or
+returned. Nothing is handed on before the first call that is kept: the pieces before it
 wait here, in their order, and go on with it, before it; from then on everything goes
 on as it comes. An answer that ends without such a call is a failure of its own,
 `TOOL_NOT_CALLED`, of which nothing was handed on: an answer that failed for want of its
@@ -56,10 +59,10 @@ from both (`Answer`, `code_for`, `reason_for`, `believed`, `used`):
   none was required, or the call was kept, `failed` as the model's failure below, but
   counted by guess all the same;
 - **the model is still writing at its server's time** for a whole answer
-  (`actio_llm.TookTooLongError`) and has written something, words or a call:
-  `completed`, with the reason `time_limit`, counted by guess, held to a call required
-  as any completed answer is, and so `failed`, `TOOL_NOT_CALLED`, counted by guess,
-  without it;
+  (`actio_llm.TookTooLongError`) and has written something, words or a call, kept or
+  dropped: `completed`, with the reason `time_limit`, counted by guess, held to a call
+  required as any completed answer is, and so `failed`, `TOOL_NOT_CALLED`, counted by
+  guess, without it, as an answer of dropped calls alone always is;
 - **the model fails:** `failed`, with the code a turn's failure is stored under, which
   costs nothing;
 - **halted** (`Halt`): `stopped`, when its program hung up, with what was written
@@ -132,6 +135,7 @@ from actio_llm import (
     ToolCall,
     ToolUseFailedError,
     Walk,
+    call_tokens,
 )
 
 logger = logging.getLogger(__name__)
@@ -252,13 +256,15 @@ async def relay(
     model offered none fails the request, as it fails a turn. `one_call`: the answer
     holds the model's first call at most, and those after it are dropped. A request that
     requires a call (`ChatRequest.must_call`) drops a call of any tool but the one it
-    names, if it names one; hands nothing on before the first call it keeps, and then
-    the pieces that waited for it, in their order, before it; and fails, `TOOL_NOT_CALLED`,
-    when its answer completes without one, or when its model's server refuses the
-    answer for its use of tools (`ToolUseFailedError`) before one was kept. Such a
-    failure, and that refusal of any request, is its sender's to bring about: what the
-    model wrote is counted all the same, by the count its answer finished with, or by
-    guess, and nothing written costs nothing.
+    names, if it names one. A call dropped is counted by guess as it is dropped, in what
+    the model wrote, and nothing else of it is kept. A request that requires a call
+    hands nothing on before the first call it keeps, and then the pieces that waited for
+    it, in their order, before it; and fails, `TOOL_NOT_CALLED`, when its answer
+    completes without one, or when its model's server refuses the answer for its use of
+    tools (`ToolUseFailedError`) before one was kept. Such a failure, and that refusal
+    of any request, is its sender's to bring about: what the model wrote is counted all
+    the same, by the count its answer finished with, or by guess, the calls dropped in
+    it, and nothing written costs nothing.
 
     `emit`, for a request whose program reads the answer as it is written, is called
     with each piece of it, in order, and once: what the answer's parts are made of; and
@@ -276,6 +282,7 @@ async def relay(
     calls: list[ToolCall] = []
     dropped = 0  # calls after the first, of a request that takes one at most
     others = 0  # calls of other tools than the one the request requires
+    dropped_tokens = 0  # the guess at every call dropped, of either kind (`call_tokens`)
     waiting: list[Piece] = []  # what isn't handed on before the call required comes
     ending: Ending | None = None
     # Whether the request failed in a way its sender can bring about, and is counted all
@@ -311,12 +318,16 @@ async def relay(
                     writer = model if answered is None else answered.name
                     required = None if answered is None else answered.request.must_call
                     if isinstance(event, ToolCall) and _offered_tools(answered):
-                        # Nothing else of a call dropped is looked at, or kept.
+                        # A call dropped is counted by guess, as it came, and nothing else
+                        # of it is looked at, or kept: it is never made storable, so one
+                        # whose arguments JSON can't write fails nothing.
                         if _of_another_tool(event, required):
                             others += 1
+                            dropped_tokens += call_tokens(event)
                             continue
                         if one_call and calls:
                             dropped += 1
+                            dropped_tokens += call_tokens(event)
                             continue
                         call = _taken(event)
                         calls.append(call)
@@ -346,6 +357,7 @@ async def relay(
                 reserved,
                 f"request {request_id}",
                 calls=calls,
+                dropped_tokens=dropped_tokens,
             )
             if not_called:
                 # Counted all the same, as the answer would have been had it been given.
@@ -369,8 +381,10 @@ async def relay(
         else:
             raise StreamInterruptedError("the model's answer ended without saying why")
     except LLMError as error:
-        if isinstance(error, TookTooLongError) and (collected.parts or calls):
-            # As for a turn: an answer that reached a limit, paid for by guess.
+        if isinstance(error, TookTooLongError) and (collected.parts or calls or dropped_tokens):
+            # As for a turn: an answer that reached a limit, paid for by guess. A call
+            # dropped was written too: alone, a tool was named and no call kept, and the
+            # request is held to the call below.
             logger.warning(
                 "request %s: model %s was still writing when its server's time for an answer"
                 " was over, and the answer stops here",
@@ -461,6 +475,7 @@ async def relay(
                         usage,
                         reserved,
                         calls,
+                        dropped_tokens=dropped_tokens,
                         counted_though_failed=counted_though_failed,
                     )
                 finally:
@@ -667,20 +682,27 @@ async def _record(
     reserved: Reserved,
     calls: list[ToolCall],
     *,
+    dropped_tokens: int = 0,
     counted_though_failed: bool = False,
 ) -> tuple[int | None, Used | None]:
     """Write what the request used to the usage ledger, and add what it cost to what its
     key has spent, in one transaction of its own; then tell the counters, and once they
     were told, note that they were, in a transaction of its own. A request that used
     nothing is released instead, and adds nothing to its key. Returns what it cost, and
-    the tokens counted: by guess, its answer's `calls` too. A request that failed is
-    counted only when `counted_though_failed` says its sender can bring the failure
-    about (`used`), and the log says so.
+    the tokens counted: by guess, its answer's `calls` too, and the calls it dropped,
+    `dropped_tokens`. A request that failed is counted only when `counted_though_failed`
+    says its sender can bring the failure about (`used`), and the log says so.
 
     In that order, because the counters can be lost and are then rebuilt from the ledger,
     as for a turn (`answering`): what the counters weren't told, the worker tells them
     later, by the note that stays."""
-    counts = used(ending, reserved, calls=calls, counted_though_failed=counted_though_failed)
+    counts = used(
+        ending,
+        reserved,
+        calls=calls,
+        dropped_tokens=dropped_tokens,
+        counted_though_failed=counted_though_failed,
+    )
     if counts is None:
         await usage.release(reserved, now=now)
         return None, None
