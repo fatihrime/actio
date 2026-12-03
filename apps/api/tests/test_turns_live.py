@@ -1,7 +1,8 @@
 """Turns over a real connection: answers that arrive piece by piece, and readers who
 leave before the end, or come back. And a chat completion of the developer gateway's
 whose program hangs up before its answer is whole, which stops its model and gives its
-place among its key's back, and one that is streamed, which arrives piece by piece too.
+place among its key's back, one that is streamed, which arrives piece by piece too, and
+one that meets a mistake of Actio's own, which the server logs once, with its trace.
 
 The app runs under uvicorn on a port of this machine, and the test reads the response
 as it comes. The model is a `ScriptedModel`, which a test can hold half-way through
@@ -15,6 +16,7 @@ a server. Here is what only a connection that closes can show.
 import asyncio
 import hashlib
 import json
+import logging
 import os
 import signal
 import uuid
@@ -735,3 +737,57 @@ async def test_a_program_that_hangs_up_on_a_stream_that_has_begun_stops_its_mode
     assert stopped == [
         f"request {entry.reservation_id}: its program hung up, and its model was stopped"
     ]
+
+
+async def test_a_mistake_of_actios_own_is_answered_in_openais_form_and_logged_once_with_its_trace(
+    serve: Any,
+    browser: httpx2.AsyncClient,
+    db: AsyncSession,
+    lineup: Any,
+    plans_with: Any,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An exception nobody caught: its program is answered 500 in OpenAI's form, and the
+    server logs it once, with its trace, as it always did, and nothing of the app's own
+    says it again. uvicorn's own log config keeps the server's records from the root
+    logger, where `caplog` listens: so it listens at the server's logger too, for the
+    test."""
+    lineup.add("standard", RuntimeError("something of Actio's own"))
+    address = await serve(lineup.catalog(), plans=plans_with(plans=DEV, models=lineup.names))
+    key = await a_key_at(browser, address, db)
+    servers = logging.getLogger("uvicorn.error")
+    servers.addHandler(caplog.handler)
+    try:
+        response = await browser.post(
+            f"{address}/v1/chat/completions",
+            json={"model": "standard", "messages": [{"role": "user", "content": QUESTION}]},
+            headers={"Authorization": f"Bearer {key}"},
+        )
+        async with asyncio.timeout(PATIENCE_S):  # a trace that is lost fails the test here
+            while True:
+                if any(record.exc_info is not None for record in caplog.records):
+                    break
+                await asyncio.sleep(0.01)
+    finally:
+        servers.removeHandler(caplog.handler)
+
+    assert response.status_code == 500
+    assert response.headers["content-type"] == "application/json"
+    assert response.json() == {
+        "error": {
+            "message": "Something went wrong on the server. Its log says what happened.",
+            "type": "server_error",
+            "param": None,
+            "code": None,
+        }
+    }
+    traced = [record for record in caplog.records if record.exc_info is not None]
+    assert [(record.name, record.getMessage()) for record in traced] == [
+        ("uvicorn.error", "Exception in ASGI application\n")
+    ]
+    exc_info = traced[0].exc_info
+    assert exc_info is not None
+    assert isinstance(exc_info[1], RuntimeError)
+    # Nothing else is said of it, at a warning or above: not by the handler, nor by the
+    # relay, which hands a mistake of Actio's own on without a word of its own.
+    assert [record for record in caplog.records if record.levelno >= logging.WARNING] == traced

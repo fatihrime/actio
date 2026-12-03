@@ -127,6 +127,8 @@ TWO_KEYS = (
     " x-api-key. Send one of them."
 )
 NO_SUCH_MODEL = "No model is called that. GET /v1/models lists them."
+NOT_CAUGHT = "Something went wrong on the server. Its log says what happened."
+"""What a mistake of the API's own is answered with, an exception nobody caught."""
 
 
 def never_made() -> str:
@@ -2341,6 +2343,33 @@ async def test_a_mistake_of_actios_own_reaches_the_route_once_and_costs_nothing(
     assert await ledger(db) == []
     assert await opened.session() == (0, 0)
     assert named("request-") == []
+
+
+async def test_a_mistake_of_actios_own_is_answered_500_in_openais_form_that_says_nothing_of_it(
+    gateway: Gateway, lineup: Any
+) -> None:
+    """What its program gets of it, raised by the route: the app's answer to an exception
+    nobody caught, before it goes on out to the server. The program's client lets a
+    mistake of the app's out as the response a program would get, instead of raising it
+    into the test."""
+    lineup.add("standard", TextDelta("Half an "), RuntimeError("something of Actio's own"))
+    opened = await gateway.opened(lineup.catalog())
+    served = opened.program._transport
+    assert isinstance(served, httpx.ASGITransport)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=served.app, raise_app_exceptions=False),
+        base_url=gateway.settings.public_url,
+    ) as program:
+        response = await asyncio.wait_for(
+            program.post(COMPLETIONS, json=asked(), headers=bearer(opened.key)), PATIENCE_S
+        )
+
+    assert response.status_code == 500
+    assert response.headers["content-type"] == JSON
+    assert response.json() == openais(NOT_CAUGHT, kind="server_error", code=None)
+    for kept_out in ("something of Actio's own", "RuntimeError"):
+        assert kept_out not in response.text
 
 
 async def test_a_request_runs_under_its_own_names_and_leaves_no_task_behind(
@@ -6439,8 +6468,17 @@ async def test_beside_the_gateway_an_error_is_a_problem_document_as_ever(
     }
 
 
+class ToysOwnMistakeError(Exception):
+    """A mistake of the toy's own: no `Problem`, and nothing catches it."""
+
+
+MISTAKE = "a word someone wrote: Velora"
+"""The text of the toy's own mistake: the text of an exception may quote what people
+wrote."""
+
+
 @pytest.fixture
-async def toy() -> AsyncIterator[httpx.AsyncClient]:
+def toy_app() -> FastAPI:
     """A tiny app with the error formats installed, to raise each kind of error on
     demand, on the gateway and beside it."""
     app = FastAPI()
@@ -6487,8 +6525,34 @@ async def toy() -> AsyncIterator[httpx.AsyncClient]:
     async def sent_beside_it(body: Sent) -> int:
         return body.number
 
+    @app.get("/v1/mistake")
+    async def a_mistake_on_the_gateway() -> None:
+        raise ToysOwnMistakeError(MISTAKE)
+
+    @app.get("/api/mistake")
+    async def a_mistake_beside_it() -> None:
+        raise ToysOwnMistakeError(MISTAKE)
+
+    return app
+
+
+@pytest.fixture
+async def toy(toy_app: FastAPI) -> AsyncIterator[httpx.AsyncClient]:
+    """A client of the toy that raises a mistake of the app's own into the test, as every
+    client of the tests' does."""
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://toy"
+        transport=httpx.ASGITransport(app=toy_app), base_url="http://toy"
+    ) as client:
+        yield client
+
+
+@pytest.fixture
+async def toy_as_served(toy_app: FastAPI) -> AsyncIterator[httpx.AsyncClient]:
+    """A client of the toy that lets a mistake of the app's own out as the response a
+    program would get from a server, instead of raising it into the test."""
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=toy_app, raise_app_exceptions=False),
+        base_url="http://toy",
     ) as client:
         yield client
 
@@ -6594,3 +6658,45 @@ async def test_a_body_of_the_wrong_form_is_a_400_on_the_gateway_and_a_422_beside
     }
     for response in (on_the_gateway, beside_it):
         assert "MARKER" not in response.text
+
+
+@pytest.mark.parametrize(
+    ("path", "media_type", "said"),
+    [
+        ("/v1/mistake", JSON, openais(NOT_CAUGHT, kind="server_error", code=None)),
+        (
+            "/api/mistake",
+            PROBLEM,
+            {
+                "type": "about:blank",
+                "title": "Internal Server Error",
+                "status": 500,
+                "detail": NOT_CAUGHT,
+            },
+        ),
+    ],
+    ids=["on the gateway", "beside it"],
+)
+async def test_a_mistake_nobody_caught_is_a_500_in_the_surfaces_form_that_says_nothing_of_it(
+    toy: httpx.AsyncClient,
+    toy_as_served: httpx.AsyncClient,
+    path: str,
+    media_type: str,
+    said: Any,
+) -> None:
+    """In the API's own words, for people: neither the exception's text, which may quote
+    what people wrote, nor its kind, in the body or a header, and nothing that says when
+    to try again. And the exception still leaves the app after the response, for the
+    server to log with its trace: a client that raises the app's mistakes raises it."""
+    response = await toy_as_served.get(path)
+
+    assert response.status_code == 500
+    assert response.headers["content-type"] == media_type
+    assert response.json() == said
+    for kept_out in (MISTAKE, ToysOwnMistakeError.__name__):
+        assert kept_out not in response.text
+        assert [value for value in response.headers.values() if kept_out in value] == []
+    assert "retry-after" not in response.headers
+    assert "x-should-retry" not in response.headers
+    with pytest.raises(ToysOwnMistakeError, match=MISTAKE):
+        await toy.get(path)

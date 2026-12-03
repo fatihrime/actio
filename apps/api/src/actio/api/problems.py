@@ -20,6 +20,11 @@ where the response is made, from the request's path (`on_the_gateway`), never wh
 error is raised: so code raises a `Problem` whatever the route, and a route nobody
 thought of can't answer a program in the wrong form (ADR 0034).
 
+A mistake of the API's own, an exception nobody caught, is a 500 in the same form, in
+words of its own (`NOT_CAUGHT`), which say nothing of the exception: its text may quote
+what people wrote. The exception goes on out of the app after its response, so the
+server logs it with its trace, once, as before (ADR 0034, revision of 2026-12-03).
+
 The API's description of itself (OpenAPI) says the same: :func:`install` gives every
 error response the `Problem` schema, or under `/v1/` OpenAI's error, where the framework
 would describe a body this API never sends.
@@ -134,6 +139,11 @@ def error_response(
 
 INVALID = "The request doesn't have the expected form. `errors` lists what is wrong, and where."
 
+NOT_CAUGHT = "Something went wrong on the server. Its log says what happened."
+"""What a mistake of the API's own is answered with, an exception nobody caught: words
+for the people a page shows them to, which say nothing of the exception, its text or its
+kind."""
+
 
 def describe(document: dict[str, Any]) -> None:
     """Make an OpenAPI `document` say what errors really look like, in place.
@@ -184,7 +194,8 @@ def describe(document: dict[str, Any]) -> None:
 
 def install(app: FastAPI) -> None:
     """Make every error `app` returns a problem document, or OpenAI's error on the
-    gateway's paths, and its description say so."""
+    gateway's paths, a mistake of its own nobody caught among them, and its description
+    say so."""
     describe_routes = app.openapi
 
     def openapi() -> dict[str, Any]:
@@ -229,3 +240,14 @@ def install(app: FastAPI) -> None:
             for issue in error.errors()
         ]
         return problem_response(422, "The request doesn't have the expected form.", errors=errors)
+
+    @app.exception_handler(Exception)
+    async def not_caught(request: Request, _mistake: Exception) -> JSONResponse:
+        # A mistake of the API's own. The framework's outermost middleware calls this for
+        # every one, and sends what it returns only while no response has begun: one that
+        # has is left as it is. So nothing is done here but making the answer. The
+        # middleware raises the exception again afterwards, so the server logs it with
+        # its trace, once, as it always did: no line of the log here, which would say it
+        # twice. Nothing of the exception is said, its text or its kind: its text may
+        # quote what people wrote. Never a cancellation, which is no `Exception`.
+        return error_response(request, 500, NOT_CAUGHT)

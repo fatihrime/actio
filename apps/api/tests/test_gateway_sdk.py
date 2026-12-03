@@ -107,10 +107,11 @@ class Gateway:
     sent: list[str]
     """The path of each request any of the SDK's clients sent, in order."""
 
-    def sdk(self, key: str, *, retries: int = 0) -> AsyncOpenAI:
+    def sdk(self, key: str, *, retries: int = 0, as_served: bool = False) -> AsyncOpenAI:
         """The SDK's async client, with `key`, sending its requests straight to the app,
         and trying a request `retries` more times: to be used in `async with`, which
-        closes it."""
+        closes it. A mistake of the app's own is raised into the test, or with
+        `as_served` handed to the SDK as the response a server would give."""
 
         async def noted(request: httpx2.Request) -> None:
             self.sent.append(request.url.path)
@@ -119,7 +120,8 @@ class Gateway:
             api_key=key,
             base_url=f"{self.settings.public_url}/v1",
             http_client=httpx2.AsyncClient(
-                transport=httpx2.ASGITransport(app=self.app), event_hooks={"request": [noted]}
+                transport=httpx2.ASGITransport(app=self.app, raise_app_exceptions=not as_served),
+                event_hooks={"request": [noted]},
             ),
             max_retries=retries,
         )
@@ -429,6 +431,28 @@ async def test_a_model_that_failed_is_the_sdks_status_error(
 
     assert isinstance(raised.value, APIStatusError)
     assert (raised.value.status_code, raised.value.type, raised.value.code) == (status, kind, None)
+
+
+async def test_a_mistake_of_actios_own_is_the_sdks_internal_server_error_with_its_words(
+    gateway: Gateway,
+) -> None:
+    """An exception nobody caught, answered as a server answers it: the status's error,
+    with words of the API's own that say nothing of the mistake."""
+    gateway.models["standard"].script = [RuntimeError("something of Actio's own")]
+
+    async with gateway.sdk(gateway.key, as_served=True) as sdk:
+        with pytest.raises(InternalServerError) as raised:
+            await sdk.chat.completions.create(model="standard", messages=question())
+
+    assert raised.value.status_code == 500
+    assert (raised.value.type, raised.value.code, raised.value.param) == (
+        "server_error",
+        None,
+        None,
+    )
+    assert raised.value.message == (
+        "Error code: 500 - Something went wrong on the server. Its log says what happened."
+    )
 
 
 async def test_with_its_own_retries_the_sdk_sends_a_request_over_the_usage_limit_once(
