@@ -1,6 +1,6 @@
 """Following a model's answer for a request that has no turn's row: a request of the
-developer gateway's, whose program waits for the whole answer, or reads it as it is
-written (ADR 0035, ADR 0036).
+developer gateway's, a chat completion or a message, whose program waits for the whole
+answer, or reads it as it is written (ADR 0035, ADR 0036, ADR 0044).
 
 `relay` asks the models of a chain as a turn asks them (`actio.chat.answering`): in
 order, each through the client that counts what it takes of its model's budget and
@@ -11,9 +11,10 @@ many answers it waits behind at a gate: the log says how long it waited, as a tu
 does. While it runs, the hold on its credits is renewed, every `RENEWED_EVERY` for
 `HELD_FOR`, as a turn's is with each beat: a process that dies stops renewing it, and
 the credits come back soon after. So is the place it holds among the chat completions
-its key has under way at once, when the plan of the key's account says how many
-(`UnderWay`, ADR 0040), by the same task: and the place is given back once the request
-is recorded, however it ended, after the renewing is over, and before this returns.
+and messages its key has under way at once, when the plan of the key's account says how
+many (`UnderWay`, ADR 0040), by the same task: and the place is given back once the
+request is recorded, however it ended, a mistake of Actio's own that left no ending to
+record among it, after the renewing is over, and before this returns.
 
 A request whose program reads the answer as it is written is given each piece of it as
 it comes, a thought's or the words', with the model that writes it (`Piece`), and each
@@ -97,8 +98,8 @@ failed request is counted all the same, with the tokens counted. Names of models
 and numbers alone: never an error's text, nor a word of the messages or of the answer,
 nor a tool's name or an argument.
 
-Nothing here knows of HTTP or of OpenAI's form: `actio.api.gateway` asks, and answers
-in that form.
+Nothing here knows of HTTP, or of OpenAI's form or Anthropic's: `actio.api.gateway`
+asks, and answers in either.
 """
 
 import asyncio
@@ -222,8 +223,9 @@ type Handed = Piece | Called
 
 @dataclass(frozen=True, slots=True)
 class UnderWay:
-    """The place a request holds among the chat completions its key has under way at
-    once (ADR 0040), taken before it was started, and where it is counted."""
+    """The place a request holds among the chat completions and messages its key has
+    under way at once (ADR 0040), taken before it was started, and where it is
+    counted."""
 
     at_once: AtOnce
     place: Place
@@ -264,7 +266,8 @@ async def relay(
     `halt` ends it early: `stopped`, when its program hung up, or `interrupted`, at a
     shutdown. Returns once what it cost is recorded. Raises `NotRecordedError` when that
     couldn't be, and a mistake of Actio's own as it came, once the request is recorded
-    as failed, which costs nothing.
+    as failed, which costs nothing; or, when the mistake was raised while an ending was
+    being made, and so left none to record, once the hold on its credits is given back.
 
     A model offered tools, by its own request's `tools`, may call them: each call is
     made storable and kept, in the order made, and handed on as it comes. A call by a
@@ -289,10 +292,11 @@ async def relay(
     required has. It is never awaited, and may not raise. Left out, nothing is handed
     on.
 
-    `under_way`, the place the request has taken among the chat completions its key has
-    under way, is renewed with the hold, at the same moments, and given back once the
-    request is recorded, or couldn't be, however it ended, and only once the renewing is
-    over: before this returns or raises. Neither ever raises: Valkey away, a place that
+    `under_way`, the place the request has taken among what its key has under way, is
+    renewed with the hold, at the same moments, and given back once the request is
+    recorded, or couldn't be, however it ended, and only once the renewing is over: before
+    this returns or raises, also when a mistake of Actio's own leaves no ending to
+    record. Neither ever raises: Valkey away, a place that
     can't be renewed or given back runs out by itself, with a warning. Left out, nothing
     is renewed or given back but the hold."""
     collected = Answer()
@@ -493,11 +497,12 @@ async def relay(
                     "request %s: its program hung up, and its model was stopped", request_id
                 )
             finished = clock()
-            # Shielded: if this task is being cancelled, an unshielded write would be
-            # cancelled with it, and what was written would go uncounted.
-            with anyio.CancelScope(shield=True):
-                await asyncio.wait({holding})  # so that no hold is renewed after the record
-                try:
+        # Shielded: if this task is being cancelled, an unshielded write would be
+        # cancelled with it, and what was written would go uncounted.
+        with anyio.CancelScope(shield=True):
+            await asyncio.wait({holding})  # so that no hold is renewed after the record
+            try:
+                if ending is not None:
                     credits, counted = await _record(
                         open_session,
                         request_id,
@@ -512,11 +517,17 @@ async def relay(
                         prompt_tokens=None if walk.answered is None else reads[walk.answered.name],
                         counted_though_failed=counted_though_failed,
                     )
-                finally:
-                    # Once nothing renews it, and before the answer leaves: a program
-                    # that asks again the moment it has its answer has its place back.
-                    if under_way is not None:
-                        await give_back(under_way, request_id)
+                else:
+                    # A mistake raised while an ending was being made: nothing is
+                    # recorded, and nothing stays held for it until the hold runs out.
+                    await usage.release(reserved, now=clock())
+            finally:
+                # Once nothing renews it, and before the answer leaves: a program that
+                # asks again the moment it has its answer has its place back. Whatever
+                # leaves the relay, a mistake raised while an ending was being made
+                # among it, which leaves none to record.
+                if under_way is not None:
+                    await give_back(under_way, request_id)
     return Relayed(ending, finished, credits, counted, tuple(calls))
 
 

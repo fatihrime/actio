@@ -680,6 +680,42 @@ async def test_every_way_a_request_ends_gives_its_place_back(
     assert after.status_code == 200, after.text
 
 
+async def test_a_mistake_raised_while_the_relay_makes_an_ending_gives_the_place_back_too(
+    gateway: Gateway,
+    lineup: Any,
+    once: Any,
+    settings: Settings,
+    valkey: Valkey,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One at once. The model fails, and what the relay asks for the code to answer it
+    with raises, from inside the branch that makes the failure's ending: so there is no
+    ending, and no record, and the mistake leaves the relay as it came. The place is back
+    all the same, and the key's next request is answered, where it would wait for the
+    lease to run out, a minute, refused for it. And nothing stays held of the account's
+    credits, where the hold would run out as late."""
+    lineup.add("standard", once(ProviderError("broken")), TextDelta("Fine."), DONE)
+    catalog = lineup.catalog()
+    # With a usage limit, so that the account's usage says what is held of it.
+    plans = gateway.plans(catalog, 1, session_credits=100_000, week_credits=1_000_000)
+    opened = await gateway.opened(catalog, plans=plans)
+    takes = takes_noted(monkeypatch)
+
+    def broken(_error: Exception) -> str:
+        raise RuntimeError("something of Actio's own")
+
+    monkeypatch.setattr(relay, "code_for", broken)
+
+    with pytest.raises(RuntimeError, match="something of Actio's own"):
+        await opened.ask()
+
+    assert [place.subject for place in takes] == [opened.key.id]
+    assert await under_way(valkey, settings, opened.key) == []
+    assert await opened.session() == (0, 0)  # nothing used, and nothing held
+    after = await opened.ask()
+    assert after.status_code == 200, after.text
+
+
 @pytest.mark.parametrize(
     "when", ["whole", "streamed, before its first piece", "streamed, after its first piece"]
 )
