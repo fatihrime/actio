@@ -4,10 +4,12 @@ raised them, where the rest of `/v1/` answers in OpenAI's and everything else a 
 document; `POST /v1/messages/count_tokens` says how many tokens a request's messages and
 instructions are, by Actio's own guess, from the catalog alone, and costs nothing; and
 `POST /v1/messages` answers them with one whole message, asked as a chat completion is,
-by the same body, with the same limits and the same ledger (ADR 0044). What Anthropic's
-own SDK makes of them is `test_messages_sdk.py`'s, the recorded answers
-`test_gateway_fixtures.py`'s, a program that hangs up over a connection
-`test_turns_live.py`'s, and the rest of the gateway `test_gateway_api.py`'s.
+by the same body, with the same limits and the same ledger (ADR 0044), or with
+`stream: true` streamed, as Anthropic's API streams one, by the stream a chat completion
+has (ADR 0045). What Anthropic's own SDK makes of them is `test_messages_sdk.py`'s, the
+recorded answers `test_gateway_fixtures.py`'s, a program that hangs up over a connection
+`test_turns_live.py`'s, and in process, where its 499 is read, `test_gateway_api.py`'s,
+which has the rest of the gateway.
 
 The models are scripted (`lineup`): none is asked for a count. The app reads the time
 from the test's `clock`, which only the test moves. Every wait has a time limit. The few
@@ -17,6 +19,7 @@ No key is written in this file: each is made when the test runs, through the rou
 or drawn as a key is, for one that no row has."""
 
 import asyncio
+import json
 import logging
 import secrets
 import string
@@ -1303,7 +1306,6 @@ async def test_a_member_passed_over_changes_nothing(gateway: Gateway, lineup: An
 
 # --- What is refused, and what it leaves ----------------------------------------------
 
-STREAM = "`stream`: An answer isn't streamed here: leave `stream` out, or send false."
 NO_TOOLS = (
     "`tools`: A model isn't offered tools at `/v1/messages`: leave `tools` out, or send it"
     " empty. `POST /v1/chat/completions` takes them."
@@ -1318,7 +1320,6 @@ CANT_THINK = (
 )
 
 REFUSED_HERE: dict[str, tuple[dict[str, Any], str]] = {
-    "a stream": (asked_for(QUESTION, stream=True), STREAM),
     "tools": (
         asked_for(QUESTION, tools=[{"name": "MARKER", "input_schema": {"type": "object"}}]),
         NO_TOOLS,
@@ -1379,8 +1380,9 @@ async def test_what_isnt_done_here_is_refused_by_name_and_reaches_no_model(
 async def test_the_requests_own_members_are_refused_before_its_instructions_and_messages(
     gateway: Gateway, lineup: Any
 ) -> None:
-    """`stream`, then `tools`, then `output_config.format`, then a block of `system`, then
-    a message: each taken away in turn, the next is said."""
+    """`tools`, then `output_config.format`, then a block of `system`, then a message:
+    each taken away in turn, the next is said. Asked to be streamed, which is taken, as
+    every refusal is a status, before anything of a stream."""
     lineup.add("standard", TextDelta("Never."), DONE)
     opened = await gateway.opened(lineup.catalog())
     sent = asked_for(
@@ -1392,15 +1394,14 @@ async def test_the_requests_own_members_are_refused_before_its_instructions_and_
     )
     said: list[str] = []
 
-    for member in ("stream", "tools", "output_config", "system", None):
+    for member in ("tools", "output_config", "system", None):
         response = await opened.message(sent)
-        assert response.status_code == 400
+        assert (response.status_code, response.headers["content-type"]) == (400, JSON)
         said.append(response.json()["error"]["message"])
         if member is not None:
             del sent[member]
 
     assert said == [
-        STREAM,
         NO_TOOLS,
         JSON_FORM,
         f"`system[0].type`: {NOT_TEXT_IN_SYSTEM}",
@@ -1898,7 +1899,789 @@ async def test_a_mistake_of_actios_own_is_raised_once_and_answered_500_in_anthro
         assert kept_out not in response.text
 
 
-# --- The log ----------------------------------------------------------------------------
+# --- A message, streamed --------------------------------------------------------------
+#
+# With `stream: true` the answer comes as Anthropic's API streams a message, from its
+# first piece on, by the stream a chat completion has (ADR 0045). In process a response
+# comes back whole: a test looks at its bytes afterwards. A program that hangs up is
+# `test_turns_live.py`'s over a connection, and `test_gateway_api.py`'s in process, where
+# the 499 is read; the place among what a key has under way, at the moment the stream
+# says how it ended, `test_gateway_at_once_api.py`'s.
+
+STREAM = "text/event-stream; charset=utf-8"
+INTERNAL = "Something went wrong while the answer was being written."
+STOPPING = "This server is stopping, and the answer wasn't finished. Try again in a moment."
+UNAVAILABLE = "Usage can't be counted right now. Try again in a moment."
+
+
+def streamed_for(*messages: Any, **more: Any) -> dict[str, Any]:
+    """A request for a message that answers `messages`, streamed, with `more` members."""
+    return asked_for(*messages, stream=True, **more)
+
+
+def as_sent(*events: dict[str, Any]) -> str:
+    """What a message's stream of these events is, as sent: each an `event:` line that
+    names its type, a `data:` line of compact JSON, its text as it is, and an empty
+    line."""
+    return "".join(
+        f"event: {event['type']}\n"
+        f"data: {json.dumps(event, separators=(',', ':'), ensure_ascii=False)}\n\n"
+        for event in events
+    )
+
+
+def events_of(response: httpx.Response) -> list[dict[str, Any]]:
+    """The events of a streamed message, in order, each as its JSON. Each is an `event:`
+    line, a `data:` line whose `type` says the same, and an empty line, and nothing else
+    is there: a line that is neither, such as a comment, or a `ping`, fails every test
+    that reads a stream through this."""
+    assert response.headers["content-type"] == STREAM, response.text
+    blocks = response.text.split("\n\n")
+    assert blocks[-1] == "", response.text
+    found: list[dict[str, Any]] = []
+    for block in blocks[:-1]:
+        named, data = block.split("\n")
+        assert data.startswith("data: "), block
+        made: dict[str, Any] = json.loads(data.removeprefix("data: "))
+        assert named == f"event: {made['type']}", block
+        assert made["type"] != "ping", block
+        found.append(made)
+    return found
+
+
+def started(request_id: uuid.UUID, reads: int, *, model: str = "standard") -> dict[str, Any]:
+    """`message_start`, as a program reads it: the message, with nothing in it yet, and
+    what its model reads, `reads`, by Actio's guess."""
+    return {
+        "type": "message_start",
+        "message": {
+            "id": f"msg_{request_id}",
+            "type": "message",
+            "role": "assistant",
+            "model": model,
+            "content": [],
+            "stop_reason": None,
+            "stop_sequence": None,
+            "usage": {
+                "input_tokens": reads,
+                "output_tokens": 0,
+                "cache_creation_input_tokens": 0,
+                "cache_read_input_tokens": 0,
+            },
+        },
+    }
+
+
+def begins(index: int, kind: str) -> dict[str, Any]:
+    """`content_block_start` of a block of `kind`, `thinking` or `text`, at `index`."""
+    block = (
+        {"type": "thinking", "thinking": "", "signature": ""}
+        if kind == "thinking"
+        else {"type": "text", "text": ""}
+    )
+    return {"type": "content_block_start", "index": index, "content_block": block}
+
+
+def piece(index: int, kind: str, said: str) -> dict[str, Any]:
+    """`content_block_delta` of one piece of `kind`, in the block at `index`."""
+    delta = (
+        {"type": "thinking_delta", "thinking": said}
+        if kind == "thinking"
+        else {"type": "text_delta", "text": said}
+    )
+    return {"type": "content_block_delta", "index": index, "delta": delta}
+
+
+def stops(index: int) -> dict[str, Any]:
+    """`content_block_stop` of the block at `index`."""
+    return {"type": "content_block_stop", "index": index}
+
+
+def ends(
+    stop_reason: str = "end_turn", *, read: int = 12, written: int = 5, from_cache: int = 0
+) -> dict[str, Any]:
+    """`message_delta`, as a program reads it: why the model stopped, and the tokens of
+    the request's row of the ledger, as a whole message says them."""
+    return {
+        "type": "message_delta",
+        "delta": {"stop_reason": stop_reason, "stop_sequence": None},
+        "usage": {
+            "input_tokens": read - from_cache,
+            "output_tokens": written,
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": from_cache,
+        },
+    }
+
+
+ENDED = {"type": "message_stop"}
+
+
+def shape(events: list[dict[str, Any]]) -> list[str]:
+    """A stream's events in short: each block's begin with its place and kind, each piece
+    and each stop with its block's place, and the others by their type."""
+    said: list[str] = []
+    for event in events:
+        match event["type"]:
+            case "content_block_start":
+                said.append(f"begin {event['index']} {event['content_block']['type']}")
+            case "content_block_delta":
+                said.append(f"piece {event['index']}")
+            case "content_block_stop":
+                said.append(f"stop {event['index']}")
+            case other:
+                said.append(other)
+    return said
+
+
+def blocks_of(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The blocks a program makes of a stream's events, as a whole message has them."""
+    made: list[dict[str, Any]] = []
+    for event in events:
+        if event["type"] == "content_block_start":
+            assert event["index"] == len(made)
+            made.append(dict(event["content_block"]))
+        elif event["type"] == "content_block_delta":
+            delta = event["delta"]
+            member = "thinking" if delta["type"] == "thinking_delta" else "text"
+            made[event["index"]][member] += delta[member]
+    return made
+
+
+def tasks_named(prefix: str) -> list[asyncio.Task[Any]]:
+    """The tasks of this process whose names start with `prefix`."""
+    return [task for task in asyncio.all_tasks() if task.get_name().startswith(prefix)]
+
+
+async def test_a_streamed_message_is_anthropics_events_and_counted_as_a_whole_one_is(
+    gateway: Gateway, lineup: Any, server_ids: Any, db: AsyncSession
+) -> None:
+    """The bytes exactly, as an event stream that a proxy passes on as it comes: each
+    event's `event:` line and its `data:` line, compact, its text as it is, a line break
+    in it escaped by JSON and a letter that isn't ASCII as it is. `message_start` with the
+    guess at what the model reads, one block of the words, a delta for each piece, and,
+    once the request is recorded, why the model stopped and its row of the ledger, which
+    is the request's, under its own id, naming the key, whose sums are one request more;
+    and the account's usage says it."""
+    lineup.add(
+        "standard",
+        TextDelta("A chain,\n"),
+        TextDelta("a crank "),
+        TextDelta("and Zürich's 北京."),
+        DONE,
+    )
+    catalog = lineup.catalog()
+    opened = await gateway.opened(
+        catalog, plans=gateway.plans(catalog, session_credits=100_000, week_credits=10**6)
+    )
+    [key_id] = await sums(db)
+
+    response = await opened.message(streamed_for(user("Name three bike parts.")))
+
+    request_id = server_ids.made[-1]
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"] == STREAM
+    assert (response.headers["cache-control"], response.headers["x-accel-buffering"]) == (
+        "no-store",
+        "no",
+    )
+    assert response.text == as_sent(
+        started(request_id, prompt_tokens([User("Name three bike parts.")])),
+        begins(0, "text"),
+        piece(0, "text", "A chain,\n"),
+        piece(0, "text", "a crank "),
+        piece(0, "text", "and Zürich's 北京."),
+        stops(0),
+        ends(),
+        ENDED,
+    )
+    assert '"text":"A chain,\\n"' in response.text
+    assert "Zürich's 北京.".encode() in response.content
+    assert b"\\u" not in response.content
+    [entry] = await ledger(db)
+    assert (entry.reservation_id, entry.key_id, entry.model, entry.credits) == (
+        request_id,
+        key_id,
+        "standard",
+        17,
+    )
+    assert (entry.input_tokens, entry.output_tokens, entry.estimated) == (12, 5, False)
+    assert await sums(db) == {key_id: (17, 1)}
+    assert await opened.session() == (17, 0)
+
+
+@pytest.mark.parametrize(
+    ("script", "shaped"),
+    [
+        (
+            (ReasoningDelta("Two "), ReasoningDelta("and two."), TextDelta("Four.")),
+            ["begin 0 thinking", "piece 0", "piece 0", "stop 0", "begin 1 text", "piece 1"],
+        ),
+        (
+            (TextDelta("One. "), ReasoningDelta("Hm."), TextDelta("Two"), TextDelta(".")),
+            [
+                "begin 0 text",
+                "piece 0",
+                "stop 0",
+                "begin 1 thinking",
+                "piece 1",
+                "stop 1",
+                "begin 2 text",
+                "piece 2",
+                "piece 2",
+            ],
+        ),
+        (
+            (ReasoningDelta("Only "), ReasoningDelta("a thought.")),
+            ["begin 0 thinking", "piece 0", "piece 0"],
+        ),
+    ],
+    ids=["a thought, then words", "words, a thought, words", "a thought alone"],
+)
+async def test_a_streams_blocks_are_the_whole_answers_each_a_run_of_one_kind(
+    gateway: Gateway, lineup: Any, script: tuple[Any, ...], shaped: list[str]
+) -> None:
+    """A block begins with the first piece of its kind, has a delta for each piece, and
+    stops when a piece of the other kind comes, before that one's block begins, or when
+    the answer has ended. So the blocks, `stop_reason`, `stop_sequence`, `model` and
+    `usage` a program makes of the stream are those of the same script asked whole,
+    member for member, a thought's signature empty."""
+    lineup.add("standard", *script, DONE, thinking=True)
+    opened = await gateway.opened(lineup.catalog())
+    sent = streamed_for(user("2+2?"), thinking={"type": "enabled", "budget_tokens": 1024})
+
+    response = await opened.message(sent)
+    whole = (await opened.message(sent | {"stream": False})).json()
+
+    events = events_of(response)
+    last_block = int(shaped[-1].split(" ")[1])
+    assert shape(events) == [
+        "message_start",
+        *shaped,
+        f"stop {last_block}",
+        "message_delta",
+        "message_stop",
+    ]
+    start, *_, said, _ = events
+    assert blocks_of(events) == whole["content"]
+    assert start["message"]["model"] == whole["model"]
+    assert said["delta"] == {
+        "stop_reason": whole["stop_reason"],
+        "stop_sequence": whole["stop_sequence"],
+    }
+    assert said["usage"] == whole["usage"]
+
+
+@pytest.mark.parametrize(
+    ("finish", "counted"),
+    [
+        (Finish(FinishReason.STOP, Usage(12, 5)), (12, 0, 5)),
+        (Finish(FinishReason.STOP, Usage(12, 5, cached_input_tokens=4)), (12, 4, 5)),
+        (Finish(FinishReason.STOP, Usage(12, 5, cached_input_tokens=40)), (12, 12, 5)),
+        (Finish(FinishReason.STOP, None), None),
+    ],
+    ids=["its provider's count", "some read from the cache", "more than was read", "a guess"],
+)
+async def test_message_start_says_the_counts_guess_and_message_delta_the_ledgers_row(
+    gateway: Gateway,
+    lineup: Any,
+    db: AsyncSession,
+    finish: Finish,
+    counted: tuple[int, int, int] | None,
+) -> None:
+    """At the first piece nothing is counted yet: `message_start` says Actio's guess at
+    what the model reads, the very number `POST /v1/messages/count_tokens` answers for
+    the same model, messages and instructions, and zeros beside it. `message_delta` says
+    the request's row of the ledger, what was read from the cache apart, no more than
+    was read: the provider's count, or a guess where it gave none."""
+    lineup.add("standard", TextDelta("A spoke wrench."), finish)
+    opened = await gateway.opened(lineup.catalog())
+    conversation = (user("Name a tool."), assistant([text("A pump.")]), user("Another?"))
+
+    count = await opened.count(counting(*conversation, system="Be brief."))
+    response = await opened.message(streamed_for(*conversation, system="Be brief."))
+
+    guess = count.json()["input_tokens"]
+    if counted is None:
+        counted = (guess, 0, tokens_in("A spoke wrench."))
+    read, from_cache, written = counted
+    events = events_of(response)
+    assert events[0]["message"]["usage"] == {
+        "input_tokens": guess,
+        "output_tokens": 0,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0,
+    }
+    assert events[-2] == ends(read=read, from_cache=from_cache, written=written)
+    [entry] = await ledger(db)
+    assert (entry.input_tokens, min(entry.cached_input_tokens, entry.input_tokens)) == (
+        read,
+        from_cache,
+    )
+    assert entry.output_tokens == written
+
+
+async def test_a_stand_in_is_named_at_message_start_with_what_it_reads(
+    gateway: Gateway, lineup: Any, server_ids: Any, db: AsyncSession
+) -> None:
+    """The asked model failed before its first word: `message_start` names the one asked
+    in its place, and the guess at what that one reads; the ledger's row is the asked
+    model's, at its price. The number alone doesn't say whose reading it is: a message's
+    messages carry no thought's signature, the one thing two models read differently, so
+    every model here reads the request as the same number of tokens."""
+    lineup.add("deep", ProviderUnavailableError("busy"), then=["plain"])
+    lineup.add("plain", TextDelta("From the "), TextDelta("stand-in."), DONE)
+    catalog = lineup.catalog()
+    plans = gateway.plans(
+        catalog,
+        prices={
+            "deep": {"input": 2_000_000, "output": 2_000_000},
+            "plain": {"input": 0, "output": 0},
+        },
+    )
+    opened = await gateway.opened(catalog, plans=plans)
+
+    response = await opened.message(streamed_for(QUESTION, model="deep"))
+
+    reads = catalog.get("plain").reads(prompt_tokens([User("Name a bike part.")]), 0)
+    assert events_of(response) == [
+        started(server_ids.made[-1], reads, model="plain"),
+        begins(0, "text"),
+        piece(0, "text", "From the "),
+        piece(0, "text", "stand-in."),
+        stops(0),
+        ends(),
+        ENDED,
+    ]
+    [entry] = await ledger(db)
+    assert (entry.model, entry.credits) == ("deep", 34)
+
+
+async def test_a_stand_in_that_writes_nothing_is_named_at_message_start_all_the_same(
+    gateway: Gateway, lineup: Any, server_ids: Any
+) -> None:
+    """No piece ever said who writes: the ending does."""
+    lineup.add("deep", ProviderUnavailableError("busy"), then=["plain"])
+    lineup.add("plain", Finish(FinishReason.STOP, Usage(input_tokens=12, output_tokens=0)))
+    opened = await gateway.opened(lineup.catalog())
+
+    response = await opened.message(streamed_for(QUESTION, model="deep"))
+
+    [start, *_] = events_of(response)
+    assert start == started(
+        server_ids.made[-1], prompt_tokens([User("Name a bike part.")]), model="plain"
+    )
+
+
+async def test_an_answer_of_no_piece_is_a_stream_of_three_events(
+    gateway: Gateway, lineup: Any, server_ids: Any
+) -> None:
+    """The model wrote nothing, and finished: no piece ever began the stream, and it is
+    one when the request is over: `message_start`, `message_delta` and `message_stop`,
+    and no block."""
+    lineup.add("standard", Finish(FinishReason.STOP, Usage(input_tokens=12, output_tokens=0)))
+    opened = await gateway.opened(lineup.catalog())
+
+    response = await opened.message(streamed_for(QUESTION))
+
+    assert response.status_code == 200, response.text
+    assert events_of(response) == [
+        started(server_ids.made[-1], prompt_tokens([User("Name a bike part.")])),
+        ends(written=0),
+        ENDED,
+    ]
+
+
+@pytest.mark.parametrize(
+    ("script", "estimated"),
+    [
+        ((TextDelta("Cut"), Finish(FinishReason.LENGTH, Usage(40, 5))), False),
+        ((TextDelta("Half an answer"), TookTooLongError("over")), True),
+    ],
+    ids=["at its longest", "at its server's time"],
+)
+async def test_an_answer_cut_at_its_longest_or_its_servers_time_says_max_tokens(
+    gateway: Gateway,
+    lineup: Any,
+    db: AsyncSession,
+    script: tuple[Any, ...],
+    estimated: bool,
+) -> None:
+    """The one at its server's time, with something written, is counted by guess."""
+    lineup.add("standard", *script)
+    opened = await gateway.opened(lineup.catalog())
+
+    response = await opened.message(streamed_for(QUESTION))
+
+    *_, said, last = events_of(response)
+    assert said["delta"] == {"stop_reason": "max_tokens", "stop_sequence": None}
+    assert last == ENDED
+    [entry] = await ledger(db)
+    assert entry.estimated is estimated
+
+
+@pytest.mark.parametrize(
+    ("then", "kind", "said", "counted"),
+    [
+        (StreamInterruptedError("cut"), "api_error", BROKE_OFF, False),
+        (
+            ToolCall("call_1", "get_weather", {"city": "İzmir"}),
+            "api_error",
+            "The model's server failed. What the model wrote was counted against this key's"
+            " account.",
+            True,
+        ),
+    ],
+    ids=["its model's stream broke off", "its model called a tool"],
+)
+async def test_what_goes_wrong_after_the_first_piece_is_the_streams_last_event(
+    gateway: Gateway,
+    lineup: Any,
+    server_ids: Any,
+    db: AsyncSession,
+    then: Any,
+    kind: str,
+    said: str,
+    counted: bool,
+) -> None:
+    """200, the events so far, and the error a whole answer would have been given, its
+    status's type and its words, as the last event: no `content_block_stop` for the open
+    block, no `message_delta` and no `message_stop`. A model that called a tool, offered
+    none, is counted, which its words say; a stream that broke off costs nothing. Either
+    leaves no task behind."""
+    lineup.add(
+        "standard", TextDelta("Half an "), then, Finish(FinishReason.TOOL_CALLS, Usage(1, 1))
+    )
+    opened = await gateway.opened(lineup.catalog())
+
+    response = await opened.message(streamed_for(QUESTION))
+
+    assert response.status_code == 200
+    assert events_of(response) == [
+        started(server_ids.made[-1], prompt_tokens([User("Name a bike part.")])),
+        begins(0, "text"),
+        piece(0, "text", "Half an "),
+        anthropics(said, kind),
+    ]
+    assert len(await ledger(db)) == int(counted)
+    assert [tasks_named(prefix) for prefix in ("request-", "hang-up-", "hold-")] == [[], [], []]
+
+
+@pytest.mark.parametrize(
+    ("script", "written"), [(("Half an ",), True), ((), False)], ids=["after a piece", "before"]
+)
+async def test_a_shutdown_ends_a_streamed_message_with_its_error_or_before_a_piece_its_503(
+    open_app: Any,
+    settings: Settings,
+    migrated: str,
+    lineup: Any,
+    plans_with: Any,
+    server_ids: Any,
+    db: AsyncSession,
+    script: tuple[str, ...],
+    written: bool,
+) -> None:
+    """After the runner's grace, none here: with a piece streamed, the stream's last
+    event, `overloaded_error`; before one, the 503 a whole message gets. Either costs
+    nothing."""
+    assert migrated
+    never = asyncio.Event()
+    model = lineup.add("standard", *(TextDelta(words) for words in script), never, DONE)
+    plans = plans_with(plans={"dev": developer()}, models=lineup.names)
+    async with (
+        asyncio.timeout(PATIENCE_S),
+        open_app(settings, catalog=lineup.catalog(), plans=plans) as program,
+    ):
+        assert (await program.post("/api/account", json=DENIZ)).status_code == 201
+        await accounts.put_on_plan(db, email=DENIZ["email"], plan="dev")
+        await db.commit()
+        made = await program.post(
+            "/api/keys", json={"name": "Script", "password": DENIZ["password"]}
+        )
+        program.cookies.clear()
+        asking = asyncio.create_task(
+            program.post(MESSAGES, json=streamed_for(QUESTION), headers=bearer(made.json()["key"]))
+        )
+        await asyncio.wait_for(model.waiting.wait(), PATIENCE_S)
+        # Leaving the block is the shutdown.
+    response = await asyncio.wait_for(asking, PATIENCE_S)
+
+    stopping = anthropics(STOPPING, "overloaded_error")
+    if written:
+        assert response.status_code == 200
+        assert events_of(response) == [
+            started(server_ids.made[-1], prompt_tokens([User("Name a bike part.")])),
+            begins(0, "text"),
+            piece(0, "text", "Half an "),
+            stopping,
+        ]
+    else:
+        assert (response.status_code, response.headers["content-type"]) == (503, JSON)
+        assert response.json() == stopping
+    assert model.closed.is_set()
+    assert await ledger(db) == []
+
+
+@pytest.mark.parametrize("script", [("Fine.",), ()], ids=["after a piece", "no piece"])
+async def test_a_streamed_message_whose_row_cant_be_written_ends_with_its_error_or_its_503(
+    gateway: Gateway,
+    lineup: Any,
+    server_ids: Any,
+    db: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    script: tuple[str, ...],
+) -> None:
+    """The model finished, and how it ended would have been said: the row isn't there.
+    After a piece, the stream's last event is the error a whole message is given for it,
+    and no `message_delta`; for an answer of no piece, nothing of a stream had begun, and
+    it is that 503."""
+    lineup.add("standard", *(TextDelta(words) for words in script), DONE)
+    catalog = lineup.catalog()
+    opened = await gateway.opened(
+        catalog, plans=gateway.plans(catalog, session_credits=100_000, week_credits=10**6)
+    )
+
+    def cannot_write(*_args: Any, **_kwargs: Any) -> int:
+        raise OperationalError("INSERT INTO usage_ledger", None, OSError("connection lost"))
+
+    monkeypatch.setattr(UsageLimits, "record", cannot_write)
+
+    response = await opened.message(streamed_for(QUESTION))
+
+    unavailable = anthropics(UNAVAILABLE, "overloaded_error")
+    if script:
+        assert events_of(response) == [
+            started(server_ids.made[-1], prompt_tokens([User("Name a bike part.")])),
+            begins(0, "text"),
+            piece(0, "text", "Fine."),
+            unavailable,
+        ]
+    else:
+        assert (response.status_code, response.headers["content-type"]) == (503, JSON)
+        assert response.json() == unavailable
+    assert await ledger(db) == []
+    assert await opened.session() == (0, 0)
+
+
+@pytest.mark.parametrize("script", [("Half an ",), ()], ids=["after a piece", "before"])
+async def test_a_mistake_of_actios_own_in_a_streamed_message_is_its_error_and_one_trace(
+    gateway: Gateway,
+    lineup: Any,
+    server_ids: Any,
+    db: AsyncSession,
+    caplog: pytest.LogCaptureFixture,
+    script: tuple[str, ...],
+) -> None:
+    """After a piece: the stream's last event, 500's `api_error` in a failed answer's
+    words, and one line of the log with its trace, by the request's id, once the response
+    is over. Before one: raised by the route, as for a whole message. Never a line of the
+    runner's, and nothing counted."""
+    lineup.add(
+        "standard",
+        *(TextDelta(words) for words in script),
+        RuntimeError("something of Actio's own"),
+    )
+    opened = await gateway.opened(lineup.catalog())
+
+    if not script:
+        with pytest.raises(RuntimeError, match="something of Actio's own"):
+            await opened.message(streamed_for(QUESTION))
+    else:
+        response = await opened.message(streamed_for(QUESTION))
+        request_id = server_ids.made[-1]
+        assert events_of(response) == [
+            started(request_id, prompt_tokens([User("Name a bike part.")])),
+            begins(0, "text"),
+            piece(0, "text", "Half an "),
+            anthropics(INTERNAL, "api_error"),
+        ]
+        traced = [record for record in caplog.records if record.exc_info is not None]
+        assert [record.getMessage() for record in traced] == [
+            f"request {request_id}: something went wrong while its answer was streamed"
+        ]
+        exc_info = traced[0].exc_info
+        assert exc_info is not None
+        assert isinstance(exc_info[1], RuntimeError)
+        assert exc_info[2] is not None
+    assert "it ended with an error" not in caplog.text
+    assert await ledger(db) == []
+    assert tasks_named("request-") == []
+
+
+REFUSED_BEFORE = [
+    "its model failed",
+    "a model nobody offers",
+    "reasoning of a model that can't",
+    "the usage limit",
+    "refused for now",
+    "the key's pace",
+    "its number under way",
+]
+
+
+@pytest.mark.parametrize("why", REFUSED_BEFORE)
+async def test_before_the_first_piece_a_streamed_message_is_its_status_and_its_json(
+    gateway: Gateway, lineup: Any, clock: Any, why: str
+) -> None:
+    """Nothing of a stream had begun: the status, Anthropic's error as JSON and the
+    headers a whole message gets, never an event stream."""
+    hold = asyncio.Event()
+    script: list[Any] = [hold, TextDelta("Fine."), DONE] if why == "its number under way" else []
+    model = lineup.add(
+        "standard",
+        *(script or [ProviderUnavailableError("busy")]),
+        thinking=why != "reasoning of a model that can't",
+    )
+    catalog = lineup.catalog()
+    if why == "refused for now":
+        catalog.get("standard").own_wait.told(clock.now + timedelta(seconds=121))
+    more: dict[str, Any] = {
+        "the usage limit": {"session_credits": 10, "week_credits": 100},
+        "the key's pace": {"key_requests_a_minute": 1},
+        "its number under way": {"key_answers_at_once": 1},
+    }.get(why, {})
+    opened = await gateway.opened(catalog, plans=gateway.plans(catalog, **more))
+    sent = streamed_for(
+        QUESTION,
+        model="zeppelin" if why == "a model nobody offers" else "standard",
+        thinking={"type": "enabled"},
+    )
+    under_way = None
+    if why == "the key's pace":
+        model.script = [TextDelta("Fine."), DONE]
+        assert (await opened.message()).status_code == 200
+    if why == "its number under way":
+        under_way = opened.messaging()
+        await asyncio.wait_for(model.waiting.wait(), PATIENCE_S)
+
+    try:
+        response = await opened.message(sent)
+    finally:
+        hold.set()
+    if under_way is not None:
+        assert (await asyncio.wait_for(under_way, PATIENCE_S)).status_code == 200
+
+    expected: dict[str, tuple[int, str, str, dict[str, str]]] = {
+        "its model failed": (
+            503,
+            "overloaded_error",
+            "The model's server can't be reached, or is too busy. Try again in a moment.",
+            {},
+        ),
+        "a model nobody offers": (404, "not_found_error", NO_SUCH_MODEL, {}),
+        "reasoning of a model that can't": (400, "invalid_request_error", CANT_THINK, {}),
+        "the usage limit": (
+            429,
+            "rate_limit_error",
+            "This request alone needs more than the plan of this key's account allows in a"
+            " session.",
+            {"x-should-retry": "false"},
+        ),
+        "refused for now": (
+            429,
+            "rate_limit_error",
+            "This model can't take this request right now: this installation has reached a"
+            " limit of its models' providers. Try again in 3 minutes.",
+            {"retry-after": "121", "x-should-retry": "false"},
+        ),
+        "the key's pace": (429, "rate_limit_error", too_fast("message"), {"retry-after": "60"}),
+        "its number under way": (429, "rate_limit_error", too_many("messages"), {}),
+    }
+    status, kind, said, headers = expected[why]
+    assert (response.status_code, response.headers["content-type"]) == (status, JSON)
+    assert response.json() == anthropics(said, kind)
+    for header in ("retry-after", "x-should-retry"):
+        assert response.headers.get(header) == headers.get(header), header
+
+
+async def test_a_streamed_message_takes_from_the_pace_and_the_number_a_chat_completion_does(
+    gateway: Gateway, lineup: Any, server_ids: Any, db: AsyncSession
+) -> None:
+    """Two a minute and one at once: while a streamed message is under way, after its
+    first piece, a chat completion of its key passes the pace and is refused for the
+    number; once the message is answered, the next is refused for the pace, the two
+    having taken it. Each refusal in OpenAI's form and words. The message's row of the
+    ledger names its key, whose sums are one request more."""
+    hold = asyncio.Event()
+    model = lineup.add("standard", TextDelta("Half "), hold, TextDelta("and the rest."), DONE)
+    catalog = lineup.catalog()
+    opened = await gateway.opened(
+        catalog, plans=gateway.plans(catalog, key_requests_a_minute=2, key_answers_at_once=1)
+    )
+    [key_id] = await sums(db)
+
+    streaming = opened.messaging(streamed_for(QUESTION))
+    try:
+        await asyncio.wait_for(model.waiting.wait(), PATIENCE_S)
+        request_id = server_ids.made[-1]
+        while_streaming = await asyncio.wait_for(opened.asking(), PATIENCE_S)
+    finally:
+        hold.set()
+    streamed = await asyncio.wait_for(streaming, PATIENCE_S)
+    after_it = await asyncio.wait_for(opened.asking(), PATIENCE_S)
+
+    assert streamed.status_code == 200
+    assert blocks_of(events_of(streamed)) == [text("Half and the rest.")]
+    assert (while_streaming.status_code, after_it.status_code) == (429, 429)
+    assert while_streaming.json() == openais(
+        too_many("chat completions"), kind="rate_limit_error", code="rate_limit_exceeded"
+    )
+    assert after_it.json() == openais(
+        'This key asks faster than the plan of its account, "Developer", allows: 2 chat'
+        " completions a minute. Try again in 30 seconds.",
+        kind="rate_limit_error",
+        code="rate_limit_exceeded",
+    )
+    [entry] = await ledger(db)
+    assert (entry.reservation_id, entry.key_id) == (request_id, key_id)
+    assert await sums(db) == {key_id: (entry.credits, 1)}
+
+
+@pytest.mark.parametrize("stream", [False, None], ids=["false", "left out"])
+async def test_a_message_not_asked_to_be_streamed_is_whole_as_before(
+    gateway: Gateway, lineup: Any, server_ids: Any, stream: bool | None
+) -> None:
+    """`stream: false`, or no `stream`: the whole message, as JSON."""
+    lineup.add("standard", TextDelta("A chain, "), TextDelta("and a crank."), DONE)
+    opened = await gateway.opened(lineup.catalog())
+    sent = asked_for(QUESTION) | ({} if stream is None else {"stream": stream})
+
+    response = await opened.message(sent)
+
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"] == JSON
+    assert response.json() == a_message(server_ids.made[-1], [text("A chain, and a crank.")])
+
+
+async def test_the_log_says_nothing_of_a_streamed_messages_messages_or_its_answer(
+    gateway: Gateway, lineup: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """At any level: a stream that completed, and one that broke off after its first
+    words, never a word of the question, the instructions, a thought or the answer."""
+    caplog.set_level(logging.DEBUG)
+    model = lineup.add(
+        "standard",
+        ReasoningDelta("THOUGHTMARK"),
+        TextDelta("ANSWERMARK"),
+        Finish(FinishReason.STOP, Usage(input_tokens=-1, output_tokens=1)),
+        thinking=True,
+    )
+    opened = await gateway.opened(lineup.catalog())
+    sent = streamed_for(
+        user("QUESTIONMARK"), system="SYSTEMMARK", thinking={"type": "enabled", "budget_tokens": 1}
+    )
+
+    answered = await opened.message(sent)
+    model.script = [TextDelta("ANSWERMARK"), StreamInterruptedError("ANSWERMARK QUESTIONMARK")]
+    broke_off = await opened.message(sent)
+
+    assert [event["type"] for event in events_of(answered)][-1] == "message_stop"
+    assert [event["type"] for event in events_of(broke_off)][-1] == "error"
+    assert sum("counts that can't be right" in m for m in caplog.messages) == 1
+    assert sum("the model failed (StreamInterruptedError)" in m for m in caplog.messages) == 1
+    for record in caplog.records:
+        written = " ".join([record.getMessage(), str(record.args), record.exc_text or ""])
+        assert "MARK" not in written, record.getMessage()
 
 
 async def test_the_log_names_the_key_first_and_nothing_of_the_messages_or_the_answer(

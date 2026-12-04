@@ -1,18 +1,16 @@
-// The developer gateway's messages' paths through the whole stack (ADR 0043, ADR 0044): a
-// key made in the account's place on the page counts a request's tokens with Anthropic's
-// own JavaScript SDK, pointed at the stack's address and trying nothing twice, which
-// costs the account nothing, and is given a whole message by the fake model, which the
-// account's usage counts, and so does the key itself; and the refusals there are
-// Anthropic's errors, which the SDK reads, a message asked to be streamed among them,
-// and the proxy's refusal of a body too large, which is in the form the API answers the
-// same path in. What the routes answer, member by member, and the guess the count says,
-// are the API's tests' (apps/api/tests/test_messages_api.py).
+// The developer gateway's messages' paths through the whole stack (ADR 0043, ADR 0044,
+// ADR 0045): a key made in the account's place on the page counts a request's tokens with
+// Anthropic's own JavaScript SDK, pointed at the stack's address and trying nothing
+// twice, which costs the account nothing, and is given a message by the fake model, whole
+// and streamed through the proxy as it is written, which the account's usage counts, and
+// so does the key itself; a stream that breaks off is the SDK's error; and the refusals
+// there are Anthropic's errors, which the SDK reads, and the proxy's refusal of a body too
+// large, which is in the form the API answers the same path in. What the routes answer,
+// member by member, and the guess the count says, are the API's tests'
+// (apps/api/tests/test_messages_api.py).
 import { randomInt } from "node:crypto";
 
-import Anthropic, {
-  AuthenticationError,
-  BadRequestError,
-} from "@anthropic-ai/sdk";
+import Anthropic, { APIError, AuthenticationError } from "@anthropic-ai/sdk";
 
 import { anAccountsKeys, make } from "./api-keys";
 import { expect, test } from "./chat";
@@ -167,7 +165,92 @@ test("a key made in the page is given a whole message with Anthropic's SDK, whic
   ]);
 });
 
-test("a message asked to be streamed is the SDK's bad request, in the words that say to leave stream out", async ({
+test("a streamed message arrives through the proxy as it is written, as an event stream, with its usage, which the account's usage and the key's spent count", async ({
+  chat,
+  page,
+  baseURL,
+}) => {
+  const { keys } = await anAccountsKeys(chat, page);
+  const sdk = messagesAt(await make(keys, "SDK"), baseURL);
+  const asked = question("[[pace: 0.25]] Name three bike parts.");
+
+  // The fake writes a piece every quarter of a second: five pieces of words.
+  const { data: stream, response } = await sdk.messages
+    .create({
+      model: "standard",
+      max_tokens: 64,
+      messages: asked,
+      stream: true,
+    })
+    .withResponse();
+  let words = "";
+  const arrived: number[] = [];
+  let guessed: unknown = null;
+  let counted: unknown = null;
+  for await (const event of stream) {
+    if (event.type === "message_start") guessed = event.message.usage;
+    if (
+      event.type === "content_block_delta" &&
+      event.delta.type === "text_delta"
+    ) {
+      words += event.delta.text;
+      arrived.push(Date.now());
+    }
+    if (event.type === "message_delta") counted = event.usage;
+  }
+  const count = await sdk.messages.countTokens({
+    model: "standard",
+    messages: asked,
+  });
+
+  expect(response.headers.get("content-type")).toBe(
+    "text/event-stream; charset=utf-8",
+  );
+  // Asked for gzip, as Node's fetch asks for every request of the SDK's, a streamed one
+  // too, and passed on as it is: each piece at once.
+  expect(response.headers.get("content-encoding")).toBeNull();
+  expect(words).toBe("Echo: Name three bike parts.");
+  expect(arrived).toHaveLength(5);
+  // The fake wrote its first piece and its last a second apart: an answer cut up once it
+  // was whole would have come all at once.
+  expect((arrived.at(-1) ?? 0) - (arrived[0] ?? 0)).toBeGreaterThan(500);
+  // At its start, Actio's guess at what the model reads, the count's; at its end, what
+  // was counted: the fake counts a word as a token, its directive's two among them, six
+  // read and five written.
+  expect(guessed).toEqual({
+    input_tokens: count.input_tokens,
+    output_tokens: 0,
+    cache_creation_input_tokens: 0,
+    cache_read_input_tokens: 0,
+  });
+  expect(counted).toEqual({
+    input_tokens: 6,
+    output_tokens: 5,
+    cache_creation_input_tokens: 0,
+    cache_read_input_tokens: 0,
+  });
+  // What the page reads, with its session: a credit a word here, counted once for the
+  // account and once for its key, one request.
+  const usage = await page.request.get("/api/usage");
+  expect(usage.status()).toBe(200);
+  const { windows } = (await usage.json()) as {
+    windows: { name: string; used: number; reserved: number }[];
+  };
+  expect(windows.find((window) => window.name === "session")).toMatchObject({
+    used: 11,
+    reserved: 0,
+  });
+  const listed = await page.request.get("/api/keys");
+  expect(listed.status()).toBe(200);
+  const { keys: spent } = (await listed.json()) as {
+    keys: { name: string; spent: unknown }[];
+  };
+  expect(spent.map((key) => ({ name: key.name, spent: key.spent }))).toEqual([
+    { name: "SDK", spent: { credits: 11, requests: 1 } },
+  ]);
+});
+
+test("a streamed message that breaks off after its first words is the SDK's error, with no status", async ({
   chat,
   page,
   baseURL,
@@ -175,21 +258,34 @@ test("a message asked to be streamed is the SDK's bad request, in the words that
   const { keys } = await anAccountsKeys(chat, page);
   const sdk = messagesAt(await make(keys, "SDK"), baseURL);
 
-  const streamed = await refusal(
-    sdk.messages.create({
-      model: "standard",
-      max_tokens: 64,
-      messages: question("Name a bike part."),
-      stream: true,
-    }),
+  // The fake streams two pieces, and its stream ends without finishing.
+  const stream = await sdk.messages.create({
+    model: "standard",
+    max_tokens: 64,
+    messages: question("[[drop: 2]] Name three bike parts."),
+    stream: true,
+  });
+  let words = "";
+  const brokeOff = await refusal(
+    (async () => {
+      for await (const event of stream) {
+        if (
+          event.type === "content_block_delta" &&
+          event.delta.type === "text_delta"
+        ) {
+          words += event.delta.text;
+        }
+      }
+    })(),
   );
 
-  expect(streamed).toBeInstanceOf(BadRequestError);
-  expect(streamed).toMatchObject({
-    status: 400,
-    type: "invalid_request_error",
+  expect(words).toBe("Echo: Name ");
+  expect(brokeOff).toBeInstanceOf(APIError);
+  expect(brokeOff).toMatchObject({
+    status: undefined,
+    type: "api_error",
     apiMessage:
-      "`stream`: An answer isn't streamed here: leave `stream` out, or send false.",
+      "The answer broke off: nothing more of it came from the model's server. Try again in a moment.",
     requestID: null,
   });
 });

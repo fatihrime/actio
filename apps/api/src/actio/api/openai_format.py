@@ -89,8 +89,8 @@ Anthropic's form instead (ADR 0043).
 
 import json
 import uuid
-from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Annotated, Any, Literal, Self
 
@@ -111,6 +111,7 @@ from actio.api.described import Described
 from actio.api.no_store import NO_STORE
 from actio.chat.answering import Kind
 from actio.chat.parts import Part, ReasoningPart, TextPart
+from actio.chat.relay import Called, Handed, Piece
 from actio.core.text import NESTED_AT_MOST, TooDeepError, storable_json
 from actio_llm import (
     Assistant,
@@ -1226,11 +1227,11 @@ class ChatCompletionChunk(Described):
 
 CHUNK_SCHEMA = "#/components/schemas/ChatCompletionChunk"
 """Where the API's description has a chunk's schema. No route answers with a chunk as its
-model, so the framework would leave it out: `actio.api.problems.describe` puts it there,
-beside OpenAI's error, which no route answers with either."""
+model, so the framework would leave it out: `actio.api.gateway.describe_streams` puts it
+there, beside a streamed message's events."""
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class Stream:
     """The events of one streamed answer, each a chunk with the request's own id, the
     moment it came, and the name of the model that writes it."""
@@ -1241,10 +1242,36 @@ class Stream:
     with_usage: bool
     """Whether the request asked for the tokens counted (`with_usage`): then every chunk
     says `usage`."""
+    calls: int = field(default=0, init=False)
+    """How many calls of tools were handed on: the next one's place among them."""
 
     def begun(self) -> bytes:
         """The first chunk: the role, and no words yet."""
         return self._chunk(ChatCompletionChunkDelta(role="assistant", content=""))
+
+    def handed(self, handed: Handed) -> Iterator[bytes]:
+        """The chunk of one piece of the answer, or of one call of a tool, as it was
+        handed on: each call has its place among the calls, from 0."""
+        match handed:
+            case Called(call=call):
+                yield self.called(self.calls, call)
+                self.calls += 1
+            case Piece(kind=kind, text=text):
+                yield self.piece(kind, text)
+
+    def ended(
+        self, finish_reason: str | None, *, read: int, from_cache: int, written: int
+    ) -> Iterator[bytes]:
+        """The last events, once the request is recorded: the last chunk, why the model
+        stopped, from the words its ending is recorded with; for a request that asked for
+        them, the tokens counted, of the `read`, those `from_cache`, and those `written`
+        (`usage`); and `[DONE]`."""
+        yield self.finished(finish_reason)
+        if self.with_usage:
+            yield self.counted(
+                usage(prompt_tokens=read, cached_tokens=from_cache, completion_tokens=written)
+            )
+        yield DONE
 
     def piece(self, kind: Kind, text: str) -> bytes:
         """The chunk of one piece of the answer: a thought's, or the words'."""

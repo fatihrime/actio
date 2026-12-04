@@ -40,6 +40,7 @@ error response the `Problem` schema, or under `/v1/` OpenAI's error, and on the 
 paths Anthropic's, where the framework would describe a body this API never sends.
 """
 
+from collections.abc import Callable
 from http import HTTPStatus
 from typing import Any
 
@@ -185,9 +186,8 @@ def describe(document: dict[str, Any]) -> None:
       the gateway's paths, its messages' among them, it is taken out: there a body that
       isn't of the expected form is answered 400, which a route that takes one lists
       itself, and a path's text is never refused, so none answers 422.
-    - The gateway's three schemas that no route names as its model are among the
-      schemas: OpenAI's error, Anthropic's, and a chunk of a streamed chat completion,
-      which the route's 200 names for its stream (`openai_format.CHUNK_SCHEMA`).
+    - The gateway's two errors, which no route names as its model, are among the
+      schemas: OpenAI's, and Anthropic's.
     """
     schemas = document.setdefault("components", {}).setdefault("schemas", {})
     schemas["Problem"] = ProblemDocument.model_json_schema()
@@ -195,7 +195,6 @@ def describe(document: dict[str, Any]) -> None:
     refs, defined = models_json_schema(
         [
             (openai_format.OpenAIErrorResponse, "serialization"),
-            (openai_format.ChatCompletionChunk, "serialization"),
             (anthropic_format.AnthropicErrorResponse, "serialization"),
         ],
         ref_template="#/components/schemas/{model}",
@@ -203,8 +202,6 @@ def describe(document: dict[str, Any]) -> None:
     gateway_schema = refs[(openai_format.OpenAIErrorResponse, "serialization")]
     messages_schema = refs[(anthropic_format.AnthropicErrorResponse, "serialization")]
     for name, schema in defined["$defs"].items():
-        # A part a route's own model has too, such as a chunk's usage, is the
-        # framework's already, and stays as it wrote it.
         schemas.setdefault(name, schema)
     gateway_content = {"application/json": {"schema": gateway_schema}}
     messages_content = {"application/json": {"schema": messages_schema}}
@@ -230,10 +227,12 @@ def describe(document: dict[str, Any]) -> None:
     schemas.pop("ValidationError", None)
 
 
-def install(app: FastAPI) -> None:
+def install(app: FastAPI, *, also: Callable[[dict[str, Any]], None] | None = None) -> None:
     """Make every error `app` returns a problem document, or OpenAI's error on the
     gateway's paths and Anthropic's on its messages', a mistake of its own nobody caught
-    among them, and its description say so."""
+    among them, and its description say so. `also` says in the description, once it is
+    built, after the errors, what no route names as its model and isn't an error, such
+    as what the gateway streams: this module knows nothing of it."""
     describe_routes = app.openapi
 
     def openapi() -> dict[str, Any]:
@@ -241,6 +240,8 @@ def install(app: FastAPI) -> None:
         document = describe_routes()  # builds the description once, then keeps it
         if not described:
             describe(document)
+            if also is not None:
+                also(document)
         return document
 
     app.openapi = openapi  # type: ignore[method-assign]

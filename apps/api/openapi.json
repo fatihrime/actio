@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Actio",
-    "description": "Actio's HTTP API, which its web app is built on.\n\n- **Sessions.** A route needs a session, a guest's included: all but the health checks,\n  the routes that start a session, `DELETE /api/session`, and those that take an API\n  key. A session lives in a cookie: start one with `POST /api/session/guest`. Without\n  one the answer is 401.\n- **API keys.** An account makes them in its session, with `POST /api/keys` and its\n  password, which counts as a password attempt as a login does, as many as its plan\n  allows, and that answer is the only one that holds a key whole. A request\n  sends a key as `Authorization: Bearer act_…` or in `x-api-key`. `GET /api/key`, which\n  says what the key is, and the routes under `/v1`, which list the models on offer and\n  answer a chat completion in the form OpenAI's API has, and answer a message and count\n  a request's tokens in the form Anthropic's has, take a key and no session: without a\n  key that is known the answer is 401, and 403 when the plan of the key's account allows\n  none.\n- **Errors.** Every error is an RFC 9457 problem document (`application/problem+json`):\n  see the `Problem` schema. Under `/v1/` it is OpenAI's error instead, which OpenAI's\n  SDKs read: see `OpenAIErrorResponse`; and on `/v1/messages` and every path below it,\n  Anthropic's, which Anthropic's SDKs read: see `AnthropicErrorResponse`. A request that\n  changes something, sent by a page on another site, is answered 403.\n- **Answers from a model** are streamed: see `POST /api/conversations/{id}/turns`. An\n  answer is written whether or not anyone reads along. It can be joined again, and\n  stopped, by the turn's id. A program with an API key is given a whole answer at\n  `POST /v1/chat/completions`, or at `POST /v1/messages`, counted against the usage\n  limits of the key's account as a turn is.\n- **Usage is limited** per session and per week. `GET /api/usage` says how much is\n  left, and a question that no longer fits is answered 429, with when it will. A plan\n  may also limit how many answers are written for one account at once, and an account\n  reads along with only so many at once: past either, the answer is 429 too.\n",
+    "description": "Actio's HTTP API, which its web app is built on.\n\n- **Sessions.** A route needs a session, a guest's included: all but the health checks,\n  the routes that start a session, `DELETE /api/session`, and those that take an API\n  key. A session lives in a cookie: start one with `POST /api/session/guest`. Without\n  one the answer is 401.\n- **API keys.** An account makes them in its session, with `POST /api/keys` and its\n  password, which counts as a password attempt as a login does, as many as its plan\n  allows, and that answer is the only one that holds a key whole. A request\n  sends a key as `Authorization: Bearer act_…` or in `x-api-key`. `GET /api/key`, which\n  says what the key is, and the routes under `/v1`, which list the models on offer and\n  answer a chat completion in the form OpenAI's API has, and answer a message and count\n  a request's tokens in the form Anthropic's has, take a key and no session: without a\n  key that is known the answer is 401, and 403 when the plan of the key's account allows\n  none.\n- **Errors.** Every error is an RFC 9457 problem document (`application/problem+json`):\n  see the `Problem` schema. Under `/v1/` it is OpenAI's error instead, which OpenAI's\n  SDKs read: see `OpenAIErrorResponse`; and on `/v1/messages` and every path below it,\n  Anthropic's, which Anthropic's SDKs read: see `AnthropicErrorResponse`. A request that\n  changes something, sent by a page on another site, is answered 403.\n- **Answers from a model** are streamed: see `POST /api/conversations/{id}/turns`. An\n  answer is written whether or not anyone reads along. It can be joined again, and\n  stopped, by the turn's id. A program with an API key is given an answer at\n  `POST /v1/chat/completions`, or at `POST /v1/messages`, whole or as it is written,\n  counted against the usage limits of the key's account as a turn is.\n- **Usage is limited** per session and per week. `GET /api/usage` says how much is\n  left, and a question that no longer fits is answered 429, with when it will. A plan\n  may also limit how many answers are written for one account at once, and an account\n  reads along with only so many at once: past either, the answer is 429 too.\n",
     "version": "0.2.0"
   },
   "paths": {
@@ -1720,7 +1720,7 @@
           "gateway"
         ],
         "summary": "Create Message",
-        "description": "An answer to the request's messages, whole, in the form Anthropic's Messages API\ngives a message: a block for each part of what the model wrote, in its order, what\nit thought and its words. It is asked as a chat completion is, with the same limits,\nrefusals and failures, which say themselves in Anthropic's form.\n\nWhen the model can't answer before its first word, a model asked in its place does,\nas `GET /api/models` lists them (`then`): the answer's `model` names the model that\nwrote it. The request costs what a request to the model named costs, whoever\nanswers, and its credits are counted for the key's account, as the usage limits of\nits plan allow: `GET /api/usage` says how much is left. Its messages and its answer\nare kept nowhere.\n\nA key's messages and its chat completions are counted together. One key may ask for\nN of them a minute and no more, when the plan of its account says N: N at once, and\nthen one more every 60/N seconds. A request past them is refused, with\n`Retry-After`, and asks nothing of a model. And one key may have M of them under way\nat once and no more, when the plan says M: one more is refused, without\n`Retry-After`, since nobody knows when an answer ends, and asks nothing of a model.\n\nText alone: no tools, and no stream. `max_tokens` may be left out, which leaves the\nanswer as long as the model and the usage limits allow. `thinking` asks the model to\nreason, or not, and nothing else of it is passed on.\n\nA program that closes the connection before the answer is whole stops the model:\nwhat it had written is counted all the same.",
+        "description": "An answer to the request's messages, in the form Anthropic's Messages API gives a\nmessage: a block for each part of what the model wrote, in its order, what it\nthought and its words; whole, or with `stream: true` as it is written, as Anthropic's\nAPI streams one. It is asked as a chat completion is, with the same limits, refusals\nand failures, which say themselves in Anthropic's form.\n\nWhen the model can't answer before its first word, a model asked in its place does,\nas `GET /api/models` lists them (`then`): the answer's `model` names the model that\nwrote it. The request costs what a request to the model named costs, whoever\nanswers, and its credits are counted for the key's account, as the usage limits of\nits plan allow: `GET /api/usage` says how much is left. Its messages and its answer\nare kept nowhere.\n\nA key's messages and its chat completions are counted together. One key may ask for\nN of them a minute and no more, when the plan of its account says N: N at once, and\nthen one more every 60/N seconds. A request past them is refused, with\n`Retry-After`, and asks nothing of a model. And one key may have M of them under way\nat once and no more, when the plan says M: one more is refused, without\n`Retry-After`, since nobody knows when an answer ends, and asks nothing of a model. A\nrequest's place is given back once it is answered, before its answer, or its\nstream's `message_delta`, is sent.\n\nText alone: no tools. `max_tokens` may be left out, which leaves the answer as long as\nthe model and the usage limits allow. `thinking` asks the model to reason, or not,\nand nothing else of it is passed on.\n\nA stream begins with the model's first piece: until then, a refusal or a model that\nfailed is answered with its status, as for a whole answer. Its first event,\n`message_start`, says what the model that writes the answer reads by Actio's guess,\nthe number `POST /v1/messages/count_tokens` answers, since nothing is counted yet;\n`message_delta` says what was counted, once the answer is whole.\n\nA program that closes the connection before the answer is whole stops the model:\nwhat it had written is counted all the same.",
         "operationId": "create_message",
         "requestBody": {
           "content": {
@@ -1734,17 +1734,22 @@
         },
         "responses": {
           "200": {
-            "description": "Successful Response",
+            "description": "The answer: whole, as a message; or, asked with `stream: true`, as it is written, in server-sent events, as Anthropic's API streams a message, each an `event:` line that names its type and a `data:` line: `message_start`, then for each block a `content_block_start`, a `content_block_delta` for each piece and a `content_block_stop`, then `message_delta` and `message_stop` once the message is whole and counted. A stream begins with the model's first piece. What goes wrong after that is its last event, an `error`, with nothing after it.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AnthropicMessageResponse"
                 }
+              },
+              "text/event-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnthropicStreamEvent"
+                }
               }
             }
           },
           "400": {
-            "description": "The body isn't of the expected form, or holds what isn't taken here: `stream` sent as true, tools, an answer in JSON's form (`output_config.format`), a block that isn't text, such as an image, a document, a call of a tool or its result, in a message or in `system`, or a role other than `user` and `assistant`. The error's `message` says where, as the request wrote it. Or `thinking` asks a model that can't reason to, or the model's server refused the request, or the messages are too long for the model.",
+            "description": "The body isn't of the expected form, or holds what isn't taken here: tools, an answer in JSON's form (`output_config.format`), a block that isn't text, such as an image, a document, a call of a tool or its result, in a message or in `system`, or a role other than `user` and `assistant`. The error's `message` says where, as the request wrote it. Or `thinking` asks a model that can't reason to, or the model's server refused the request, or the messages are too long for the model.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2040,7 +2045,7 @@
               }
             ],
             "title": "Stream",
-            "description": "`false`, or left out: the answer comes whole. Refused when `true`: an answer isn't\nstreamed here."
+            "description": "`true`: the answer comes as it is written, in server-sent events, as Anthropic's\nAPI streams a message, from the model's first piece on. `false`, or left out: the\nanswer comes whole."
           },
           "tools": {
             "anyOf": [
@@ -2073,7 +2078,7 @@
           "messages"
         ],
         "title": "AnthropicCreateMessageRequest",
-        "description": "A request for an answer to a conversation's messages, whole, in the form\nAnthropic's Messages API takes one. Any member beside these, known to Anthropic's API\nor not, such as `tool_choice`, `top_k`, `metadata` or `service_tier`, is passed over,\nwhatever it says."
+        "description": "A request for an answer to a conversation's messages, whole or as it is written,\nin the form Anthropic's Messages API takes one. Any member beside these, known to\nAnthropic's API or not, such as `tool_choice`, `top_k`, `metadata` or\n`service_tier`, is passed over, whatever it says."
       },
       "AnthropicMessage": {
         "properties": {
@@ -4773,6 +4778,445 @@
         "title": "AnthropicErrorResponse",
         "type": "object"
       },
+      "OpenAIError": {
+        "description": "What went wrong, as OpenAI's API says it.",
+        "properties": {
+          "message": {
+            "description": "What happened, in words a person can act on.",
+            "title": "Message",
+            "type": "string"
+          },
+          "type": {
+            "description": "What kind of error it is, by its status alone: `rate_limit_error` for a 429,\n`service_unavailable_error` for a 503, `server_error` for any other status from 500\nup, and `invalid_request_error` for every other status.",
+            "title": "Type",
+            "type": "string"
+          },
+          "param": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The member of the request that is wrong, as the request wrote it, such as\n`messages[0].content`: for a body that isn't of the expected form, the place of the\nfirst thing wrong in it, and for a member that is refused, that member. `null` when\nno member is to blame, or the body as a whole is: none at all, no JSON, or no\nobject.",
+            "title": "Param"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A word a program can tell the error by, where there is one: `invalid_api_key` for\nany 401, a key missing, not known, or one of two different keys; `model_not_found`\nfor a model nobody offers; `insufficient_quota` for a usage limit of the key's\naccount that is reached; `rate_limit_exceeded` for any other 429; and\n`context_length_exceeded` for messages too long for the model. Otherwise `null`.",
+            "title": "Code"
+          }
+        },
+        "required": [
+          "message",
+          "type",
+          "param",
+          "code"
+        ],
+        "title": "OpenAIError",
+        "type": "object"
+      },
+      "OpenAIErrorResponse": {
+        "description": "An error under `/v1`, in the form OpenAI's API answers one, which its SDKs read.\nIt carries the status and the headers of the error, such as `WWW-Authenticate` on\na 401 and `Allow` on a 405.",
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/OpenAIError"
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "title": "OpenAIErrorResponse",
+        "type": "object"
+      },
+      "AnthropicContentBlockDeltaEvent": {
+        "description": "One more piece of the block that is open, as the model wrote it.",
+        "properties": {
+          "type": {
+            "const": "content_block_delta",
+            "description": "Always `content_block_delta`.",
+            "title": "Type",
+            "type": "string"
+          },
+          "index": {
+            "description": "The place of the block the piece belongs to.",
+            "title": "Index",
+            "type": "integer"
+          },
+          "delta": {
+            "description": "The piece.",
+            "discriminator": {
+              "mapping": {
+                "text_delta": "#/components/schemas/AnthropicTextDelta",
+                "thinking_delta": "#/components/schemas/AnthropicThinkingDelta"
+              },
+              "propertyName": "type"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AnthropicThinkingDelta"
+              },
+              {
+                "$ref": "#/components/schemas/AnthropicTextDelta"
+              }
+            ],
+            "title": "Delta"
+          }
+        },
+        "required": [
+          "type",
+          "index",
+          "delta"
+        ],
+        "title": "AnthropicContentBlockDeltaEvent",
+        "type": "object"
+      },
+      "AnthropicContentBlockStartEvent": {
+        "description": "A block of the answer begins: a run of the model's pieces of one kind, what it\nthought or its words, as the whole answer has a block for each. The block before it,\nif there is one, has stopped.",
+        "properties": {
+          "type": {
+            "const": "content_block_start",
+            "description": "Always `content_block_start`.",
+            "title": "Type",
+            "type": "string"
+          },
+          "index": {
+            "description": "The block's place in the message's content, from 0, in the order the blocks\nbegin.",
+            "title": "Index",
+            "type": "integer"
+          },
+          "content_block": {
+            "description": "The block, with nothing in it yet: of type `thinking`, its `thinking` and its\n`signature` empty, or of type `text`, its `text` empty. What it holds comes in the\nevents after it, and a thought's signature stays empty.",
+            "discriminator": {
+              "mapping": {
+                "text": "#/components/schemas/AnthropicTextBlock",
+                "thinking": "#/components/schemas/AnthropicThinkingBlock"
+              },
+              "propertyName": "type"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AnthropicTextBlock"
+              },
+              {
+                "$ref": "#/components/schemas/AnthropicThinkingBlock"
+              }
+            ],
+            "title": "Content Block"
+          }
+        },
+        "required": [
+          "type",
+          "index",
+          "content_block"
+        ],
+        "title": "AnthropicContentBlockStartEvent",
+        "type": "object"
+      },
+      "AnthropicContentBlockStopEvent": {
+        "description": "A block is whole: a piece of the other kind comes next, or the answer has\nended.",
+        "properties": {
+          "type": {
+            "const": "content_block_stop",
+            "description": "Always `content_block_stop`.",
+            "title": "Type",
+            "type": "string"
+          },
+          "index": {
+            "description": "The place of the block that stopped.",
+            "title": "Index",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "type",
+          "index"
+        ],
+        "title": "AnthropicContentBlockStopEvent",
+        "type": "object"
+      },
+      "AnthropicMessageBegun": {
+        "description": "A streamed message as its first event says it: who writes it, and nothing written\nyet. The events after it add the blocks, why the model stopped and what was\ncounted.",
+        "properties": {
+          "id": {
+            "description": "The request's own id, after `msg_`. Its row of the usage ledger is kept under\nit.",
+            "title": "Id",
+            "type": "string"
+          },
+          "type": {
+            "const": "message",
+            "description": "Always `message`.",
+            "title": "Type",
+            "type": "string"
+          },
+          "role": {
+            "const": "assistant",
+            "description": "Always `assistant`.",
+            "title": "Role",
+            "type": "string"
+          },
+          "model": {
+            "description": "The name of the model that writes the answer, as `GET /v1/models` lists it: the one\nasked, or one asked in its place.",
+            "title": "Model",
+            "type": "string"
+          },
+          "content": {
+            "description": "Always empty: each block comes in the events after this one.",
+            "items": {
+              "discriminator": {
+                "mapping": {
+                  "text": "#/components/schemas/AnthropicTextBlock",
+                  "thinking": "#/components/schemas/AnthropicThinkingBlock"
+                },
+                "propertyName": "type"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/AnthropicTextBlock"
+                },
+                {
+                  "$ref": "#/components/schemas/AnthropicThinkingBlock"
+                }
+              ]
+            },
+            "title": "Content",
+            "type": "array"
+          },
+          "stop_reason": {
+            "description": "Always `null`: `message_delta` says why the model stopped.",
+            "title": "Stop Reason",
+            "type": "null"
+          },
+          "stop_sequence": {
+            "description": "Always `null`.",
+            "title": "Stop Sequence",
+            "type": "null"
+          },
+          "usage": {
+            "$ref": "#/components/schemas/AnthropicStartUsage",
+            "description": "What the model reads, by Actio's guess: nothing is counted yet."
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "role",
+          "model",
+          "content",
+          "stop_reason",
+          "stop_sequence",
+          "usage"
+        ],
+        "title": "AnthropicMessageBegun",
+        "type": "object"
+      },
+      "AnthropicMessageDelta": {
+        "description": "How a streamed message ended, as the whole message says it.",
+        "properties": {
+          "stop_reason": {
+            "$ref": "#/components/schemas/AnthropicStopReason",
+            "description": "Why the model stopped, as the whole message says it: `end_turn` when it finished,\nat a stop sequence too; `max_tokens` when the answer was cut, at its longest or at its\nserver's time for a whole answer; `model_context_window_exceeded` at the end of the\nmodel's window; and `refusal` when its provider's filter cut it."
+          },
+          "stop_sequence": {
+            "description": "Always `null`: no model's server says which stop sequence ended its answer.",
+            "title": "Stop Sequence",
+            "type": "null"
+          }
+        },
+        "required": [
+          "stop_reason",
+          "stop_sequence"
+        ],
+        "title": "AnthropicMessageDelta",
+        "type": "object"
+      },
+      "AnthropicMessageDeltaEvent": {
+        "description": "The answer is whole, and counted: why the model stopped, and the tokens counted.\nSaid only once the request's cost is recorded.",
+        "properties": {
+          "type": {
+            "const": "message_delta",
+            "description": "Always `message_delta`.",
+            "title": "Type",
+            "type": "string"
+          },
+          "delta": {
+            "$ref": "#/components/schemas/AnthropicMessageDelta",
+            "description": "Why the model stopped, which `message_start` said as `null`."
+          },
+          "usage": {
+            "$ref": "#/components/schemas/AnthropicUsage",
+            "description": "The tokens counted for the request, as the whole message says them: all four, in\nplace of what `message_start` said."
+          }
+        },
+        "required": [
+          "type",
+          "delta",
+          "usage"
+        ],
+        "title": "AnthropicMessageDeltaEvent",
+        "type": "object"
+      },
+      "AnthropicMessageStartEvent": {
+        "description": "A stream's first event, with the model's first piece: the message, with nothing in\nit yet.",
+        "properties": {
+          "type": {
+            "const": "message_start",
+            "description": "Always `message_start`.",
+            "title": "Type",
+            "type": "string"
+          },
+          "message": {
+            "$ref": "#/components/schemas/AnthropicMessageBegun",
+            "description": "The message as it begins."
+          }
+        },
+        "required": [
+          "type",
+          "message"
+        ],
+        "title": "AnthropicMessageStartEvent",
+        "type": "object"
+      },
+      "AnthropicMessageStopEvent": {
+        "description": "A stream's last event, once the message is whole and counted.",
+        "properties": {
+          "type": {
+            "const": "message_stop",
+            "description": "Always `message_stop`.",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "title": "AnthropicMessageStopEvent",
+        "type": "object"
+      },
+      "AnthropicStartUsage": {
+        "description": "What a streamed message says of its tokens at its start, where nothing is counted\nyet: Actio's guess at what its model reads, and nothing else. `message_delta` says\nwhat was counted, once the answer is whole, and replaces all four.",
+        "properties": {
+          "input_tokens": {
+            "description": "About how many tokens the model that writes the answer reads, by Actio's own\nguess: the number `POST /v1/messages/count_tokens` answers for the same messages and\ninstructions, and the same model. Not a count: `message_delta` says what was\ncounted.",
+            "title": "Input Tokens",
+            "type": "integer"
+          },
+          "output_tokens": {
+            "description": "Always 0: nothing is written yet.",
+            "title": "Output Tokens",
+            "type": "integer"
+          },
+          "cache_creation_input_tokens": {
+            "description": "Always 0: nothing here writes to a cache on a request's behalf.",
+            "title": "Cache Creation Input Tokens",
+            "type": "integer"
+          },
+          "cache_read_input_tokens": {
+            "description": "Always 0 here: what its server read from its cache is said in `message_delta`.",
+            "title": "Cache Read Input Tokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "input_tokens",
+          "output_tokens",
+          "cache_creation_input_tokens",
+          "cache_read_input_tokens"
+        ],
+        "title": "AnthropicStartUsage",
+        "type": "object"
+      },
+      "AnthropicStreamEvent": {
+        "description": "One event of a streamed message, as Anthropic's API streams one: the JSON of its `data:` line, whose `type` names the event, as the `event:` line before it does. `message_start` comes with the model's first piece; then, for each block of the answer, `content_block_start`, a `content_block_delta` for each piece and `content_block_stop`; then `message_delta` and `message_stop`, once the answer is whole and counted. What goes wrong once the stream has begun is its last event, `error`, and nothing comes after it.",
+        "discriminator": {
+          "mapping": {
+            "content_block_delta": "#/components/schemas/AnthropicContentBlockDeltaEvent",
+            "content_block_start": "#/components/schemas/AnthropicContentBlockStartEvent",
+            "content_block_stop": "#/components/schemas/AnthropicContentBlockStopEvent",
+            "error": "#/components/schemas/AnthropicErrorResponse",
+            "message_delta": "#/components/schemas/AnthropicMessageDeltaEvent",
+            "message_start": "#/components/schemas/AnthropicMessageStartEvent",
+            "message_stop": "#/components/schemas/AnthropicMessageStopEvent"
+          },
+          "propertyName": "type"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/AnthropicMessageStartEvent"
+          },
+          {
+            "$ref": "#/components/schemas/AnthropicContentBlockStartEvent"
+          },
+          {
+            "$ref": "#/components/schemas/AnthropicContentBlockDeltaEvent"
+          },
+          {
+            "$ref": "#/components/schemas/AnthropicContentBlockStopEvent"
+          },
+          {
+            "$ref": "#/components/schemas/AnthropicMessageDeltaEvent"
+          },
+          {
+            "$ref": "#/components/schemas/AnthropicMessageStopEvent"
+          },
+          {
+            "$ref": "#/components/schemas/AnthropicErrorResponse"
+          }
+        ]
+      },
+      "AnthropicTextDelta": {
+        "description": "The next piece of the model's words, in a block of type `text`.",
+        "properties": {
+          "type": {
+            "const": "text_delta",
+            "description": "Always `text_delta`.",
+            "title": "Type",
+            "type": "string"
+          },
+          "text": {
+            "description": "The next of the model's words.",
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "text"
+        ],
+        "title": "AnthropicTextDelta",
+        "type": "object"
+      },
+      "AnthropicThinkingDelta": {
+        "description": "The next piece of what the model thinks, in a block of type `thinking`.",
+        "properties": {
+          "type": {
+            "const": "thinking_delta",
+            "description": "Always `thinking_delta`.",
+            "title": "Type",
+            "type": "string"
+          },
+          "thinking": {
+            "description": "The next of what the model thinks.",
+            "title": "Thinking",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "thinking"
+        ],
+        "title": "AnthropicThinkingDelta",
+        "type": "object"
+      },
       "ChatCompletionChunk": {
         "description": "A chunk of a streamed answer, as OpenAI's API streams a chat completion: one\nserver-sent event of the stream, on a `data:` line. The stream ends with\n`data: [DONE]` once the answer is whole; or, once it has begun, with an event that\nis OpenAI's error, when something went wrong, and nothing after that.",
         "properties": {
@@ -4972,66 +5416,6 @@
           "function"
         ],
         "title": "ChatCompletionChunkToolCall",
-        "type": "object"
-      },
-      "OpenAIError": {
-        "description": "What went wrong, as OpenAI's API says it.",
-        "properties": {
-          "message": {
-            "description": "What happened, in words a person can act on.",
-            "title": "Message",
-            "type": "string"
-          },
-          "type": {
-            "description": "What kind of error it is, by its status alone: `rate_limit_error` for a 429,\n`service_unavailable_error` for a 503, `server_error` for any other status from 500\nup, and `invalid_request_error` for every other status.",
-            "title": "Type",
-            "type": "string"
-          },
-          "param": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "The member of the request that is wrong, as the request wrote it, such as\n`messages[0].content`: for a body that isn't of the expected form, the place of the\nfirst thing wrong in it, and for a member that is refused, that member. `null` when\nno member is to blame, or the body as a whole is: none at all, no JSON, or no\nobject.",
-            "title": "Param"
-          },
-          "code": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "A word a program can tell the error by, where there is one: `invalid_api_key` for\nany 401, a key missing, not known, or one of two different keys; `model_not_found`\nfor a model nobody offers; `insufficient_quota` for a usage limit of the key's\naccount that is reached; `rate_limit_exceeded` for any other 429; and\n`context_length_exceeded` for messages too long for the model. Otherwise `null`.",
-            "title": "Code"
-          }
-        },
-        "required": [
-          "message",
-          "type",
-          "param",
-          "code"
-        ],
-        "title": "OpenAIError",
-        "type": "object"
-      },
-      "OpenAIErrorResponse": {
-        "description": "An error under `/v1`, in the form OpenAI's API answers one, which its SDKs read.\nIt carries the status and the headers of the error, such as `WWW-Authenticate` on\na 401 and `Allow` on a 405.",
-        "properties": {
-          "error": {
-            "$ref": "#/components/schemas/OpenAIError"
-          }
-        },
-        "required": [
-          "error"
-        ],
-        "title": "OpenAIErrorResponse",
         "type": "object"
       }
     },

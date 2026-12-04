@@ -45,12 +45,48 @@ what the model wrote, in its order:
      "usage": {"input_tokens": 12, "output_tokens": 5,
                "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}}
 
+The same answer streamed, with `stream: true` (`MessageStream`, ADR 0045): server-sent
+events, each an `event:` line that names its type and a `data:` line of compact JSON
+whose `type` says the same, as Anthropic's API streams a message, and both of its SDKs
+read it. `message_start` with the model's first piece, the message with nothing in it
+yet, and Actio's guess at what its model reads; a block for each run of pieces of one
+kind, the blocks of the whole answer, each a `content_block_start`, a
+`content_block_delta` for each piece and a `content_block_stop`; then, once the request
+is recorded, `message_delta`, why the model stopped and what was counted, and
+`message_stop`:
+
+    event: message_start
+    data: {"type":"message_start","message":{"id":"msg_…","type":"message","role":"assistant","model":"standard","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":12,"output_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}}}
+
+    event: content_block_start
+    data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}
+
+    event: content_block_delta
+    data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"…"}}
+
+    event: content_block_stop
+    data: {"type":"content_block_stop","index":0}
+
+    event: message_delta
+    data: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"input_tokens":12,"output_tokens":5,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}}
+
+    event: message_stop
+    data: {"type":"message_stop"}
+
+What goes wrong once a stream has begun is its last event, the error a whole answer
+would have been given, and nothing follows it: no `content_block_stop`, no
+`message_delta`, no `message_stop`:
+
+    event: error
+    data: {"type":"error","error":{"type":"api_error","message":"…"}}
+
 Which responses get this form is `actio.api.problems`'s to say, from the request's path:
 whoever raises an error raises a `Problem`, here as anywhere.
 """
 
+import json
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from typing import Annotated, Any, Literal, Self
 
 from fastapi.responses import JSONResponse
@@ -60,7 +96,9 @@ from pydantic_core import PydanticCustomError
 from actio.api.body import Body
 from actio.api.described import Described
 from actio.api.openai_format import string_or_list
+from actio.chat.answering import Kind
 from actio.chat.parts import Part, ReasoningPart
+from actio.chat.relay import Handed, Piece
 from actio_llm import Assistant, Message, System, User
 
 TYPES = {
@@ -231,10 +269,10 @@ class AnthropicOutputConfig(Described):
 
 
 class AnthropicCreateMessageRequest(AnthropicRequest):
-    """A request for an answer to a conversation's messages, whole, in the form
-    Anthropic's Messages API takes one. Any member beside these, known to Anthropic's API
-    or not, such as `tool_choice`, `top_k`, `metadata` or `service_tier`, is passed over,
-    whatever it says."""
+    """A request for an answer to a conversation's messages, whole or as it is written,
+    in the form Anthropic's Messages API takes one. Any member beside these, known to
+    Anthropic's API or not, such as `tool_choice`, `top_k`, `metadata` or
+    `service_tier`, is passed over, whatever it says."""
 
     max_tokens: int | None = Field(default=None, ge=1)
     """The most tokens the answer may have, its thought included: never more than the
@@ -254,8 +292,9 @@ class AnthropicCreateMessageRequest(AnthropicRequest):
     the model reasons; `disabled`, or left out, not at all. Refused for a model that
     can't reason."""
     stream: bool | None = None
-    """`false`, or left out: the answer comes whole. Refused when `true`: an answer isn't
-    streamed here."""
+    """`true`: the answer comes as it is written, in server-sent events, as Anthropic's
+    API streams a message, from the model's first piece on. `false`, or left out: the
+    answer comes whole."""
     tools: list[Any] | None = None
     """Refused unless it is empty: a model isn't offered tools here."""
     output_config: AnthropicOutputConfig | None = None
@@ -263,9 +302,7 @@ class AnthropicCreateMessageRequest(AnthropicRequest):
     anything else of it is passed over."""
 
     def refused_of_its_own(self) -> str | None:
-        """An answer streamed, tools that aren't none, and an answer in JSON's form."""
-        if self.stream:
-            return _at("stream", STREAM)
+        """Tools that aren't none, and an answer in JSON's form."""
         if self.tools:
             return _at("tools", NO_TOOLS)
         if self.output_config is not None and self.output_config.format is not None:
@@ -280,8 +317,6 @@ THOUGHTS = frozenset({"thinking", "redacted_thinking"})
 """The blocks of an earlier answer that hold what its model thought: passed over."""
 
 TOOLS = "The tokens of tools aren't counted here: leave `tools` out, or send it empty."
-
-STREAM = "An answer isn't streamed here: leave `stream` out, or send false."
 
 NO_TOOLS = (
     "A model isn't offered tools at `/v1/messages`: leave `tools` out, or send it empty."
@@ -375,6 +410,11 @@ def thinks(request: AnthropicCreateMessageRequest) -> bool:
 def stops(request: AnthropicCreateMessageRequest) -> tuple[str, ...]:
     """The strings at which the request's answer ends."""
     return tuple(request.stop_sequences or ())
+
+
+def streams(request: AnthropicCreateMessageRequest) -> bool:
+    """Whether the request asks for its answer as it is written."""
+    return request.stream is True
 
 
 # --- How many tokens they are ---------------------------------------------------------
@@ -522,10 +562,16 @@ def message(
         role="assistant",
         model=model,
         content=[_block(part) for part in parts],
-        stop_reason=STOP_REASONS.get(finish_reason or "", "end_turn"),
+        stop_reason=_stop_reason(finish_reason),
         stop_sequence=None,
         usage=counted,
     )
+
+
+def _stop_reason(finish_reason: str | None) -> AnthropicStopReason:
+    """Why the model stopped, in Anthropic's words, from the words its ending is recorded
+    with (`STOP_REASONS`): for a whole answer and a stream alike."""
+    return STOP_REASONS.get(finish_reason or "", "end_turn")
 
 
 def _block(part: Part) -> AnthropicTextBlock | AnthropicThinkingBlock:
@@ -534,3 +580,311 @@ def _block(part: Part) -> AnthropicTextBlock | AnthropicThinkingBlock:
     if isinstance(part, ReasoningPart):
         return AnthropicThinkingBlock(type="thinking", thinking=part.text, signature="")
     return AnthropicTextBlock(type="text", text=part.text)
+
+
+# --- A message, streamed --------------------------------------------------------------
+
+
+class AnthropicStartUsage(Described):
+    """What a streamed message says of its tokens at its start, where nothing is counted
+    yet: Actio's guess at what its model reads, and nothing else. `message_delta` says
+    what was counted, once the answer is whole, and replaces all four."""
+
+    input_tokens: int
+    """About how many tokens the model that writes the answer reads, by Actio's own
+    guess: the number `POST /v1/messages/count_tokens` answers for the same messages and
+    instructions, and the same model. Not a count: `message_delta` says what was
+    counted."""
+    output_tokens: int
+    """Always 0: nothing is written yet."""
+    cache_creation_input_tokens: int
+    """Always 0: nothing here writes to a cache on a request's behalf."""
+    cache_read_input_tokens: int
+    """Always 0 here: what its server read from its cache is said in `message_delta`."""
+
+
+class AnthropicMessageBegun(Described):
+    """A streamed message as its first event says it: who writes it, and nothing written
+    yet. The events after it add the blocks, why the model stopped and what was
+    counted."""
+
+    id: str
+    """The request's own id, after `msg_`. Its row of the usage ledger is kept under
+    it."""
+    type: Literal["message"]
+    """Always `message`."""
+    role: Literal["assistant"]
+    """Always `assistant`."""
+    model: str
+    """The name of the model that writes the answer, as `GET /v1/models` lists it: the one
+    asked, or one asked in its place."""
+    content: list[AnthropicContentBlockOut]
+    """Always empty: each block comes in the events after this one."""
+    stop_reason: None
+    """Always `null`: `message_delta` says why the model stopped."""
+    stop_sequence: None
+    """Always `null`."""
+    usage: AnthropicStartUsage
+    """What the model reads, by Actio's guess: nothing is counted yet."""
+
+
+class AnthropicMessageStartEvent(Described):
+    """A stream's first event, with the model's first piece: the message, with nothing in
+    it yet."""
+
+    type: Literal["message_start"]
+    """Always `message_start`."""
+    message: AnthropicMessageBegun
+    """The message as it begins."""
+
+
+class AnthropicContentBlockStartEvent(Described):
+    """A block of the answer begins: a run of the model's pieces of one kind, what it
+    thought or its words, as the whole answer has a block for each. The block before it,
+    if there is one, has stopped."""
+
+    type: Literal["content_block_start"]
+    """Always `content_block_start`."""
+    index: int
+    """The block's place in the message's content, from 0, in the order the blocks
+    begin."""
+    content_block: AnthropicContentBlockOut
+    """The block, with nothing in it yet: of type `thinking`, its `thinking` and its
+    `signature` empty, or of type `text`, its `text` empty. What it holds comes in the
+    events after it, and a thought's signature stays empty."""
+
+
+class AnthropicThinkingDelta(Described):
+    """The next piece of what the model thinks, in a block of type `thinking`."""
+
+    type: Literal["thinking_delta"]
+    """Always `thinking_delta`."""
+    thinking: str
+    """The next of what the model thinks."""
+
+
+class AnthropicTextDelta(Described):
+    """The next piece of the model's words, in a block of type `text`."""
+
+    type: Literal["text_delta"]
+    """Always `text_delta`."""
+    text: str
+    """The next of the model's words."""
+
+
+AnthropicBlockDelta = Annotated[
+    AnthropicThinkingDelta | AnthropicTextDelta, Field(discriminator="type")
+]
+
+
+class AnthropicContentBlockDeltaEvent(Described):
+    """One more piece of the block that is open, as the model wrote it."""
+
+    type: Literal["content_block_delta"]
+    """Always `content_block_delta`."""
+    index: int
+    """The place of the block the piece belongs to."""
+    delta: AnthropicBlockDelta
+    """The piece."""
+
+
+class AnthropicContentBlockStopEvent(Described):
+    """A block is whole: a piece of the other kind comes next, or the answer has
+    ended."""
+
+    type: Literal["content_block_stop"]
+    """Always `content_block_stop`."""
+    index: int
+    """The place of the block that stopped."""
+
+
+class AnthropicMessageDelta(Described):
+    """How a streamed message ended, as the whole message says it."""
+
+    stop_reason: AnthropicStopReason
+    """Why the model stopped, as the whole message says it: `end_turn` when it finished,
+    at a stop sequence too; `max_tokens` when the answer was cut, at its longest or at its
+    server's time for a whole answer; `model_context_window_exceeded` at the end of the
+    model's window; and `refusal` when its provider's filter cut it."""
+    stop_sequence: None
+    """Always `null`: no model's server says which stop sequence ended its answer."""
+
+
+class AnthropicMessageDeltaEvent(Described):
+    """The answer is whole, and counted: why the model stopped, and the tokens counted.
+    Said only once the request's cost is recorded."""
+
+    type: Literal["message_delta"]
+    """Always `message_delta`."""
+    delta: AnthropicMessageDelta
+    """Why the model stopped, which `message_start` said as `null`."""
+    usage: AnthropicUsage
+    """The tokens counted for the request, as the whole message says them: all four, in
+    place of what `message_start` said."""
+
+
+class AnthropicMessageStopEvent(Described):
+    """A stream's last event, once the message is whole and counted."""
+
+    type: Literal["message_stop"]
+    """Always `message_stop`."""
+
+
+AnthropicEvent = (
+    AnthropicMessageStartEvent
+    | AnthropicContentBlockStartEvent
+    | AnthropicContentBlockDeltaEvent
+    | AnthropicContentBlockStopEvent
+    | AnthropicMessageDeltaEvent
+    | AnthropicMessageStopEvent
+    | AnthropicErrorResponse
+)
+"""The events of a streamed message: the six of an answer, and the error that ends one
+that went wrong once it had begun, whose body is the error's of a whole answer."""
+
+type AnthropicStreamEvent = Annotated[
+    AnthropicEvent,
+    Field(
+        discriminator="type",
+        description="One event of a streamed message, as Anthropic's API streams one: the"
+        " JSON of its `data:` line, whose `type` names the event, as the `event:` line"
+        " before it does. `message_start` comes with the model's first piece; then, for"
+        " each block of the answer, `content_block_start`, a `content_block_delta` for each"
+        " piece and `content_block_stop`; then `message_delta` and `message_stop`, once the"
+        " answer is whole and counted. What goes wrong once the stream has begun is its"
+        " last event, `error`, and nothing comes after it.",
+    ),
+]
+"""Any event of a streamed message, by its `type`, as the API's description says it."""
+
+EVENT_SCHEMA = "#/components/schemas/AnthropicStreamEvent"
+"""Where the API's description has the schema of a streamed message's events. No route
+answers with one as its model, so the framework would leave it out:
+`actio.api.gateway.describe_streams` puts it there."""
+
+
+def _begun_block(kind: Kind) -> AnthropicTextBlock | AnthropicThinkingBlock:
+    """The block a run of pieces of this kind begins, with nothing in it yet."""
+    if kind == "reasoning":
+        return AnthropicThinkingBlock(type="thinking", thinking="", signature="")
+    return AnthropicTextBlock(type="text", text="")
+
+
+def _delta(kind: Kind, text: str) -> AnthropicThinkingDelta | AnthropicTextDelta:
+    """A piece of this kind, as the open block's next."""
+    if kind == "reasoning":
+        return AnthropicThinkingDelta(type="thinking_delta", thinking=text)
+    return AnthropicTextDelta(type="text_delta", text=text)
+
+
+class MessageStream:
+    """The events of one streamed message, written by the model called `model`, and of the
+    request called `request_id`, whose model reads `reads` tokens by Actio's guess. A
+    block is a run of pieces of one kind: it begins with the first piece of its kind, and
+    stops when a piece of the other kind comes, before that one's block begins, or when
+    the answer has ended. So the stream's blocks are the whole answer's, one for each of
+    its parts (`message`)."""
+
+    def __init__(self, request_id: uuid.UUID, model: str, *, reads: int) -> None:
+        self._request_id = request_id
+        self._model = model
+        self._reads = reads
+        self._blocks = 0
+        """How many blocks have begun: the next one's place."""
+        self._open: Kind | None = None
+        """The kind of the block that is open, the last to begin, or `None` before the
+        first."""
+
+    def begun(self) -> bytes:
+        """The first event: the message, with nothing in it yet, and what its model reads,
+        by guess."""
+        return event(
+            AnthropicMessageStartEvent(
+                type="message_start",
+                message=AnthropicMessageBegun(
+                    id=f"msg_{self._request_id}",
+                    type="message",
+                    role="assistant",
+                    model=self._model,
+                    content=[],
+                    stop_reason=None,
+                    stop_sequence=None,
+                    usage=AnthropicStartUsage(
+                        input_tokens=self._reads,
+                        output_tokens=0,
+                        cache_creation_input_tokens=0,
+                        cache_read_input_tokens=0,
+                    ),
+                ),
+            )
+        )
+
+    def handed(self, handed: Handed) -> Iterator[bytes]:
+        """The events of one piece of the answer, as it was handed on: when it is the
+        first of a run of its kind, the open block's stop, if one is open, and its own
+        block's begin; then the piece. A call of a tool has no event here yet: no request
+        of these offers a model tools, and the relay fails a model that calls one before
+        it is handed on."""
+        match handed:
+            case Piece(kind=kind, text=text):
+                if kind != self._open:
+                    if self._open is not None:
+                        yield self._stopped()
+                    yield event(
+                        AnthropicContentBlockStartEvent(
+                            type="content_block_start",
+                            index=self._blocks,
+                            content_block=_begun_block(kind),
+                        )
+                    )
+                    self._open = kind
+                    self._blocks += 1
+                yield event(
+                    AnthropicContentBlockDeltaEvent(
+                        type="content_block_delta",
+                        index=self._blocks - 1,
+                        delta=_delta(kind, text),
+                    )
+                )
+
+    def ended(
+        self, finish_reason: str | None, *, read: int, from_cache: int, written: int
+    ) -> Iterator[bytes]:
+        """The last events, once the request is recorded: the open block's stop, if one
+        is open, why the model stopped, from the words its ending is recorded with, and
+        the tokens counted, of the `read`, those `from_cache` apart, and those `written`
+        (`usage`); and the message's stop."""
+        if self._open is not None:
+            yield self._stopped()
+        yield event(
+            AnthropicMessageDeltaEvent(
+                type="message_delta",
+                delta=AnthropicMessageDelta(
+                    stop_reason=_stop_reason(finish_reason), stop_sequence=None
+                ),
+                usage=usage(read=read, from_cache=from_cache, written=written),
+            )
+        )
+        yield event(AnthropicMessageStopEvent(type="message_stop"))
+
+    def _stopped(self) -> bytes:
+        """The open block's stop."""
+        return event(
+            AnthropicContentBlockStopEvent(type="content_block_stop", index=self._blocks - 1)
+        )
+
+
+def event(made: AnthropicEvent) -> bytes:
+    """One event of a streamed message, as a server-sent event: an `event:` line with its
+    type, a `data:` line of compact JSON, its text as it is, and an empty line. A line
+    break inside a text is escaped by JSON, so an event's data is always one line. Both
+    of Anthropic's SDKs skip an event without its `event:` line."""
+    data = json.dumps(made.model_dump(mode="json"), separators=(",", ":"), ensure_ascii=False)
+    return f"event: {made.type}\ndata: {data}\n\n".encode()
+
+
+def error_event(status: int, message: str) -> bytes:
+    """What went wrong once a stream had begun, as its last event: the error the answer
+    would have been given whole, with this status (`error_body`), which the event itself
+    has no place for."""
+    return event(error_body(status, message))

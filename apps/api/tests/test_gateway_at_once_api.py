@@ -756,6 +756,104 @@ async def test_a_program_that_hangs_up_gives_its_place_back(
     assert after.status_code == 200, after.text
 
 
+# --- A message, streamed --------------------------------------------------------------
+#
+# Asked by the body a chat completion is, and streamed by its stream, in Anthropic's form
+# (ADR 0045): its own route's wiring is held here too.
+
+MESSAGES = "/v1/messages"
+
+
+def a_message_scope(opened: Opened) -> dict[str, Any]:
+    """A message's request, as uvicorn hands one on: as `Opened.scope`, at its path."""
+    return opened.scope() | {"path": MESSAGES, "raw_path": MESSAGES.encode()}
+
+
+async def test_a_streamed_messages_end_isnt_said_before_it_is_recorded_and_its_place_back(
+    gateway: Gateway,
+    lineup: Any,
+    settings: Settings,
+    valkey: Valkey,
+    db: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The give-back held: the request is recorded by then, and the stream has sent its
+    pieces, and neither its block's stop, nor `message_delta` or `message_stop`, until
+    the place is back."""
+    lineup.add("standard", TextDelta("A chain, "), TextDelta("a crank."), DONE)
+    opened = await gateway.opened(lineup.catalog(), at_once=1)
+    giving, go = asyncio.Event(), asyncio.Event()
+    give_back = AtOnce.give_back
+
+    async def held_back(at_once: AtOnce, place: Place) -> None:
+        giving.set()
+        await go.wait()
+        await give_back(at_once, place)
+
+    monkeypatch.setattr(AtOnce, "give_back", held_back)
+    sent: list[Any] = []
+
+    async def send(message: Any) -> None:
+        sent.append(message)
+
+    asking = asyncio.create_task(
+        opened.app(a_message_scope(opened), receiving(streamed(), asyncio.Event().wait), send)
+    )
+    try:
+        await asyncio.wait_for(giving.wait(), PATIENCE_S)
+        await until(lambda: "a crank." in bodies(sent))
+        meanwhile = (bodies(sent), await rows(db))
+    finally:
+        go.set()
+    await asyncio.wait_for(asking, PATIENCE_S)
+
+    assert meanwhile[1] == 1
+    for unsaid in ("content_block_stop", "message_delta", "message_stop"):
+        assert f"event: {unsaid}" not in meanwhile[0], unsaid
+        assert f"event: {unsaid}" in bodies(sent), unsaid
+    assert bodies(sent).endswith('event: message_stop\ndata: {"type":"message_stop"}\n\n')
+    assert await under_way(valkey, settings, opened.key) == []
+
+
+@pytest.mark.parametrize("begun", [False, True], ids=["before its first piece", "after it"])
+async def test_a_program_that_hangs_up_on_a_streamed_message_gives_its_place_back(
+    gateway: Gateway, lineup: Any, settings: Settings, valkey: Valkey, begun: bool
+) -> None:
+    """Gone before the first piece, which the message's route answers with the 499, or
+    in the middle of the stream, which the response hears itself: either stops the model,
+    and the place, held until then, is back once the app is done with the request, and
+    the key's next request is answered."""
+    hold = asyncio.Event()
+    words = [TextDelta("Half "), hold, TextDelta("and the rest.")] if begun else [hold]
+    model = lineup.add("standard", *words, DONE)
+    opened = await gateway.opened(lineup.catalog(), at_once=1)
+    sent: list[Any] = []
+    held_then: list[list[str]] = []
+
+    async def send(message: Any) -> None:
+        sent.append(message)
+
+    async def hangs_up() -> Any:
+        await model.waiting.wait()
+        if begun:
+            await until(lambda: "Half " in bodies(sent))
+        held_then.append(await under_way(valkey, settings, opened.key))
+        return {"type": "http.disconnect"}
+
+    await asyncio.wait_for(
+        opened.app(a_message_scope(opened), receiving(streamed(), hangs_up), send), PATIENCE_S
+    )
+
+    assert sent[0]["status"] == (200 if begun else 499)
+    assert "and the rest." not in bodies(sent)
+    assert model.closed.is_set()
+    assert [len(held) for held in held_then] == [1]
+    assert await under_way(valkey, settings, opened.key) == []
+    hold.set()
+    after = await opened.ask()
+    assert after.status_code == 200, after.text
+
+
 async def keyed(browser: httpx.AsyncClient, db: AsyncSession) -> Key:
     """Sign up in `browser`, put the account on `dev` and make a key there, then leave
     the browser without its cookie: the key."""

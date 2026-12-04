@@ -6463,6 +6463,92 @@ async def test_a_program_that_hangs_up_on_a_message_is_answered_the_499_nobody_r
     assert await served.session() == (entry.credits, 0)
 
 
+async def test_a_program_that_hangs_up_before_a_streamed_messages_first_piece_gets_the_499(
+    bare: Any,
+    gateway: Gateway,
+    lineup: Any,
+    db: AsyncSession,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A message asked with `stream: true` (ADR 0045), whose model is held before it
+    hands anything on: nothing of a stream had begun, so its route hears the hang-up, as
+    for a whole message, stops the model and answers the empty 499, raising nothing.
+    Nothing was written, nothing is counted, and nothing is held."""
+    never = asyncio.Event()
+    model = lineup.add("standard", never, TextDelta("Too late."), DONE)
+    catalog = lineup.catalog()
+    served: Bare = await bare(catalog, gateway.limited(catalog))
+    sent: list[Any] = []
+    hangs_up = asyncio.Event()
+    read = False
+
+    async def receive() -> Any:
+        nonlocal read
+        if not read:
+            read = True
+            body = {
+                "model": "standard",
+                "messages": [{"role": "user", "content": "Hi"}],
+                "stream": True,
+            }
+            return {"type": "http.request", "body": json.dumps(body).encode(), "more_body": False}
+        await hangs_up.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message: Any) -> None:
+        sent.append(message)
+
+    scope = served.scope() | {"path": "/v1/messages", "raw_path": b"/v1/messages"}
+    asking = asyncio.create_task(served.app(scope, receive, send))
+    await held(model)
+    hangs_up.set()
+    await asyncio.wait_for(asking, PATIENCE_S)
+    await asyncio.wait_for(model.closed.wait(), PATIENCE_S)
+
+    assert [m.get("status") for m in sent if m["type"] == "http.response.start"] == [499]
+    assert bodies(sent) == ""
+    assert await ledger(db) == []
+    assert await served.session() == (0, 0)
+    assert len([m for m in caplog.messages if m.endswith("its model was stopped")]) == 1
+    assert [named(prefix) for prefix in ("request-", "hang-up-", "hold-")] == [[], [], []]
+
+
+async def test_a_program_gone_before_its_streamed_message_was_read_has_its_model_stopped(
+    bare: Any,
+    gateway: Gateway,
+    lineup: Any,
+    db: AsyncSession,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A message's stream had begun, and its program was gone as the response began:
+    nothing of the stream is taken, and the model is stopped all the same, what it had
+    written counted by guess, the hold given back, and the log says so once."""
+    never = asyncio.Event()
+    model = lineup.add("standard", TextDelta("Half an "), never, DONE)
+    catalog = lineup.catalog()
+    served: Bare = await bare(catalog, gateway.limited(catalog))
+    sent: list[Any] = []
+
+    async def send(message: Any) -> None:
+        sent.append(message)
+        if message["type"] == "http.response.start":
+            await asyncio.Event().wait()  # taken by nobody
+
+    body = {"model": "standard", "messages": [{"role": "user", "content": "Hi"}], "stream": True}
+    scope = served.scope() | {"path": "/v1/messages", "raw_path": b"/v1/messages"}
+    await asyncio.wait_for(served.app(scope, receiving(body, gone), send), PATIENCE_S)
+    await asyncio.wait_for(model.closed.wait(), PATIENCE_S)
+
+    assert bodies(sent) == ""
+    [entry] = await ledger(db)
+    assert (entry.estimated, entry.output_tokens) == (True, tokens_in("Half an "))
+    assert await served.session() == (entry.credits, 0)
+    assert [m for m in caplog.messages if m.endswith("its model was stopped")] == [
+        f"request {entry.reservation_id}: its program hung up, and its model was stopped"
+    ]
+    assert [named(prefix) for prefix in ("request-", "hang-up-", "hold-")] == [[], [], []]
+
+
 async def test_a_program_that_hangs_up_after_a_call_dropped_alone_pays_for_that_call(
     bare: Any,
     gateway: Gateway,

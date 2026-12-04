@@ -278,6 +278,55 @@ async def test_a_message_is_described_in_anthropics_form(description: dict[str, 
     ]
 
 
+STREAM_EVENTS = {
+    "message_start": "AnthropicMessageStartEvent",
+    "content_block_start": "AnthropicContentBlockStartEvent",
+    "content_block_delta": "AnthropicContentBlockDeltaEvent",
+    "content_block_stop": "AnthropicContentBlockStopEvent",
+    "message_delta": "AnthropicMessageDeltaEvent",
+    "message_stop": "AnthropicMessageStopEvent",
+    "error": "AnthropicErrorResponse",
+}
+"""A streamed message's events, by their `type`, each with its schema's name."""
+
+
+async def test_a_message_is_described_whole_and_streamed(description: dict[str, Any]) -> None:
+    """Its 200 is the whole message as JSON, or with `stream: true` the server-sent events
+    of a stream, each any of its seven events by its `type`: that schema is there, though
+    no route answers with it as its model, and every member of each event, and of what
+    one is made of, is described; `message_start`'s tokens as a guess. The chunk of a
+    chat completion's stream is there beside it, as it was (ADR 0045)."""
+    ok = operations(description)["POST /v1/messages"]["responses"]["200"]
+    schemas = description["components"]["schemas"]
+
+    assert ok["content"] == {
+        "application/json": {"schema": {"$ref": "#/components/schemas/AnthropicMessageResponse"}},
+        "text/event-stream": {"schema": {"$ref": "#/components/schemas/AnthropicStreamEvent"}},
+    }
+    assert "stream: true" in ok["description"]
+    event = schemas["AnthropicStreamEvent"]
+    assert event["description"]
+    assert event["discriminator"] == {
+        "mapping": {kind: f"#/components/schemas/{name}" for kind, name in STREAM_EVENTS.items()},
+        "propertyName": "type",
+    }
+    for name in (
+        *(name for name in STREAM_EVENTS.values() if name != "AnthropicErrorResponse"),
+        "AnthropicMessageBegun",
+        "AnthropicStartUsage",
+        "AnthropicMessageDelta",
+        "AnthropicThinkingDelta",
+        "AnthropicTextDelta",
+    ):
+        assert schemas[name]["description"], name
+        for member, about in schemas[name]["properties"].items():
+            assert about.get("description"), f"{name}.{member}"
+    assert "guess" in schemas["AnthropicStartUsage"]["properties"]["input_tokens"]["description"]
+    assert "ChatCompletionChunk" in schemas
+    asked = schemas["AnthropicCreateMessageRequest"]["properties"]
+    assert "Refused" not in asked["stream"]["description"]
+
+
 async def test_a_chat_completion_is_described_whole_and_streamed(
     description: dict[str, Any],
 ) -> None:

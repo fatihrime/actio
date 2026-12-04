@@ -49,9 +49,9 @@ Actio's HTTP API, which its web app is built on.
   changes something, sent by a page on another site, is answered 403.
 - **Answers from a model** are streamed: see `POST /api/conversations/{id}/turns`. An
   answer is written whether or not anyone reads along. It can be joined again, and
-  stopped, by the turn's id. A program with an API key is given a whole answer at
-  `POST /v1/chat/completions`, or at `POST /v1/messages`, counted against the usage
-  limits of the key's account as a turn is.
+  stopped, by the turn's id. A program with an API key is given an answer at
+  `POST /v1/chat/completions`, or at `POST /v1/messages`, whole or as it is written,
+  counted against the usage limits of the key's account as a turn is.
 - **Usage is limited** per session and per week. `GET /api/usage` says how much is
   left, and a question that no longer fits is answered 429, with when it will. A plan
   may also limit how many answers are written for one account at once, and an account
@@ -161,7 +161,8 @@ def create_app(
     )
     app.state.settings = settings
     app.state.passwords = passwords or Passwords()
-    problems.install(app)
+    # The description says what the gateway streams too, which isn't an error.
+    problems.install(app, also=gateway.describe_streams)
     app.add_middleware(SameOriginOnly, origin=settings.public_url)
     # Added last, so it is the outer of the two: the refusal of a request from another
     # site's page says that nothing may keep it too.

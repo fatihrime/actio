@@ -1,15 +1,18 @@
 """Recorded chat completions and messages of the developer gateway's: what it answers,
-kept as files, for OpenAI's own SDKs and Anthropic's to read (ADR 0036, ADR 0044).
+kept as files, for OpenAI's own SDKs and Anthropic's to read (ADR 0036, ADR 0044, ADR
+0045).
 
 Each scenario asks the gateway for a chat completion of a scripted model, or a message,
 with known ids and a fixed clock, and compares what it answers, byte for byte, with a
 file in `fixtures/gateway/`: the events of a stream, and for `whole.json` the body of the
 same answer asked whole; and for `message.json` and `message_thought.json` the body of a
-message. OpenAI's SDKs read the chat completions, each at a transport that hands it a
-file's bytes: the Python one in `test_gateway_sdk.py`, and the JavaScript one in
+message; and for each `.sse` file whose name starts with `message`, the events of a
+message streamed, in Anthropic's form (`MESSAGE_STREAMS`). OpenAI's SDKs read
+the chat completions, each at a transport that hands it a file's bytes: the Python one in
+`test_gateway_sdk.py`, and the JavaScript one in
 `apps/web/tests/contract/gateway-stream.test.ts`. Anthropic's read the messages the same
-way: the Python one in `test_messages_sdk.py`, and the JavaScript one in
-`apps/web/tests/contract/messages.test.ts`. So the gateway and what they read can't
+way, whole and streamed: the Python one in `test_messages_sdk.py`, and the JavaScript one
+in `apps/web/tests/contract/messages.test.ts`. So the gateway and what they read can't
 drift apart silently:
 
 - change what the gateway answers, and the comparison here fails;
@@ -359,14 +362,160 @@ async def test_a_stream_a_shutdown_ended_is_what_was_recorded(
     as_recorded("stopping.sse", response.text)
 
 
-def test_every_recorded_stream_is_data_lines_alone() -> None:
-    """No line keeps a silent connection open, as a turn's stream has one (ADR 0036):
-    each `.sse` file of the folder, by its listing, so that one recorded later is held
-    too, holds `data:` lines and the empty lines between events, and nothing else."""
-    streams = sorted(FIXTURES.glob("*.sse"))
+@pytest.mark.parametrize(
+    ("name", "script", "more"),
+    [
+        ("message.sse", WORDS, {}),
+        (
+            "message_thought.sse",
+            (ReasoningDelta("Two "), ReasoningDelta("and two."), TextDelta("Four."), DONE),
+            {"thinking": {"type": "enabled", "budget_tokens": 1024}},
+        ),
+        (
+            "message_cut_off.sse",
+            (
+                TextDelta("One, two, "),
+                TextDelta("three"),
+                Finish(FinishReason.LENGTH, Usage(input_tokens=12, output_tokens=5)),
+            ),
+            {},
+        ),
+        (
+            "message_nothing.sse",
+            (Finish(FinishReason.STOP, Usage(input_tokens=12, output_tokens=0)),),
+            {},
+        ),
+        ("message_broke_off.sse", (TextDelta("Half an "), StreamInterruptedError("cut")), {}),
+    ],
+)
+async def test_a_message_stream_is_what_was_recorded(
+    start_app: Any,
+    settings: Settings,
+    migrated: str,
+    plans_with: Any,
+    db: AsyncSession,
+    lineup: Any,
+    name: str,
+    script: tuple[Any, ...],
+    more: Any,
+) -> None:
+    """A message streamed, in Anthropic's form (ADR 0045): `message.json`'s answer, one
+    block of words in three pieces; `message_thought.json`'s, a block of the thought in
+    two pieces, then one of words; an answer cut at its longest; one of no piece, three
+    events; and one whose model's stream broke off after some words, which ends with the
+    error, and no `message_delta` or `message_stop`."""
+    assert migrated
+    lineup.add("standard", *script, thinking=True)
 
-    assert streams
+    response = await asked(
+        start_app,
+        settings,
+        plans_with,
+        db,
+        lineup.catalog(),
+        body(max_tokens=1024, stream=True, **more),
+        path=MESSAGES,
+    )
+
+    assert response.status_code == 200, response.text
+    as_recorded(name, response.text)
+
+
+async def test_a_message_stream_by_a_model_that_stood_in_is_what_was_recorded(
+    start_app: Any,
+    settings: Settings,
+    migrated: str,
+    plans_with: Any,
+    db: AsyncSession,
+    lineup: Any,
+) -> None:
+    """As `stood_in.sse`'s answer: `message_start` names the model that answers."""
+    assert migrated
+    lineup.add("standard", ProviderUnavailableError("busy"), then=["second"])
+    lineup.add("second", TextDelta("From the model "), TextDelta("that stood in."), DONE)
+
+    response = await asked(
+        start_app,
+        settings,
+        plans_with,
+        db,
+        lineup.catalog(),
+        body("Who answers?", max_tokens=1024, stream=True),
+        path=MESSAGES,
+    )
+
+    assert response.status_code == 200, response.text
+    as_recorded("message_stood_in.sse", response.text)
+
+
+async def test_a_message_stream_a_shutdown_ended_is_what_was_recorded(
+    open_app: Any, settings: Settings, migrated: str, plans_with: Any, db: AsyncSession, lineup: Any
+) -> None:
+    """As `stopping.sse`'s: the stream ends with the error, and nothing after it."""
+    assert migrated
+    never = asyncio.Event()
+    model = lineup.add("standard", TextDelta("Half an "), never, DONE)
+    plans = plans_with(plans=DEV, models=lineup.names)
+    async with (
+        asyncio.timeout(PATIENCE_S),
+        open_app(settings, catalog=lineup.catalog(), plans=plans) as program,
+    ):
+        headers = await keyed(program, db)
+        asking = asyncio.create_task(
+            program.post(MESSAGES, json=body(max_tokens=1024, stream=True), headers=headers)
+        )
+        await asyncio.wait_for(model.waiting.wait(), PATIENCE_S)
+        # Leaving the block is the shutdown.
+    response = await asyncio.wait_for(asking, PATIENCE_S)
+
+    assert response.status_code == 200, response.text
+    as_recorded("message_stopping.sse", response.text)
+
+
+MESSAGE_STREAMS = "message*.sse"
+"""The recorded streams of messages, in Anthropic's form: each other `.sse` file of the
+folder is a chat completion's, in OpenAI's."""
+
+EVENTS = frozenset(
+    {
+        "message_start",
+        "content_block_start",
+        "content_block_delta",
+        "content_block_stop",
+        "message_delta",
+        "message_stop",
+        "error",
+    }
+)
+"""The kinds of event a message's stream has: the six of an answer, and the error."""
+
+
+def test_every_recorded_stream_is_its_forms_lines_alone() -> None:
+    """No line keeps a silent connection open, as a turn's stream has one (ADR 0036, ADR
+    0045): each `.sse` file of the folder, by its listing, so that one recorded later is
+    held too. A chat completion's holds `data:` lines and the empty lines between events,
+    and nothing else; a message's, events of two lines each, an `event:` line of one of
+    the seven kinds, never a `ping`, and a `data:` line whose JSON says the same `type`,
+    each followed by an empty line, and nothing else."""
+    streams = sorted(FIXTURES.glob("*.sse"))
+    messages = sorted(FIXTURES.glob(MESSAGE_STREAMS))
+
+    assert len(messages) == 7
+    assert set(messages) < set(streams)
     for path in streams:
-        lines = path.read_text().split("\n")
-        assert any(line.startswith("data: ") for line in lines), path.name
-        assert [line for line in lines if line and not line.startswith("data: ")] == [], path.name
+        text = path.read_text()
+        if path in messages:
+            assert text.endswith("\n\n"), path.name
+            for each in text.removesuffix("\n\n").split("\n\n"):
+                named, data = each.split("\n")
+                kind = named.removeprefix("event: ")
+                assert named == f"event: {kind}", path.name
+                assert kind in EVENTS, path.name
+                assert data.startswith("data: "), path.name
+                assert json.loads(data.removeprefix("data: "))["type"] == kind, path.name
+        else:
+            lines = text.split("\n")
+            assert any(line.startswith("data: ") for line in lines), path.name
+            assert [line for line in lines if line and not line.startswith("data: ")] == [], (
+                path.name
+            )

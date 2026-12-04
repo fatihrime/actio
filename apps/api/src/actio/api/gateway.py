@@ -9,8 +9,8 @@ Anthropic's has (ADR 0043).
   own guess, in Anthropic's form;
 - `POST /v1/chat/completions`: an answer to the request's messages, whole (ADR 0035), or
   as it is written (ADR 0036);
-- `POST /v1/messages`: an answer to the request's messages, whole, in Anthropic's form,
-  asked as a chat completion is (ADR 0044).
+- `POST /v1/messages`: an answer to the request's messages, in Anthropic's form, asked as
+  a chat completion is, whole (ADR 0044), or as it is written (ADR 0045).
 
 Each takes a key, any key that works, and no session: a session's cookie is not looked
 at (`CurrentKey`). A model is named by its name in the models file, and the two lists and
@@ -28,8 +28,9 @@ both, so that a key has its plan's numbers once, whichever form it speaks.
 A chat completion and a message are asked by one body (`_ask`), each from what its form
 read of the request, in neutral terms (`_Wanted`), and with the few words of its form
 that a refusal on the way says (`_Said`): no line of the order is written twice, and
-each route answers what came of it in its own form, a chat completion's whole or as a
-stream (`_stream`), a message whole. A request is asked as a turn is
+each route answers what came of it in its own form, whole, or as a stream, which both
+send by one order (`_Asked.answered_as`, `_streamed`), each in the events of its form
+(`_Form`). A request is asked as a turn is
 (`actio.api.turns.start_turn`), in its order, before a model is asked: the key's pace,
 where a turn's start asks the chat's, and the
 place it takes among what its key has under way; then the model's chain by what is
@@ -47,15 +48,18 @@ log says which key asked, once the request is past its key's own limits. Not pas
 purpose: the chat's rate limit, a person's pace, and the plan's answers at once, counted
 from turns' rows.
 
-A streamed answer's response begins with the model's first piece (ADR 0036). Until
-then everything is as for a whole answer: a model that failed, a shutdown, a row of the
-ledger that couldn't be written and a mistake of Actio's own are answered with their
-status, and a hang-up stops the model. From then on the relay hands each piece on as it
-comes, never waiting for the program, and the pieces wait in the process for the
-response to send them (`_Pieces`); what goes wrong is the stream's last event, and its
-last chunk is said only once the request is recorded. When the response is over,
-however that came about, its model is stopped (`_Streaming`): a program that hung up in
-the middle has its model stopped there, as before its first piece.
+A streamed answer's response begins with the model's first piece (ADR 0036), in either
+form (ADR 0045). Until then everything is as for a whole answer: a model that failed, a
+shutdown, a row of the ledger that couldn't be written and a mistake of Actio's own are
+answered with their status, and a hang-up stops the model. From then on the relay hands
+each piece on as it comes, never waiting for the program, and the pieces wait in the
+process for the response to send them (`_Pieces`); what goes wrong is the stream's last
+event, and how the answer ended is said only once the request is recorded. When the
+response is over, however that came about, its model is stopped (`_Streaming`): a
+program that hung up in the middle has its model stopped there, as before its first
+piece. What differs by form is how each event is written, and that is the form's own:
+OpenAI's chunks in `openai_format` (`Stream`), Anthropic's events in `anthropic_format`
+(`MessageStream`).
 
 A program may offer its own tools to the model (ADR 0037): they are passed on, and the
 model's calls of them are its answer's, whole, or each in a chunk of its own in a
@@ -75,13 +79,14 @@ import asyncio
 import logging
 import math
 import uuid
-from collections.abc import AsyncIterator, Callable, Coroutine, Sequence
+from collections.abc import AsyncIterator, Callable, Coroutine, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import Any, Protocol
 
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import StreamingResponse
+from pydantic import TypeAdapter
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.types import Receive, Scope, Send
 
@@ -128,7 +133,7 @@ from actio.api.usage import UNAVAILABLE
 from actio.catalog import Asked, Catalog, ModelStatus, OfferedModel, Spent
 from actio.chat import answering, relay
 from actio.chat.answering import Asking, Halt, Used
-from actio.chat.relay import Called, Handed, Relayed, UnderWay
+from actio.chat.relay import Handed, Relayed, UnderWay
 from actio.chat.running import TurnRunner
 from actio.core.at_once import AtOnce, AtOnceUnavailableError, Place
 from actio.core.budget import Budgets, BudgetsUnavailableError
@@ -504,19 +509,11 @@ async def create_chat_completion(
         now=now,
         new_id=new_id,
     )
-    if (pieces := asked.streaming()) is not None:
-        # From its first piece on, the answer is a stream, and whatever goes wrong is its
-        # last event: the walk moves on to a model in another's place only before then.
-        return _stream(pieces, asked.outcome, runner, asked.request_id, now, body.model, body)
-    relayed = asked.answered()
-    if relayed is None:
-        # Nobody reads this: the program has hung up, and the server sends nothing, nor
-        # writes its access line, to a connection that is gone. Its model was stopped,
-        # and what it had written is counted.
-        return Response(status_code=GONE)
-    if asked.pieces is not None:
-        # An answer that completed without a piece is a stream all the same.
-        return _stream(asked.pieces, asked.outcome, runner, asked.request_id, now, body.model, body)
+    # As its stream, from its first piece on, or as the 499 of a program that hung up;
+    # otherwise whole, here.
+    relayed = asked.answered_as(_as_chunks(asked.request_id, now, body), runner)
+    if isinstance(relayed, Response):
+        return relayed
     ending = relayed.ending
     return openai_format.completion(
         asked.request_id,
@@ -533,15 +530,27 @@ async def create_chat_completion(
     "/v1/messages",
     response_model=AnthropicMessageResponse,
     responses={
+        200: {
+            "description": "The answer: whole, as a message; or, asked with `stream: true`, "
+            "as it is written, in server-sent events, as Anthropic's API streams a message, "
+            "each an `event:` line that names its type and a `data:` line: "
+            "`message_start`, then for each block a `content_block_start`, a "
+            "`content_block_delta` for each piece and a `content_block_stop`, then "
+            "`message_delta` and `message_stop` once the message is whole and counted. A "
+            "stream begins with the model's first piece. What goes wrong after that is its "
+            "last event, an `error`, with nothing after it.",
+            "content": {
+                openai_format.STREAM_MEDIA_TYPE: {"schema": {"$ref": anthropic_format.EVENT_SCHEMA}}
+            },
+        },
         400: {
             "description": "The body isn't of the expected form, or holds what isn't taken "
-            "here: `stream` sent as true, tools, an answer in JSON's form "
-            "(`output_config.format`), a block that isn't text, such as an image, a "
-            "document, a call of a tool or its result, in a message or in `system`, or a "
-            "role other than `user` and `assistant`. The error's `message` says where, as "
-            "the request wrote it. Or `thinking` asks a model that can't reason to, or the "
-            "model's server refused the request, or the messages are too long for the "
-            "model."
+            "here: tools, an answer in JSON's form (`output_config.format`), a block that "
+            "isn't text, such as an image, a document, a call of a tool or its result, in a "
+            "message or in `system`, or a role other than `user` and `assistant`. The "
+            "error's `message` says where, as the request wrote it. Or `thinking` asks a "
+            "model that can't reason to, or the model's server refused the request, or the "
+            "messages are too long for the model."
         },
         **NO_KEY,
         404: {"description": "No model is called that."},
@@ -589,10 +598,11 @@ async def create_message(
     now: Now,
     new_id: NewId,
 ) -> AnthropicMessageResponse | Response:
-    """An answer to the request's messages, whole, in the form Anthropic's Messages API
-    gives a message: a block for each part of what the model wrote, in its order, what
-    it thought and its words. It is asked as a chat completion is, with the same limits,
-    refusals and failures, which say themselves in Anthropic's form.
+    """An answer to the request's messages, in the form Anthropic's Messages API gives a
+    message: a block for each part of what the model wrote, in its order, what it
+    thought and its words; whole, or with `stream: true` as it is written, as Anthropic's
+    API streams one. It is asked as a chat completion is, with the same limits, refusals
+    and failures, which say themselves in Anthropic's form.
 
     When the model can't answer before its first word, a model asked in its place does,
     as `GET /api/models` lists them (`then`): the answer's `model` names the model that
@@ -606,11 +616,19 @@ async def create_message(
     then one more every 60/N seconds. A request past them is refused, with
     `Retry-After`, and asks nothing of a model. And one key may have M of them under way
     at once and no more, when the plan says M: one more is refused, without
-    `Retry-After`, since nobody knows when an answer ends, and asks nothing of a model.
+    `Retry-After`, since nobody knows when an answer ends, and asks nothing of a model. A
+    request's place is given back once it is answered, before its answer, or its
+    stream's `message_delta`, is sent.
 
-    Text alone: no tools, and no stream. `max_tokens` may be left out, which leaves the
-    answer as long as the model and the usage limits allow. `thinking` asks the model to
-    reason, or not, and nothing else of it is passed on.
+    Text alone: no tools. `max_tokens` may be left out, which leaves the answer as long as
+    the model and the usage limits allow. `thinking` asks the model to reason, or not,
+    and nothing else of it is passed on.
+
+    A stream begins with the model's first piece: until then, a refusal or a model that
+    failed is answered with its status, as for a whole answer. Its first event,
+    `message_start`, says what the model that writes the answer reads by Actio's guess,
+    the number `POST /v1/messages/count_tokens` answers, since nothing is counted yet;
+    `message_delta` says what was counted, once the answer is whole.
 
     A program that closes the connection before the answer is whole stops the model:
     what it had written is counted all the same."""
@@ -625,6 +643,7 @@ async def create_message(
             temperature=body.temperature,
             top_p=body.top_p,
             stop=anthropic_format.stops(body),
+            streams=anthropic_format.streams(body),
         ),
         AS_A_MESSAGE,
         key=key,
@@ -639,10 +658,11 @@ async def create_message(
         now=now,
         new_id=new_id,
     )
-    relayed = asked.answered()
-    if relayed is None:
-        # Nobody reads this: the program has hung up, as for a chat completion.
-        return Response(status_code=GONE)
+    # As its stream, from its first piece on, or as the 499 of a program that hung up, as
+    # for a chat completion; otherwise whole, here.
+    relayed = asked.answered_as(_as_events(asked, catalog), runner)
+    if isinstance(relayed, Response):
+        return relayed
     ending = relayed.ending
     return anthropic_format.message(
         asked.request_id,
@@ -681,11 +701,47 @@ class _Pieces:
         return await self._waiting.get()
 
 
+class _Writing(Protocol):
+    """The events of one streamed answer, in a form of the gateway's, once the model that
+    writes it is known: what the order a stream is sent in (`_streamed`) asks of the
+    form's own writer. OpenAI's is `openai_format.Stream`, Anthropic's
+    `anthropic_format.MessageStream`."""
+
+    def begun(self) -> bytes:
+        """The stream's first event."""
+        ...
+
+    def handed(self, handed: Handed) -> Iterable[bytes]:
+        """The events of one piece, or call, as it was handed on."""
+        ...
+
+    def ended(
+        self, finish_reason: str | None, *, read: int, from_cache: int, written: int
+    ) -> Iterable[bytes]:
+        """The stream's last events, once its request is recorded as completed: why the
+        model stopped, from the words its ending is recorded with, and the tokens its row
+        of the ledger counts (`_tokens`)."""
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class _Form:
+    """How one request's answer is streamed in a form of the gateway's: what the order a
+    stream is sent in (`_streamed`) needs of the form, whose module writes its events
+    (`_as_chunks`, `_as_events`)."""
+
+    writing: Callable[[str], _Writing]
+    """The events of the answer, once the model that writes it is known, by its name."""
+    failed: Callable[[Problem], bytes]
+    """The stream's last event, for what went wrong once it had begun: the error the
+    whole answer would have been given, in the form's words for it."""
+
+
 @dataclass(frozen=True, slots=True)
 class _Asked:
     """A request the shared order asked, once the first of three came: its outcome, its
     first piece handed on, or its program's hang-up (`_ask`). Each route answers it in
-    its own form, whole, or, where its form has one, as a stream (`_stream`)."""
+    its own form, as a stream or whole (`answered_as`)."""
 
     request_id: uuid.UUID
     outcome: asyncio.Future[Relayed]
@@ -693,6 +749,41 @@ class _Asked:
     """For a request that is streamed: its pieces, on their way to the response."""
     gone: bool
     """Whether its program hung up, and its model was stopped."""
+    model: str
+    """The name of the model asked, as the request wrote it."""
+    tokens: int
+    """Actio's guess at the prompt, as every model reads it (`prompt_tokens`)."""
+    signatures: int
+    """Actio's guess at the thoughts' signatures its earlier calls carry, which a model
+    that is sent them reads too (`signature_tokens`)."""
+
+    def reads(self, model: OfferedModel) -> int:
+        """How many tokens the request is to `model`, by the two guesses it was asked by
+        (`OfferedModel.reads`)."""
+        return model.reads(self.tokens, self.signatures)
+
+    def answered_as(self, form: _Form, runner: TurnRunner) -> Relayed | Response:
+        """How the request is answered, by the one order both forms share: as a stream
+        in `form` once its first piece, or call, was handed on and its program is still
+        there; the empty 499 when its program hung up; as a stream all the same when it
+        was streamed and completed without a piece; and otherwise the request, completed,
+        for its route to answer whole in its own form. Raised as a problem, as
+        `answered` raises it."""
+        if (pieces := self.streaming()) is not None:
+            # From its first piece on, the answer is a stream, and whatever goes wrong is
+            # its last event: the walk moves on to a model in another's place only before
+            # then.
+            return _stream(pieces, self, form, runner)
+        relayed = self.answered()
+        if relayed is None:
+            # Nobody reads this: the program has hung up, and the server sends nothing,
+            # nor writes its access line, to a connection that is gone. Its model was
+            # stopped, and what it had written is counted.
+            return Response(status_code=GONE)
+        if self.pieces is not None:
+            # An answer that completed without a piece is a stream all the same.
+            return _stream(self.pieces, self, form, runner)
+        return relayed
 
     def streaming(self) -> _Pieces | None:
         """The request's pieces, when its answer is a stream from here on: its first
@@ -891,7 +982,15 @@ async def _ask(
     gone = await _answered_or_gone(
         outcome, receive, runner, request_id, begun=None if pieces is None else pieces.begun
     )
-    return _Asked(request_id, outcome, pieces, gone)
+    return _Asked(
+        request_id,
+        outcome,
+        pieces,
+        gone,
+        model=offered.name,
+        tokens=tokens,
+        signatures=signatures,
+    )
 
 
 def _tokens(counted: Used | None) -> tuple[int, int, int]:
@@ -918,38 +1017,69 @@ def _counted_as_anthropics(counted: Used | None) -> AnthropicUsage:
     return anthropic_format.usage(read=read, from_cache=from_cache, written=written)
 
 
-def _stream(
-    pieces: _Pieces,
-    outcome: asyncio.Future[Relayed],
-    runner: TurnRunner,
-    request_id: uuid.UUID,
-    created: datetime,
-    asked: str,
-    body: ChatCompletionRequest,
-) -> StreamingResponse:
-    """The response that streams the request's answer, as its pieces come."""
-    return _Streaming(
-        _streamed(
-            pieces,
-            outcome,
-            request_id=request_id,
-            created=created,
-            asked=asked,
-            with_usage=openai_format.with_usage(body),
+def _as_chunks(request_id: uuid.UUID, created: datetime, body: ChatCompletionRequest) -> _Form:
+    """A chat completion's stream, in OpenAI's form: chunks, each with the request's own
+    id, the moment it came and the model that writes it, and its usage when the request
+    asked for it (`openai_format.Stream`)."""
+    with_usage = openai_format.with_usage(body)
+    return _Form(
+        writing=lambda model: openai_format.Stream(request_id, created, model, with_usage),
+        failed=lambda problem: openai_format.error_event(
+            problem.status, problem.detail, code=problem.code, param=problem.param
         ),
+    )
+
+
+def _as_events(asked: _Asked, catalog: Catalog) -> _Form:
+    """A message's stream, in Anthropic's form (`anthropic_format.MessageStream`): its
+    first event says what the model that writes it reads of the request, by the guesses
+    it was asked by, as `POST /v1/messages/count_tokens` says it."""
+    return _Form(
+        writing=lambda model: anthropic_format.MessageStream(
+            asked.request_id, model, reads=asked.reads(catalog.get(model))
+        ),
+        failed=lambda problem: anthropic_format.error_event(problem.status, problem.detail),
+    )
+
+
+def describe_streams(document: dict[str, Any]) -> None:
+    """Make an OpenAPI `document` say what the gateway streams, in place: a chunk of a
+    chat completion, and any event of a message, with what each is made of. No route
+    answers with either as its model, so the framework leaves them out, and the routes'
+    200 name them under the streams' media type (`openai_format.CHUNK_SCHEMA`,
+    `anthropic_format.EVENT_SCHEMA`). Given to `problems.install`, which runs it once the
+    description is built."""
+    schemas = document.setdefault("components", {}).setdefault("schemas", {})
+    _, defined = TypeAdapter.json_schemas(
+        [
+            ("chunk", "serialization", TypeAdapter(openai_format.ChatCompletionChunk)),
+            ("event", "serialization", TypeAdapter(anthropic_format.AnthropicStreamEvent)),
+        ],
+        ref_template="#/components/schemas/{model}",
+    )
+    for name, schema in defined["$defs"].items():
+        # A part a route's own model has too, such as a usage, is the framework's
+        # already, and stays as it wrote it.
+        schemas.setdefault(name, schema)
+
+
+def _stream(pieces: _Pieces, asked: _Asked, form: _Form, runner: TurnRunner) -> StreamingResponse:
+    """The response that streams the request's answer in `form`, as its pieces come."""
+    return _Streaming(
+        _streamed(pieces, asked.outcome, form, asked=asked.model),
         runner=runner,
-        request_id=request_id,
-        outcome=outcome,
+        request_id=asked.request_id,
+        outcome=asked.outcome,
     )
 
 
 class _Streaming(StreamingResponse):
-    """A response that streams a chat completion as its model writes it. Once it is
-    over, its model is stopped (`TurnRunner.stop`), which stops nothing once the request
-    has ended, and a mistake of Actio's own is said in the log, once: however it came to
-    be over, whether the stream was read to its end, its program hung up in the middle,
-    or the program was gone before anything could be sent, so that the stream was never
-    read at all.
+    """A response that streams an answer as its model writes it, in either form. Once it
+    is over, its model is stopped (`TurnRunner.stop`), which stops nothing once the
+    request has ended, and a mistake of Actio's own is said in the log, once: however it
+    came to be over, whether the stream was read to its end, its program hung up in the
+    middle, or the program was gone before anything could be sent, so that the stream
+    was never read at all.
 
     That is done here and never by the stream: once its program has hung up, every wait
     there is cut again."""
@@ -997,51 +1127,39 @@ def _said_if_a_mistake(outcome: asyncio.Future[Relayed], request_id: uuid.UUID) 
 
 
 async def _streamed(
-    pieces: _Pieces,
-    outcome: asyncio.Future[Relayed],
-    *,
-    request_id: uuid.UUID,
-    created: datetime,
-    asked: str,
-    with_usage: bool,
+    pieces: _Pieces, outcome: asyncio.Future[Relayed], form: _Form, *, asked: str
 ) -> AsyncIterator[bytes]:
-    """The request's answer as OpenAI's API streams one: the first chunk with the first
-    piece, or call, a chunk for each piece and each call as it comes, then, once the
-    request is recorded, the last chunk, the tokens counted when they were asked for, and
-    `[DONE]`; or, when it didn't complete, the error its answer would have been given
-    whole, and nothing after it. The model is the one that writes the answer, or else
-    `asked`."""
-    stream: openai_format.Stream | None = None
-    calls = 0  # how many were handed on: the next one's place among them
-    while (piece := await pieces.next()) is not None:
-        if stream is None:
-            stream = openai_format.Stream(request_id, created, piece.model, with_usage)
-            yield stream.begun()
-        if isinstance(piece, Called):
-            yield stream.called(calls, piece.call)
-            calls += 1
-        else:
-            yield stream.piece(piece.kind, piece.text)
+    """The request's answer as a stream, in `form`, by one order for both forms: its
+    first event with the first piece, or call, the events of each piece and each call as
+    it comes, then, once the request is recorded, its last events; or, when it didn't
+    complete, the error its answer would have been given whole, and nothing after it. The
+    model is the one that writes the answer, or else `asked`."""
+    writing: _Writing | None = None
+    while (handed := await pieces.next()) is not None:
+        if writing is None:
+            writing = form.writing(handed.model)
+            yield writing.begun()
+        for event in writing.handed(handed):
+            yield event
     # Every piece is in, and the request is recorded: how it ended can be said now, and
     # never before.
     try:
         relayed = _answered(_relayed(outcome))
     except Problem as problem:
-        yield openai_format.error_event(
-            problem.status, problem.detail, code=problem.code, param=problem.param
-        )
+        yield form.failed(problem)
         return
     except Exception:  # noqa: BLE001 - said in the log once the response is over
-        yield openai_format.error_event(500, answering.EXPLANATIONS["internal_error"])
+        yield form.failed(Problem(500, answering.EXPLANATIONS["internal_error"]))
         return
     ending = relayed.ending
-    if stream is None:
-        stream = openai_format.Stream(request_id, created, ending.answered_by or asked, with_usage)
-        yield stream.begun()
-    yield stream.finished(ending.finish_reason)
-    if with_usage:
-        yield stream.counted(_counted(relayed.counted))
-    yield openai_format.DONE
+    if writing is None:
+        writing = form.writing(ending.answered_by or asked)
+        yield writing.begun()
+    read, from_cache, written = _tokens(relayed.counted)
+    for event in writing.ended(
+        ending.finish_reason, read=read, from_cache=from_cache, written=written
+    ):
+        yield event
 
 
 def _asked(

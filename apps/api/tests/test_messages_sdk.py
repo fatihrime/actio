@@ -1,9 +1,9 @@
 """Anthropic's official Python SDK reads the gateway's messages' paths: proof that a count
-of a request's tokens, a whole message, and every error there, are in the form
-Anthropic's Messages API has (ADR 0043, ADR 0044). The SDK sends its requests straight
-to the app, in this process, and tries nothing twice, but where a test says otherwise.
-And it reads the recorded messages of `fixtures/gateway/` (`test_gateway_fixtures.py`),
-at a transport that hands it a file's bytes.
+of a request's tokens, a message, whole and streamed, and every error there, are in the
+form Anthropic's Messages API has (ADR 0043, ADR 0044, ADR 0045). The SDK sends its
+requests straight to the app, in this process, and tries nothing twice, but where a test
+says otherwise. And it reads the recorded messages of `fixtures/gateway/`, whole and
+streamed (`test_gateway_fixtures.py`), at a transport that hands it a file's bytes.
 
 The SDK chooses its exception's class by the status alone, and reads the error's `type`
 and `message` from the body's `error` member, and a request's id from the `request-id`
@@ -55,6 +55,7 @@ from actio_llm import (
     LLMError,
     ProviderError,
     ReasoningDelta,
+    StreamInterruptedError,
     System,
     TextDelta,
     TookTooLongError,
@@ -71,6 +72,10 @@ DEV = {"dev": {"title": "Developer", "api_keys": 2}}
 PACED = {"paced": {"title": "Paced", "api_keys": 2, "key_requests_a_minute": 1}}
 """One more, whose keys may each ask for one message, or chat completion, a minute."""
 DONE = Finish(FinishReason.STOP, Usage(input_tokens=12, output_tokens=5))
+BROKE_OFF = (
+    "The answer broke off: nothing more of it came from the model's server. Try again in a moment."
+)
+STOPPING = "This server is stopping, and the answer wasn't finished. Try again in a moment."
 
 
 def never_made() -> str:
@@ -335,7 +340,6 @@ async def test_the_sdk_reads_a_whole_message_as_its_message(gateway: Gateway) ->
     ) == (12, 5, 0, 0)
 
 
-STREAM = "`stream`: An answer isn't streamed here: leave `stream` out, or send false."
 NO_TOOLS = (
     "`tools`: A model isn't offered tools at `/v1/messages`: leave `tools` out, or send it"
     " empty. `POST /v1/chat/completions` takes them."
@@ -345,7 +349,6 @@ NO_TOOLS = (
 @pytest.mark.parametrize(
     ("asked", "raised_as", "status", "kind", "said"),
     [
-        ({"stream": True}, BadRequestError, 400, "invalid_request_error", STREAM),
         (
             {"tools": [{"name": "get_weather", "input_schema": {"type": "object"}}]},
             BadRequestError,
@@ -368,8 +371,9 @@ NO_TOOLS = (
             "This model's server can't be reached.",
         ),
     ],
-    ids=["a stream", "tools", "a model nobody offers", "a model that isn't ready"],
+    ids=["tools", "a model nobody offers", "a model that isn't ready"],
 )
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
 async def test_a_message_refused_is_the_sdks_error_of_its_status(
     gateway: Gateway,
     asked: Any,
@@ -377,13 +381,16 @@ async def test_a_message_refused_is_the_sdks_error_of_its_status(
     status: int,
     kind: str,
     said: str,
+    stream: bool,
 ) -> None:
-    """Each its class, with its type and its words, and no request's id. A message asked
-    to be streamed is refused before any of it is, as a status."""
+    """Each its class, with its type and its words, and no request's id; and asked to be
+    streamed, the same, since nothing of a stream had begun."""
     async with gateway.sdk(gateway.key) as sdk:
         with pytest.raises(raised_as) as raised:
             await sdk.messages.create(
-                **{"model": "standard", "max_tokens": 64, "messages": QUESTION} | asked
+                **{"model": "standard", "max_tokens": 64, "messages": QUESTION}
+                | asked
+                | ({"stream": True} if stream else {})
             )
 
     assert type(raised.value) is raised_as
@@ -475,6 +482,153 @@ async def test_with_its_own_retries_the_sdk_asks_a_long_refusal_for_now_once(
     assert gateway.sent == ["/v1/messages"]
 
 
+# --- A message, streamed --------------------------------------------------------------
+
+TWO_AND_TWO: list[MessageParam] = [{"role": "user", "content": "2+2?"}]
+THINKING: Any = {"type": "enabled", "budget_tokens": 1024}
+
+
+def answers(message: Message) -> dict[str, Any]:
+    """What the gateway answers of a message, member by member, as the SDK read it: its
+    other members, such as `stop_details`, are the SDK's own, which its helper sets to
+    `None` and a whole message leaves unset."""
+    return message.model_dump(
+        include={
+            "id",
+            "type",
+            "role",
+            "model",
+            "content",
+            "stop_reason",
+            "stop_sequence",
+            "usage",
+        }
+    )
+
+
+async def test_the_sdk_reads_a_streamed_message_event_by_event(gateway: Gateway) -> None:
+    """`create(stream=True)`: the first event says the model that writes and the guess at
+    what it reads, which the count says, and nothing else counted; each piece is a delta
+    of its block, a block for the thought and one for the words; and the last two say why
+    the model stopped and what was counted."""
+    gateway.models["standard"].script = [
+        ReasoningDelta("Two and two."),
+        TextDelta("Fo"),
+        TextDelta("ur."),
+        DONE,
+    ]
+
+    async with gateway.sdk(gateway.key) as sdk:
+        events = [
+            event
+            async for event in await sdk.messages.create(
+                model="standard",
+                max_tokens=2048,
+                messages=TWO_AND_TWO,
+                thinking=THINKING,
+                stream=True,
+            )
+        ]
+        count = await sdk.messages.count_tokens(model="standard", messages=TWO_AND_TWO)
+
+    assert [event.type for event in events] == [
+        "message_start",
+        "content_block_start",
+        "content_block_delta",
+        "content_block_stop",
+        "content_block_start",
+        "content_block_delta",
+        "content_block_delta",
+        "content_block_stop",
+        "message_delta",
+        "message_stop",
+    ]
+    start, *_, said, _ = events
+    assert start.type == "message_start"
+    assert start.message.model == "standard"
+    assert start.message.usage.to_dict() == {
+        "input_tokens": count.input_tokens,
+        "output_tokens": 0,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0,
+    }
+    deltas = [
+        (event.index, event.delta.to_dict())
+        for event in events
+        if event.type == "content_block_delta"
+    ]
+    assert deltas == [
+        (0, {"type": "thinking_delta", "thinking": "Two and two."}),
+        (1, {"type": "text_delta", "text": "Fo"}),
+        (1, {"type": "text_delta", "text": "ur."}),
+    ]
+    assert said.type == "message_delta"
+    assert (said.delta.stop_reason, said.delta.stop_sequence) == ("end_turn", None)
+    assert said.usage.to_dict() == {
+        "input_tokens": 12,
+        "output_tokens": 5,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0,
+    }
+
+
+async def test_the_sdks_helper_ends_with_the_message_the_same_answer_asked_whole_is(
+    gateway: Gateway,
+) -> None:
+    """`stream()`, whose final message, member for member, is the one the same script
+    asked whole gives, but for the request's own id: its blocks, `stop_reason`,
+    `stop_sequence`, `model` and `usage`."""
+    gateway.models["standard"].script = [
+        ReasoningDelta("Two and "),
+        ReasoningDelta("two."),
+        TextDelta("Four."),
+        ReasoningDelta("Or is it?"),
+        TextDelta(" Yes."),
+        DONE,
+    ]
+    asked: Any = {
+        "model": "standard",
+        "max_tokens": 2048,
+        "messages": TWO_AND_TWO,
+        "thinking": THINKING,
+    }
+
+    async with gateway.sdk(gateway.key) as sdk:
+        async with sdk.messages.stream(**asked) as stream:
+            final = await stream.get_final_message()
+        whole = await sdk.messages.create(**asked)
+
+    assert isinstance(final, Message)
+    assert final.id != whole.id
+    assert answers(final) | {"id": whole.id} == answers(whole)
+    assert [block.type for block in final.content] == ["thinking", "text", "thinking", "text"]
+
+
+async def test_a_streamed_message_that_breaks_off_is_the_sdks_status_error_with_200(
+    gateway: Gateway,
+) -> None:
+    """After the words that came, the stream's last event: raised as the SDK's
+    `APIStatusError`, with the status the stream had, the error's type and its words."""
+    gateway.models["standard"].script = [TextDelta("Half an "), StreamInterruptedError("cut")]
+    words = ""
+
+    async def streamed() -> None:
+        nonlocal words
+        async with gateway.sdk(gateway.key) as sdk:
+            async for event in await sdk.messages.create(
+                model="standard", max_tokens=64, messages=QUESTION, stream=True
+            ):
+                if event.type == "content_block_delta" and event.delta.type == "text_delta":
+                    words += event.delta.text
+
+    with pytest.raises(APIStatusError) as raised:
+        await streamed()
+
+    assert words == "Half an "
+    assert type(raised.value) is APIStatusError
+    assert read(raised.value) == (200, "api_error", BROKE_OFF, None)
+
+
 # --- The recorded messages ------------------------------------------------------------
 
 RECORDED = Path(__file__).parent / "fixtures" / "gateway"
@@ -485,9 +639,10 @@ def replaying(name: str) -> AsyncAnthropic:
     """The SDK, given the recorded file `name` for whatever it asks: no app, and no key
     of anyone's."""
     content = (RECORDED / name).read_bytes()
+    kind = "application/json" if name.endswith(".json") else "text/event-stream; charset=utf-8"
 
     def answer(_: httpx2.Request) -> httpx2.Response:
-        return httpx2.Response(200, headers={"content-type": "application/json"}, content=content)
+        return httpx2.Response(200, headers={"content-type": kind}, content=content)
 
     return AsyncAnthropic(
         api_key="nobody's",
@@ -534,3 +689,135 @@ async def test_the_sdk_reads_each_recorded_message_as_it_was_meant(
         "cache_creation_input_tokens": 0,
         "cache_read_input_tokens": 0,
     }
+
+
+@dataclass(frozen=True)
+class Streamed:
+    """What the SDK made of a recorded message's stream, event by event: each block's
+    place and type, as its start said them; the words and the thought, of the deltas; the
+    model and the tokens it reads, as `message_start` said them; why the model stopped
+    and the tokens counted, as `message_delta` said them; and the error it raised, when
+    it raised one: its status, type and words."""
+
+    blocks: list[tuple[int, str]]
+    words: str
+    thought: str
+    model: str
+    guessed: int
+    reasons: list[str | None]
+    counted: dict[str, int] | None
+    error: tuple[int, str | None, str | None] | None = None
+
+
+GUESS = prompt_tokens([User("Name three bike parts.")])
+"""Actio's guess at the question the recorded streams were asked, which `message_start`
+says: the count's."""
+COUNTED = {
+    "input_tokens": 12,
+    "output_tokens": 5,
+    "cache_creation_input_tokens": 0,
+    "cache_read_input_tokens": 0,
+}
+"""The tokens the recorded answers were counted by, which `message_delta` says."""
+WORDS = "A chain, a crank and a saddle."
+
+RECORDED_STREAMS = {
+    "message.sse": Streamed([(0, "text")], WORDS, "", "standard", GUESS, ["end_turn"], COUNTED),
+    "message_thought.sse": Streamed(
+        [(0, "thinking"), (1, "text")],
+        "Four.",
+        "Two and two.",
+        "standard",
+        GUESS,
+        ["end_turn"],
+        COUNTED,
+    ),
+    "message_stood_in.sse": Streamed(
+        [(0, "text")],
+        "From the model that stood in.",
+        "",
+        "second",
+        prompt_tokens([User("Who answers?")]),
+        ["end_turn"],
+        COUNTED,
+    ),
+    "message_cut_off.sse": Streamed(
+        [(0, "text")], "One, two, three", "", "standard", GUESS, ["max_tokens"], COUNTED
+    ),
+    "message_nothing.sse": Streamed(
+        [], "", "", "standard", GUESS, ["end_turn"], COUNTED | {"output_tokens": 0}
+    ),
+    "message_broke_off.sse": Streamed(
+        [(0, "text")], "Half an ", "", "standard", GUESS, [], None, (200, "api_error", BROKE_OFF)
+    ),
+    "message_stopping.sse": Streamed(
+        [(0, "text")],
+        "Half an ",
+        "",
+        "standard",
+        GUESS,
+        [],
+        None,
+        (200, "overloaded_error", STOPPING),
+    ),
+}
+
+
+@pytest.mark.parametrize(("name", "expected"), RECORDED_STREAMS.items())
+async def test_the_sdk_reads_each_recorded_message_stream_as_it_was_meant(
+    name: str, expected: Streamed
+) -> None:
+    """By `create(stream=True)`: the blocks, a thought's and the words', each in its
+    place; the model and the guess at what it reads, at the start; why the model stopped
+    and what was counted, at the end; and for a stream that went wrong after some words,
+    those words, and the SDK's `APIStatusError`, with the status the stream had, the
+    error's type and its words."""
+    blocks: list[tuple[int, str]] = []
+    words, thought, model, guessed = "", "", "", -1
+    reasons: list[str | None] = []
+    counted: dict[str, int] | None = None
+    error = None
+    async with replaying(name) as sdk:
+        try:
+            async for event in await sdk.messages.create(
+                model="standard", max_tokens=64, messages=QUESTION, stream=True
+            ):
+                if event.type == "message_start":
+                    model, guessed = event.message.model, event.message.usage.input_tokens
+                elif event.type == "content_block_start":
+                    blocks.append((event.index, event.content_block.type))
+                elif event.type == "content_block_delta":
+                    if event.delta.type == "text_delta":
+                        words += event.delta.text
+                    elif event.delta.type == "thinking_delta":
+                        thought += event.delta.thinking
+                elif event.type == "message_delta":
+                    reasons.append(event.delta.stop_reason)
+                    counted = event.usage.model_dump(exclude_none=True)
+        except APIStatusError as raised:
+            error = (raised.status_code, raised.type, raised.api_message)
+
+    assert Streamed(blocks, words, thought, model, guessed, reasons, counted, error) == expected
+
+
+@pytest.mark.parametrize(
+    ("name", "whole"),
+    [("message.sse", "message.json"), ("message_thought.sse", "message_thought.json")],
+)
+async def test_the_sdks_helper_ends_a_recorded_stream_with_the_whole_message(
+    name: str, whole: str
+) -> None:
+    """`stream()`, from the recorded stream: its final message is the same answer's,
+    recorded whole, member for member, its id, blocks, `stop_reason`, `stop_sequence`,
+    `model` and `usage` among them. The SDK takes all four counters of `message_delta`
+    over those `message_start` said."""
+    async with (
+        replaying(name) as sdk,
+        sdk.messages.stream(model="standard", max_tokens=64, messages=QUESTION) as stream,
+    ):
+        final = await stream.get_final_message()
+    async with replaying(whole) as sdk:
+        answered = await sdk.messages.create(model="standard", max_tokens=64, messages=QUESTION)
+
+    assert isinstance(final, Message)
+    assert answers(final) == answers(answered)
