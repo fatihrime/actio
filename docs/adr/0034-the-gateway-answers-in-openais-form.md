@@ -279,3 +279,7 @@ On 2026-12-03, on the development machine, at a load of 3.7 to 9.9, with Starlet
 ### 2026-12-03: the 500 of a mistake nobody caught says `no-store`
 
 The 500 of the revision before has one header now, `Cache-Control: no-store`, where it had none: its handler says it itself, since no middleware the app adds sees that answer. The reasons, the measurements and the tests are in [ADR 0009](0009-sessions-in-the-database.md)'s revision "no answer of the API's is kept".
+
+### 2026-12-04: the gateway's messages' paths answer in Anthropic's form
+
+On `/v1/messages` and every path below it, every error is Anthropic's, `{"type": "error", "error": {"type", "message"}}`, and no longer OpenAI's ([ADR 0043](0043-the-gateway-answers-in-anthropics-form-on-its-messages-paths.md)). The form is still chosen where the response is made, from the request's path, by the same handlers, now among three: Anthropic's on those paths (`problems.on_the_messages`, asked first), OpenAI's on the rest of `/v1/` (`on_the_gateway`), and a problem document everywhere else. The proxy's 413 and 502 choose among the three the same way, by a second expression on the request's path, `@messages`, nested inside `@gateway`. "Every error under `/v1/` is OpenAI's", in decision 2, holds for the rest of `/v1/`.

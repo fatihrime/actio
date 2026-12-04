@@ -163,7 +163,7 @@ What was used is kept in the database, in a ledger that only ever grows. See [AD
 
 ## API keys
 
-An account can make API keys, for a program that works as that account. A key says which account it is, and on which plan, at `GET /api/key`, and at the developer gateway, under `/v1`, lists the models on offer and asks them questions, in the form OpenAI's API has. Those are the routes that take a key, and a route that needs a session takes no key in its place ([ADR 0033](adr/0033-api-keys-kept-as-their-hashes.md), [ADR 0034](adr/0034-the-gateway-answers-in-openais-form.md), [ADR 0035](adr/0035-a-chat-completion-is-asked-as-a-turn-is.md)).
+An account can make API keys, for a program that works as that account. A key says which account it is, and on which plan, at `GET /api/key`, and at the developer gateway, under `/v1`, lists the models on offer and asks them questions, in the form OpenAI's API has, and counts a request's tokens in the form Anthropic's has. Those are the routes that take a key, and a route that needs a session takes no key in its place ([ADR 0033](adr/0033-api-keys-kept-as-their-hashes.md), [ADR 0034](adr/0034-the-gateway-answers-in-openais-form.md), [ADR 0035](adr/0035-a-chat-completion-is-asked-as-a-turn-is.md), [ADR 0043](adr/0043-the-gateway-answers-in-anthropics-form-on-its-messages-paths.md)).
 
 - **The account's plan has to allow them.** The shipped plans file lets an account on `dev` have 10 keys at once, and guests and the other accounts none: put the account on `dev` first, with `make plan` (above). `api_keys` in `config/plans.toml` says how many keys each plan allows.
 - **A key is shown once,** when it is made: keep it as you keep a password. Actio keeps only its hash, and lists a key by its first twelve characters, its prefix: `act_` and eight more.
@@ -330,6 +330,25 @@ print(answer.choices[0].message.content)
 - **A model that can't call tools,** as Ollama says of one, is refused them, a 400 with `"param": "tools"`, unless one that stands in for it can.
 - **A call of a Gemini model's** carries the signature of the model's thought beside its function, `"extra_content": {"google": {"thought_signature": "…"}}`, whole and streamed, which goes back with the call as it came: handing the SDK's own message back, as above, does that, and so do its `model_dump()` and the final message of its `stream()` helper. Without it the Gemini API refuses the call sent back. An answer's first call that comes back without one, as another model of the chain made it, or from a program that dropped it, is sent on to a model that wants one with the stand-in Google documents ([ADR 0038](adr/0038-a-thoughts-signature-travels-with-its-call.md)).
 - **Not done:** nothing checks the arguments against the tool's schema, `strict` included; and OpenAI's older `functions` and `function_call`, and the role `function`, are refused, with what to send instead.
+
+### A request's tokens, as Anthropic's API counts them
+
+With the same key, `POST /v1/messages/count_tokens` says how many tokens a request's messages and instructions are, in the form Anthropic's Messages API has. Anthropic's own SDKs read it, given the installation's address as their base, which they add `/v1/messages/count_tokens` to themselves: `client.messages.count_tokens(…)` in Python, `client.messages.countTokens(…)` in JavaScript ([ADR 0043](adr/0043-the-gateway-answers-in-anthropics-form-on-its-messages-paths.md)). With your key where `act_…` stands:
+
+```sh
+curl --silent --write-out '\n' --header 'Authorization: Bearer act_…' --header 'Content-Type: application/json' \
+  --data '{"model": "standard", "system": "Answer in one word.",
+           "messages": [{"role": "user", "content": "Name a bike part."}]}' \
+  http://localhost:8080/v1/messages/count_tokens
+```
+
+The answer is `{"input_tokens": …}`, and nothing else:
+
+- **It is Actio's own guess,** not a count by the model's tokenizer: the same guess by which a request is held to the model's room, its provider's budget and the credits held for it, which can be a third out either way against what the model's server counts (see "A guess at token counts" in the [model clients reference](reference/llm.md)).
+- **It costs nothing:** no model is asked, so it is answered at once, whatever the model's server is doing, and nothing is counted against the account's usage, the key's pace or what the key has under way.
+- **Text alone is counted:** `messages`, each `user` or `assistant`, its `content` a string or a list of blocks of type `text`, and `system`, a string or a list of blocks of type `text`. What an earlier answer's model thought, a block of type `thinking` or `redacted_thinking`, is passed over, as are every other member of the request and the headers `anthropic-version` and `anthropic-beta`.
+- **Refused, with a 400 whose words say where:** `tools` that aren't empty, which aren't counted here; a block that isn't text, such as an image, a document, a call of a tool or its result; and a role other than `user` and `assistant`, `system` among them, which Anthropic's SDKs' own types allow: send the instructions as `system`, beside `messages`. A body that isn't of the expected form is a 400 that names where the first thing wrong is.
+- **Every error on `/v1/messages`, and on every path below it,** is Anthropic's, `{"type": "error", "error": {"type": …, "message": …}}`, where the rest of `/v1/` answers in OpenAI's form: a key that is missing or isn't known is 401 with `"type": "authentication_error"`, a plan that allows no keys 403, `permission_error`, a model nobody offers 404, `not_found_error`, and the proxy's refusal of a body over 2 MB 413, `request_too_large`, and its own 502 while the API doesn't answer, `api_error`. An SDK raises its own exception for the status, with the `type` and the words. No error carries a request's id.
 
 ## Develop it
 
