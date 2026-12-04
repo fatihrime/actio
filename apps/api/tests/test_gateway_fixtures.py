@@ -1,13 +1,16 @@
-"""Recorded chat completions of the developer gateway's: what it answers, kept as files,
-for OpenAI's own SDKs to read (ADR 0036).
+"""Recorded chat completions and messages of the developer gateway's: what it answers,
+kept as files, for OpenAI's own SDKs and Anthropic's to read (ADR 0036, ADR 0044).
 
-Each scenario asks the gateway for a chat completion of a scripted model, with known ids
-and a fixed clock, and compares what it answers, byte for byte, with a file in
-`fixtures/gateway/`: the events of a stream, and for `whole.json` the body of the same
-answer asked whole. OpenAI's SDKs read the same files, each at a transport that hands
-it a file's bytes: the Python one in `test_gateway_sdk.py`, and the JavaScript one in
-`apps/web/tests/contract/gateway-stream.test.ts`. So the gateway and what they read
-can't drift apart silently:
+Each scenario asks the gateway for a chat completion of a scripted model, or a message,
+with known ids and a fixed clock, and compares what it answers, byte for byte, with a
+file in `fixtures/gateway/`: the events of a stream, and for `whole.json` the body of the
+same answer asked whole; and for `message.json` and `message_thought.json` the body of a
+message. OpenAI's SDKs read the chat completions, each at a transport that hands it a
+file's bytes: the Python one in `test_gateway_sdk.py`, and the JavaScript one in
+`apps/web/tests/contract/gateway-stream.test.ts`. Anthropic's read the messages the same
+way: the Python one in `test_messages_sdk.py`, and the JavaScript one in
+`apps/web/tests/contract/messages.test.ts`. So the gateway and what they read can't
+drift apart silently:
 
 - change what the gateway answers, and the comparison here fails;
 - record the files again, and an SDK's test fails if it reads them otherwise.
@@ -15,8 +18,8 @@ can't drift apart silently:
 To record them again, after a change to what the gateway answers that is meant:
 
     ACTIO_RECORD_GATEWAY=1 uv run pytest apps/api/tests/test_gateway_fixtures.py
-    uv run pytest apps/api/tests/test_gateway_sdk.py
-    pnpm --dir apps/web run test tests/contract/gateway-stream.test.ts
+    uv run pytest apps/api/tests/test_gateway_sdk.py apps/api/tests/test_messages_sdk.py
+    pnpm --dir apps/web run test tests/contract/gateway-stream.test.ts tests/contract/messages.test.ts
 
 and review the difference in the files.
 """
@@ -51,6 +54,7 @@ FIXTURES = Path(__file__).parent / "fixtures" / "gateway"
 RECORD = os.environ.get("ACTIO_RECORD_GATEWAY") == "1"
 PATIENCE_S = 5.0
 COMPLETIONS = "/v1/chat/completions"
+MESSAGES = "/v1/messages"
 DONE = Finish(FinishReason.STOP, Usage(input_tokens=12, output_tokens=5))
 DEV = {"dev": {"title": "Developer", "api_keys": 2}}
 """A plan beside the tests' two, `guest` and `member`, which allow no keys."""
@@ -134,13 +138,15 @@ async def asked(
     db: AsyncSession,
     catalog: Catalog,
     sent: Any,
+    *,
+    path: str = COMPLETIONS,
 ) -> httpx.Response:
-    """What the gateway of an app that offers `catalog` answers `sent`."""
+    """What the gateway of an app that offers `catalog` answers `sent`, at `path`."""
     program: httpx.AsyncClient = await start_app(
         settings, catalog=catalog, plans=plans_with(plans=DEV, models=[m.name for m in catalog])
     )
     headers = await keyed(program, db)
-    return await asyncio.wait_for(program.post(COMPLETIONS, json=sent, headers=headers), PATIENCE_S)
+    return await asyncio.wait_for(program.post(path, json=sent, headers=headers), PATIENCE_S)
 
 
 @pytest.mark.parametrize(
@@ -262,6 +268,48 @@ async def test_the_answer_of_a_signed_call_asked_whole_is_what_was_recorded(
 
     assert response.status_code == 200, response.text
     as_recorded("called_signed.json", json.dumps(response.json(), indent=2) + "\n")
+
+
+@pytest.mark.parametrize(
+    ("name", "script", "more"),
+    [
+        ("message.json", WORDS, {}),
+        (
+            "message_thought.json",
+            (ReasoningDelta("Two "), ReasoningDelta("and two."), TextDelta("Four."), DONE),
+            {"thinking": {"type": "enabled", "budget_tokens": 1024}},
+        ),
+    ],
+)
+async def test_a_message_is_what_was_recorded(
+    start_app: Any,
+    settings: Settings,
+    migrated: str,
+    plans_with: Any,
+    db: AsyncSession,
+    lineup: Any,
+    name: str,
+    script: tuple[Any, ...],
+    more: Any,
+) -> None:
+    """The body of a message, in Anthropic's form (ADR 0044): the same answer in three
+    pieces as `whole.json`, one block of words; and a thought in two pieces, then words,
+    a block of each."""
+    assert migrated
+    lineup.add("standard", *script, thinking=True)
+
+    response = await asked(
+        start_app,
+        settings,
+        plans_with,
+        db,
+        lineup.catalog(),
+        body(max_tokens=1024, **more),
+        path=MESSAGES,
+    )
+
+    assert response.status_code == 200, response.text
+    as_recorded(name, json.dumps(response.json(), indent=2) + "\n")
 
 
 async def test_a_stream_by_a_model_that_stood_in_is_what_was_recorded(

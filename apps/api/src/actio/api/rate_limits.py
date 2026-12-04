@@ -1,6 +1,6 @@
 """Limits on what anyone can ask for: new guests, new accounts, password attempts, what
 one account asks of the models, and how often one API key asks the developer gateway for
-a chat completion.
+a chat completion or a message, which take from one bucket.
 
 A route counts an attempt before doing its work, in one line: `await limits.log_in(...)`.
 With no room left, that raises a 429 problem with a `Retry-After` header, and the work
@@ -20,6 +20,7 @@ import ipaddress
 import logging
 import math
 import uuid
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Annotated
 
@@ -38,6 +39,27 @@ _MINUTE_MS = 60_000
 AWAY = "This can't be done right now. Try again in a moment."
 """For the 503 when Valkey doesn't answer, where a limit can't be counted: here, and at
 the count of what an API key has under way at once (`actio.api.gateway`)."""
+
+
+@dataclass(frozen=True, slots=True)
+class Noun:
+    """What one request of the developer gateway's is called in a refusal, and several:
+    the form it was asked in says which. Only the words differ: a key's chat completions
+    and its messages are counted together."""
+
+    one: str
+    many: str
+
+    def of(self, count: int) -> str:
+        """`count` of them, in words: `1 message`, `60 messages`."""
+        return f"1 {self.one}" if count == 1 else f"{count} {self.many}"
+
+
+CHAT_COMPLETIONS = Noun("chat completion", "chat completions")
+"""What `POST /v1/chat/completions` asks for, in OpenAI's form."""
+
+MESSAGES = Noun("message", "messages")
+"""What `POST /v1/messages` asks for, in Anthropic's form."""
 
 
 def client_address(request: Request) -> str:
@@ -135,10 +157,12 @@ class RateLimits:
             Take("warm-ups-user", str(user_id), self._settings.limit_warm_ups_per_user),
         )
 
-    async def chat_completion(self, key: KeyUse) -> None:
-        """Count a chat completion of the developer gateway's against the API key that
-        asks for it, at the pace the plan of its account says: N a minute, N at once and
-        then one more every 60/N seconds.
+    async def chat_completion(self, key: KeyUse, *, called: Noun = CHAT_COMPLETIONS) -> None:
+        """Count a chat completion of the developer gateway's, or a message, against the
+        API key that asks for it, at the pace the plan of its account says: N a minute, N
+        at once and then one more every 60/N seconds. A key's chat completions and its
+        messages take from the one bucket, so that a key has its plan's pace once,
+        whichever form it speaks: `called` is only what the refusal calls them.
 
         Per key, by its id, never by its account, its name or its prefix: each key of an
         account has the whole pace, and a key is what its owner revokes when its program
@@ -149,7 +173,7 @@ class RateLimits:
             return
         await self._spend(
             f'This key asks faster than the plan of its account, "{key.plan.title}", allows:'
-            f" {_completions(pace)} a minute.",
+            f" {called.of(pace)} a minute.",
             Take("completions-key", str(key.holder.key_id), Rate(pace, _MINUTE_MS)),
         )
 
@@ -172,10 +196,6 @@ class RateLimits:
                 headers={"Retry-After": str(seconds)},
                 retry_after=seconds,
             )
-
-
-def _completions(count: int) -> str:
-    return "1 chat completion" if count == 1 else f"{count} chat completions"
 
 
 def in_words(seconds: int) -> str:

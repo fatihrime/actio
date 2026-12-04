@@ -1,13 +1,18 @@
-// The developer gateway's messages' paths through the whole stack (ADR 0043): a key made
-// in the account's place on the page counts a request's tokens with Anthropic's own
-// JavaScript SDK, pointed at the stack's address and trying nothing twice, which costs
-// the account nothing; and the refusals there are Anthropic's errors, which the SDK
-// reads, the proxy's refusal of a body too large among them, which is in the form the
-// API answers the same path in. What the route answers, member by member, and the guess
-// it says, are the API's tests' (apps/api/tests/test_messages_api.py).
+// The developer gateway's messages' paths through the whole stack (ADR 0043, ADR 0044): a
+// key made in the account's place on the page counts a request's tokens with Anthropic's
+// own JavaScript SDK, pointed at the stack's address and trying nothing twice, which
+// costs the account nothing, and is given a whole message by the fake model, which the
+// account's usage counts, and so does the key itself; and the refusals there are
+// Anthropic's errors, which the SDK reads, a message asked to be streamed among them,
+// and the proxy's refusal of a body too large, which is in the form the API answers the
+// same path in. What the routes answer, member by member, and the guess the count says,
+// are the API's tests' (apps/api/tests/test_messages_api.py).
 import { randomInt } from "node:crypto";
 
-import Anthropic, { AuthenticationError } from "@anthropic-ai/sdk";
+import Anthropic, {
+  AuthenticationError,
+  BadRequestError,
+} from "@anthropic-ai/sdk";
 
 import { anAccountsKeys, make } from "./api-keys";
 import { expect, test } from "./chat";
@@ -108,6 +113,84 @@ test("a key made in the page counts a request's tokens with Anthropic's SDK, thr
   expect(windows.find((window) => window.name === "session")).toMatchObject({
     used: 0,
     reserved: 0,
+  });
+});
+
+test("a key made in the page is given a whole message with Anthropic's SDK, which the account's usage and the key's spent count", async ({
+  chat,
+  page,
+  baseURL,
+}) => {
+  const { keys } = await anAccountsKeys(chat, page);
+  const sdk = messagesAt(await make(keys, "SDK"), baseURL);
+
+  const answered = await sdk.messages.create({
+    model: "standard",
+    max_tokens: 64,
+    messages: question("Name a bike part."),
+  });
+
+  expect(answered.id).toMatch(/^msg_/);
+  expect(answered.type).toBe("message");
+  expect(answered.role).toBe("assistant");
+  expect(answered.model).toBe("standard");
+  expect(answered.content).toEqual([
+    { type: "text", text: "Echo: Name a bike part." },
+  ]);
+  expect(answered.stop_reason).toBe("end_turn");
+  expect(answered.stop_sequence).toBeNull();
+  // The fake counts a word as a token: four read, five written.
+  expect(answered.usage).toEqual({
+    input_tokens: 4,
+    output_tokens: 5,
+    cache_creation_input_tokens: 0,
+    cache_read_input_tokens: 0,
+  });
+  // What the page reads, with its session: a credit a word here, counted once for the
+  // account and once for its key, one request.
+  const usage = await page.request.get("/api/usage");
+  expect(usage.status()).toBe(200);
+  const { windows } = (await usage.json()) as {
+    windows: { name: string; used: number; reserved: number }[];
+  };
+  expect(windows.find((window) => window.name === "session")).toMatchObject({
+    used: 9,
+    reserved: 0,
+  });
+  const listed = await page.request.get("/api/keys");
+  expect(listed.status()).toBe(200);
+  const { keys: spent } = (await listed.json()) as {
+    keys: { name: string; spent: unknown }[];
+  };
+  expect(spent.map((key) => ({ name: key.name, spent: key.spent }))).toEqual([
+    { name: "SDK", spent: { credits: 9, requests: 1 } },
+  ]);
+});
+
+test("a message asked to be streamed is the SDK's bad request, in the words that say to leave stream out", async ({
+  chat,
+  page,
+  baseURL,
+}) => {
+  const { keys } = await anAccountsKeys(chat, page);
+  const sdk = messagesAt(await make(keys, "SDK"), baseURL);
+
+  const streamed = await refusal(
+    sdk.messages.create({
+      model: "standard",
+      max_tokens: 64,
+      messages: question("Name a bike part."),
+      stream: true,
+    }),
+  );
+
+  expect(streamed).toBeInstanceOf(BadRequestError);
+  expect(streamed).toMatchObject({
+    status: 400,
+    type: "invalid_request_error",
+    apiMessage:
+      "`stream`: An answer isn't streamed here: leave `stream` out, or send false.",
+    requestID: null,
   });
 });
 

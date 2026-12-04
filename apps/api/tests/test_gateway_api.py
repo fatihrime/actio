@@ -6419,6 +6419,50 @@ async def test_a_program_that_hangs_up_while_the_words_wait_for_the_call_stops_i
     assert [named(prefix) for prefix in ("request-", "hang-up-", "hold-")] == [[], [], []]
 
 
+async def test_a_program_that_hangs_up_on_a_message_is_answered_the_499_nobody_reads(
+    bare: Any,
+    gateway: Gateway,
+    lineup: Any,
+    db: AsyncSession,
+) -> None:
+    """`POST /v1/messages`, asked by the body a chat completion is (ADR 0044): its route
+    answers a hang-up as a chat completion's does, with the empty 499, and raises
+    nothing, where an answer made of an outcome that isn't one would be a mistake in the
+    server's log at every hang-up. The model is stopped, and what it wrote counted."""
+    never = asyncio.Event()
+    model = lineup.add("standard", TextDelta("Half an answer"), never, TextDelta("."), DONE)
+    catalog = lineup.catalog()
+    served: Bare = await bare(catalog, gateway.limited(catalog))
+    sent: list[Any] = []
+    hangs_up = asyncio.Event()
+    read = False
+
+    async def receive() -> Any:
+        nonlocal read
+        if not read:
+            read = True
+            body = {"model": "standard", "messages": [{"role": "user", "content": "Hi"}]}
+            return {"type": "http.request", "body": json.dumps(body).encode(), "more_body": False}
+        await hangs_up.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message: Any) -> None:
+        sent.append(message)
+
+    scope = served.scope() | {"path": "/v1/messages", "raw_path": b"/v1/messages"}
+    asking = asyncio.create_task(served.app(scope, receive, send))
+    await held(model)
+    hangs_up.set()
+    await asyncio.wait_for(asking, PATIENCE_S)
+    await asyncio.wait_for(model.closed.wait(), PATIENCE_S)
+
+    assert [m.get("status") for m in sent if m["type"] == "http.response.start"] == [499]
+    assert bodies(sent) == ""
+    [entry] = await ledger(db)
+    assert (entry.estimated, entry.output_tokens) == (True, tokens_in("Half an answer"))
+    assert await served.session() == (entry.credits, 0)
+
+
 async def test_a_program_that_hangs_up_after_a_call_dropped_alone_pays_for_that_call(
     bare: Any,
     gateway: Gateway,

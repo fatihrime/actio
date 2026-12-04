@@ -112,15 +112,16 @@ answers_at_once = 2
 # gone after two or three long ones. Two API keys, where the shipped file gives
 # accounts none: apps/web/e2e/keys.spec.ts makes them in the account's place, and
 # reaches the plan's number with the second. Each key may ask the developer gateway for
-# 20 chat completions a minute: 20 at once, and then one more every 3 seconds, and may
-# have 20 under way at once, as many as the pace lets through at once. Each key has its
-# own of both (apps/web/e2e/gateway.spec.ts). The test of the pace asks one key for 22
-# at once: no more than the 20 past the pace are ever under way, so that test holds the
-# pace alone, exactly. The test of the number asks another key for 20 slow ones, 19 at
-# once and one more by itself, and then a 21st, which is refused for the number once it
-# is past the pace, asked again after the wait a refusal for the pace names: the pace's
-# own refill reaches the number in a test's time, where a pace below the number never
-# could. Left out, a key would have no such limit.
+# 20 chat completions and messages a minute, counted together: 20 at once, and then one
+# more every 3 seconds, and may have 20 under way at once, as many as the pace lets
+# through at once. Each key has its own of both (apps/web/e2e/gateway.spec.ts, and
+# apps/web/e2e/messages.spec.ts, which keeps well under both). The test of the pace asks
+# one key for 22 at once: no more than the 20 past the pace are ever under way, so that
+# test holds the pace alone, exactly. The test of the number asks another key for 20
+# slow ones, 19 at once and one more by itself, and then a 21st, which is refused for the
+# number once it is past the pace, asked again after the wait a refusal for the pace
+# names: the pace's own refill reaches the number in a test's time, where a pace below
+# the number never could. Left out, a key would have no such limit.
 [plans.free]
 title = "Free"
 session_credits = 500

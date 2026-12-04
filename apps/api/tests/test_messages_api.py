@@ -1,14 +1,17 @@
 """The developer gateway's messages' paths over HTTP (ADR 0043): `/v1/messages` and every
 path below it answer their errors in the form Anthropic's Messages API has, whoever
 raised them, where the rest of `/v1/` answers in OpenAI's and everything else a problem
-document; and `POST /v1/messages/count_tokens` says how many tokens a request's messages
-and instructions are, by Actio's own guess, from the catalog alone, and costs nothing.
-What Anthropic's own SDK makes of them is `test_messages_sdk.py`'s, and the rest of the
-gateway `test_gateway_api.py`'s.
+document; `POST /v1/messages/count_tokens` says how many tokens a request's messages and
+instructions are, by Actio's own guess, from the catalog alone, and costs nothing; and
+`POST /v1/messages` answers them with one whole message, asked as a chat completion is,
+by the same body, with the same limits and the same ledger (ADR 0044). What Anthropic's
+own SDK makes of them is `test_messages_sdk.py`'s, the recorded answers
+`test_gateway_fixtures.py`'s, a program that hangs up over a connection
+`test_turns_live.py`'s, and the rest of the gateway `test_gateway_api.py`'s.
 
-The models are scripted (`lineup`), and none is asked. The app reads the time from the
-test's `clock`, which only the test moves. Every wait has a time limit. The few helpers
-here are this file's own, as `test_gateway_pace_api.py` writes its own.
+The models are scripted (`lineup`): none is asked for a count. The app reads the time
+from the test's `clock`, which only the test moves. Every wait has a time limit. The few
+helpers here are this file's own, as `test_gateway_pace_api.py` writes its own.
 
 No key is written in this file: each is made when the test runs, through the routes,
 or drawn as a key is, for one that no row has."""
@@ -17,34 +20,53 @@ import asyncio
 import logging
 import secrets
 import string
+import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Any
 
 import httpx
 import pytest
 from fastapi import FastAPI
 from sqlalchemy import func, select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
+from valkey.asyncio import Valkey
 
 from actio.api import anthropic_format, problems
 from actio.api.anthropic_format import AnthropicCountTokensRequest
 from actio.api.problems import Problem
 from actio.catalog import Catalog
+from actio.core.budget import Budgets
 from actio.core.settings import Settings
 from actio.identity import accounts
+from actio.identity.models import ApiKey
+from actio.usage.limits import UsageLimits
 from actio.usage.models import UsageEntry
 from actio.usage.plans import Plans
 from actio_llm import (
     Assistant,
+    ContextOverflowError,
     Finish,
     FinishReason,
+    LLMError,
     Message,
+    ModelNotFoundError,
+    ProviderError,
+    ProviderUnavailableError,
+    ReasoningDelta,
+    RequestRejectedError,
+    StreamInterruptedError,
     System,
     TextDelta,
+    TookTooLongError,
+    ToolCall,
     Usage,
     User,
+    call_tokens,
     prompt_tokens,
+    tokens_in,
 )
 
 pytestmark = pytest.mark.anyio
@@ -52,7 +74,10 @@ pytestmark = pytest.mark.anyio
 JSON = "application/json"
 PROBLEM = "application/problem+json"
 COUNT = "/v1/messages/count_tokens"
+MESSAGES = "/v1/messages"
 COMPLETIONS = "/v1/chat/completions"
+LONGEST = 512
+"""The longest answer of a `lineup`'s model, unless a test gives it another."""
 PATIENCE_S = 5.0
 """How long a test waits for the app to get somewhere. It takes milliseconds; this only
 keeps a broken app from hanging the test run."""
@@ -145,6 +170,45 @@ QUESTION = user("Name a bike part.")
 """One question, as a program asks it."""
 
 
+def asked_for(*messages: Any, model: str = "standard", **more: Any) -> dict[str, Any]:
+    """A request for a message that answers `messages`, with `more` members."""
+    return {"model": model, "messages": list(messages), **more}
+
+
+def thought(thinking: str) -> dict[str, Any]:
+    """A block of what the model thought, as an answer says it: with no signature."""
+    return {"type": "thinking", "thinking": thinking, "signature": ""}
+
+
+def a_message(
+    request_id: uuid.UUID,
+    content: list[Any],
+    *,
+    model: str = "standard",
+    stop_reason: str = "end_turn",
+    read: int = 12,
+    written: int = 5,
+    from_cache: int = 0,
+) -> Any:
+    """A whole message, as a program reads it: the tokens of what was `read`, of which
+    `from_cache`, and of what was `written`."""
+    return {
+        "id": f"msg_{request_id}",
+        "type": "message",
+        "role": "assistant",
+        "model": model,
+        "content": content,
+        "stop_reason": stop_reason,
+        "stop_sequence": None,
+        "usage": {
+            "input_tokens": read - from_cache,
+            "output_tokens": written,
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": from_cache,
+        },
+    }
+
+
 def bearer(key: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {key}"}
 
@@ -181,13 +245,40 @@ class Opened:
             PATIENCE_S,
         )
 
-    def asking(self, body: Any = None) -> asyncio.Task[httpx.Response]:
-        """Ask for a chat completion of one question with the key, and go on without
-        waiting."""
+    def asking(self, body: Any = None, *, key: str | None = None) -> asyncio.Task[httpx.Response]:
+        """Ask for a chat completion of one question with `key`, or the account's first,
+        and go on without waiting."""
         sent = body or {"model": "standard", "messages": [QUESTION]}
         return asyncio.create_task(
-            self.program.post(COMPLETIONS, json=sent, headers=bearer(self.key))
+            self.program.post(COMPLETIONS, json=sent, headers=bearer(key or self.key))
         )
+
+    def messaging(
+        self, body: Any = None, *, key: str | None = None, headers: dict[str, str] | None = None
+    ) -> asyncio.Task[httpx.Response]:
+        """Ask for a message, of one question unless `body` says otherwise, with `key`, or
+        the account's first, and `headers`, and go on without waiting."""
+        sent = body or asked_for(QUESTION)
+        return asyncio.create_task(
+            self.program.post(
+                MESSAGES, json=sent, headers=bearer(key or self.key) | (headers or {})
+            )
+        )
+
+    async def message(
+        self, body: Any = None, *, key: str | None = None, headers: dict[str, str] | None = None
+    ) -> httpx.Response:
+        """Ask for a message, and wait for the answer."""
+        return await asyncio.wait_for(self.messaging(body, key=key, headers=headers), PATIENCE_S)
+
+    async def made(self, name: str) -> str:
+        """One more key of the account's, made in its browser, with its password."""
+        made = await self.browser.post(
+            "/api/keys", json={"name": name, "password": DENIZ["password"]}
+        )
+        assert made.status_code == 201, made.text
+        key: str = made.json()["key"]
+        return key
 
     async def session(self) -> tuple[int, int]:
         """What the account has used of its session, and has held, as `GET /api/usage`
@@ -210,11 +301,15 @@ class Gateway:
         self.plans_with = plans_with
         self.db = db
 
-    def plans(self, catalog: Catalog, **more: Any) -> Plans:
-        """Plans that price the models of `catalog`, a credit a token, with `dev` and its
-        `more`, as a plans file states them."""
+    def plans(
+        self, catalog: Catalog, *, prices: dict[str, Any] | None = None, **more: Any
+    ) -> Plans:
+        """Plans that price the models of `catalog`, a credit a token unless `prices` say
+        otherwise, with `dev` and its `more`, as a plans file states them."""
         plans: Plans = self.plans_with(
-            plans={"dev": developer(**more)}, models=[offered.name for offered in catalog]
+            plans={"dev": developer(**more)},
+            models=[offered.name for offered in catalog],
+            prices=prices,
         )
         return plans
 
@@ -255,6 +350,57 @@ async def rows(db: AsyncSession) -> int:
     counted = await db.scalar(select(func.count()).select_from(UsageEntry)) or 0
     await db.commit()
     return counted
+
+
+async def ledger(db: AsyncSession) -> list[UsageEntry]:
+    """The usage ledger's rows, as the database has them now."""
+    found = list(
+        (
+            await db.scalars(
+                select(UsageEntry)
+                .order_by(UsageEntry.occurred_at)
+                .execution_options(populate_existing=True)
+            )
+        ).all()
+    )
+    await db.commit()  # the next look starts from what the database has then
+    return found
+
+
+async def sums(db: AsyncSession) -> dict[uuid.UUID, tuple[int, int]]:
+    """What each key has spent, in credits and in requests, as the database has it now."""
+    found = {
+        key_id: (credits, requests)
+        for key_id, credits, requests in await db.execute(
+            select(ApiKey.id, ApiKey.spent_credits, ApiKey.spent_requests)
+        )
+    }
+    await db.commit()
+    return found
+
+
+def told(caplog: pytest.LogCaptureFixture, request_id: uuid.UUID) -> list[str]:
+    """What the log says of a request, in warnings and errors, in order."""
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelno >= logging.WARNING
+        and record.getMessage().startswith(f"request {request_id}: ")
+    ]
+
+
+@pytest.fixture
+async def budgets(settings: Settings) -> AsyncIterator[Budgets]:
+    """The budgets of the apps under test, under the keys they count under."""
+    async with Valkey.from_url(settings.valkey_url.get_secret_value()) as valkey:
+        yield Budgets(valkey, prefix=f"{settings.valkey_prefix}:b")
+
+
+async def spent(budgets: Budgets, catalog: Catalog, name: str, clock: Any) -> None:
+    """Leave nothing in any bucket of the budget of the model called `name`."""
+    budget = catalog.get(name).budget
+    assert budget is not None
+    await budgets.add(*((bucket, bucket.size) for bucket in budget.buckets), now=clock.now)
 
 
 # --- The count ------------------------------------------------------------------------
@@ -425,6 +571,32 @@ async def test_what_a_model_thought_and_what_is_passed_over_change_the_count_by_
     assert response.json() == counted(
         User("Name a bike part."), Assistant("A chain."), User("And another?")
     )
+
+
+async def test_a_messages_own_members_are_passed_over_by_the_count_whatever_they_say(
+    gateway: Gateway, lineup: Any
+) -> None:
+    """The count shares its reading of the model, the messages and the instructions with
+    a message's request (ADR 0044), and nothing else: what a message takes, or refuses
+    by name or for its form, is passed over here, as any member the count doesn't know."""
+    lineup.add("standard")
+    opened = await gateway.opened(lineup.catalog())
+
+    response = await opened.count(
+        counting(
+            QUESTION,
+            stream=True,
+            max_tokens=0,
+            stop_sequences=["a", "b", "c", "d", "e", 6],
+            temperature=9,
+            top_p=-1,
+            thinking={"type": "MARKER"},
+            output_config={"format": {"type": "json_schema", "schema": {}}},
+        )
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json() == counted(User("Name a bike part."))
 
 
 A_PICTURE = {
@@ -737,6 +909,1041 @@ async def test_a_count_is_answered_at_a_usage_limit_where_a_chat_completion_is_r
     assert count.json() == counted(User("Name a bike part."))
     assert refused.status_code == 429
     assert refused.json()["error"]["code"] == "insufficient_quota"
+
+
+# --- A message, whole -----------------------------------------------------------------
+#
+# `POST /v1/messages` is asked as a chat completion is, by the same body (ADR 0044), and
+# answers in the form Anthropic's Messages API has. What the shared order does is held
+# member by member by the chat completion's tests (`test_gateway_api.py`); here, that
+# this route is wired to it, and what is its own: the request's members, the answer's
+# form, and the words of its refusals.
+
+
+async def test_a_message_is_anthropics_message_counted_for_the_keys_account(
+    gateway: Gateway, lineup: Any, server_ids: Any, db: AsyncSession
+) -> None:
+    """With the provider's count: the ledger's one row is the request's, under its own
+    id, which the answer's `id` says after `msg_`, naming the key that asked, whose sums
+    are one request more, and the account's usage says it."""
+    lineup.add("standard", TextDelta("A chain, "), TextDelta("and a crank."), DONE)
+    catalog = lineup.catalog()
+    opened = await gateway.opened(
+        catalog, plans=gateway.plans(catalog, session_credits=100_000, week_credits=10**6)
+    )
+    [key_id] = await sums(db)
+
+    response = await opened.message(asked_for(user("Name two bike parts."), max_tokens=64))
+
+    request_id = server_ids.made[-1]
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"] == JSON
+    assert response.json() == a_message(request_id, [text("A chain, and a crank.")])
+    [entry] = await ledger(db)
+    assert (entry.reservation_id, entry.key_id, entry.model, entry.credits) == (
+        request_id,
+        key_id,
+        "standard",
+        17,
+    )
+    assert (entry.input_tokens, entry.output_tokens, entry.estimated) == (12, 5, False)
+    assert await sums(db) == {key_id: (17, 1)}
+    assert await opened.session() == (17, 0)
+
+
+async def test_a_thought_and_words_are_each_a_block_of_its_own_kind_in_the_order_written(
+    gateway: Gateway, lineup: Any, server_ids: Any
+) -> None:
+    """What the model thought is a block of type `thinking`, with no signature, never
+    words; and its words a block of type `text`. Back and forth, each part is a block, in
+    the order the model wrote them."""
+    lineup.add(
+        "standard",
+        ReasoningDelta("Two and "),
+        ReasoningDelta("two."),
+        TextDelta("Four."),
+        ReasoningDelta("Or is it?"),
+        TextDelta(" Yes, four."),
+        DONE,
+        thinking=True,
+    )
+    opened = await gateway.opened(lineup.catalog())
+
+    response = await opened.message(
+        asked_for(user("2+2?"), thinking={"type": "enabled", "budget_tokens": 1024})
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json() == a_message(
+        server_ids.made[-1],
+        [thought("Two and two."), text("Four."), thought("Or is it?"), text(" Yes, four.")],
+    )
+
+
+async def test_an_answer_of_nothing_has_no_block(
+    gateway: Gateway, lineup: Any, server_ids: Any
+) -> None:
+    lineup.add("standard", Finish(FinishReason.STOP, Usage(input_tokens=12, output_tokens=0)))
+    opened = await gateway.opened(lineup.catalog())
+
+    response = await opened.message()
+
+    assert response.status_code == 200, response.text
+    assert response.json() == a_message(server_ids.made[-1], [], written=0)
+
+
+async def test_a_stand_in_names_itself_as_the_model_and_the_request_is_the_asked_models(
+    gateway: Gateway,
+    lineup: Any,
+    server_ids: Any,
+    db: AsyncSession,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """At the asked model's price, whoever answers, and the log says it by the request's
+    id."""
+    lineup.add("deep", ProviderUnavailableError("busy"), then=["plain"])
+    lineup.add("plain", TextDelta("From the stand-in."), DONE)
+    catalog = lineup.catalog()
+    plans = gateway.plans(
+        catalog,
+        prices={
+            "deep": {"input": 2_000_000, "output": 2_000_000},
+            "plain": {"input": 0, "output": 0},
+        },
+    )
+    opened = await gateway.opened(catalog, plans=plans)
+
+    response = await opened.message(asked_for(QUESTION, model="deep"))
+
+    request_id = server_ids.made[-1]
+    assert response.status_code == 200, response.text
+    assert response.json() == a_message(request_id, [text("From the stand-in.")], model="plain")
+    [entry] = await ledger(db)
+    assert (entry.model, entry.credits) == ("deep", 34)
+    assert told(caplog, request_id) == [
+        f"request {request_id}: model deep failed (ProviderUnavailableError), and plain is"
+        " asked next",
+        f"request {request_id}: model plain answered in place of deep",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("script", "said"),
+    [
+        ((TextDelta("Done."), Finish(FinishReason.STOP, Usage(40, 5))), "end_turn"),
+        ((TextDelta("Cut"), Finish(FinishReason.LENGTH, Usage(40, 5))), "max_tokens"),
+        (
+            (TextDelta("Cut"), Finish(FinishReason.LENGTH, Usage(4_000, 96))),
+            "model_context_window_exceeded",
+        ),
+        ((TextDelta("Half an answer"), TookTooLongError("over")), "max_tokens"),
+        ((TextDelta("Cut"), Finish(FinishReason.CONTENT_FILTER, Usage(40, 5))), "refusal"),
+        ((TextDelta("Let me look."), Finish(FinishReason.TOOL_CALLS, Usage(40, 5))), "end_turn"),
+    ],
+    ids=[
+        "finished",
+        "at its longest",
+        "at the end of its window",
+        "at its server's time",
+        "by its provider's filter",
+        "said to call a tool",
+    ],
+)
+async def test_why_the_model_stopped_is_said_in_anthropics_words_and_never_a_stop_sequence(
+    gateway: Gateway, lineup: Any, script: tuple[Any, ...], said: str
+) -> None:
+    """By the word the ending is recorded with: the end of the window, which the model's
+    server says as `length`, is told apart by the counts, as for a turn. No server says
+    which stop sequence ended an answer: `stop_sequence` is always `null`. And a server
+    that says its model stopped to call a tool, in an answer that holds no call, is
+    answered `end_turn`, never `tool_use`: it is the one word here that the table
+    doesn't hold, so it holds what any other word is said as too."""
+    lineup.add("standard", *script)
+    opened = await gateway.opened(lineup.catalog())
+
+    response = await opened.message(asked_for(QUESTION, stop_sequences=["END"]))
+
+    assert response.status_code == 200, response.text
+    assert (response.json()["stop_reason"], response.json()["stop_sequence"]) == (said, None)
+
+
+@pytest.mark.parametrize(("reported", "from_cache"), [(4, 4), (40, 12)])
+async def test_what_was_read_from_the_cache_is_apart_and_the_three_add_up_to_what_was_read(
+    gateway: Gateway, lineup: Any, db: AsyncSession, reported: int, from_cache: int
+) -> None:
+    """As Anthropic's API says them: `input_tokens` leaves out what was read from the
+    cache, and with `cache_read_input_tokens` and `cache_creation_input_tokens`, always 0
+    here, it is the row's `input_tokens`. A provider that says more was read from its
+    cache than was read at all is taken to mean all of it, as the row has it."""
+    lineup.add(
+        "standard",
+        TextDelta("Fine."),
+        Finish(
+            FinishReason.STOP, Usage(input_tokens=12, output_tokens=5, cached_input_tokens=reported)
+        ),
+    )
+    opened = await gateway.opened(lineup.catalog())
+
+    response = await opened.message()
+
+    assert response.status_code == 200, response.text
+    said = response.json()["usage"]
+    assert said == {
+        "input_tokens": 12 - from_cache,
+        "output_tokens": 5,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": from_cache,
+    }
+    [entry] = await ledger(db)
+    assert (entry.input_tokens, entry.cached_input_tokens) == (12, from_cache)
+    assert (
+        said["input_tokens"] + said["cache_read_input_tokens"] + said["cache_creation_input_tokens"]
+        == entry.input_tokens
+    )
+
+
+async def test_an_answer_counted_by_guess_says_the_guess(
+    gateway: Gateway, lineup: Any, db: AsyncSession
+) -> None:
+    lineup.add("standard", TextDelta("A spoke wrench."), Finish(FinishReason.STOP, None))
+    opened = await gateway.opened(lineup.catalog())
+
+    response = await opened.message(asked_for(user("Name a tool.")))
+
+    read, written = prompt_tokens([User("Name a tool.")]), tokens_in("A spoke wrench.")
+    assert response.json()["usage"] == {
+        "input_tokens": read,
+        "output_tokens": written,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0,
+    }
+    [entry] = await ledger(db)
+    assert (entry.input_tokens, entry.output_tokens, entry.estimated) == (read, written, True)
+
+
+# --- What each model is sent ----------------------------------------------------------
+
+
+async def test_the_messages_go_to_the_model_as_they_were_sent_with_their_roles_in_order(
+    gateway: Gateway, lineup: Any
+) -> None:
+    """Held as the model is sent them, never through a count, which counts a message the
+    same whatever its role and wherever it stands: the instructions first, then each
+    message, a list's texts joined, an earlier answer's thought left out."""
+    model = lineup.add("standard", TextDelta("Fine."), DONE)
+    opened = await gateway.opened(lineup.catalog())
+
+    response = await opened.message(
+        asked_for(
+            user([text("My tyre is flat."), text("What now?")]),
+            assistant(
+                [{"type": "thinking", "thinking": THOUGHT, "signature": ""}, text("Find the hole.")]
+            ),
+            user("Found it."),
+            system=[text("Be brief."), text("Use metric units.")],
+        )
+    )
+
+    assert response.status_code == 200, response.text
+    [request] = model.requests
+    assert request.messages == [
+        System("Be brief.\nUse metric units."),
+        User("My tyre is flat.\nWhat now?"),
+        Assistant("Find the hole."),
+        User("Found it."),
+    ]
+    assert (request.tools, request.must_call, request.seed) == ((), None, None)
+
+
+@pytest.mark.parametrize(
+    ("more", "longest", "given"),
+    [
+        ({}, LONGEST, LONGEST),
+        ({"max_tokens": 100}, LONGEST, 100),
+        ({"max_tokens": 10_000}, LONGEST, LONGEST),
+        ({"max_tokens": 300}, 200, 200),
+    ],
+    ids=["left out", "fewer than the model's longest", "more", "more than a shorter longest"],
+)
+async def test_a_model_is_asked_for_no_longer_an_answer_than_its_own_longest_nor_max_tokens(
+    gateway: Gateway, lineup: Any, more: Any, longest: int, given: int
+) -> None:
+    """Anthropic's API requires `max_tokens`; here a request without it is taken, and its
+    answer is as long as the model allows."""
+    model = lineup.add("standard", TextDelta("Fine."), DONE, max_output_tokens=longest)
+    opened = await gateway.opened(lineup.catalog())
+
+    response = await opened.message(asked_for(QUESTION, **more))
+
+    assert response.status_code == 200, response.text
+    [request] = model.requests
+    assert request.max_output_tokens == given
+
+
+async def test_near_a_usage_limit_the_answer_is_cut_at_what_was_held(
+    gateway: Gateway, lineup: Any
+) -> None:
+    model = lineup.add("standard", TextDelta("Short."), DONE)
+    catalog = lineup.catalog()
+    opened = await gateway.opened(
+        catalog, plans=gateway.plans(catalog, session_credits=200, week_credits=2_000)
+    )
+
+    response = await opened.message(asked_for(QUESTION, max_tokens=300))
+
+    assert response.status_code == 200, response.text
+    [request] = model.requests
+    assert 16 <= request.max_output_tokens < 200
+
+
+async def test_stop_sequences_temperature_and_top_p_go_with_the_request(
+    gateway: Gateway, lineup: Any
+) -> None:
+    model = lineup.add("standard", TextDelta("Fine."), DONE)
+    opened = await gateway.opened(lineup.catalog())
+
+    said = await opened.message(
+        asked_for(QUESTION, stop_sequences=["END", "STOP"], temperature=0.5, top_p=0.9)
+    )
+    empty = await opened.message(asked_for(QUESTION, stop_sequences=[]))
+    left_out = await opened.message()
+
+    assert [r.status_code for r in (said, empty, left_out)] == [200, 200, 200]
+    first, second, third = model.requests
+    assert (first.stop, first.temperature, first.top_p) == (("END", "STOP"), 0.5, 0.9)
+    assert (second.stop, third.stop) == ((), ())
+    assert (third.temperature, third.top_p, third.seed) == (None, None, None)
+
+
+@pytest.mark.parametrize(
+    ("thinking", "told"),
+    [
+        ({"type": "enabled", "budget_tokens": 2048}, True),
+        ({"type": "adaptive", "display": "omitted"}, True),
+        ({"type": "between_tools"}, True),
+        ({"type": "disabled"}, False),
+        (None, False),
+    ],
+    ids=["enabled", "adaptive", "between_tools", "disabled", "left out"],
+)
+async def test_a_model_that_can_reason_is_told_whether_to_by_the_type_of_thinking(
+    gateway: Gateway, lineup: Any, thinking: Any, told: bool
+) -> None:
+    """Whether, and nothing else: a budget, or how the thought is shown, is passed over."""
+    model = lineup.add("standard", TextDelta("Four."), DONE, thinking=True)
+    opened = await gateway.opened(lineup.catalog())
+    more = {} if thinking is None else {"thinking": thinking}
+
+    response = await opened.message(asked_for(user("2+2?"), **more))
+
+    assert response.status_code == 200, response.text
+    [request] = model.requests
+    assert request.thinking is told
+
+
+async def test_a_stand_in_that_cant_reason_is_told_nothing(gateway: Gateway, lineup: Any) -> None:
+    deep = lineup.add("deep", ProviderUnavailableError("busy"), then=["plain"], thinking=True)
+    plain = lineup.add("plain", TextDelta("From the stand-in."), DONE, thinking=False)
+    opened = await gateway.opened(lineup.catalog())
+
+    response = await opened.message(
+        asked_for(QUESTION, model="deep", thinking={"type": "enabled", "budget_tokens": 1024})
+    )
+
+    assert response.status_code == 200, response.text
+    assert ([r.thinking for r in deep.requests], [r.thinking for r in plain.requests]) == (
+        [True],
+        [None],
+    )
+
+
+async def test_a_member_passed_over_changes_nothing(gateway: Gateway, lineup: Any) -> None:
+    """Members of Anthropic's API that this installation has no use for, one it doesn't
+    know, those taken for what they say when they ask for nothing that isn't done, the
+    headers of Anthropic's API and a query: the model is sent the same request, and the
+    answer says the same."""
+    model = lineup.add("standard", TextDelta("Fine."), DONE)
+    opened = await gateway.opened(lineup.catalog())
+    passed_over: dict[str, Any] = {
+        "tool_choice": {"type": "any"},
+        "top_k": 5,
+        "metadata": {"user_id": "MARKER"},
+        "service_tier": "auto",
+        "container": "MARKER",
+        "cache_control": {"type": "ephemeral"},
+        "diagnostics": {"MARKER": True},
+        "inference_geo": "MARKER",
+        "speed": "fast",
+        "mcp_servers": [{"name": "MARKER"}],
+        "context_management": {"edits": []},
+        "a_member_of_a_newer_sdk": [1, {"two": 3}],
+        "stream": False,
+        "tools": [],
+        "stop_sequences": [],
+        "output_config": {"effort": "high", "format": None},
+        "thinking": {"type": "disabled", "budget_tokens": 1024},
+    }
+    headers = {"anthropic-version": "2026-10-21", "anthropic-beta": "every-feature-there-is"}
+
+    plain = await opened.message()
+    with_more = await asyncio.wait_for(
+        opened.program.post(
+            f"{MESSAGES}?beta=true",
+            json=asked_for(QUESTION, **passed_over),
+            headers=bearer(opened.key) | headers,
+        ),
+        PATIENCE_S,
+    )
+
+    assert (plain.status_code, with_more.status_code) == (200, 200), with_more.text
+    first, second = model.requests
+    assert second == first
+    assert with_more.json()["content"] == plain.json()["content"]
+
+
+# --- What is refused, and what it leaves ----------------------------------------------
+
+STREAM = "`stream`: An answer isn't streamed here: leave `stream` out, or send false."
+NO_TOOLS = (
+    "`tools`: A model isn't offered tools at `/v1/messages`: leave `tools` out, or send it"
+    " empty. `POST /v1/chat/completions` takes them."
+)
+JSON_FORM = (
+    "`output_config.format`: An answer is written as text here, never in JSON's form: leave"
+    " `output_config.format` out."
+)
+CANT_THINK = (
+    "`thinking`: This model can't reason before it answers: leave `thinking` out, or send its"
+    ' type as "disabled".'
+)
+
+REFUSED_HERE: dict[str, tuple[dict[str, Any], str]] = {
+    "a stream": (asked_for(QUESTION, stream=True), STREAM),
+    "tools": (
+        asked_for(QUESTION, tools=[{"name": "MARKER", "input_schema": {"type": "object"}}]),
+        NO_TOOLS,
+    ),
+    "an answer in JSON's form": (
+        asked_for(
+            QUESTION, output_config={"format": {"type": "json_schema", "schema": {"MARKER": 1}}}
+        ),
+        JSON_FORM,
+    ),
+    "the instructions as a message": (
+        asked_for(QUESTION, {"role": "system", "content": "MARKER"}),
+        f"`messages[1].role`: {ROLE}",
+    ),
+    "an image in a message": (
+        asked_for(user([text("What is this part?"), A_PICTURE])),
+        f"`messages[0].content[1].type`: {NOT_TEXT}",
+    ),
+    "a thought in a question": (
+        asked_for(user([{"type": "thinking", "thinking": "MARKER", "signature": "c2ln"}])),
+        f"`messages[0].content[0].type`: {NOT_TEXT}",
+    ),
+    "an image in the instructions": (
+        asked_for(QUESTION, system=[text("Answer in one word."), A_PICTURE]),
+        f"`system[1].type`: {NOT_TEXT_IN_SYSTEM}",
+    ),
+    "a role nobody knows": (
+        asked_for({"role": "MARKER", "content": "Name a bike part."}),
+        f"`messages[0].role`: {ROLE}",
+    ),
+}
+
+
+@pytest.mark.parametrize("case", REFUSED_HERE)
+async def test_what_isnt_done_here_is_refused_by_name_and_reaches_no_model(
+    gateway: Gateway, lineup: Any, db: AsyncSession, case: str
+) -> None:
+    """In Anthropic's form, its words saying where and what to send instead, never what
+    was sent: no model is asked, and nothing is held or counted."""
+    model = lineup.add("standard", TextDelta("Never."), DONE)
+    catalog = lineup.catalog()
+    opened = await gateway.opened(
+        catalog, plans=gateway.plans(catalog, session_credits=100_000, week_credits=10**6)
+    )
+    sent, said = REFUSED_HERE[case]
+
+    response = await opened.message(sent)
+
+    assert response.status_code == 400
+    assert response.headers["content-type"] == JSON
+    assert response.json() == anthropics(said, "invalid_request_error")
+    assert "MARKER" not in response.text
+    assert model.requests == []
+    assert await ledger(db) == []
+    assert await opened.session() == (0, 0)
+
+
+async def test_the_requests_own_members_are_refused_before_its_instructions_and_messages(
+    gateway: Gateway, lineup: Any
+) -> None:
+    """`stream`, then `tools`, then `output_config.format`, then a block of `system`, then
+    a message: each taken away in turn, the next is said."""
+    lineup.add("standard", TextDelta("Never."), DONE)
+    opened = await gateway.opened(lineup.catalog())
+    sent = asked_for(
+        user([A_PICTURE]),
+        system=[A_PICTURE],
+        stream=True,
+        tools=[{"name": "get_weather"}],
+        output_config={"format": {"type": "json_schema"}},
+    )
+    said: list[str] = []
+
+    for member in ("stream", "tools", "output_config", "system", None):
+        response = await opened.message(sent)
+        assert response.status_code == 400
+        said.append(response.json()["error"]["message"])
+        if member is not None:
+            del sent[member]
+
+    assert said == [
+        STREAM,
+        NO_TOOLS,
+        JSON_FORM,
+        f"`system[0].type`: {NOT_TEXT_IN_SYSTEM}",
+        f"`messages[0].content[0].type`: {NOT_TEXT}",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("more", "said"),
+    [
+        ({"max_tokens": 0}, "`max_tokens`: Input should be greater than or equal to 1."),
+        (
+            {"stop_sequences": ["a", "b", "c", "d", "MARKER"]},
+            "`stop_sequences`: List should have at most 4 items after validation, not 5.",
+        ),
+        ({"stop_sequences": "MARKER"}, "`stop_sequences`: Input should be a valid list."),
+        ({"temperature": 1.5}, "`temperature`: Input should be less than or equal to 1."),
+        ({"top_p": -0.1}, "`top_p`: Input should be greater than or equal to 0."),
+        (
+            {"thinking": {"type": "MARKER"}},
+            "`thinking.type`: Input should be 'enabled', 'adaptive', 'between_tools' or"
+            " 'disabled'.",
+        ),
+        ({"thinking": {"budget_tokens": 1024}}, "`thinking.type`: Field required."),
+        (
+            {"output_config": "MARKER"},
+            "`output_config`: Input should be a valid dictionary or object to extract fields from.",
+        ),
+        (
+            {"stream": "MARKER"},
+            "`stream`: Input should be a valid boolean, unable to interpret input.",
+        ),
+    ],
+)
+async def test_a_member_of_the_wrong_form_is_a_400_that_names_its_place(
+    gateway: Gateway, lineup: Any, more: Any, said: str
+) -> None:
+    """In Anthropic's form, in the words a chat completion's refusal has, never the 422,
+    and never what was sent."""
+    model = lineup.add("standard", TextDelta("Never."), DONE)
+    opened = await gateway.opened(lineup.catalog())
+
+    response = await opened.message(asked_for(QUESTION, **more))
+
+    assert response.status_code == 400
+    assert response.json() == anthropics(f"{WRONG_FORM}: {said}", "invalid_request_error")
+    assert "MARKER" not in response.text
+    assert model.requests == []
+
+
+# --- The order, as a chat completion's ------------------------------------------------
+
+
+async def test_the_key_is_looked_at_before_the_messages_body(gateway: Gateway, lineup: Any) -> None:
+    lineup.add("standard")
+    opened = await gateway.opened(lineup.catalog())
+
+    response = await opened.program.post(MESSAGES, json=asked_for(user(98765), stream=True))
+
+    assert response.status_code == 401
+    assert response.json() == anthropics(NO_KEY, "authentication_error")
+
+
+@pytest.mark.parametrize("asked", ["", "zeppelin", "scripted-standard"])
+async def test_a_message_of_a_model_nobody_offers_is_the_404_that_doesnt_repeat_its_name(
+    gateway: Gateway, lineup: Any, db: AsyncSession, asked: str
+) -> None:
+    model = lineup.add("standard", TextDelta("Never."), DONE)
+    opened = await gateway.opened(lineup.catalog())
+
+    response = await opened.message(asked_for(QUESTION, model=asked))
+
+    assert response.status_code == 404
+    assert response.json() == anthropics(NO_SUCH_MODEL, "not_found_error")
+    if asked:
+        assert asked not in response.text
+    assert model.requests == []
+    assert await ledger(db) == []
+
+
+def too_fast(noun: str) -> str:
+    """A key's pace of one a minute, refused right after its one request."""
+    return (
+        f'This key asks faster than the plan of its account, "Developer", allows: 1 {noun} a'
+        " minute. Try again in 60 seconds."
+    )
+
+
+def too_many(nouns: str) -> str:
+    """A key's one at once, refused while it has it under way."""
+    return (
+        f'This key asks for more {nouns} at once than the plan of its account, "Developer",'
+        " allows: 1. Wait for it to finish."
+    )
+
+
+async def test_a_message_and_a_chat_completion_take_from_one_pace_each_refused_in_its_words(
+    gateway: Gateway, lineup: Any
+) -> None:
+    """A pace of one a minute, and two keys of the account, each with its own: a message
+    then a chat completion, and a chat completion then a message. The second is refused
+    either way, in its own form and in its own words, never the other's."""
+    lineup.add("standard", TextDelta("Fine."), DONE)
+    catalog = lineup.catalog()
+    opened = await gateway.opened(catalog, plans=gateway.plans(catalog, key_requests_a_minute=1))
+    second_key = await opened.made("Second")
+
+    message_first = await opened.message()
+    completion_after = await asyncio.wait_for(opened.asking(), PATIENCE_S)
+    completion_first = await asyncio.wait_for(opened.asking(key=second_key), PATIENCE_S)
+    message_after = await opened.message(key=second_key)
+
+    assert (message_first.status_code, completion_first.status_code) == (200, 200)
+    assert (completion_after.status_code, message_after.status_code) == (429, 429)
+    assert completion_after.headers["retry-after"] == message_after.headers["retry-after"] == "60"
+    assert completion_after.json() == openais(
+        too_fast("chat completion"), kind="rate_limit_error", code="rate_limit_exceeded"
+    )
+    assert message_after.json() == anthropics(too_fast("message"), "rate_limit_error")
+
+
+async def test_a_message_and_a_chat_completion_take_from_one_number_under_way(
+    gateway: Gateway, lineup: Any
+) -> None:
+    """One at once: while a message is under way a chat completion is refused, and while a
+    chat completion is, a message, each in its own form and words, with no wait said."""
+    lineup_hold = asyncio.Event()
+    model = lineup.add("standard", lineup_hold, TextDelta("Fine."), DONE)
+    catalog = lineup.catalog()
+    opened = await gateway.opened(catalog, plans=gateway.plans(catalog, key_answers_at_once=1))
+
+    under_way = opened.messaging()
+    try:
+        await asyncio.wait_for(model.waiting.wait(), PATIENCE_S)
+        completion_refused = await asyncio.wait_for(opened.asking(), PATIENCE_S)
+    finally:
+        lineup_hold.set()
+    first = await asyncio.wait_for(under_way, PATIENCE_S)
+    another_hold = asyncio.Event()
+    model.script = [another_hold, TextDelta("Fine."), DONE]
+    under_way = opened.asking()
+    try:
+        await asyncio.wait_for(model.waiting.wait(), PATIENCE_S)
+        message_refused = await opened.message()
+    finally:
+        another_hold.set()
+    second = await asyncio.wait_for(under_way, PATIENCE_S)
+
+    assert (first.status_code, second.status_code) == (200, 200)
+    assert (completion_refused.status_code, message_refused.status_code) == (429, 429)
+    for refused in (completion_refused, message_refused):
+        assert "retry-after" not in refused.headers
+        assert "x-should-retry" not in refused.headers
+    assert completion_refused.json() == openais(
+        too_many("chat completions"), kind="rate_limit_error", code="rate_limit_exceeded"
+    )
+    assert message_refused.json() == anthropics(too_many("messages"), "rate_limit_error")
+    assert len(model.requests) == 2
+
+
+async def test_a_message_of_a_model_that_isnt_ready_nor_any_in_its_place_is_a_503(
+    gateway: Gateway, lineup: Any
+) -> None:
+    lineup.add("standard", state="unreachable")
+    opened = await gateway.opened(lineup.catalog())
+
+    response = await opened.message()
+
+    assert response.status_code == 503
+    assert response.json() == anthropics(
+        "This model's server can't be reached.", "overloaded_error"
+    )
+
+
+async def test_reasoning_asked_of_a_model_that_cant_is_refused_in_the_words_of_thinking(
+    gateway: Gateway, lineup: Any
+) -> None:
+    """Never a chat completion's member: `reasoning_effort` is no member here. Sent as
+    `disabled`, the model is asked, and told nothing."""
+    model = lineup.add("standard", TextDelta("Four."), DONE, thinking=False)
+    opened = await gateway.opened(lineup.catalog())
+
+    refused = await opened.message(asked_for(QUESTION, thinking={"type": "adaptive"}))
+    disabled = await opened.message(asked_for(QUESTION, thinking={"type": "disabled"}))
+
+    assert refused.status_code == 400
+    assert refused.json() == anthropics(CANT_THINK, "invalid_request_error")
+    assert "reasoning_effort" not in refused.text
+    assert disabled.status_code == 200
+    assert [request.thinking for request in model.requests] == [None]
+
+
+@pytest.mark.parametrize(
+    ("seconds", "should_retry"),
+    [(49, None), (120, None), (121, "false")],
+    ids=["a short wait", "two minutes", "a second more"],
+)
+async def test_a_message_refused_for_now_says_how_long_and_past_two_minutes_not_to_try_again(
+    gateway: Gateway,
+    lineup: Any,
+    clock: Any,
+    db: AsyncSession,
+    seconds: int,
+    should_retry: str | None,
+) -> None:
+    """The lone model's provider said to wait so long: `Retry-After`, which Anthropic's
+    SDKs wait out however long it is, and past two minutes `x-should-retry: false`, which
+    they heed. Nothing is held or counted, and no model is asked."""
+    model = lineup.add("standard", TextDelta("Never."), DONE)
+    catalog = lineup.catalog()
+    catalog.get("standard").own_wait.told(clock.now + timedelta(seconds=seconds))
+    opened = await gateway.opened(
+        catalog, plans=gateway.plans(catalog, session_credits=100_000, week_credits=10**6)
+    )
+
+    response = await opened.message()
+
+    assert response.status_code == 429
+    assert response.headers["retry-after"] == str(seconds)
+    assert response.headers.get("x-should-retry") == should_retry
+    assert response.json()["error"]["type"] == "rate_limit_error"
+    if seconds == 49:
+        assert response.json() == anthropics(
+            "This model can't take this request right now: this installation has reached a"
+            " limit of its models' providers. Try again in 49 seconds.",
+            "rate_limit_error",
+        )
+    assert model.requests == []
+    assert await ledger(db) == []
+    assert await opened.session() == (0, 0)
+
+
+async def test_a_message_over_the_usage_limit_is_refused_and_not_to_be_tried_again(
+    gateway: Gateway, lineup: Any
+) -> None:
+    model = lineup.add("standard", TextDelta("Never."), DONE)
+    catalog = lineup.catalog()
+    opened = await gateway.opened(
+        catalog, plans=gateway.plans(catalog, session_credits=10, week_credits=100)
+    )
+
+    response = await opened.message()
+
+    assert response.status_code == 429
+    assert response.headers["x-should-retry"] == "false"
+    assert "retry-after" not in response.headers
+    assert response.json() == anthropics(
+        "This request alone needs more than the plan of this key's account allows in a session.",
+        "rate_limit_error",
+    )
+    assert model.requests == []
+
+
+TOO_LONG = "pedal " * 2_000
+"""A message that alone needs more than a session of 200 credits allows."""
+
+
+@pytest.mark.parametrize("why", ["none ready", "reasoning", "no budget", "a usage limit"])
+async def test_a_refused_message_leaves_nothing_behind_but_its_token_of_the_pace(
+    gateway: Gateway,
+    lineup: Any,
+    clock: Any,
+    budgets: Budgets,
+    db: AsyncSession,
+    why: str,
+) -> None:
+    """With two a minute and one at once: refused, it holds nothing, counts nothing,
+    takes nothing of a budget and gives its place back, so that the next is answered;
+    and it took its token of the pace, so that the one after that is refused for it."""
+    lineup.add("local", TextDelta("Fine."), DONE)
+    lineup.add("away", state="unreachable")
+    plain = lineup.add("plain", TextDelta("Never."), DONE, thinking=False)
+    rationed = lineup.add("rationed", TextDelta("Never."), DONE, budget={"requests_a_minute": 1})
+    catalog = lineup.catalog()
+    opened = await gateway.opened(
+        catalog,
+        plans=gateway.plans(
+            catalog,
+            key_requests_a_minute=2,
+            key_answers_at_once=1,
+            session_credits=200,
+            week_credits=2_000,
+        ),
+    )
+    await spent(budgets, catalog, "rationed", clock)
+    body, status = {
+        "none ready": (asked_for(QUESTION, model="away"), 503),
+        "reasoning": (asked_for(QUESTION, model="plain", thinking={"type": "enabled"}), 400),
+        "no budget": (asked_for(QUESTION, model="rationed"), 429),
+        "a usage limit": (asked_for(user(TOO_LONG), model="local"), 429),
+    }[why]
+
+    refused = await opened.message(body)
+    after_it = (await ledger(db), await opened.session())
+    answered = await opened.message(asked_for(QUESTION, model="local"))
+    paced = await opened.message(asked_for(QUESTION, model="local"))
+
+    assert refused.status_code == status, refused.text
+    assert after_it == ([], (0, 0))
+    assert (plain.requests, rationed.requests) == ([], [])
+    assert answered.status_code == 200, answered.text
+    assert paced.status_code == 429
+    assert paced.json() == anthropics(
+        'This key asks faster than the plan of its account, "Developer", allows: 2 messages a'
+        " minute. Try again in 30 seconds.",
+        "rate_limit_error",
+    )
+
+
+# --- When the model fails, and the server -----------------------------------------------
+
+BROKE_OFF = (
+    "The answer broke off: nothing more of it came from the model's server. Try again in a moment."
+)
+
+FAILED: list[tuple[LLMError, int, str, str]] = [
+    (
+        ProviderUnavailableError("busy"),
+        503,
+        "overloaded_error",
+        "The model's server can't be reached, or is too busy. Try again in a moment.",
+    ),
+    (
+        ModelNotFoundError("scripted-standard"),
+        503,
+        "overloaded_error",
+        "The model isn't on its server.",
+    ),
+    (
+        TookTooLongError("slow"),
+        504,
+        "timeout_error",
+        "The model took too long, and wrote no answer.",
+    ),
+    (StreamInterruptedError("cut"), 502, "api_error", BROKE_OFF),
+    (ProviderError("broken"), 502, "api_error", "The model's server failed."),
+    (
+        RequestRejectedError("no"),
+        400,
+        "invalid_request_error",
+        "The model's server refused the request.",
+    ),
+    (
+        ContextOverflowError("too long"),
+        400,
+        "invalid_request_error",
+        "These messages are too long for the model. Send fewer, or shorter ones.",
+    ),
+]
+"""Each row of the failures' table (`gateway.FAILED`) that a model can bring about without
+tools, by an error its client raises for it: the status, Anthropic's `type` for it, and
+the words."""
+
+
+@pytest.mark.parametrize(("error", "status", "kind", "said"), FAILED)
+async def test_a_model_that_failed_is_answered_in_anthropics_form_and_costs_nothing(
+    gateway: Gateway,
+    lineup: Any,
+    db: AsyncSession,
+    error: LLMError,
+    status: int,
+    kind: str,
+    said: str,
+) -> None:
+    """With its status, nothing of a code or a member, and no `x-should-retry`: it cost
+    nothing, and an SDK may try it again by itself."""
+    lineup.add("standard", error)
+    catalog = lineup.catalog()
+    opened = await gateway.opened(
+        catalog, plans=gateway.plans(catalog, session_credits=100_000, week_credits=10**6)
+    )
+
+    response = await opened.message()
+
+    assert response.status_code == status
+    assert response.headers["content-type"] == JSON
+    assert "x-should-retry" not in response.headers
+    assert response.json() == anthropics(said, kind)
+    assert await ledger(db) == []
+    assert await opened.session() == (0, 0)
+
+
+async def test_a_call_by_the_model_offered_no_tools_is_the_502_that_says_it_was_counted(
+    gateway: Gateway, lineup: Any, server_ids: Any, db: AsyncSession
+) -> None:
+    """A message offers no tools: a model that calls one all the same failed, as a chat
+    completion's does, and what it wrote is counted by guess, the call by its own, which
+    the error says, with `x-should-retry: false`."""
+    call = ToolCall("call_1", "get_weather", {"city": "İzmir"})
+    lineup.add("standard", call, Finish(FinishReason.TOOL_CALLS, Usage(12, 5)))
+    opened = await gateway.opened(lineup.catalog())
+    [key_id] = await sums(db)
+
+    response = await opened.message()
+
+    read, written = prompt_tokens([User("Name a bike part.")]), call_tokens(call)
+    assert response.status_code == 502
+    assert response.headers["x-should-retry"] == "false"
+    assert response.json() == anthropics(
+        "The model's server failed. What the model wrote was counted against this key's account.",
+        "api_error",
+    )
+    [entry] = await ledger(db)
+    assert (entry.reservation_id, entry.key_id, entry.credits, entry.estimated) == (
+        server_ids.made[-1],
+        key_id,
+        read + written,
+        True,
+    )
+
+
+async def test_a_message_a_shutdown_ended_is_the_503_that_costs_nothing(
+    open_app: Any, settings: Settings, migrated: str, lineup: Any, plans_with: Any, db: AsyncSession
+) -> None:
+    assert migrated
+    never = asyncio.Event()
+    model = lineup.add("standard", TextDelta("Half an "), never, DONE)
+    plans = plans_with(plans={"dev": developer()}, models=lineup.names)
+    async with (
+        asyncio.timeout(PATIENCE_S),
+        open_app(settings, catalog=lineup.catalog(), plans=plans) as program,
+    ):
+        assert (await program.post("/api/account", json=DENIZ)).status_code == 201
+        await accounts.put_on_plan(db, email=DENIZ["email"], plan="dev")
+        await db.commit()
+        made = await program.post(
+            "/api/keys", json={"name": "Script", "password": DENIZ["password"]}
+        )
+        program.cookies.clear()
+        asking = asyncio.create_task(
+            program.post(MESSAGES, json=asked_for(QUESTION), headers=bearer(made.json()["key"]))
+        )
+        await asyncio.wait_for(model.waiting.wait(), PATIENCE_S)
+        # Leaving the block is the shutdown.
+    response = await asyncio.wait_for(asking, PATIENCE_S)
+
+    assert response.status_code == 503
+    assert response.json() == anthropics(
+        "This server is stopping, and the answer wasn't finished. Try again in a moment.",
+        "overloaded_error",
+    )
+    assert model.closed.is_set()
+    assert await ledger(db) == []
+
+
+async def test_a_message_whose_row_cant_be_written_is_not_given(
+    gateway: Gateway, lineup: Any, db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An answer never leaves uncounted."""
+    lineup.add("standard", TextDelta("Fine."), DONE)
+    opened = await gateway.opened(lineup.catalog())
+
+    def cannot_write(*_args: Any, **_kwargs: Any) -> int:
+        raise OperationalError("INSERT INTO usage_ledger", None, OSError("connection lost"))
+
+    monkeypatch.setattr(UsageLimits, "record", cannot_write)
+
+    response = await opened.message()
+
+    assert response.status_code == 503
+    assert response.json() == anthropics(
+        "Usage can't be counted right now. Try again in a moment.", "overloaded_error"
+    )
+    assert "Fine." not in response.text
+    assert await ledger(db) == []
+    assert list((await sums(db)).values()) == [(0, 0)]
+
+
+async def test_a_mistake_of_actios_own_is_raised_once_and_answered_500_in_anthropics_form(
+    gateway: Gateway, lineup: Any, db: AsyncSession, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Raised by the route, once, with no line of the runner's beside it; and what its
+    program gets of it, as a server answers it, says nothing of it."""
+    lineup.add("standard", TextDelta("Half an "), RuntimeError("something of Actio's own"))
+    opened = await gateway.opened(lineup.catalog())
+
+    with pytest.raises(RuntimeError, match="something of Actio's own"):
+        await opened.message()
+    served = opened.program._transport
+    assert isinstance(served, httpx.ASGITransport)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=served.app, raise_app_exceptions=False),
+        base_url=gateway.settings.public_url,
+    ) as program:
+        response = await asyncio.wait_for(
+            program.post(MESSAGES, json=asked_for(QUESTION), headers=bearer(opened.key)),
+            PATIENCE_S,
+        )
+
+    assert "it ended with an error" not in caplog.text
+    assert await ledger(db) == []
+    assert response.status_code == 500
+    assert response.json() == anthropics(NOT_CAUGHT, "api_error")
+    for kept_out in ("something of Actio's own", "RuntimeError"):
+        assert kept_out not in response.text
+
+
+# --- The log ----------------------------------------------------------------------------
+
+
+async def test_the_log_names_the_key_first_and_nothing_of_the_messages_or_the_answer(
+    gateway: Gateway,
+    lineup: Any,
+    server_ids: Any,
+    db: AsyncSession,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """At any level, by `request <id>`: first the key that asked, at `info`, then what a
+    chat completion's would say, and never a word of the question, the instructions, a
+    thought or the answer."""
+    caplog.set_level(logging.DEBUG)
+    model = lineup.add(
+        "standard",
+        ReasoningDelta("THOUGHTMARK"),
+        TextDelta("ANSWERMARK"),
+        Finish(FinishReason.STOP, Usage(input_tokens=-1, output_tokens=1)),
+        thinking=True,
+    )
+    opened = await gateway.opened(lineup.catalog())
+    [key_id] = await sums(db)
+    me = (await opened.browser.get("/api/me")).json()["id"]
+    sent = asked_for(
+        user("QUESTIONMARK"), system="SYSTEMMARK", thinking={"type": "enabled", "budget_tokens": 1}
+    )
+
+    answered = await opened.message(sent)
+    answered_id = server_ids.made[-1]
+    model.script = [TextDelta("ANSWERMARK"), StreamInterruptedError("ANSWERMARK QUESTIONMARK")]
+    failed = await opened.message(sent)
+
+    assert (answered.status_code, failed.status_code) == (200, 502)
+    first = next(r for r in caplog.records if r.getMessage().startswith(f"request {answered_id}: "))
+    assert (first.levelno, first.name, first.getMessage()) == (
+        logging.INFO,
+        "actio.api.gateway",
+        f"request {answered_id}: asked with the API key {key_id}, of account {me}, for model"
+        " standard",
+    )
+    assert sum("counts that can't be right" in m for m in caplog.messages) == 1
+    assert sum("the model failed (StreamInterruptedError)" in m for m in caplog.messages) == 1
+    for record in caplog.records:
+        written = " ".join([record.getMessage(), str(record.args), record.exc_text or ""])
+        assert "MARK" not in written, record.getMessage()
 
 
 # --- Errors ---------------------------------------------------------------------------

@@ -66,15 +66,17 @@ cached_input = 25_000
 #                  taken off such a plan has its keys refused, until it is put back on
 #                  one. A guest never has a key, whatever its plan says.
 # key_requests_a_minute
-#                  how many chat completions one API key of an account on the plan may
-#                  ask the developer gateway for in a minute, from 1 to 600: that many
-#                  at once, and then one more every 60/N seconds. Each key has its own.
-#                  A request past them is refused, and told how long to wait.
+#                  how many chat completions and messages, counted together, one API
+#                  key of an account on the plan may ask the developer gateway for in a
+#                  minute, from 1 to 600: that many at once, and then one more every
+#                  60/N seconds. Each key has its own. A request past them is refused,
+#                  and told how long to wait.
 # key_answers_at_once
-#                  how many chat completions one API key of an account on the plan may
-#                  have under way at the same time. Each key has its own. One more is
-#                  refused, with the advice to wait for one to finish, and no wait is
-#                  said: nobody knows when an answer ends.
+#                  how many chat completions and messages, counted together, one API
+#                  key of an account on the plan may have under way at the same time.
+#                  Each key has its own. One more is refused, with the advice to wait
+#                  for one to finish, and no wait is said: nobody knows when an answer
+#                  ends.
 #
 # Leave session_credits, week_credits, answers_at_once, key_requests_a_minute or
 # key_answers_at_once out and that has no limit: a plan with none of the five limits

@@ -600,7 +600,8 @@ export interface paths {
          *     chat completions under way at once and no more, when the plan says M: one more is
          *     refused, without `Retry-After`, since nobody knows when an answer ends, and asks
          *     nothing of a model. A request's place is given back once it is answered, before its
-         *     answer, or its stream's last chunk, is sent.
+         *     answer, or its stream's last chunk, is sent. A key's messages, `POST /v1/messages`,
+         *     are counted with its chat completions, for both.
          *
          *     A stream begins with the model's first piece: until then, a refusal or a model that
          *     failed is answered with its status, as for a whole answer. With
@@ -611,6 +612,50 @@ export interface paths {
          *     what it had written is counted all the same.
          */
         post: operations["create_chat_completion"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Message
+         * @description An answer to the request's messages, whole, in the form Anthropic's Messages API
+         *     gives a message: a block for each part of what the model wrote, in its order, what
+         *     it thought and its words. It is asked as a chat completion is, with the same limits,
+         *     refusals and failures, which say themselves in Anthropic's form.
+         *
+         *     When the model can't answer before its first word, a model asked in its place does,
+         *     as `GET /api/models` lists them (`then`): the answer's `model` names the model that
+         *     wrote it. The request costs what a request to the model named costs, whoever
+         *     answers, and its credits are counted for the key's account, as the usage limits of
+         *     its plan allow: `GET /api/usage` says how much is left. Its messages and its answer
+         *     are kept nowhere.
+         *
+         *     A key's messages and its chat completions are counted together. One key may ask for
+         *     N of them a minute and no more, when the plan of its account says N: N at once, and
+         *     then one more every 60/N seconds. A request past them is refused, with
+         *     `Retry-After`, and asks nothing of a model. And one key may have M of them under way
+         *     at once and no more, when the plan says M: one more is refused, without
+         *     `Retry-After`, since nobody knows when an answer ends, and asks nothing of a model.
+         *
+         *     Text alone: no tools, and no stream. `max_tokens` may be left out, which leaves the
+         *     answer as long as the model and the usage limits allow. `thinking` asks the model to
+         *     reason, or not, and nothing else of it is passed on.
+         *
+         *     A program that closes the connection before the answer is whole stops the model:
+         *     what it had written is counted all the same.
+         */
+        post: operations["create_message"];
         delete?: never;
         options?: never;
         head?: never;
@@ -652,13 +697,12 @@ export interface components {
         AnthropicCountTokensRequest: {
             /**
              * Model
-             * @description The name of the model to count them for, as `GET /v1/models` lists it, such as
-             *     `standard`.
+             * @description The name of the model, as `GET /v1/models` lists it, such as `standard`.
              */
             model: string;
             /**
              * Messages
-             * @description The conversation so far, oldest first, at least one message: counted as they are,
+             * @description The conversation so far, oldest first, at least one message: taken as they are,
              *     in this order, and nothing added.
              */
             messages: components["schemas"]["AnthropicMessage"][];
@@ -673,6 +717,79 @@ export interface components {
              * @description Refused unless it is empty: the tokens of tools aren't counted here.
              */
             tools?: unknown[] | null;
+        };
+        /**
+         * AnthropicCreateMessageRequest
+         * @description A request for an answer to a conversation's messages, whole, in the form
+         *     Anthropic's Messages API takes one. Any member beside these, known to Anthropic's API
+         *     or not, such as `tool_choice`, `top_k`, `metadata` or `service_tier`, is passed over,
+         *     whatever it says.
+         */
+        AnthropicCreateMessageRequest: {
+            /**
+             * Model
+             * @description The name of the model, as `GET /v1/models` lists it, such as `standard`.
+             */
+            model: string;
+            /**
+             * Messages
+             * @description The conversation so far, oldest first, at least one message: taken as they are,
+             *     in this order, and nothing added.
+             */
+            messages: components["schemas"]["AnthropicMessage"][];
+            /**
+             * System
+             * @description The instructions: a string, or a list of blocks of type `text`, whose texts are
+             *     joined by a line break. Left out, or nothing but blank space: none.
+             */
+            system?: (string | components["schemas"]["AnthropicContentBlock"][]) | null;
+            /**
+             * Max Tokens
+             * @description The most tokens the answer may have, its thought included: never more than the
+             *     model's own longest answer, nor than the usage limits of the key's account leave room
+             *     for. Left out: as many as those allow.
+             */
+            max_tokens?: number | null;
+            /**
+             * Stop Sequences
+             * @description Up to 4 strings at which the answer ends: none of them is in it, and the answer
+             *     doesn't say which one ended it. Empty, or left out: none.
+             */
+            stop_sequences?: string[] | null;
+            /**
+             * Temperature
+             * @description How freely the model chooses its words, from 0 to 1. Left out: the model's own
+             *     default.
+             */
+            temperature?: number | null;
+            /**
+             * Top P
+             * @description Of the words the model may choose next, the most likely that together have this
+             *     share of the chance, from 0 to 1. Left out: the model's own default.
+             */
+            top_p?: number | null;
+            /**
+             * @description Whether the model reasons before it answers: of a type other than `disabled`, as
+             *     the model reasons; `disabled`, or left out, not at all. Refused for a model that
+             *     can't reason.
+             */
+            thinking?: components["schemas"]["AnthropicThinking"] | null;
+            /**
+             * Stream
+             * @description `false`, or left out: the answer comes whole. Refused when `true`: an answer isn't
+             *     streamed here.
+             */
+            stream?: boolean | null;
+            /**
+             * Tools
+             * @description Refused unless it is empty: a model isn't offered tools here.
+             */
+            tools?: unknown[] | null;
+            /**
+             * @description What form the answer is to have: its `format` is refused, unless it is `null`, and
+             *     anything else of it is passed over.
+             */
+            output_config?: components["schemas"]["AnthropicOutputConfig"] | null;
         };
         /**
          * AnthropicMessage
@@ -694,6 +811,126 @@ export interface components {
             content: string | components["schemas"]["AnthropicContentBlock"][];
         };
         /**
+         * AnthropicMessageResponse
+         * @description A whole answer, as Anthropic's Messages API gives a message.
+         */
+        AnthropicMessageResponse: {
+            /**
+             * Id
+             * @description The request's own id, after `msg_`. Its row of the usage ledger is kept under
+             *     it.
+             */
+            id: string;
+            /**
+             * Type
+             * @description Always `message`.
+             * @constant
+             */
+            type: "message";
+            /**
+             * Role
+             * @description Always `assistant`.
+             * @constant
+             */
+            role: "assistant";
+            /**
+             * Model
+             * @description The name of the model that wrote the answer, as `GET /v1/models` lists it: the one
+             *     asked, or one asked in its place.
+             */
+            model: string;
+            /**
+             * Content
+             * @description What the model wrote, a block for each part of it, in the order written: what it
+             *     thought, of type `thinking`, and its words, of type `text`. Empty when it wrote
+             *     nothing.
+             */
+            content: (components["schemas"]["AnthropicTextBlock"] | components["schemas"]["AnthropicThinkingBlock"])[];
+            /**
+             * @description Why the model stopped: `end_turn` when it finished, at a stop sequence too;
+             *     `max_tokens` when the answer was cut, at its longest or at its server's time for a
+             *     whole answer; `model_context_window_exceeded` at the end of the model's window; and
+             *     `refusal` when its provider's filter cut it. Never `tool_use`: the answer holds no
+             *     call of a tool.
+             */
+            stop_reason: components["schemas"]["AnthropicStopReason"];
+            /**
+             * Stop Sequence
+             * @description Always `null`: no model's server says which stop sequence ended its answer, so an
+             *     answer that stopped at one says `end_turn`.
+             */
+            stop_sequence: null;
+            usage: components["schemas"]["AnthropicUsage"];
+        };
+        /**
+         * AnthropicOutputConfig
+         * @description What form the answer is to have. Any member beside `format`, such as `effort`, is
+         *     passed over.
+         */
+        AnthropicOutputConfig: {
+            /**
+             * Format
+             * @description Refused unless it is `null`, or left out: an answer is written as text here, in
+             *     whatever form the model gives it, and never held to a form of JSON's.
+             */
+            format?: unknown;
+        };
+        /** @enum {string} */
+        AnthropicStopReason: "end_turn" | "max_tokens" | "model_context_window_exceeded" | "refusal";
+        /**
+         * AnthropicTextBlock
+         * @description A block of the model's words.
+         */
+        AnthropicTextBlock: {
+            /**
+             * @description Always `text`. (enum property replaced by openapi-typescript)
+             * @enum {string}
+             */
+            type: "text";
+            /**
+             * Text
+             * @description What the model wrote.
+             */
+            text: string;
+        };
+        /**
+         * AnthropicThinking
+         * @description Whether the model reasons before it answers. Any member beside `type`, such as
+         *     `budget_tokens` or `display`, is passed over: a model is told only whether to
+         *     reason.
+         */
+        AnthropicThinking: {
+            /**
+             * Type
+             * @description `disabled`: the model doesn't reason. Any other: it reasons as it does, and what it
+             *     thought is the answer's first block, of type `thinking`.
+             * @enum {string}
+             */
+            type: "enabled" | "adaptive" | "between_tools" | "disabled";
+        };
+        /**
+         * AnthropicThinkingBlock
+         * @description A block of what the model thought before it wrote its words.
+         */
+        AnthropicThinkingBlock: {
+            /**
+             * @description Always `thinking`. (enum property replaced by openapi-typescript)
+             * @enum {string}
+             */
+            type: "thinking";
+            /**
+             * Thinking
+             * @description What the model thought.
+             */
+            thinking: string;
+            /**
+             * Signature
+             * @description Always empty: no signature of a thought is given here. Sent back in a later
+             *     request, the block is passed over, whatever it holds.
+             */
+            signature: string;
+        };
+        /**
          * AnthropicTokensCount
          * @description How many tokens a request's messages and instructions are, in the form Anthropic's
          *     API says it.
@@ -707,6 +944,37 @@ export interface components {
              *     the model's own tokenizer, which may say another number.
              */
             input_tokens: number;
+        };
+        /**
+         * AnthropicUsage
+         * @description The tokens counted for the request, which its account's usage was counted by: the
+         *     model's server's own count where it gave one that can be right, otherwise Actio's
+         *     guess, and zeros when nothing was counted. The three members of what was read
+         *     together are all of it.
+         */
+        AnthropicUsage: {
+            /**
+             * Input Tokens
+             * @description The tokens read that its server didn't read from its cache: the messages, the
+             *     instructions, and what the model's template adds to them, but those of
+             *     `cache_read_input_tokens`.
+             */
+            input_tokens: number;
+            /**
+             * Output Tokens
+             * @description The tokens written: the answer, and the thought before it.
+             */
+            output_tokens: number;
+            /**
+             * Cache Creation Input Tokens
+             * @description Always 0: nothing here writes to a cache on a request's behalf.
+             */
+            cache_creation_input_tokens: number;
+            /**
+             * Cache Read Input Tokens
+             * @description The tokens read that its server read again from its cache.
+             */
+            cache_read_input_tokens: number;
         };
         /**
          * ChatCompletion
@@ -3797,7 +4065,7 @@ export interface operations {
                     "application/json": components["schemas"]["OpenAIErrorResponse"];
                 };
             };
-            /** @description This key asks faster than the plan of its account allows, in chat completions a minute: `code` says `rate_limit_exceeded`, and `Retry-After` how long to wait, a minute at most. Or this key has as many chat completions under way as the plan of its account allows at once: `code` says `rate_limit_exceeded`, and there is no `Retry-After`, since nobody knows when an answer ends: one more can be asked once one is answered. Or the usage limit of the key's account is reached: `code` says `insufficient_quota`, `x-should-retry` says `false`, and `Retry-After` how long until it starts over, unless the request alone needs more than the plan allows. Or no model that could answer can take the request right now, the installation having reached the limits of its models' providers: `code` says `rate_limit_exceeded`, and `Retry-After` how long to wait; when that is longer than two minutes, `x-should-retry` says `false` too, so that an SDK doesn't try it again by itself before then. */
+            /** @description This key asks faster than the plan of its account allows, in chat completions a minute, its messages counted with them: `code` says `rate_limit_exceeded`, and `Retry-After` how long to wait, a minute at most. Or this key has as many chat completions under way as the plan of its account allows at once, its messages counted with them: `code` says `rate_limit_exceeded`, and there is no `Retry-After`, since nobody knows when an answer ends: one more can be asked once one is answered. Or the usage limit of the key's account is reached: `code` says `insufficient_quota`, `x-should-retry` says `false`, and `Retry-After` how long until it starts over, unless the request alone needs more than the plan allows. Or no model that could answer can take the request right now, the installation having reached the limits of its models' providers: `code` says `rate_limit_exceeded`, and `Retry-After` how long to wait; when that is longer than two minutes, `x-should-retry` says `false` too, so that an SDK doesn't try it again by itself before then. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -3831,6 +4099,102 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OpenAIErrorResponse"];
+                };
+            };
+        };
+    };
+    create_message: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AnthropicCreateMessageRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnthropicMessageResponse"];
+                };
+            };
+            /** @description The body isn't of the expected form, or holds what isn't taken here: `stream` sent as true, tools, an answer in JSON's form (`output_config.format`), a block that isn't text, such as an image, a document, a call of a tool or its result, in a message or in `system`, or a role other than `user` and `assistant`. The error's `message` says where, as the request wrote it. Or `thinking` asks a model that can't reason to, or the model's server refused the request, or the messages are too long for the model. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnthropicErrorResponse"];
+                };
+            };
+            /** @description No API key, one that isn't known, mistyped or revoked, or two different keys in `Authorization` and `x-api-key`. `WWW-Authenticate` says `Bearer`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnthropicErrorResponse"];
+                };
+            };
+            /** @description The plan of the key's account allows no API keys. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnthropicErrorResponse"];
+                };
+            };
+            /** @description No model is called that. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnthropicErrorResponse"];
+                };
+            };
+            /** @description This key asks faster than the plan of its account allows, in messages a minute, its chat completions counted with them: `Retry-After` says how long to wait, a minute at most. Or this key has as many messages and chat completions under way as the plan of its account allows at once: there is no `Retry-After`, since nobody knows when an answer ends, and one more can be asked once one is answered. Or the usage limit of the key's account is reached: `x-should-retry` says `false`, and `Retry-After` how long until it starts over, unless the request alone needs more than the plan allows. Or no model that could answer can take the request right now, the installation having reached the limits of its models' providers: `Retry-After` says how long to wait; when that is longer than two minutes, `x-should-retry` says `false` too, so that an SDK doesn't wait it out by itself. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnthropicErrorResponse"];
+                };
+            };
+            /** @description The model's answer broke off, or its server failed. Or the model called a tool, though none can be offered to it here, or its server refused the answer for it: what the model wrote is counted all the same, the error's `message` then says so, and `x-should-retry` says `false`, so that an SDK doesn't try it again by itself: each try would be counted again. */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnthropicErrorResponse"];
+                };
+            };
+            /** @description The model can't answer right now, nor can any model asked in its place. Or the key's pace, what it has under way or the account's usage can't be counted right now, or this server is stopping, and the answer wasn't finished. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnthropicErrorResponse"];
+                };
+            };
+            /** @description The model took too long, and wrote no answer. */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnthropicErrorResponse"];
                 };
             };
         };

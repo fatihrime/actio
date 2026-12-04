@@ -3,7 +3,8 @@
 // - `apps/api/tests/fixtures/turns/`: streamed answers and a stored conversation. A
 //   Python test fails when the API stops producing exactly these files.
 // - `apps/api/tests/fixtures/gateway/`: chat completions of the developer gateway's,
-//   streamed and whole, as OpenAI's SDKs read them, kept true the same way.
+//   streamed and whole, as OpenAI's SDKs read them, and its messages, whole, as
+//   Anthropic's read them, kept true the same way.
 // - `apps/api/openapi.json`: the API's description of itself.
 //
 // The web app's tests read them, so they never run on a guess of what the API says.
@@ -31,7 +32,8 @@ export function streamed(name: string): Response {
 }
 
 /** A recorded chat completion of the developer gateway's, as `fetch` would give it: a
- * stream's events, such as `words.sse`, or the body of a whole answer, `whole.json`. */
+ * stream's events, such as `words.sse`, or the body of a whole answer, `whole.json`; or
+ * a recorded message, such as `message.json`. */
 export function answeredAtTheGateway(name: string): Response {
   const kind = name.endsWith(".sse")
     ? "text/event-stream; charset=utf-8"

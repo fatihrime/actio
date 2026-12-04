@@ -132,7 +132,9 @@ async def test_every_error_is_described_as_a_problem_document_or_on_the_gateway_
         if status[0] in "45" and (name, status) not in own_body
     }
     on_the_messages = {
-        where for where in errors if where[0].split(" ")[1].startswith("/v1/messages/")
+        where
+        for where in errors
+        if (path := where[0].split(" ")[1]) == "/v1/messages" or path.startswith("/v1/messages/")
     }
     on_the_gateway = {
         where for where in errors if where[0].split(" ")[1].startswith("/v1/")
@@ -140,7 +142,11 @@ async def test_every_error_is_described_as_a_problem_document_or_on_the_gateway_
 
     assert len(errors) > 10
     assert on_the_messages == {
-        ("POST /v1/messages/count_tokens", status) for status in ("400", "401", "403", "404")
+        *(("POST /v1/messages/count_tokens", status) for status in ("400", "401", "403", "404")),
+        *(
+            ("POST /v1/messages", status)
+            for status in ("400", "401", "403", "404", "429", "502", "503", "504")
+        ),
     }
     assert on_the_gateway == {
         ("GET /v1/models", "401"),
@@ -195,6 +201,81 @@ async def test_the_count_of_a_requests_tokens_is_described_in_anthropics_form(
             if name == "AnthropicErrorResponse" and member == "error":
                 continue  # a reference alone: its schema says what it is
             assert about.get("description"), f"{name}.{member}"
+
+
+async def test_a_message_is_described_in_anthropics_form(description: dict[str, Any]) -> None:
+    """Its body and its answer, each with every member described, and its blocks as one
+    of two kinds by their `type`; its errors' descriptions in Anthropic's words, which
+    have no `code` and no `param`; and its 429 says that a key's chat completions are
+    counted with its messages (ADR 0044)."""
+    schemas = description["components"]["schemas"]
+    message = operations(description)["POST /v1/messages"]
+    ok = message["responses"]["200"]["content"]["application/json"]["schema"]
+    asked = message["requestBody"]["content"]["application/json"]["schema"]
+
+    assert ok == {"$ref": "#/components/schemas/AnthropicMessageResponse"}
+    assert asked == {"$ref": "#/components/schemas/AnthropicCreateMessageRequest"}
+    assert set(message["responses"]) == {
+        "200",
+        "400",
+        "401",
+        "403",
+        "404",
+        "429",
+        "502",
+        "503",
+        "504",
+    }
+    for status, response in message["responses"].items():
+        assert response["description"], status
+        assert "`code`" not in response["description"], status
+        assert "`param`" not in response["description"], status
+    said = message["responses"]["429"]["description"]
+    assert "messages a minute, its chat completions counted with them" in said
+    assert "`x-should-retry` says `false`" in said
+    for name in (
+        "AnthropicCreateMessageRequest",
+        "AnthropicThinking",
+        "AnthropicOutputConfig",
+        "AnthropicMessageResponse",
+        "AnthropicTextBlock",
+        "AnthropicThinkingBlock",
+        "AnthropicUsage",
+    ):
+        assert schemas[name]["description"], name
+        for member, about in schemas[name]["properties"].items():
+            if name == "AnthropicMessageResponse" and member == "usage":
+                continue  # a reference alone: its schema says what it is
+            assert about.get("description"), f"{name}.{member}"
+    answer = schemas["AnthropicMessageResponse"]
+    assert list(answer["properties"]) == [
+        "id",
+        "type",
+        "role",
+        "model",
+        "content",
+        "stop_reason",
+        "stop_sequence",
+        "usage",
+    ]
+    assert answer["properties"]["stop_sequence"]["type"] == "null"
+    assert "`end_turn`" in answer["properties"]["stop_sequence"]["description"]
+    assert answer["properties"]["content"]["items"]["discriminator"]["propertyName"] == "type"
+    assert set(schemas["AnthropicStopReason"]["enum"]) == {
+        "end_turn",
+        "max_tokens",
+        "model_context_window_exceeded",
+        "refusal",
+    }
+    asked_members = schemas["AnthropicCreateMessageRequest"]["properties"]
+    assert "max_tokens" not in schemas["AnthropicCreateMessageRequest"].get("required", [])
+    assert asked_members["stop_sequences"]["anyOf"][0]["maxItems"] == 4
+    assert schemas["AnthropicThinking"]["properties"]["type"]["enum"] == [
+        "enabled",
+        "adaptive",
+        "between_tools",
+        "disabled",
+    ]
 
 
 async def test_a_chat_completion_is_described_whole_and_streamed(
@@ -414,10 +495,12 @@ async def test_no_operation_of_the_gateway_claims_a_422(description: dict[str, A
         "GET /v1/models",
         "GET /v1/models/{model}",
         "POST /v1/chat/completions",
+        "POST /v1/messages",
         "POST /v1/messages/count_tokens",
     }
     assert on_the_gateway["GET /v1/models/{model}"]["parameters"][0]["in"] == "path"
     assert "requestBody" in on_the_gateway["POST /v1/chat/completions"]
+    assert "requestBody" in on_the_gateway["POST /v1/messages"]
     assert "requestBody" in on_the_gateway["POST /v1/messages/count_tokens"]
     for name, operation in on_the_gateway.items():
         assert "422" not in operation["responses"], name

@@ -1,8 +1,9 @@
 """Turns over a real connection: answers that arrive piece by piece, and readers who
 leave before the end, or come back. And a chat completion of the developer gateway's
 whose program hangs up before its answer is whole, which stops its model and gives its
-place among its key's back, one that is streamed, which arrives piece by piece too, and
-one that meets a mistake of Actio's own, which the server logs once, with its trace.
+place among its key's back, and a message, asked as one is, the same; one that is
+streamed, which arrives piece by piece too; and one that meets a mistake of Actio's own,
+which the server logs once, with its trace.
 
 The app runs under uvicorn on a port of this machine, and the test reads the response
 as it comes. The model is a `ScriptedModel`, which a test can hold half-way through
@@ -478,10 +479,12 @@ async def hung_up_on(
     *,
     stream: bool = False,
     meanwhile: Callable[[], Awaitable[None]] | None = None,
+    path: str = "/v1/chat/completions",
 ) -> None:
     """Ask for a chat completion over a connection of its own, as a program does, and
     close it once the model waits at its hold, before the answer is whole. `stream`: ask
-    for it streamed. `meanwhile` is awaited just before the connection is closed."""
+    for it streamed. `meanwhile` is awaited just before the connection is closed. `path`:
+    `/v1/messages` asks for a message instead, whose request has the same two members."""
     asked: dict[str, Any] = {
         "model": "standard",
         "messages": [{"role": "user", "content": QUESTION}],
@@ -492,7 +495,7 @@ async def hung_up_on(
     url = urlsplit(address)
     _, writer = await asyncio.open_connection(url.hostname, url.port)
     writer.write(
-        f"POST /v1/chat/completions HTTP/1.1\r\nHost: {url.netloc}\r\n"
+        f"POST {path} HTTP/1.1\r\nHost: {url.netloc}\r\n"
         f"Authorization: Bearer {key}\r\nContent-Type: application/json\r\n"
         f"Content-Length: {len(body)}\r\n\r\n".encode()
         + body
@@ -559,6 +562,55 @@ async def test_a_program_that_hangs_up_stops_its_model_which_gives_its_place_bac
         assert (
             stopped[0]
             == f"request {entry.reservation_id}: its program hung up, and its model was stopped"
+        )
+    else:
+        assert rows == []
+
+
+@pytest.mark.parametrize(
+    ("script", "written"), [(("Half an ", "answer"), "Half an answer"), ((), "")]
+)
+async def test_a_program_that_hangs_up_on_a_message_stops_its_model(
+    serve: Any,
+    browser: httpx2.AsyncClient,
+    db: AsyncSession,
+    lineup: Any,
+    plans_with: Any,
+    caplog: pytest.LogCaptureFixture,
+    script: tuple[str, ...],
+    written: str,
+) -> None:
+    """`POST /v1/messages`, asked as a chat completion is (ADR 0044): the same. Its model's
+    stream closed, its place at its gate given back, what it had written counted by
+    guess, or nothing, and the hold given back."""
+    gate, never = Gate(1), asyncio.Event()
+    model = lineup.add(
+        "standard", *(TextDelta(text) for text in script), never, TextDelta("."), DONE, gate=gate
+    )
+    address = await serve(lineup.catalog(), plans=plans_with(plans=DEV, models=lineup.names))
+    key = await a_key_at(browser, address, db)
+
+    await hung_up_on(address, key, model, path="/v1/messages")
+    await asyncio.wait_for(model.closed.wait(), PATIENCE_S)
+
+    async with asyncio.timeout(PATIENCE_S):
+        while True:
+            rows = (await db.scalars(select(UsageEntry))).all()
+            await db.commit()
+            if (rows or not written) and not gate.full and await held_now(browser, address) == 0:
+                break
+            await asyncio.sleep(0.01)
+    assert (gate.full, gate.waiting, gate.accounts) == (False, 0, 0)
+    stopped = [
+        m for m in caplog.messages if m.endswith(": its program hung up, and its model was stopped")
+    ]
+    assert len(stopped) == 1
+    if written:
+        [entry] = rows
+        assert (entry.estimated, entry.input_tokens, entry.output_tokens) == (
+            True,
+            prompt_tokens([User(QUESTION)]),
+            tokens_in(written),
         )
     else:
         assert rows == []
