@@ -164,3 +164,15 @@ On 2026-12-04, on the development machine, with Anthropic's Python SDK 2.17.0 an
     - **`top_k` is passed over,** with every member the models aren't told of;
     - **no request id,** in the body or as `request-id`, as ADR 0043 left it.
 - **How to reverse it:** take out `create_message` in `actio.api.gateway`, with `AS_A_MESSAGE` and `CANT_THINK`; `AnthropicCreateMessageRequest`, `AnthropicThinking`, `AnthropicOutputConfig`, the answer's models, `STOP_REASONS`, `thinks`, `stops`, `usage` and `message` in `actio.api.anthropic_format`, and `AnthropicRequest` folded back into the count's request; `rate_limits.Noun` and `MESSAGES`. The shared body can stay for the one route, or be folded back into it. Take out the tests named above, the two recorded files and their readers; then `make openapi`. Rows of the ledger written for messages stay, as any row does.
+
+## Revisions
+
+### 2026-12-04: a message is streamed
+
+"No stream", under "What it leaves", no longer holds: with `stream: true` a message is streamed as Anthropic's API streams one, by the one stream a chat completion has, in events of its own ([ADR 0045](0045-a-message-is-streamed-as-anthropics-api-streams-one-by-the-one-stream.md)). What changes of this decision:
+
+- **Decision 1:** a route no longer answers what came of `_ask` by lines of its own: both go through one order, `_Asked.answered_as`, which gives a stream, the 499 of a hang-up, or the whole answer for the route to make in its form, and a stream's events are each form's own writer's (`_Form`).
+- **Decision 3:** `stream` is taken, `true` for a stream, and `false` or left out for a whole message, byte for byte as before. Its refusal by name, "`stream`: An answer isn't streamed here: leave `stream` out, or send false.", is gone; `tools` and `output_config.format` are refused as before, in that order.
+- **Decision 7:** the route's 200 names its stream's schema under `text/event-stream`, beside the whole message's, and its 400 no longer names `stream`.
+
+**Tests:** those named in ADR 0045, and the one in `apps/api/tests/test_messages_sdk.py` that held `stream` refused, which now holds each refusal the same streamed and whole; `apps/web/e2e/messages.spec.ts`'s test of the refusal is a message streamed through the proxy.

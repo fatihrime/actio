@@ -352,7 +352,7 @@ The answer is `{"input_tokens": …}`, and nothing else:
 
 ### A question, as Anthropic's API answers one
 
-With the same key, `POST /v1/messages` answers a conversation's messages with one whole message, in the form Anthropic's Messages API has. It is asked exactly as a chat completion is: of the model named, or of one that stands in for it, at the named model's price, out of the usage limits of the key's account, with the same refusals and failures, each in Anthropic's form ([ADR 0044](adr/0044-a-message-is-asked-as-a-chat-completion-is.md)):
+With the same key, `POST /v1/messages` answers a conversation's messages with one message, whole or streamed, in the form Anthropic's Messages API has. It is asked exactly as a chat completion is: of the model named, or of one that stands in for it, at the named model's price, out of the usage limits of the key's account, with the same refusals and failures, each in Anthropic's form ([ADR 0044](adr/0044-a-message-is-asked-as-a-chat-completion-is.md)):
 
 ```sh
 curl --silent --write-out '\n' --header 'Authorization: Bearer act_…' --header 'Content-Type: application/json' \
@@ -383,10 +383,39 @@ message = client.messages.create(
 print(message.content[0].text, message.usage)
 ```
 
-- **Not done yet, and refused with a 400 whose words say where:** `"stream": true`, which the SDK sends for `messages.stream(…)` and `create(stream=True)`; `tools` that aren't empty, which `POST /v1/chat/completions` takes; an answer in JSON's form, `output_config.format`; and, as for the count, a block that isn't text and a role other than `user` and `assistant`, `system` among them. A model that can't reason, asked to, is refused with words that say to leave `thinking` out or send its type as `"disabled"`.
+With `"stream": true` the message comes as it is written, as Anthropic's API streams one: server-sent events, each an `event:` line that names its type and a `data:` line with the same `type` in its JSON ([ADR 0045](adr/0045-a-message-is-streamed-as-anthropics-api-streams-one-by-the-one-stream.md)). `curl -N` shows each as it comes:
+
+```sh
+curl -N --silent --header 'Authorization: Bearer act_…' --header 'Content-Type: application/json' \
+  --data '{"model": "standard", "max_tokens": 1024, "stream": true,
+           "messages": [{"role": "user", "content": "Name three bike parts."}]}' \
+  http://localhost:8080/v1/messages
+```
+
+- **`message_start`** comes with the model's first piece: the message with nothing in it yet, its `id`, the `model` that writes it, and in its `usage` what that model reads by Actio's guess, the number `POST /v1/messages/count_tokens` says for the same request, with the other three 0. Nothing is counted yet.
+- **A block for each part of the answer,** as the whole message has its `content`: `content_block_start`, with the block empty, `{"type": "thinking", "thinking": "", "signature": ""}` or `{"type": "text", "text": ""}`, its `index` counting the blocks from 0; a `content_block_delta` for each piece the model writes, `thinking_delta` for what it thinks and `text_delta` for its words; and `content_block_stop` before the next block begins, or once the answer has ended. A thought's signature stays empty: no `signature_delta` comes.
+- **`message_delta`**, once the request is recorded and never before, says why the model stopped, as the whole message's `stop_reason`, and in its `usage` all four numbers of what was counted, which Anthropic's SDKs take over those `message_start` said. Then **`message_stop`**.
+- **No `ping`,** and no line that keeps a silent connection open: a stream waits in silence until the model writes.
+
+With the SDK, its `stream()` helper ends with the same message a whole answer is, member for member; `create(stream=True)` hands on each event:
+
+```python
+with client.messages.stream(
+    model="standard",
+    max_tokens=1024,
+    messages=[{"role": "user", "content": "Name three bike parts."}],
+) as stream:
+    for words in stream.text_stream:
+        print(words, end="", flush=True)
+    print("\n", stream.get_final_message().usage)
+```
+
+A stream begins with the model's first piece. Until then, a refusal or a model that can't answer is a status, as for a whole message, and the SDK raises its error for it. After it, what goes wrong is the stream's last event, `event: error`, whose `data` is the error a whole message would have been given, with no `content_block_stop`, `message_delta` or `message_stop` after it: the Python SDK raises it as its `APIStatusError`, with the stream's status, 200, and the error's `type` and words, the JavaScript SDK as its `APIError`, with no status. A stream that ends without `message_stop` or `error`, as when the server's process dies in the middle, is a message whose `stop_reason` is `None` to the Python SDK's helper, and an error to the JavaScript SDK's.
+
+- **Not done yet, and refused with a 400 whose words say where:** `tools` that aren't empty, which `POST /v1/chat/completions` takes; an answer in JSON's form, `output_config.format`; and, as for the count, a block that isn't text and a role other than `user` and `assistant`, `system` among them. A model that can't reason, asked to, is refused with words that say to leave `thinking` out or send its type as `"disabled"`.
 - **A key's messages count with its chat completions:** one pace, `key_requests_a_minute`, and one number under way, `key_answers_at_once`, for both, whichever form the key speaks, each refused in the words of the form it was asked in, such as `This key asks faster than the plan of its account, "Developer", allows: 60 messages a minute. Try again in 1 second.`
 - **A refusal for now** is a 429 with a `Retry-After`, which Anthropic's SDKs wait out by themselves however long it is, the program's call not returning until then: past two minutes it carries `x-should-retry: false`, and they don't try it again. A usage limit reached carries `x-should-retry: false` too.
-- **A model that failed,** the server, and a program that closes its connection before the answer is whole, are as for a chat completion: a 503, 502 or 504 that costs nothing, but a 502 for a model that called a tool, which none can be offered here, counted and carrying `x-should-retry: false`; and a closed connection stops the model, what it had written counted.
+- **A model that failed,** the server, and a program that closes its connection before the answer is whole, are as for a chat completion: a 503, 502 or 504 that costs nothing, but a 502 for a model that called a tool, which none can be offered here, counted and carrying `x-should-retry: false`, and in a stream that has begun the same error is its last event; and a closed connection stops the model, streamed or not, what it had written counted.
 
 ## Develop it
 
