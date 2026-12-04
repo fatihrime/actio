@@ -16,9 +16,9 @@ only once its upstream reads it, which the health listener never does, and none 
 sent here.
 
 The forms of the proxy's own errors on the API's routes: a body too large and a server
-that is away, each in OpenAI's form on the developer gateway's paths, told as the API
-tells them, and as a problem document on the API's other routes (ADR 0034, revision of
-2026-12-03)."""
+that is away, each in Anthropic's form on the developer gateway's messages' paths, in
+OpenAI's on its other paths, told as the API tells them, and as a problem document on the
+API's other routes (ADR 0034, revision of 2026-12-03; ADR 0043)."""
 
 import http.client
 import json
@@ -80,6 +80,15 @@ AWAY_ELSEWHERE = {
     "status": 502,
     "detail": "The server isn't answering right now. Try again in a moment.",
 }
+TOO_LARGE_ON_THE_MESSAGES = (
+    b'{"type":"error","error":{"type":"request_too_large","message":"This is too much to send'
+    b' at once: Actio takes at most 2 MB in one request."}}'
+)
+"""On the gateway's messages' paths, Anthropic's error, by its text."""
+AWAY_ON_THE_MESSAGES = (
+    b'{"type":"error","error":{"type":"api_error","message":"The server isn\'t answering right'
+    b' now. Try again in a moment."}}'
+)
 
 TO_THE_API = [
     "/v1/x",
@@ -97,12 +106,42 @@ TO_THE_API = [
     "/v1/x?a=/v1/",
     "/API/x",
     "/v1/%00",
+    # The gateway's messages' paths, and paths that look like them.
+    "/v1/messages",
+    "/v1/messages/",
+    "/v1/messages/count_tokens",
+    "/v1/messages/count_tokens?a=/v1/models",
+    "/v1/messagesx",
+    "/v1/Messages/count_tokens",
+    "/V1/messages",
+    "/v1//messages",
+    "//v1/messages",
+    "/v1/%6Dessages/count_tokens",
+    "/v1/messages%2Fcount_tokens",
+    "/v1%2Fmessages",
+    "/x/../v1/messages",
+    "/v1/messages/../models",
+    "/v1/models/../messages",
 ]
 """Paths, some of them odd, that the proxy sends to the API: the matcher that sends
 `/api/*` and `/v1/*` there is Caddy's path matcher, which ignores the letters' case,
 merges doubled slashes and resolves dots before it matches."""
 TO_THE_WEB_APP = ["/v10/x", "/v1"]
 """Paths beside the API's that look like its own: the web app's."""
+
+REFUSED_IN: dict[str, tuple[str, Any]] = {
+    "messages": (JSON, TOO_LARGE_ON_THE_MESSAGES),
+    "gateway": (JSON, TOO_LARGE_ON_THE_GATEWAY),
+    "elsewhere": (PROBLEM, TOO_LARGE_ELSEWHERE),
+}
+"""The proxy's refusal of a body too large, in each form: its type, and its body, as text
+on the messages' paths and as JSON on the others."""
+AWAY_IN: dict[str, tuple[str, Any]] = {
+    "messages": (JSON, AWAY_ON_THE_MESSAGES),
+    "gateway": (JSON, AWAY_ON_THE_GATEWAY),
+    "elsewhere": (PROBLEM, AWAY_ELSEWHERE),
+}
+"""The proxy's own 502 on the API's routes, in each form, as `REFUSED_IN` has its 413."""
 
 
 @dataclass(frozen=True)
@@ -147,6 +186,27 @@ def as_the_app_reads_it(path: str) -> str:
     """A path as the API's server hands it to the app: its query left off, and
     percent-decoded, and nothing else tidied (uvicorn: `urllib.parse.unquote`)."""
     return unquote(path.partition("?")[0])
+
+
+def form_of(path: str) -> str:
+    """The form the API answers an error in at `path`, by its own rules, asked of the path
+    as its server hands it to the app: `messages`, Anthropic's; `gateway`, OpenAI's; or
+    `elsewhere`, a problem document."""
+    read = as_the_app_reads_it(path)
+    if problems.on_the_messages(read):
+        return "messages"
+    return "gateway" if problems.on_the_gateway(read) else "elsewhere"
+
+
+def said_as(form: str, answer: Answer, expected: tuple[str, Any]) -> None:
+    """Hold an error of the proxy's to `expected`, its type and its body: on the messages'
+    paths its body's text, and on the others its JSON."""
+    media_type, body = expected
+    assert answer.headers["Content-Type"] == media_type
+    if form == "messages":
+        assert answer.body == body
+    else:
+        assert json.loads(answer.body) == body
 
 
 def the_proxys_image() -> str:
@@ -208,16 +268,16 @@ def away(throwaway_container: Any) -> Iterator[str]:
 def test_a_body_too_large_is_refused_in_the_form_the_api_gives_its_path(
     there: str, path: str
 ) -> None:
-    """OpenAI's error exactly where the API answers in OpenAI's form, by its own rule for
-    the path it is handed (`problems.on_the_gateway`), and a problem document everywhere
-    else: never by how Caddy's path matcher reads a path."""
-    gateway = problems.on_the_gateway(as_the_app_reads_it(path))
+    """Anthropic's error exactly where the API answers in Anthropic's form, and OpenAI's
+    exactly where it answers in OpenAI's, by its own rules for the path it is handed
+    (`problems.on_the_messages`, then `problems.on_the_gateway`), and a problem document
+    everywhere else: never by how Caddy's path matcher reads a path."""
+    form = form_of(path)
 
     answer = refused(there, path, len(TOO_LARGE))
 
     assert answer.status == 413
-    assert answer.headers["Content-Type"] == (JSON if gateway else PROBLEM)
-    assert json.loads(answer.body) == (TOO_LARGE_ON_THE_GATEWAY if gateway else TOO_LARGE_ELSEWHERE)
+    said_as(form, answer, REFUSED_IN[form])
 
 
 @pytest.mark.parametrize("path", TO_THE_WEB_APP)
@@ -232,19 +292,22 @@ def test_the_same_body_beside_the_apis_routes_is_passed_on(there: str, path: str
 # --- A server that is away ------------------------------------------------------------
 
 
-AWAY_ASKED: list[tuple[str, str, tuple[str, Any] | None]] = [
-    ("GET", "/v1/models", (JSON, AWAY_ON_THE_GATEWAY)),
-    ("POST", "/v1/chat/completions", (JSON, AWAY_ON_THE_GATEWAY)),
-    ("GET", "/api/models", (PROBLEM, AWAY_ELSEWHERE)),
-    ("GET", "/V1/models", (PROBLEM, AWAY_ELSEWHERE)),  # the API's, and not the gateway's
+AWAY_ASKED: list[tuple[str, str, str | None]] = [
+    ("GET", "/v1/models", "gateway"),
+    ("POST", "/v1/chat/completions", "gateway"),
+    ("POST", "/v1/messages/count_tokens", "messages"),
+    ("POST", "/v1/messages", "messages"),
+    ("GET", "/api/models", "elsewhere"),
+    ("GET", "/V1/models", "elsewhere"),  # the API's, and not the gateway's
     ("GET", "/", None),
     ("GET", "/chat", None),
     # A page's path, by the matcher that sends the API its routes, which resolves the
-    # dots, though its text starts as the gateway's paths do.
+    # dots, though its text starts as the gateway's paths do, and its messages' too.
     ("GET", "/v1/../chat", None),
+    ("GET", "/v1/messages/../../chat", None),
 ]
-"""Requests, and what the proxy answers each while its server is away: its type and
-body, or no body, on a page's path."""
+"""Requests, and the form the proxy answers each in while its server is away (`AWAY_IN`),
+or no body, on a page's path."""
 SMALL = b'{"model": "standard", "messages": []}'
 """A body that the proxy passes on."""
 
@@ -253,7 +316,7 @@ SMALL = b'{"model": "standard", "messages": []}'
     ("method", "path", "said"), AWAY_ASKED, ids=[f"{m} {p}" for m, p, _ in AWAY_ASKED]
 )
 def test_a_server_that_is_away_is_the_proxys_502_in_the_form_of_the_requests_surface(
-    away: str, method: str, path: str, said: tuple[str, Any] | None
+    away: str, method: str, path: str, said: str | None
 ) -> None:
     """On the API's routes in the API's own forms, and a page's path as before, with no
     body. None says when to try again: an SDK tries a 502 twice more by itself."""
@@ -264,11 +327,28 @@ def test_a_server_that_is_away_is_the_proxys_502_in_the_form_of_the_requests_sur
         assert answer.body == b""
         assert answer.headers["Content-Type"] is None
     else:
-        media_type, body = said
-        assert answer.headers["Content-Type"] == media_type
-        assert json.loads(answer.body) == body
+        said_as(said, answer, AWAY_IN[said])
     assert answer.headers["Retry-After"] is None
     assert answer.headers["x-should-retry"] is None
+
+
+@pytest.mark.parametrize("path", TO_THE_API)
+def test_a_server_that_is_away_is_answered_in_the_form_the_api_gives_its_path(
+    away: str, path: str
+) -> None:
+    """As the refusal of a body too large is: by the API's own rules for the path it is
+    handed, never by how Caddy's path matcher reads a path."""
+    form = form_of(path)
+
+    answer = asked(away, "GET", path)
+
+    assert answer.status == 502
+    said_as(form, answer, AWAY_IN[form])
+
+
+def test_the_odd_paths_meet_each_of_the_apis_three_forms() -> None:
+    """So the two tests above, path by path, hold the proxy to each form."""
+    assert {form_of(path) for path in TO_THE_API} == {"messages", "gateway", "elsewhere"}
 
 
 @pytest.mark.parametrize(

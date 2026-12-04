@@ -1,21 +1,26 @@
 """The developer gateway: routes under `/v1`, in the form OpenAI's API has, for a program
-that carries an API key (ADR 0034).
+that carries an API key (ADR 0034), and on `/v1/messages` and below it in the form
+Anthropic's has (ADR 0043).
 
 - `GET /v1/models`: every model on offer;
 - `GET /v1/models/{model}`: one of them, by all that follows in the path: an id with a
   slash in it is one id, and a model nobody offers;
+- `POST /v1/messages/count_tokens`: how many tokens a request's messages are, by Actio's
+  own guess, in Anthropic's form;
 - `POST /v1/chat/completions`: an answer to the request's messages, whole (ADR 0035), or
   as it is written (ADR 0036).
 
 Each takes a key, any key that works, and no session: a session's cookie is not looked
-at (`CurrentKey`). A model is named by its name in the models file, and the list is the
-catalog's alone: no model's server is asked, and nothing is waited for. Whether a model
-can answer right now is `GET /api/models`'s to say. Every error here is OpenAI's, made
-from the `Problem` raised, wherever it was raised (`actio.api.problems`). The two lists
-count against no rate limit: a route that refuses whoever has no key that works is not
-one that anyone can call (ADR 0033). A chat completion counts against its key's own
-pace, when the plan of the key's account says one (ADR 0039), and against what its key
-has under way at once, when the plan says how many it may (ADR 0040).
+at (`CurrentKey`). A model is named by its name in the models file, and the two lists and
+the count are the catalog's alone: no model's server is asked, and nothing is waited
+for. Whether a model can answer right now is `GET /api/models`'s to say. Every error
+here is OpenAI's, and on the messages' paths Anthropic's, made from the `Problem`
+raised, wherever it was raised (`actio.api.problems`). The two lists and the count are
+counted against no rate limit: a route that refuses whoever has no key that works is not
+one that anyone can call (ADR 0033). The count costs nothing, and takes nothing of what
+a key may ask. A chat completion counts against its key's own pace, when the plan of the
+key's account says one (ADR 0039), and against what its key has under way at once, when
+the plan says how many it may (ADR 0040).
 
 A chat completion is asked as a turn is (`actio.api.turns.start_turn`), in its order,
 before a model is asked: the key's pace, where a turn's start asks the chat's, and the
@@ -72,7 +77,8 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.types import Receive, Scope, Send
 
-from actio.api import openai_format
+from actio.api import anthropic_format, openai_format
+from actio.api.anthropic_format import AnthropicCountTokensRequest, AnthropicTokensCount
 from actio.api.catalog import not_ready
 from actio.api.dependencies import (
     NO_KEY,
@@ -213,6 +219,48 @@ async def get_gateway_model(model: str, _: CurrentKey, catalog: Models) -> OpenA
         # Not repeated: a path's text has no bound.
         raise Problem(404, NO_SUCH_MODEL, code="model_not_found")
     return openai_format.model(model)
+
+
+@router.post(
+    "/v1/messages/count_tokens",
+    responses={
+        400: {
+            "description": "The body isn't of the expected form, or holds what isn't taken "
+            "here: tools, a block that isn't text, such as an image, a document, a call of "
+            "a tool or its result, in a message or in `system`, or a role other than "
+            "`user` and `assistant`. The error's `message` says where, as the request "
+            "wrote it."
+        },
+        **NO_KEY,
+        404: {"description": "No model is called that."},
+    },
+)
+async def count_message_tokens(
+    body: AnthropicCountTokensRequest, _: CurrentKey, catalog: Models
+) -> AnthropicTokensCount:
+    """How many tokens a request's messages and instructions are to the model named, in
+    the form Anthropic's API says it: by Actio's own guess, the one by which the model's
+    room, its provider's budget and the credits held for a request go, and not a count
+    of the model's own tokenizer, which may say another number.
+
+    No model is asked, nothing is waited for, and nothing is counted: it costs nothing,
+    and takes nothing of how often, or how much at once, the key may ask. Text alone is
+    counted. Tools, and a block of any other kind than text, are refused; what an
+    earlier answer's model thought is passed over, as is every member of the request
+    beside `model`, `messages`, `system` and `tools`, and the headers `anthropic-version`
+    and `anthropic-beta`."""
+    if (refused := anthropic_format.refused(body)) is not None:
+        raise Problem(400, refused)
+    # By its name as it is, as a chat completion's: never the default model's.
+    if body.model not in {offered.name for offered in catalog}:
+        raise Problem(404, NO_SUCH_MODEL)
+    offered = catalog.get(body.model)
+    messages = anthropic_format.messages_of(body)
+    # The very guess a chat completion's is, made by the same two functions, and read as
+    # the model named would read the request.
+    return anthropic_format.tokens_count(
+        offered.reads(prompt_tokens(messages), signature_tokens(messages))
+    )
 
 
 @router.post(

@@ -38,6 +38,7 @@ RECORD = os.environ.get("ACTIO_RECORD_OPENAPI") == "1"
 
 PROBLEM = {"$ref": "#/components/schemas/Problem"}
 OPENAIS = {"$ref": "#/components/schemas/OpenAIErrorResponse"}
+ANTHROPICS = {"$ref": "#/components/schemas/AnthropicErrorResponse"}
 METHODS = {"get", "put", "post", "delete", "patch"}
 
 
@@ -120,7 +121,8 @@ async def test_every_error_is_described_as_a_problem_document_or_on_the_gateway_
     description: dict[str, Any],
 ) -> None:
     """Under `/v1/` every error is OpenAI's, as the gateway answers it (ADR 0034), a
-    body's refusal among them, which is a 400 there (ADR 0035)."""
+    body's refusal among them, which is a 400 there (ADR 0035); and on its messages'
+    paths Anthropic's (ADR 0043)."""
     # /api/readyz answers 503 with its own report of what is missing.
     own_body = {("GET /api/readyz", "503")}
     errors = {
@@ -129,9 +131,17 @@ async def test_every_error_is_described_as_a_problem_document_or_on_the_gateway_
         for status, response in operation["responses"].items()
         if status[0] in "45" and (name, status) not in own_body
     }
-    on_the_gateway = {where for where in errors if where[0].split(" ")[1].startswith("/v1/")}
+    on_the_messages = {
+        where for where in errors if where[0].split(" ")[1].startswith("/v1/messages/")
+    }
+    on_the_gateway = {
+        where for where in errors if where[0].split(" ")[1].startswith("/v1/")
+    } - on_the_messages
 
     assert len(errors) > 10
+    assert on_the_messages == {
+        ("POST /v1/messages/count_tokens", status) for status in ("400", "401", "403", "404")
+    }
     assert on_the_gateway == {
         ("GET /v1/models", "401"),
         ("GET /v1/models", "403"),
@@ -144,11 +154,47 @@ async def test_every_error_is_described_as_a_problem_document_or_on_the_gateway_
         ),
     }
     for where, response in errors.items():
-        if where in on_the_gateway:
+        if where in on_the_messages:
+            assert response["content"] == {"application/json": {"schema": ANTHROPICS}}, where
+        elif where in on_the_gateway:
             assert response["content"] == {"application/json": {"schema": OPENAIS}}, where
         else:
             assert response["content"] == {"application/problem+json": {"schema": PROBLEM}}, where
         assert response["description"], where
+
+
+async def test_the_count_of_a_requests_tokens_is_described_in_anthropics_form(
+    description: dict[str, Any],
+) -> None:
+    """Its body and its answer, and Anthropic's error, each with every member described;
+    the answer as a guess, never a tokenizer's count; and its 400 says that the words
+    say where (ADR 0043)."""
+    schemas = description["components"]["schemas"]
+    count = operations(description)["POST /v1/messages/count_tokens"]
+    ok = count["responses"]["200"]["content"]["application/json"]["schema"]
+    asked = count["requestBody"]["content"]["application/json"]["schema"]
+
+    assert ok == {"$ref": "#/components/schemas/AnthropicTokensCount"}
+    assert asked == {"$ref": "#/components/schemas/AnthropicCountTokensRequest"}
+    assert set(count["responses"]) == {"200", "400", "401", "403", "404"}
+    assert "says where" in count["responses"]["400"]["description"]
+    assert schemas["AnthropicTokensCount"]["required"] == ["input_tokens"]
+    assert "guess" in schemas["AnthropicTokensCount"]["properties"]["input_tokens"]["description"]
+    assert set(schemas["AnthropicErrorResponse"]["required"]) == {"type", "error"}
+    assert set(schemas["AnthropicError"]["required"]) == {"type", "message"}
+    for name in (
+        "AnthropicTokensCount",
+        "AnthropicCountTokensRequest",
+        "AnthropicMessage",
+        "AnthropicContentBlock",
+        "AnthropicErrorResponse",
+        "AnthropicError",
+    ):
+        assert schemas[name]["description"], name
+        for member, about in schemas[name]["properties"].items():
+            if name == "AnthropicErrorResponse" and member == "error":
+                continue  # a reference alone: its schema says what it is
+            assert about.get("description"), f"{name}.{member}"
 
 
 async def test_a_chat_completion_is_described_whole_and_streamed(
@@ -368,9 +414,11 @@ async def test_no_operation_of_the_gateway_claims_a_422(description: dict[str, A
         "GET /v1/models",
         "GET /v1/models/{model}",
         "POST /v1/chat/completions",
+        "POST /v1/messages/count_tokens",
     }
     assert on_the_gateway["GET /v1/models/{model}"]["parameters"][0]["in"] == "path"
     assert "requestBody" in on_the_gateway["POST /v1/chat/completions"]
+    assert "requestBody" in on_the_gateway["POST /v1/messages/count_tokens"]
     for name, operation in on_the_gateway.items():
         assert "422" not in operation["responses"], name
 

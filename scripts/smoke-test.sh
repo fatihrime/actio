@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Checks a running stack (`make dev` or `make up`) through Caddy: the web page, the API's
 # health and readiness, the API docs, a guest session, the models and the usage limits,
-# and that the developer gateway refuses a request without an API key.
+# and that the developer gateway refuses a request without an API key, in OpenAI's form
+# and on its messages' paths in Anthropic's.
 # Retries for up to a minute while the stack starts.
 # Usage: scripts/smoke-test.sh [base URL]    (default: http://localhost:8080)
 set -uo pipefail
@@ -88,6 +89,19 @@ if [[ ${gateway: -3} == 401 && $gateway == *'"code":"invalid_api_key"'* ]]; then
   printf '  ✓ %s\n' "gateway refuses a request without a key"
 else
   printf '  ✗ %s: GET /v1/models without a key did not answer 401 with "code":"invalid_api_key"\n' "gateway refuses a request without a key"
+  failures=$((failures + 1))
+fi
+
+# Its messages' paths, beside it, answer in Anthropic's form: the count of a request's
+# tokens, without a key, is 401 with that form's kind of error.
+messages="$(curl --silent --max-time 5 --write-out '%{http_code}' --request POST \
+  --header 'Content-Type: application/json' \
+  --data '{"model": "standard", "messages": [{"role": "user", "content": "Hi"}]}' \
+  "$base/v1/messages/count_tokens")"
+if [[ ${messages: -3} == 401 && $messages == *'"type":"authentication_error"'* ]]; then
+  printf '  ✓ %s\n' "gateway refuses a count without a key, in Anthropic's form"
+else
+  printf '  ✗ %s: POST /v1/messages/count_tokens without a key did not answer 401 with "type":"authentication_error"\n' "gateway refuses a count without a key, in Anthropic's form"
   failures=$((failures + 1))
 fi
 

@@ -534,6 +534,36 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/messages/count_tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Count Message Tokens
+         * @description How many tokens a request's messages and instructions are to the model named, in
+         *     the form Anthropic's API says it: by Actio's own guess, the one by which the model's
+         *     room, its provider's budget and the credits held for a request go, and not a count
+         *     of the model's own tokenizer, which may say another number.
+         *
+         *     No model is asked, nothing is waited for, and nothing is counted: it costs nothing,
+         *     and takes nothing of how often, or how much at once, the key may ask. Text alone is
+         *     counted. Tools, and a block of any other kind than text, are refused; what an
+         *     earlier answer's model thought is passed over, as is every member of the request
+         *     beside `model`, `messages`, `system` and `tools`, and the headers `anthropic-version`
+         *     and `anthropic-beta`.
+         */
+        post: operations["count_message_tokens"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/chat/completions": {
         parameters: {
             query?: never;
@@ -591,6 +621,93 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /**
+         * AnthropicContentBlock
+         * @description A block of a message's content, or of the instructions, as Anthropic's API takes
+         *     one. Any member beside these, such as `cache_control` or `citations`, is passed
+         *     over.
+         */
+        AnthropicContentBlock: {
+            /**
+             * Type
+             * @description `text`. In an earlier answer, a block of type `thinking` or `redacted_thinking` is
+             *     passed over too, whatever it holds: what a model thought isn't sent back to it. Any
+             *     other block, such as an image, a document, a call of a tool or its result, is
+             *     refused: only text is taken here.
+             */
+            type: string;
+            /**
+             * Text
+             * @description What a block of type `text` says.
+             */
+            text?: string | null;
+        };
+        /**
+         * AnthropicCountTokensRequest
+         * @description A request's messages and instructions, whose tokens are to be counted, in the form
+         *     Anthropic's API takes them. Any member beside these, known to Anthropic's API or not,
+         *     such as `thinking`, `tool_choice`, `metadata` or `output_config`, is passed over,
+         *     whatever it says.
+         */
+        AnthropicCountTokensRequest: {
+            /**
+             * Model
+             * @description The name of the model to count them for, as `GET /v1/models` lists it, such as
+             *     `standard`.
+             */
+            model: string;
+            /**
+             * Messages
+             * @description The conversation so far, oldest first, at least one message: counted as they are,
+             *     in this order, and nothing added.
+             */
+            messages: components["schemas"]["AnthropicMessage"][];
+            /**
+             * System
+             * @description The instructions: a string, or a list of blocks of type `text`, whose texts are
+             *     joined by a line break. Left out, or nothing but blank space: none.
+             */
+            system?: (string | components["schemas"]["AnthropicContentBlock"][]) | null;
+            /**
+             * Tools
+             * @description Refused unless it is empty: the tokens of tools aren't counted here.
+             */
+            tools?: unknown[] | null;
+        };
+        /**
+         * AnthropicMessage
+         * @description A message of the conversation, in the form Anthropic's API takes one. Any member
+         *     beside these is passed over.
+         */
+        AnthropicMessage: {
+            /**
+             * Role
+             * @description `user`, what the person asks, or `assistant`, an earlier answer. Any other role is
+             *     refused: the instructions are `system`, beside the messages.
+             */
+            role: string;
+            /**
+             * Content
+             * @description What the message says: a string, or a list of blocks of type `text`, whose texts
+             *     are joined by a line break.
+             */
+            content: string | components["schemas"]["AnthropicContentBlock"][];
+        };
+        /**
+         * AnthropicTokensCount
+         * @description How many tokens a request's messages and instructions are, in the form Anthropic's
+         *     API says it.
+         */
+        AnthropicTokensCount: {
+            /**
+             * Input Tokens
+             * @description About how many tokens the messages and the instructions are to the model named,
+             *     with what its template adds around them, by Actio's own guess: the guess the model's
+             *     room, its provider's budget and the credits held for a request go by. Not a count of
+             *     the model's own tokenizer, which may say another number.
+             */
+            input_tokens: number;
+        };
         /**
          * ChatCompletion
          * @description A whole answer, as OpenAI's API gives a chat completion.
@@ -2079,8 +2196,9 @@ export interface components {
         /**
          * Problem
          * @description An error, as RFC 9457 problem details. Every error this API answers looks like
-         *     this, but under `/v1/`, where it is OpenAI's (`OpenAIErrorResponse`). Some carry
-         *     more members: `errors` (422: what is wrong with the request, and where; and 403, a
+         *     this, but under `/v1/`, where it is OpenAI's (`OpenAIErrorResponse`), and on
+         *     `/v1/messages` and below it, where it is Anthropic's (`AnthropicErrorResponse`). Some
+         *     carry more members: `errors` (422: what is wrong with the request, and where; and 403, a
          *     password that is wrong, by the member that holds it),
          *     `retry_after` (429: seconds to wait), `window`, `resets_at` and `alternatives`
          *     (429: the usage limit that is reached, when it starts over, and the
@@ -2109,6 +2227,43 @@ export interface components {
             detail: string;
         } & {
             [key: string]: unknown;
+        };
+        /**
+         * AnthropicError
+         * @description What went wrong, as Anthropic's API says it.
+         */
+        AnthropicError: {
+            /**
+             * Type
+             * @description What kind of error it is, by its status alone: `authentication_error` for a 401,
+             *     `permission_error` for a 403, `not_found_error` for a 404, `request_too_large` for a
+             *     413, `rate_limit_error` for a 429, `overloaded_error` for a 503 or a 529,
+             *     `timeout_error` for a 504, `api_error` for any other status from 500 up, and
+             *     `invalid_request_error` for every other status.
+             */
+            type: string;
+            /**
+             * Message
+             * @description What happened, in words a person can act on. For a body that isn't of the
+             *     expected form, and for a member that is refused, they say where, as the request
+             *     wrote it, such as `messages[0].content`.
+             */
+            message: string;
+        };
+        /**
+         * AnthropicErrorResponse
+         * @description An error on `/v1/messages` and every path below it, in the form Anthropic's API
+         *     answers one, which its SDKs read. It carries the status and the headers of the error,
+         *     such as `WWW-Authenticate` on a 401 and `Allow` on a 405.
+         */
+        AnthropicErrorResponse: {
+            /**
+             * Type
+             * @description Always `error`.
+             * @constant
+             */
+            type: "error";
+            error: components["schemas"]["AnthropicError"];
         };
         /**
          * ChatCompletionChunk
@@ -3519,6 +3674,66 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OpenAIErrorResponse"];
+                };
+            };
+        };
+    };
+    count_message_tokens: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AnthropicCountTokensRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnthropicTokensCount"];
+                };
+            };
+            /** @description The body isn't of the expected form, or holds what isn't taken here: tools, a block that isn't text, such as an image, a document, a call of a tool or its result, in a message or in `system`, or a role other than `user` and `assistant`. The error's `message` says where, as the request wrote it. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnthropicErrorResponse"];
+                };
+            };
+            /** @description No API key, one that isn't known, mistyped or revoked, or two different keys in `Authorization` and `x-api-key`. `WWW-Authenticate` says `Bearer`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnthropicErrorResponse"];
+                };
+            };
+            /** @description The plan of the key's account allows no API keys. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnthropicErrorResponse"];
+                };
+            };
+            /** @description No model is called that. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnthropicErrorResponse"];
                 };
             };
         };

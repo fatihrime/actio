@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Actio",
-    "description": "Actio's HTTP API, which its web app is built on.\n\n- **Sessions.** A route needs a session, a guest's included: all but the health checks,\n  the routes that start a session, `DELETE /api/session`, and those that take an API\n  key. A session lives in a cookie: start one with `POST /api/session/guest`. Without\n  one the answer is 401.\n- **API keys.** An account makes them in its session, with `POST /api/keys` and its\n  password, which counts as a password attempt as a login does, as many as its plan\n  allows, and that answer is the only one that holds a key whole. A request\n  sends a key as `Authorization: Bearer act_…` or in `x-api-key`. `GET /api/key`, which\n  says what the key is, and the routes under `/v1`, which list the models on offer and\n  answer a chat completion in the form OpenAI's API has, take a key and no session:\n  without a key that is known the answer is 401, and 403 when the plan of the key's\n  account allows none.\n- **Errors.** Every error is an RFC 9457 problem document (`application/problem+json`):\n  see the `Problem` schema. Under `/v1/` it is OpenAI's error instead, which OpenAI's\n  SDKs read: see `OpenAIErrorResponse`. A request that changes something, sent by a\n  page on another site, is answered 403.\n- **Answers from a model** are streamed: see `POST /api/conversations/{id}/turns`. An\n  answer is written whether or not anyone reads along. It can be joined again, and\n  stopped, by the turn's id. A program with an API key is given a whole answer at\n  `POST /v1/chat/completions`, counted against the usage limits of the key's account\n  as a turn is.\n- **Usage is limited** per session and per week. `GET /api/usage` says how much is\n  left, and a question that no longer fits is answered 429, with when it will. A plan\n  may also limit how many answers are written for one account at once, and an account\n  reads along with only so many at once: past either, the answer is 429 too.\n",
+    "description": "Actio's HTTP API, which its web app is built on.\n\n- **Sessions.** A route needs a session, a guest's included: all but the health checks,\n  the routes that start a session, `DELETE /api/session`, and those that take an API\n  key. A session lives in a cookie: start one with `POST /api/session/guest`. Without\n  one the answer is 401.\n- **API keys.** An account makes them in its session, with `POST /api/keys` and its\n  password, which counts as a password attempt as a login does, as many as its plan\n  allows, and that answer is the only one that holds a key whole. A request\n  sends a key as `Authorization: Bearer act_…` or in `x-api-key`. `GET /api/key`, which\n  says what the key is, and the routes under `/v1`, which list the models on offer and\n  answer a chat completion in the form OpenAI's API has, and count a request's tokens in\n  the form Anthropic's has, take a key and no session: without a key that is known the\n  answer is 401, and 403 when the plan of the key's account allows none.\n- **Errors.** Every error is an RFC 9457 problem document (`application/problem+json`):\n  see the `Problem` schema. Under `/v1/` it is OpenAI's error instead, which OpenAI's\n  SDKs read: see `OpenAIErrorResponse`; and on `/v1/messages` and every path below it,\n  Anthropic's, which Anthropic's SDKs read: see `AnthropicErrorResponse`. A request that\n  changes something, sent by a page on another site, is answered 403.\n- **Answers from a model** are streamed: see `POST /api/conversations/{id}/turns`. An\n  answer is written whether or not anyone reads along. It can be joined again, and\n  stopped, by the turn's id. A program with an API key is given a whole answer at\n  `POST /v1/chat/completions`, counted against the usage limits of the key's account\n  as a turn is.\n- **Usage is limited** per session and per week. `GET /api/usage` says how much is\n  left, and a question that no longer fits is answered 429, with when it will. A plan\n  may also limit how many answers are written for one account at once, and an account\n  reads along with only so many at once: past either, the answer is 429 too.\n",
     "version": "0.2.0"
   },
   "paths": {
@@ -1509,6 +1509,86 @@
         }
       }
     },
+    "/v1/messages/count_tokens": {
+      "post": {
+        "tags": [
+          "gateway"
+        ],
+        "summary": "Count Message Tokens",
+        "description": "How many tokens a request's messages and instructions are to the model named, in\nthe form Anthropic's API says it: by Actio's own guess, the one by which the model's\nroom, its provider's budget and the credits held for a request go, and not a count\nof the model's own tokenizer, which may say another number.\n\nNo model is asked, nothing is waited for, and nothing is counted: it costs nothing,\nand takes nothing of how often, or how much at once, the key may ask. Text alone is\ncounted. Tools, and a block of any other kind than text, are refused; what an\nearlier answer's model thought is passed over, as is every member of the request\nbeside `model`, `messages`, `system` and `tools`, and the headers `anthropic-version`\nand `anthropic-beta`.",
+        "operationId": "count_message_tokens",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnthropicCountTokensRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnthropicTokensCount"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body isn't of the expected form, or holds what isn't taken here: tools, a block that isn't text, such as an image, a document, a call of a tool or its result, in a message or in `system`, or a role other than `user` and `assistant`. The error's `message` says where, as the request wrote it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnthropicErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No API key, one that isn't known, mistyped or revoked, or two different keys in `Authorization` and `x-api-key`. `WWW-Authenticate` says `Bearer`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnthropicErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The plan of the key's account allows no API keys.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnthropicErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No model is called that.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnthropicErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "x-api-key": []
+          }
+        ]
+      }
+    },
     "/v1/chat/completions": {
       "post": {
         "tags": [
@@ -1637,6 +1717,139 @@
   },
   "components": {
     "schemas": {
+      "AnthropicContentBlock": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "title": "Type",
+            "description": "`text`. In an earlier answer, a block of type `thinking` or `redacted_thinking` is\npassed over too, whatever it holds: what a model thought isn't sent back to it. Any\nother block, such as an image, a document, a call of a tool or its result, is\nrefused: only text is taken here."
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Text",
+            "description": "What a block of type `text` says."
+          }
+        },
+        "type": "object",
+        "required": [
+          "type"
+        ],
+        "title": "AnthropicContentBlock",
+        "description": "A block of a message's content, or of the instructions, as Anthropic's API takes\none. Any member beside these, such as `cache_control` or `citations`, is passed\nover."
+      },
+      "AnthropicCountTokensRequest": {
+        "properties": {
+          "model": {
+            "type": "string",
+            "title": "Model",
+            "description": "The name of the model to count them for, as `GET /v1/models` lists it, such as\n`standard`."
+          },
+          "messages": {
+            "items": {
+              "$ref": "#/components/schemas/AnthropicMessage"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Messages",
+            "description": "The conversation so far, oldest first, at least one message: counted as they are,\nin this order, and nothing added."
+          },
+          "system": {
+            "anyOf": [
+              {
+                "oneOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "items": {
+                      "$ref": "#/components/schemas/AnthropicContentBlock"
+                    },
+                    "type": "array"
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "System",
+            "description": "The instructions: a string, or a list of blocks of type `text`, whose texts are\njoined by a line break. Left out, or nothing but blank space: none."
+          },
+          "tools": {
+            "anyOf": [
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tools",
+            "description": "Refused unless it is empty: the tokens of tools aren't counted here."
+          }
+        },
+        "type": "object",
+        "required": [
+          "model",
+          "messages"
+        ],
+        "title": "AnthropicCountTokensRequest",
+        "description": "A request's messages and instructions, whose tokens are to be counted, in the form\nAnthropic's API takes them. Any member beside these, known to Anthropic's API or not,\nsuch as `thinking`, `tool_choice`, `metadata` or `output_config`, is passed over,\nwhatever it says."
+      },
+      "AnthropicMessage": {
+        "properties": {
+          "role": {
+            "type": "string",
+            "title": "Role",
+            "description": "`user`, what the person asks, or `assistant`, an earlier answer. Any other role is\nrefused: the instructions are `system`, beside the messages."
+          },
+          "content": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "items": {
+                  "$ref": "#/components/schemas/AnthropicContentBlock"
+                },
+                "type": "array"
+              }
+            ],
+            "title": "Content",
+            "description": "What the message says: a string, or a list of blocks of type `text`, whose texts\nare joined by a line break."
+          }
+        },
+        "type": "object",
+        "required": [
+          "role",
+          "content"
+        ],
+        "title": "AnthropicMessage",
+        "description": "A message of the conversation, in the form Anthropic's API takes one. Any member\nbeside these is passed over."
+      },
+      "AnthropicTokensCount": {
+        "properties": {
+          "input_tokens": {
+            "type": "integer",
+            "title": "Input Tokens",
+            "description": "About how many tokens the messages and the instructions are to the model named,\nwith what its template adds around them, by Actio's own guess: the guess the model's\nroom, its provider's budget and the credits held for a request go by. Not a count of\nthe model's own tokenizer, which may say another number."
+          }
+        },
+        "type": "object",
+        "required": [
+          "input_tokens"
+        ],
+        "title": "AnthropicTokensCount",
+        "description": "How many tokens a request's messages and instructions are, in the form Anthropic's\nAPI says it."
+      },
       "ChatCompletion": {
         "properties": {
           "id": {
@@ -4020,7 +4233,7 @@
       },
       "Problem": {
         "additionalProperties": true,
-        "description": "An error, as RFC 9457 problem details. Every error this API answers looks like\nthis, but under `/v1/`, where it is OpenAI's (`OpenAIErrorResponse`). Some carry\nmore members: `errors` (422: what is wrong with the request, and where; and 403, a\npassword that is wrong, by the member that holds it),\n`retry_after` (429: seconds to wait), `window`, `resets_at` and `alternatives`\n(429: the usage limit that is reached, when it starts over, and the\nmodels that cost nothing), `at_once` (429: how many answers the plan allows to be\nwritten at once), `model` and `model_status` (503: the model that can't answer),\n`model` alone (429: the model asked, when no model that could answer can take the\nmessage right now), `turn_id` and `turn_status` (409: the turn in the way).",
+        "description": "An error, as RFC 9457 problem details. Every error this API answers looks like\nthis, but under `/v1/`, where it is OpenAI's (`OpenAIErrorResponse`), and on\n`/v1/messages` and below it, where it is Anthropic's (`AnthropicErrorResponse`). Some\ncarry more members: `errors` (422: what is wrong with the request, and where; and 403, a\npassword that is wrong, by the member that holds it),\n`retry_after` (429: seconds to wait), `window`, `resets_at` and `alternatives`\n(429: the usage limit that is reached, when it starts over, and the\nmodels that cost nothing), `at_once` (429: how many answers the plan allows to be\nwritten at once), `model` and `model_status` (503: the model that can't answer),\n`model` alone (429: the model asked, when no model that could answer can take the\nmessage right now), `turn_id` and `turn_status` (409: the turn in the way).",
         "properties": {
           "type": {
             "description": "Always `about:blank`: the status says what kind of problem it is.",
@@ -4049,6 +4262,47 @@
           "detail"
         ],
         "title": "Problem",
+        "type": "object"
+      },
+      "AnthropicError": {
+        "description": "What went wrong, as Anthropic's API says it.",
+        "properties": {
+          "type": {
+            "description": "What kind of error it is, by its status alone: `authentication_error` for a 401,\n`permission_error` for a 403, `not_found_error` for a 404, `request_too_large` for a\n413, `rate_limit_error` for a 429, `overloaded_error` for a 503 or a 529,\n`timeout_error` for a 504, `api_error` for any other status from 500 up, and\n`invalid_request_error` for every other status.",
+            "title": "Type",
+            "type": "string"
+          },
+          "message": {
+            "description": "What happened, in words a person can act on. For a body that isn't of the\nexpected form, and for a member that is refused, they say where, as the request\nwrote it, such as `messages[0].content`.",
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "message"
+        ],
+        "title": "AnthropicError",
+        "type": "object"
+      },
+      "AnthropicErrorResponse": {
+        "description": "An error on `/v1/messages` and every path below it, in the form Anthropic's API\nanswers one, which its SDKs read. It carries the status and the headers of the error,\nsuch as `WWW-Authenticate` on a 401 and `Allow` on a 405.",
+        "properties": {
+          "type": {
+            "const": "error",
+            "description": "Always `error`.",
+            "title": "Type",
+            "type": "string"
+          },
+          "error": {
+            "$ref": "#/components/schemas/AnthropicError"
+          }
+        },
+        "required": [
+          "type",
+          "error"
+        ],
+        "title": "AnthropicErrorResponse",
         "type": "object"
       },
       "ChatCompletionChunk": {

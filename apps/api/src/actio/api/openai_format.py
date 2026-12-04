@@ -1,5 +1,7 @@
 """OpenAI's form, written in one place: what a program sends and reads under `/v1/`, the
 developer gateway, as `ui_stream` is the one place for what a browser reads of a turn.
+The gateway's messages' paths, `/v1/messages` and below it, are Anthropic's
+(`anthropic_format`).
 
 A model, and the list of them, as OpenAI's API lists its own:
 
@@ -81,7 +83,8 @@ read `message`, `type`, `param` and `code` from the `error` member: OpenAI's Pyt
 the API's tests, its JavaScript one end to end. A stream's error has no status, and each
 raises its `APIError` for it, with the same four. Which responses get this form is
 `actio.api.problems`'s to say, from the request's path: whoever raises an error raises a
-`Problem`, under `/v1/` as anywhere (ADR 0034).
+`Problem`, under `/v1/` as anywhere (ADR 0034), and on the messages' paths it leaves in
+Anthropic's form instead (ADR 0043).
 """
 
 import json
@@ -217,10 +220,11 @@ def model_list(names: Iterable[str]) -> OpenAIModelList:
 # --- A chat completion: the request ---------------------------------------------------
 
 
-def _branch(sent: Any) -> str | None:
+def string_or_list(sent: Any) -> str | None:
     """Which form a member that is a string or a list was sent in: `text`, `list`, or
     neither, which is one mistake, said in words of this API's own, and not one for each
-    form it could have had."""
+    form it could have had. Anthropic's form takes a message's content so too
+    (`actio.api.anthropic_format`)."""
     if isinstance(sent, str):
         return "text"
     if isinstance(sent, list):
@@ -247,7 +251,7 @@ class ChatCompletionContentPart(Described):
 Content = Annotated[
     Annotated[str, Tag("text")] | Annotated[list[ChatCompletionContentPart], Tag("list")],
     Discriminator(
-        _branch,
+        string_or_list,
         custom_error_type="content_type",
         custom_error_message="Input should be a string, or a list of parts",
     ),
@@ -257,7 +261,7 @@ Stop = Annotated[
     Annotated[str, Tag("text")]
     | Annotated[list[str], Field(min_length=1, max_length=4), Tag("list")],
     Discriminator(
-        _branch,
+        string_or_list,
         custom_error_type="stop_type",
         custom_error_message="Input should be a string, or a list of 1 to 4 strings",
     ),
@@ -1326,7 +1330,9 @@ def what_is_wrong(errors: Sequence[Mapping[str, Any]], sent: Any) -> tuple[str, 
 
     Never what was sent: only the names of the members this API knows, the places of
     items in a list, and the words the framework has for each kind of mistake. `param` is
-    `null` when the place is the body itself: none at all, no JSON, or no object.
+    `null` when the place is the body itself: none at all, no JSON, or no object. The
+    same words are Anthropic's form's on its paths, whose error has no place for `param`
+    and says the place in them alone (`actio.api.problems`).
 
     Every mistake is taken to be in the body: no route under `/v1/` takes a query, or a
     header of its own, that can be refused for its form. A route that takes one says

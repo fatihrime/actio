@@ -22,7 +22,7 @@ from urllib.parse import urlsplit
 import pytest
 
 from actio import catalog
-from actio.api import openai_format, problems, ui_stream
+from actio.api import anthropic_format, openai_format, problems, ui_stream
 from actio.api.turns import MAX_QUESTION_CHARS
 from actio.chat.running import GRACE, LAST_WORDS
 from actio.cli import KEEPS_A_CONNECTION_S, WAITS_FOR_REQUESTS_S
@@ -397,6 +397,23 @@ def caddy_directives(block: str) -> list[list[str]]:
     return directives
 
 
+def caddy_handles(block: str) -> dict[str, str]:
+    """The `handle` blocks at the top of a block that `caddy_block` gave, in their order,
+    each by its matcher, `""` for none, with what is inside it."""
+    handles: dict[str, str] = {}
+    depth = 0
+    at = 0
+    for line in block.splitlines(keepends=True):
+        words = line.split()
+        if depth == 0 and words[:1] == ["handle"]:
+            matcher = "" if words[1] == "{" else words[1]
+            assert matcher not in handles, f"two handle blocks of {matcher or 'no matcher'}"
+            handles[matcher] = caddy_block(block[at:], line.strip())
+        depth += line.count("{") - line.count("}")
+        at += len(line)
+    return handles
+
+
 def caddy_duration(written: str) -> timedelta:
     """A duration as the Caddyfile writes one here: a whole number with `ms`, `s`, `m` or
     `h`, such as `2m`. Caddy reads other forms too, which this file doesn't use: anything
@@ -429,6 +446,29 @@ def gateway_matcher(caddyfile: str) -> tuple[str, str]:
     return found[1], json.loads(found[2])
 
 
+def messages_matcher(caddyfile: str) -> tuple[str, str]:
+    """What the proxy's matcher of the gateway's messages' paths tests, a placeholder's
+    name, and the path it holds that against: its one definition, in the site's block, an
+    expression of the form `{placeholder} == "path" || {placeholder}.startsWith("path/")`,
+    the same placeholder and the same path on both sides, so that it takes the path
+    itself and every path below it, and nothing else."""
+    site = without_comments(caddy_block(caddyfile, ":8080 {"))
+    [expression] = re.findall(
+        r"^\s*@messages\s+expression\s+`([^`]*)`\s*$", site, flags=re.MULTILINE
+    )
+    text = r'("(?:[^"\\]|\\.)*")'
+    found = re.fullmatch(
+        rf"\{{([\w.]+)\}} == {text} \|\| \{{([\w.]+)\}}\.startsWith\({text}\)", expression
+    )
+    assert found is not None, (
+        f'{expression!r}: of the form {{placeholder}} == "path" ||'
+        ' {placeholder}.startsWith("path/")'
+    )
+    placeholder, path = found[1], json.loads(found[2])
+    assert (found[3], json.loads(found[4])) == (placeholder, f"{path}/")
+    return placeholder, path
+
+
 def test_the_proxy_takes_every_request_the_api_would_and_refuses_much_larger_ones() -> None:
     """The API reads a request's body whole before it can say that it is too large.
     So the proxy refuses a body over a size of its own, for the API's routes, first.
@@ -440,15 +480,17 @@ def test_the_proxy_takes_every_request_the_api_would_and_refuses_much_larger_one
     `json.dumps` does). The API counts it as one character.
 
     And the refusal is in the API's own form: a problem document, as every error of the
-    API is, so that the page has words to show; and on the developer gateway OpenAI's
-    error, as every error there is, so that an SDK reads it, with the same sentence but
-    for the chat's advice. The gateway's paths are told by the API's own rule, by an
-    expression on the request's path: its text starts with `problems.GATEWAY`, read as
-    the API's server reads it, percent-decoded and nothing else tidied. Caddy's path
-    matcher ignores the letters' case, merges doubled slashes and resolves dots before it
-    matches, and took paths for the gateway's that the API doesn't. What the proxy
-    answers, path by path, is `test_proxy.py`'s. See ADR 0023 and ADR 0034, with its
-    revision of 2026-12-03."""
+    API is, so that the page has words to show; on the developer gateway OpenAI's error,
+    as every error there is, so that an SDK reads it, and on its messages' paths
+    Anthropic's, chosen inside the gateway's, both with the same sentence but for the
+    chat's advice. The gateway's paths are told by the API's own rule, by an expression
+    on the request's path: its text starts with `problems.GATEWAY`, read as the API's
+    server reads it, percent-decoded and nothing else tidied; and its messages' paths so
+    too, by `problems.MESSAGES` and the paths below it. Caddy's path matcher ignores the
+    letters' case, merges doubled slashes and resolves dots before it matches, and took
+    paths for the gateway's that the API doesn't. What the proxy answers, path by path,
+    is `test_proxy.py`'s. See ADR 0023, ADR 0034, with its revision of 2026-12-03, and
+    ADR 0043."""
     room_for_the_rest = 64 * 1024  # ids, a model's name, a flag, 16 parts' keys: far less
     longest_character = len(json.dumps("\U0001f6b2")) - 2  # a bicycle: two escapes
     caddyfile = (ROOT / "deploy/caddy/Caddyfile").read_text()
@@ -457,12 +499,15 @@ def test_the_proxy_takes_every_request_the_api_would_and_refuses_much_larger_one
         r"request_body\s*\{\s*max_size\s+(\d+)([KM]?i?B)\s*\}", api_routes
     )
     refusal = without_comments(caddy_block(caddyfile, "handle_errors 413 {"))
-    on_the_gateway = caddy_block(refusal, "handle @gateway {")
-    elsewhere = caddy_block(refusal, "handle {")
+    handled = caddy_handles(refusal)
+    on_the_gateway = caddy_handles(handled["@gateway"])
+    elsewhere = handled[""]
     [body] = re.findall(r"respond `(.+)` 413", elsewhere)
     problem = json.loads(body)
-    [body_on_the_gateway] = re.findall(r"respond `(.+)` 413", on_the_gateway)
+    [body_on_the_gateway] = re.findall(r"respond `(.+)` 413", on_the_gateway[""])
     error = json.loads(body_on_the_gateway)
+    [body_on_the_messages] = re.findall(r"respond `(.+)` 413", on_the_gateway["@messages"])
+    anthropics = json.loads(body_on_the_messages)
 
     assert longest_character == 12
     assert (
@@ -470,14 +515,22 @@ def test_the_proxy_takes_every_request_the_api_would_and_refuses_much_larger_one
         >= longest_character * MAX_QUESTION_CHARS + room_for_the_rest
     )
     assert caddyfile.count("request_body") == 1  # the web app's own routes are its own
-    assert len(re.findall(r"respond `", refusal)) == 2
+    assert len(re.findall(r"respond `", refusal)) == 3
+    # The gateway's paths first, then every other; and of the gateway's, its messages'
+    # first, then every other, nested so that the order Caddy sorts them in is moot.
+    assert [" ".join(words) for words in caddy_directives(refusal)] == ["handle @gateway", "handle"]
+    assert [" ".join(words) for words in caddy_directives(handled["@gateway"])] == [
+        "handle @messages",
+        "handle",
+    ]
     assert "header Content-Type application/problem+json" in elsewhere
     assert set(problem) == {"type", "title", "status", "detail"}
     assert (problem["type"], problem["status"]) == ("about:blank", 413)
     # The request's path, percent-decoded and nothing else tidied: `test_proxy.py` holds
     # that it is read as the API's server reads it.
     assert gateway_matcher(caddyfile) == ("http.request.uri.path", problems.GATEWAY)
-    assert "header Content-Type application/json" in on_the_gateway
+    assert messages_matcher(caddyfile) == ("http.request.uri.path", problems.MESSAGES)
+    assert "header Content-Type application/json" in on_the_gateway[""]
     assert error == {
         "error": {
             "message": error["error"]["message"],
@@ -485,6 +538,11 @@ def test_the_proxy_takes_every_request_the_api_would_and_refuses_much_larger_one
             "param": None,
             "code": None,
         }
+    }
+    assert "header Content-Type application/json" in on_the_gateway["@messages"]
+    assert anthropics == {
+        "type": "error",
+        "error": {"type": anthropic_format.error_type(413), "message": error["error"]["message"]},
     }
     assert (
         problem["detail"] == f"{error['error']['message']} Shorten the message, and send it again."
@@ -495,19 +553,21 @@ def test_the_proxys_own_502_is_in_the_form_of_the_surface_on_the_apis_routes_alo
     """When the API doesn't answer, nothing listening at its port, its container gone, or
     a connection closed without a word, the proxy answers 502 itself. On the API's routes
     it does so in the API's own forms, so that an SDK and the page have words to read: on
-    the gateway's paths OpenAI's error, `type` by the API's own table, by the matcher the
-    refusal of a body too large goes by (above), and on the other paths the API is sent a
-    problem document, both with the same sentence. Both are chosen inside `@api`, the
-    matcher that sends the API its routes, and nothing else is handled: so a page's path
-    gets the 502 as before, with no body, whatever its text. By `@gateway` alone, a path
-    the web app is sent whose text starts with `/v1/`, as `/v1/../chat` does, got
-    OpenAI's error. And no header but the body's type: an SDK tries a 502 twice more by
-    itself, which is right while a server restarts. What the proxy answers is
-    `test_proxy.py`'s. See ADR 0034, revision of 2026-12-03."""
+    the gateway's paths OpenAI's error, and on its messages' paths Anthropic's, each with
+    `type` by the API's own table, by the matchers the refusal of a body too large goes
+    by (above), and on the other paths the API is sent a problem document, all three with
+    the same sentence. All are chosen inside `@api`, the matcher that sends the API its
+    routes, and nothing else is handled: so a page's path gets the 502 as before, with no
+    body, whatever its text. By `@gateway` alone, a path the web app is sent whose text
+    starts with `/v1/`, as `/v1/../chat` does, got OpenAI's error. And no header but the
+    body's type: an SDK tries a 502 twice more by itself, which is right while a server
+    restarts. What the proxy answers is `test_proxy.py`'s. See ADR 0034, revision of
+    2026-12-03, and ADR 0043."""
     caddyfile = (ROOT / "deploy/caddy/Caddyfile").read_text()
     site = without_comments(caddy_block(caddyfile, ":8080 {"))
     away = without_comments(caddy_block(caddyfile, "handle_errors 502 {"))
-    to_the_api = caddy_block(away, "handle @api {")
+    to_the_api = caddy_handles(caddy_handles(away)["@api"])
+    on_the_gateway = caddy_handles(to_the_api["@gateway"])
 
     def said(handled: str) -> tuple[list[list[str]], Any]:
         """A `handle`'s directives but its answer, and the body it answers with."""
@@ -515,21 +575,33 @@ def test_the_proxys_own_502_is_in_the_form_of_the_surface_on_the_apis_routes_alo
         others = [words for words in caddy_directives(handled) if words[0] != "respond"]
         return others, json.loads(body)
 
-    gateways_headers, error = said(caddy_block(to_the_api, "handle @gateway {"))
-    others_headers, problem = said(caddy_block(to_the_api, "handle {"))
+    messages_headers, anthropics = said(on_the_gateway["@messages"])
+    gateways_headers, error = said(on_the_gateway[""])
+    others_headers, problem = said(to_the_api[""])
 
     # What goes to the API, and nothing else: a page's path meets no `handle`.
     assert [" ".join(words) for words in caddy_directives(away)] == ["handle @api"]
-    # Of that, the gateway's paths first, then every other.
-    assert [" ".join(words) for words in caddy_directives(to_the_api)] == [
+    # Of that, the gateway's paths first, then every other; and of the gateway's, its
+    # messages' first, then every other.
+    assert [" ".join(words) for words in caddy_directives(caddy_handles(away)["@api"])] == [
         "handle @gateway",
         "handle",
     ]
+    assert [" ".join(words) for words in caddy_directives(to_the_api["@gateway"])] == [
+        "handle @messages",
+        "handle",
+    ]
     assert gateway_matcher(caddyfile) == ("http.request.uri.path", problems.GATEWAY)
+    assert messages_matcher(caddyfile) == ("http.request.uri.path", problems.MESSAGES)
     # The one that sends the API its routes: Caddy takes no second definition of it.
     assert re.findall(r"^\s*@api\s+(.+?)\s*$", site, flags=re.MULTILINE) == ["path /api/* /v1/*"]
+    assert messages_headers == [["header", "Content-Type", "application/json"]]
     assert gateways_headers == [["header", "Content-Type", "application/json"]]
     assert others_headers == [["header", "Content-Type", problems.MEDIA_TYPE]]
+    assert anthropics == {
+        "type": "error",
+        "error": {"type": anthropic_format.error_type(502), "message": error["error"]["message"]},
+    }
     assert error == {
         "error": {
             "message": error["error"]["message"],

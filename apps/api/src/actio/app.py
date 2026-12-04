@@ -38,13 +38,14 @@ Actio's HTTP API, which its web app is built on.
   allows, and that answer is the only one that holds a key whole. A request
   sends a key as `Authorization: Bearer act_…` or in `x-api-key`. `GET /api/key`, which
   says what the key is, and the routes under `/v1`, which list the models on offer and
-  answer a chat completion in the form OpenAI's API has, take a key and no session:
-  without a key that is known the answer is 401, and 403 when the plan of the key's
-  account allows none.
+  answer a chat completion in the form OpenAI's API has, and count a request's tokens in
+  the form Anthropic's has, take a key and no session: without a key that is known the
+  answer is 401, and 403 when the plan of the key's account allows none.
 - **Errors.** Every error is an RFC 9457 problem document (`application/problem+json`):
   see the `Problem` schema. Under `/v1/` it is OpenAI's error instead, which OpenAI's
-  SDKs read: see `OpenAIErrorResponse`. A request that changes something, sent by a
-  page on another site, is answered 403.
+  SDKs read: see `OpenAIErrorResponse`; and on `/v1/messages` and every path below it,
+  Anthropic's, which Anthropic's SDKs read: see `AnthropicErrorResponse`. A request that
+  changes something, sent by a page on another site, is answered 403.
 - **Answers from a model** are streamed: see `POST /api/conversations/{id}/turns`. An
   answer is written whether or not anyone reads along. It can be joined again, and
   stopped, by the turn's id. A program with an API key is given a whole answer at

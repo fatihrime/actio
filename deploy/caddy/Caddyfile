@@ -26,6 +26,14 @@
 	# handle_errors, and can't be defined there again. deploy/tests/test_compose_policy.py
 	# holds its text, and deploy/tests/test_proxy.py what the proxy answers, path by path.
 	@gateway expression `{http.request.uri.path}.startsWith("/v1/")`
+	# The gateway's messages' paths, by the API's own rule (actio.api.problems): a path
+	# that is /v1/messages, or whose text starts with /v1/messages/. Their errors are
+	# Anthropic's, where the rest of the gateway's are OpenAI's. By an expression on the
+	# request's path too, for the reason above, and used inside @gateway alone, so that
+	# which form a path gets doesn't rest on the order Caddy sorts handle blocks in. The
+	# same two tests hold it. See
+	# docs/adr/0043-the-gateway-answers-in-anthropics-form-on-its-messages-paths.md.
+	@messages expression `{http.request.uri.path} == "/v1/messages" || {http.request.uri.path}.startsWith("/v1/messages/")`
 	handle @api {
 		# The largest request the API takes is a question of 100,000 characters
 		# (MAX_QUESTION_CHARS), at most twelve bytes each as JSON: a character beyond
@@ -82,13 +90,20 @@
 
 	# Refused for its size: in the API's own error format, so that the page can say why,
 	# and on the developer gateway's paths (@gateway) in OpenAI's, as every error there
-	# is, so that the SDKs read it. deploy/tests/test_compose_policy.py holds the two
-	# forms. See docs/adr/0034-the-gateway-answers-in-openais-form.md, and its revision of
-	# 2026-12-03.
+	# is, so that the SDKs read it, but on its messages' paths (@messages) in Anthropic's.
+	# deploy/tests/test_compose_policy.py holds the three forms. See
+	# docs/adr/0034-the-gateway-answers-in-openais-form.md, and its revision of
+	# 2026-12-03, and docs/adr/0043-the-gateway-answers-in-anthropics-form-on-its-messages-paths.md.
 	handle_errors 413 {
 		handle @gateway {
-			header Content-Type application/json
-			respond `{"error":{"message":"This is too much to send at once: Actio takes at most 2 MB in one request.","type":"invalid_request_error","param":null,"code":null}}` 413
+			handle @messages {
+				header Content-Type application/json
+				respond `{"type":"error","error":{"type":"request_too_large","message":"This is too much to send at once: Actio takes at most 2 MB in one request."}}` 413
+			}
+			handle {
+				header Content-Type application/json
+				respond `{"error":{"message":"This is too much to send at once: Actio takes at most 2 MB in one request.","type":"invalid_request_error","param":null,"code":null}}` 413
+			}
 		}
 		handle {
 			header Content-Type application/problem+json
@@ -101,25 +116,33 @@
 	# it: docs/adr/0004-local-development-stack.md, revision of 2026-12-02). The proxy's
 	# own 502 is in the form of the request's surface on the API's routes, so that an SDK
 	# and the page have words to read: OpenAI's error on the gateway's paths (@gateway),
-	# and a problem document on the others that go to the API (@api). A page's path, the
-	# web app's, gets it as before, with no body: so the gateway's form is chosen inside
-	# @api, which says where a request went. By @gateway alone, a path the web app is
-	# sent whose text starts with /v1/, as /v1/../chat does, got OpenAI's error. No header
-	# but its type: an SDK tries a 502 twice more by itself, which is right while a server
-	# restarts.
+	# but Anthropic's on its messages' paths (@messages), chosen inside @gateway as the
+	# 413's is, and a problem document on the others that go to the API (@api). A page's
+	# path, the web app's, gets it as before, with no body: so the gateway's forms are
+	# chosen inside @api, which says where a request went. By @gateway alone, a path the
+	# web app is sent whose text starts with /v1/, as /v1/../chat does, got OpenAI's
+	# error. No header but its type: an SDK tries a 502 twice more by itself, which is
+	# right while a server restarts.
 	# An error route is for the proxy's own errors: what the API answers, a 502 of its
 	# own among them, is passed on as it is, headers and all.
 	# 502 alone: the one status the proxy was seen to answer for a server that is away.
 	# Its reverse_proxy has no time limit of its own and no health check, from which a 504
-	# or a 503 of the proxy's own would come: whoever adds one gives its status its two
-	# forms here. deploy/tests/test_compose_policy.py holds the two forms, and
+	# or a 503 of the proxy's own would come: whoever adds one gives its status its three
+	# forms here. deploy/tests/test_compose_policy.py holds the three forms, and
 	# deploy/tests/test_proxy.py what the proxy answers. See
-	# docs/adr/0034-the-gateway-answers-in-openais-form.md, revision of 2026-12-03.
+	# docs/adr/0034-the-gateway-answers-in-openais-form.md, revision of 2026-12-03, and
+	# docs/adr/0043-the-gateway-answers-in-anthropics-form-on-its-messages-paths.md.
 	handle_errors 502 {
 		handle @api {
 			handle @gateway {
-				header Content-Type application/json
-				respond `{"error":{"message":"The server isn't answering right now. Try again in a moment.","type":"server_error","param":null,"code":null}}` 502
+				handle @messages {
+					header Content-Type application/json
+					respond `{"type":"error","error":{"type":"api_error","message":"The server isn't answering right now. Try again in a moment."}}` 502
+				}
+				handle {
+					header Content-Type application/json
+					respond `{"error":{"message":"The server isn't answering right now. Try again in a moment.","type":"server_error","param":null,"code":null}}` 502
+				}
 			}
 			handle {
 				header Content-Type application/problem+json
