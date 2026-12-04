@@ -67,6 +67,7 @@ nav = [
     { "0041. What a key spent is kept on its row" = "adr/0041-what-a-key-spent-is-kept-on-its-row-and-the-ledger-names-the-key-that-asked.md" },
     { "0042. A revoked key's row is kept, without its hash" = "adr/0042-a-revoked-keys-row-is-kept-without-its-hash.md" },
     { "0043. The gateway answers in Anthropic's form on its messages' paths" = "adr/0043-the-gateway-answers-in-anthropics-form-on-its-messages-paths.md" },
+    { "0044. A message is asked as a chat completion is" = "adr/0044-a-message-is-asked-as-a-chat-completion-is.md" },
     { "Template" = "adr/0000-template.md" },
   ] },
 ]
