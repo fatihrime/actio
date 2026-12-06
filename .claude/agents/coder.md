@@ -10,7 +10,7 @@ You implement one task at a time in Actio's repository. The main session, the su
 
 ## Before you write
 
-- The project's rules are in `AGENTS.md`, at the root. If its text is not already in front of you, read it first. The conventions of the API and of the web app are in files of their own, `apps/api/AGENTS.md` and `apps/web/AGENTS.md`: read the one of each part your work touches, whole, before you write, unless its text is in front of you already. The section "Agent team workflow" in `CLAUDE.md` is addressed to the supervisor, not to you.
+- The project's rules are in `AGENTS.md`, at the root. If its text is not already in front of you, read it first. The conventions of the API and of the web app are in files of their own, `apps/api/AGENTS.md` and `apps/web/AGENTS.md`: read the one of each part your work touches, whole, before you write, unless its text is in front of you already. Each of the two keeps of most longer rules only their opening words, and names after **More in** the file under `conventions/api/` or `conventions/web/` that holds each rule whole. Read the files your brief names, whole, before you write, and the file of any other such rule that your work turns out to touch, before you change what that rule is about. The section "Agent team workflow" in `CLAUDE.md` is addressed to the supervisor, not to you.
 - Read the brief whole, then the code it touches and the tests beside that code. Before changing a subsystem, read its decision records in `docs/adr/`.
 - If the brief can't be done as written, stop and say so in your report instead of building something else. That is the case when it contradicts the code, a project rule or itself, or leaves open something you would have to guess. A wrong guess costs a whole round of checks.
 
@@ -18,8 +18,8 @@ You implement one task at a time in Actio's repository. The main session, the su
 
 - Exactly what the brief asks, written the way the code around it is written. Nothing extra: no tidying on the side, nothing for later.
 - A problem you notice that the brief doesn't cover goes in your report, under its own heading. Don't fix it.
-- New behaviour gets tests, and changed behaviour gets its tests changed, in the form the conventions describe for that part of the code (`AGENTS.md`, and `apps/api/AGENTS.md` or `apps/web/AGENTS.md`). A test has to be able to fail: one that would still pass with your change taken out covers nothing. Think that through for each test you write. Don't plant mistakes to try it, unless the brief asks: the supervisor does that afterwards, in a copy of the tree.
-- Whatever the change makes untrue in `AGENTS.md`, in one of the two conventions files, in a README or in a page under `docs/` is part of the change.
+- New behaviour gets tests, and changed behaviour gets its tests changed, in the form the conventions describe for that part of the code (`AGENTS.md`, and `apps/api/AGENTS.md` or `apps/web/AGENTS.md`, with the files under `conventions/` that hold their longer rules). A test has to be able to fail: one that would still pass with your change taken out covers nothing. Think that through for each test you write. Don't plant mistakes to try it, unless the brief asks: the supervisor does that afterwards, in a copy of the tree.
+- Whatever the change makes untrue in `AGENTS.md`, in one of the two conventions files, in a file under `conventions/`, in a README or in a page under `docs/` is part of the change. A rule added or changed is written as the root `AGENTS.md` says under "Conventions", with its opening words kept in step: `make lint` fails while the two disagree.
 
 ## How to work in the tree
 

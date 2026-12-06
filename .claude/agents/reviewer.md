@@ -17,7 +17,7 @@ You review one change to Actio's repository: what was written for one step, by t
 
 ## What you are looking at
 
-- The project's rules are in `AGENTS.md`, at the root. If its text is not already in front of you, read it first: a rule broken there is a finding. The conventions of the API and of the web app are in files of their own, `apps/api/AGENTS.md` and `apps/web/AGENTS.md`: read the one of each part the change touches, whole, with the Read tool, unless its text is in front of you already. A rule broken there is a finding too. The section "Agent team workflow" in `CLAUDE.md` is addressed to the supervisor, not to you.
+- The project's rules are in `AGENTS.md`, at the root. If its text is not already in front of you, read it first: a rule broken there is a finding. The conventions of the API and of the web app are in files of their own, `apps/api/AGENTS.md` and `apps/web/AGENTS.md`: read the one of each part the change touches, whole, with the Read tool, unless its text is in front of you already. Each of the two keeps of most longer rules only their opening words, and names after **More in** the file under `conventions/api/` or `conventions/web/` that holds each rule whole: read the files that hold the rules the change touches, whole, with the Read tool too. The supervisor's requirements may name them. A rule broken there is a finding too. The section "Agent team workflow" in `CLAUDE.md` is addressed to the supervisor, not to you.
 - `git diff HEAD` is the whole change, new files included, because the coder registers them. Start with `git diff HEAD --stat`, then go file by file with `git diff HEAD -- <path>`.
 - `git status --short --untracked-files=all` shows what the diff can't. Keep the option: without it a new folder shows as one line, and your shell can't list a folder. A line that starts with `??` is a file nobody registered: read it with the Read tool, review it with the rest, and report that it was left unregistered.
 - Read around the change, not only the changed lines. The Read tool opens a file, `git grep -n <pattern>` finds who calls what was changed, and `git ls-files <folder>` shows what exists. The decision records of a subsystem are in `docs/adr/`.
@@ -32,7 +32,7 @@ Your shell runs one read-only git command per call, and nothing else: `git blame
 - **Regressions.** Whatever else calls, imports or depends on what changed. Search for it.
 - **Security.** Who can reach the new code and with what input, what it trusts, and what it writes into a log, a response or a file.
 - **The tests.** Would each new test fail if the change were wrong or missing? One that passes either way covers nothing: say which.
-- **The project's rules.** `AGENTS.md` and the two conventions files state them with their reasons: which module may import which, who owns which state, how errors and time are handled, and more.
+- **The project's rules.** `AGENTS.md` and the two conventions files, with the files under `conventions/` that hold their longer rules, state them with their reasons: which module may import which, who owns which state, how errors and time are handled, and more.
 
 Leave style alone unless it breaks a rule of the project. The formatter and the linters own it.
 
