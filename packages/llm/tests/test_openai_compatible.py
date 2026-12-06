@@ -569,6 +569,55 @@ async def test_the_stand_in_is_googles_own_and_never_read_into_a_call(serve: Ser
     assert sent_back["extra_content"] == {"google": {"thought_signature": SIGNATURE_STAND_IN}}
 
 
+async def test_a_requests_instructions_are_sent_as_one_message_first_wherever_they_stand(
+    serve: Serve,
+) -> None:
+    """One before the conversation, one before the last question, after an answer's call
+    and before its result, and one after the last question: one message of the role
+    `system`, first, the three in their order with a blank line between, and every other
+    message as it is written without them, in its order, the call with its signature. The
+    Gemini API's layer keeps the last `system` message of a request alone (ADR 0047)."""
+    call = replace(PARIS, signature="Q2lj")
+    request = ChatRequest(
+        model="some-model",
+        messages=[
+            System("End every reply with KIWI."),
+            User("Weather in Paris?"),
+            Assistant(tool_calls=(call,)),
+            System("Begin your reply with BANANA."),
+            ToolResult("call_1", "get_weather", "Sunny."),
+            User("And is it warm?"),
+            System("Write the number 42."),
+        ],
+        tools=[WEATHER],
+    )
+
+    [body] = await bodies_of(serve, request, thought_signatures=True)
+
+    assert body["messages"] == [
+        {
+            "role": "system",
+            "content": "End every reply with KIWI.\n\nBegin your reply with BANANA.\n\n"
+            "Write the number 42.",
+        },
+        {"role": "user", "content": "Weather in Paris?"},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {"name": "get_weather", "arguments": '{"city": "Paris"}'},
+                    **with_signature("Q2lj"),
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "call_1", "content": "Sunny."},
+        {"role": "user", "content": "And is it warm?"},
+    ]
+
+
 @pytest.mark.parametrize(
     ("thinking", "sent"), [(None, None), (True, None), (False, "none"), ("low", "low")]
 )

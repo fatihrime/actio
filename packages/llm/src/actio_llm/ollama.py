@@ -21,6 +21,12 @@ model runs on.
 Only `/api/chat` can do this: Ollama's OpenAI-compatible endpoint can't set the window.
 Older servers may ignore the flags, which would bring the quiet cut back, so the adapter
 refuses servers older than `MIN_VERSION`.
+
+A request's instructions, every `System` wherever it stands, are sent as one message of
+the role `system`, first, joined in their order by a blank line (`chat.as_sent`). The
+shipped local model, given one instruction before the conversation and one before its
+last question, followed both in 11 answers of 11 joined, and in 1 of 11 with each at its
+place (ADR 0047).
 """
 
 import json
@@ -47,6 +53,7 @@ from actio_llm.chat import (
     ToolResult,
     Usage,
     User,
+    as_sent,
 )
 from actio_llm.errors import (
     ContextOverflowError,
@@ -367,7 +374,7 @@ def _count(chunk: dict[str, Any], key: str) -> int:
 def _body(request: ChatRequest, keep_alive: str | int) -> dict[str, Any]:
     body: dict[str, Any] = {
         "model": request.model,
-        "messages": [_message(message) for message in request.messages],
+        "messages": [_message(message) for message in as_sent(request.messages)],
         "stream": True,
         "truncate": False,
         "shift": False,

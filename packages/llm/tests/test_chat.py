@@ -5,16 +5,21 @@ from collections.abc import Callable
 import pytest
 
 from actio_llm import (
+    Assistant,
     ChatRequest,
     Finish,
     FinishReason,
+    Message,
     MustCall,
+    System,
     Timings,
     ToolCall,
+    ToolResult,
     ToolSpec,
     Usage,
     User,
 )
+from actio_llm.chat import as_sent
 
 HELLO = [User("hello")]
 TOOL = ToolSpec("lookup", "Look something up.", {"type": "object"})
@@ -66,6 +71,116 @@ def test_a_call_has_no_signature_unless_its_server_gave_one_and_is_told_apart_by
     assert call != signed
     assert signed == ToolCall("call_1", "lookup", {"sku": "VC42"}, signature="c2lnbmF0dXJl")
     assert signed != ToolCall("call_1", "lookup", {"sku": "VC42"}, "c2ln")
+
+
+QUESTION = User("The capital of France?")
+ANSWER = Assistant("Paris.")
+LAST = User("And of Italy?")
+CALLED = Assistant(
+    "Let me look.",
+    tool_calls=(
+        ToolCall("call_1", "lookup", {"city": "Rome"}, "Q2lj"),
+        ToolCall("call_2", "lookup", {"city": "Milan"}),
+    ),
+    reasoning="Two looks.",
+)
+ROME = ToolResult("call_1", "lookup", "The capital.")
+MILAN = ToolResult("call_2", "lookup", "Not the capital.")
+
+AS_SENT: dict[str, tuple[list[Message], list[Message]]] = {
+    "no instructions": ([QUESTION, ANSWER, LAST], [QUESTION, ANSWER, LAST]),
+    "one, first": (
+        [System("End with KIWI."), QUESTION, ANSWER, LAST],
+        [System("End with KIWI."), QUESTION, ANSWER, LAST],
+    ),
+    "one in the middle": (
+        [QUESTION, ANSWER, System("Begin with BANANA."), LAST],
+        [System("Begin with BANANA."), QUESTION, ANSWER, LAST],
+    ),
+    "one after the last question": (
+        [QUESTION, ANSWER, LAST, System("Write 42.")],
+        [System("Write 42."), QUESTION, ANSWER, LAST],
+    ),
+    "two": (
+        [System("End with KIWI."), QUESTION, ANSWER, System("Begin with BANANA."), LAST],
+        [System("End with KIWI.\n\nBegin with BANANA."), QUESTION, ANSWER, LAST],
+    ),
+    "three, before, in the middle and after": (
+        [
+            System("End with KIWI."),
+            QUESTION,
+            ANSWER,
+            System("Begin with BANANA."),
+            LAST,
+            System("Write 42."),
+        ],
+        [System("End with KIWI.\n\nBegin with BANANA.\n\nWrite 42."), QUESTION, ANSWER, LAST],
+    ),
+    "each as it is, its own white space kept": (
+        [System(" End with KIWI.\n"), QUESTION, System("\tBegin with BANANA.")],
+        [System(" End with KIWI.\n\n\n\tBegin with BANANA."), QUESTION],
+    ),
+    "a blank one among others left out": (
+        [
+            System("End with KIWI."),
+            QUESTION,
+            System(" \n\t"),
+            System(""),
+            LAST,
+            System("Write 42."),
+        ],
+        [System("End with KIWI.\n\nWrite 42."), QUESTION, LAST],
+    ),
+    "a blank one first, before another": (
+        [System("  "), QUESTION, System("Write 42.")],
+        [System("Write 42."), QUESTION],
+    ),
+    "all blank: the first alone, as it is": (
+        [System(" \n"), QUESTION, System(""), LAST, System("\t")],
+        [System(" \n"), QUESTION, LAST],
+    ),
+    "one blank alone, as it is": ([System(""), QUESTION], [System(""), QUESTION]),
+    "an answer's calls and their results between two": (
+        [System("End with KIWI."), QUESTION, CALLED, System("Begin with BANANA."), ROME, MILAN],
+        [System("End with KIWI.\n\nBegin with BANANA."), QUESTION, CALLED, ROME, MILAN],
+    ),
+}
+
+
+@pytest.mark.parametrize("case", AS_SENT)
+def test_a_requests_instructions_are_sent_as_one_first_and_the_rest_in_its_order(
+    case: str,
+) -> None:
+    """Every `System`, wherever it stands, in one, before the conversation: their
+    contents in their order, each as it is, a blank line between two, and one of white
+    space alone left out beside another. Every other message after it, in its order, with
+    every member: an answer's thought, its calls with their ids, arguments and
+    signatures, and their results (ADR 0047)."""
+    messages, sent = AS_SENT[case]
+
+    assert as_sent(messages) == sent
+
+
+def test_the_messages_handed_in_are_left_as_they_were() -> None:
+    """New messages: the request's own are those a guess counts, and those another model
+    of its chain is asked with."""
+    messages: list[Message] = [
+        System("End with KIWI."),
+        QUESTION,
+        CALLED,
+        System("Write 42."),
+        ROME,
+        LAST,
+    ]
+    before = list(messages)
+
+    sent = as_sent(messages)
+
+    assert messages == before
+    assert sent is not messages
+    assert as_sent(sent) == sent
+    plain: list[Message] = [QUESTION, ANSWER]
+    assert as_sent(plain) is not plain
 
 
 def test_speed_is_output_tokens_over_generation_time() -> None:

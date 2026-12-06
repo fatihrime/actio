@@ -35,7 +35,9 @@ class ToolCall:
 
 @dataclass(frozen=True, slots=True)
 class System:
-    """Instructions that come before the conversation."""
+    """Instructions that come before the conversation. A request may hold several,
+    anywhere among its messages: a model's server is sent them as one, before the
+    conversation (`as_sent`)."""
 
     content: str
 
@@ -66,6 +68,29 @@ class ToolResult:
 
 
 type Message = System | User | Assistant | ToolResult
+
+
+def as_sent(messages: Sequence[Message]) -> list[Message]:
+    """`messages` as a model's server is sent them: the request's instructions, every
+    `System` wherever it stands, as one `System`, first, and every other message after
+    it in its order, as it is. Without a `System`, the messages as they are.
+
+    The one holds the instructions' contents in their order, each as it is, with a blank
+    line between two. One of nothing but white space adds nothing beside another that
+    has more, and is left out; when every one is blank, the first is the one, as it is.
+    So a request with one `System` is sent it as it was written, and with it first,
+    every message as it was.
+
+    Why: a server may keep one place for instructions, as the Gemini API's
+    OpenAI-compatible layer does, which reads the last of several and drops the others
+    without a word; and a small model follows instructions that stand apart poorly (ADR
+    0047). New messages: `messages` is left as it was."""
+    instructions = [message for message in messages if isinstance(message, System)]
+    if not instructions:
+        return list(messages)
+    said = [instruction.content for instruction in instructions if instruction.content.strip()]
+    one = "\n\n".join(said) if said else instructions[0].content
+    return [System(one), *(message for message in messages if not isinstance(message, System))]
 
 
 # --- Request -------------------------------------------------------------------------

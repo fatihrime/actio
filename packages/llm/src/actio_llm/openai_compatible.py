@@ -22,6 +22,11 @@ differ, it reads leniently and sends explicitly:
   only to a model that is said to want it (`thought_signatures`): each earlier call with
   its own, and the first call of an answer that has none with Google's stand-in
   (`SIGNATURE_STAND_IN`). Another server is sent nothing of it.
+- **Instructions** are sent as one message of the role `system`, first: every
+  `System` of the request, wherever it stands, joined in its order by a blank line
+  (`chat.as_sent`). The Gemini API's layer keeps the last `system` or `developer`
+  message of a request alone, and drops the others without a word; a server that keeps
+  each, as Groq's does, was measured to lose nothing by it (ADR 0047).
 - **A call required** of the model (`ChatRequest.must_call`) is sent as `tool_choice`:
   `"required"`, or the tool by its name. A request that requires none sends nothing,
   and the model decides. Groq's layer refuses an answer that didn't use the tools as
@@ -91,6 +96,7 @@ from actio_llm.chat import (
     ToolResult,
     Usage,
     User,
+    as_sent,
 )
 from actio_llm.errors import (
     ContextOverflowError,
@@ -242,7 +248,8 @@ class OpenAICompatible:
         body: dict[str, Any] = {
             "model": request.model,
             "messages": [
-                _message(message, signed=self._thought_signatures) for message in request.messages
+                _message(message, signed=self._thought_signatures)
+                for message in as_sent(request.messages)
             ],
             "stream": True,
             "stream_options": {"include_usage": True},

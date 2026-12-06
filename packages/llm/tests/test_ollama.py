@@ -398,6 +398,61 @@ async def test_a_request_becomes_ollamas_json(serve: Serve) -> None:
     ]
 
 
+async def test_a_requests_instructions_are_sent_as_one_message_first_wherever_they_stand(
+    serve: Serve,
+) -> None:
+    """One before the conversation, one before the last question, after an answer's call
+    and before its result, and one after the last question: one message of the role
+    `system`, first, the three in their order with a blank line between, and every other
+    message as it is written without them, in its order. The shipped local model followed
+    two instructions that stood apart far less often than the same two joined (ADR
+    0047)."""
+    sent: list[dict[str, Any]] = []
+
+    def chat(request: httpx2.Request) -> httpx2.Response:
+        sent.append(json.loads(request.content))
+        return httpx2.Response(200, content=ndjson(DONE))
+
+    call = ToolCall("call_1", "get_weather", {"city": "Izmir"})
+    request = ChatRequest(
+        model="qwen3.5:4b",
+        messages=[
+            System("End every reply with KIWI."),
+            User("Weather in Izmir?"),
+            Assistant(tool_calls=(call,), reasoning="I should look it up."),
+            System("Begin your reply with BANANA."),
+            ToolResult("call_1", "get_weather", "18 degrees"),
+            User("And is it warm?"),
+            System("Write the number 42."),
+        ],
+        tools=[WEATHER],
+    )
+    await collect(serve(chat).stream(request))
+
+    [body] = sent
+    assert body["messages"] == [
+        {
+            "role": "system",
+            "content": "End every reply with KIWI.\n\nBegin your reply with BANANA.\n\n"
+            "Write the number 42.",
+        },
+        {"role": "user", "content": "Weather in Izmir?"},
+        {
+            "role": "assistant",
+            "content": "",
+            "thinking": "I should look it up.",
+            "tool_calls": [
+                {
+                    "type": "function",
+                    "function": {"index": 0, "name": "get_weather", "arguments": {"city": "Izmir"}},
+                }
+            ],
+        },
+        {"role": "tool", "tool_name": "get_weather", "content": "18 degrees"},
+        {"role": "user", "content": "And is it warm?"},
+    ]
+
+
 @pytest.mark.parametrize("must_call", [MustCall(), MustCall("get_weather")])
 async def test_a_call_required_is_never_written_its_api_has_no_member_for_it(
     serve: Serve, must_call: MustCall
