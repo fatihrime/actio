@@ -2,18 +2,20 @@
 
 The engine's own rules are tested in `packages/quota`. Here: how the application uses
 it. Which windows a plan gives, what is held and what is counted, the ledger, what
-happens when the counters are lost, or Valkey or the database is away, and how the
-counters are told again of what they missed.
+happens when the counters are lost, or Valkey or the database is away, how the counters
+are told again of what they missed, and the windows as an answer of the developer
+gateway's reads them.
 
 In these tests a credit is a token, read or written, so the numbers can be followed.
 """
 
 import asyncio
+import logging
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from sqlalchemy import select, text
@@ -34,6 +36,7 @@ from actio.usage.limits import (
     Reserved,
     UsageLimits,
     UsageUnavailableError,
+    Window,
     can_be_recorded,
     held_for_prompt,
     to_ms,
@@ -1072,3 +1075,147 @@ async def test_a_row_the_engine_refuses_does_not_stop_the_job_at_that_row(
     assert await uncounted(db) == set()
     assert (await windows(limits, db, guest))["session"][:2] == (200, 0)
     assert f"reservation {refused} can't be counted" in caplog.text
+
+
+# --- The windows an answer of the gateway's says --------------------------------------
+
+PAST_A_SECOND = NOON + timedelta(milliseconds=100)
+"""A moment that isn't a whole second, so that a session's end taken from another moment,
+or rounded, comes out otherwise."""
+
+
+async def test_an_answer_reads_the_windows_as_they_stand_used_and_held(
+    limits: UsageLimits, db: AsyncSession, guest: Account
+) -> None:
+    """One request counted, 240 credits, and one running, 500 held for it: each window
+    says both, what a new request could still hold, and when it starts over, the session
+    five hours after its first request opened it, to the millisecond. As `status` says
+    them to the account's browser."""
+    first = await reserve(limits, db, guest, now=PAST_A_SECOND)
+    await finish(limits, db, first, read=90, written=150, now=PAST_A_SECOND)
+    await reserve(limits, db, guest, prompt=80, answer=400, now=PAST_A_SECOND)
+
+    read = await limits.windows(guest, now=PAST_A_SECOND)
+
+    assert read == [
+        Window("session", 1_000, 240, 500, PAST_A_SECOND + timedelta(hours=5)),
+        Window("week", 3_000, 240, 500, WEEK_ENDS),
+    ]
+    assert [window.remaining for window in read] == [260, 2_260]
+    assert read == (await limits.status(db, guest, now=PAST_A_SECOND)).windows
+
+
+async def test_a_window_used_past_its_limit_has_nothing_remaining(
+    limits: UsageLimits, db: AsyncSession, guest: Account
+) -> None:
+    """A prompt larger than was held for it is counted as it was: 1,200 of a session's
+    1,000. Nothing remains, never less than nothing."""
+    reserved = await reserve(limits, db, guest, prompt=80, answer=100)
+    await finish(limits, db, reserved, read=1_100, written=100)
+
+    read = await limits.windows(guest, now=NOON)
+
+    assert read is not None
+    assert [(window.used, window.remaining) for window in read] == [(1_200, 0), (1_200, 1_800)]
+
+
+async def test_a_session_that_isnt_open_has_its_whole_limit_and_no_time_to_start_over(
+    limits: UsageLimits, db: AsyncSession, guest: Account
+) -> None:
+    """A request refused for more than a whole session opened none: the counters are
+    there, the session's limit is all there is, and it has no time. And a session that
+    ran out, read at the very moment it did: the same, and the week as it stands."""
+    with pytest.raises(LimitReachedError):
+        await reserve(limits, db, guest, prompt=2_000, answer=400)
+    never_opened = await limits.windows(guest, now=NOON)
+    reserved = await reserve(limits, db, guest, now=PAST_A_SECOND)
+    await finish(limits, db, reserved, read=90, written=150, now=PAST_A_SECOND)
+
+    ran_out = await limits.windows(guest, now=PAST_A_SECOND + timedelta(hours=5))
+
+    assert never_opened == [
+        Window("session", 1_000, 0, 0, None),
+        Window("week", 3_000, 0, 0, WEEK_ENDS),
+    ]
+    assert ran_out == [
+        Window("session", 1_000, 0, 0, None),
+        Window("week", 3_000, 240, 0, WEEK_ENDS),
+    ]
+    assert [window.remaining for window in ran_out] == [1_000, 2_760]
+
+
+async def test_an_answer_reads_no_windows_of_an_account_without_counters_and_rebuilds_none(
+    counters: Counters, db: AsyncSession, guest: Account
+) -> None:
+    """The counters were lost, and the ledger has what to rebuild them from, as `status`
+    then does: an answer's read doesn't, and has nothing to say."""
+    limits = counters.limits
+    reserved = await reserve(limits, db, guest)
+    await finish(limits, db, reserved, read=90, written=150)
+    await counters.lose()
+
+    read = await limits.windows(guest, now=NOON)
+
+    assert read is None
+    assert await counters.engine.epoch(str(guest.user_id)) is None
+    assert (await windows(limits, db, guest))["session"][:2] == (240, 0)
+
+
+async def test_reading_the_windows_for_an_answer_writes_nothing(
+    counters: Counters, valkey: Valkey, db: AsyncSession, guest: Account
+) -> None:
+    """A hold of a minute, read two minutes later: it ran out, and is still held, where
+    `status` gives it back first. The account's counters are as they were, and so is
+    when each of their keys expires, which every write of the engine's pushes back."""
+    limits = counters.limits
+    await reserve(limits, db, guest, prompt=80, answer=400, hold_for=timedelta(minutes=1))
+    later = NOON + timedelta(minutes=2)
+    user = str(guest.user_id)
+    kept = sorted(await valkey.keys(f"*{{u:{user}}}*"))
+    stored = await counters.engine.dump(user, now_ms=to_ms(later))
+
+    async def expire_at(key: bytes) -> int:
+        # The client's types say the command's answer as its blocking client has it.
+        return await cast("Awaitable[int]", valkey.pexpiretime(key.decode()))
+
+    expire = [await expire_at(key) for key in kept]
+
+    read = await limits.windows(guest, now=later)
+
+    assert read is not None
+    assert [(window.used, window.reserved) for window in read] == [(0, 500), (0, 500)]
+    assert sorted(await valkey.keys(f"*{{u:{user}}}*")) == kept
+    assert await counters.engine.dump(user, now_ms=to_ms(later)) == stored
+    assert [await expire_at(key) for key in kept] == expire
+    assert all(at > 0 for at in expire)  # each key expires: a write would push it back
+    assert (await windows(limits, db, guest, later))["session"][:2] == (0, 0)
+
+
+async def test_without_valkey_an_answer_reads_no_windows_and_the_log_says_why(
+    away: UsageLimits, guest: Account, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Nothing raised: an answer goes out without them. One line, with the error's kind,
+    and no id."""
+    with caplog.at_level(logging.DEBUG, logger="actio"):
+        read = await away.windows(guest, now=NOON)
+
+    assert read is None
+    said = [record.getMessage() for record in caplog.records if record.name.startswith("actio")]
+    assert said == [
+        "usage: the windows an answer says couldn't be read in Valkey (ConnectionError)"
+    ]
+    assert str(guest.user_id) not in caplog.text
+
+
+async def test_a_plan_without_windows_has_none_to_read_and_asks_nothing_of_valkey(
+    away: UsageLimits, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Read through a Valkey that doesn't answer: none, and nothing in the log."""
+    away.plans = plans(accounts="staff")
+    staff = Account(new_id(), is_guest=False, own_plan=None)
+
+    with caplog.at_level(logging.DEBUG, logger="actio"):
+        read = await away.windows(staff, now=NOON)
+
+    assert read == []
+    assert [record for record in caplog.records if record.name.startswith("actio")] == []

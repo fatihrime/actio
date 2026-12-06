@@ -16,6 +16,10 @@ A request that costs credits goes through four moments:
 A hold lasts only so long. A request that is still running when it would run out
 renews it with **`extend`**.
 
+How full an account's windows are, **`status`** says for `GET /api/usage`, giving back
+the holds that ran out first, and **`windows`** for an answer of the developer
+gateway's, by one read that writes nothing.
+
 The ledger comes first on purpose. The counters live in Valkey, which keeps nothing on
 disk: when they are missing, they are rebuilt from the ledger, so nothing may reach the
 counters that the ledger doesn't hold. How far the two are apart, the worker says every
@@ -38,6 +42,7 @@ from actio.usage import ledger
 from actio.usage.plans import WINDOWS, Plan, Plans, WindowName
 from actio_quota import (
     Bucket,
+    BucketView,
     Denied,
     Estimate,
     Fixed,
@@ -173,6 +178,12 @@ class Window:
     resets_at: datetime | None
     """When it starts over. `None` for a session that isn't open: the next request
     that costs something opens it."""
+
+    @property
+    def remaining(self) -> int:
+        """What a new request could still hold: the limit less what is used and what is
+        held, never under 0."""
+        return max(0, self.limit - self.used - self.reserved)
 
 
 @dataclass(frozen=True, slots=True)
@@ -411,19 +422,34 @@ class UsageLimits:
             raise UsageUnavailableError from error
         if views is None:
             raise UsageUnavailableError
-        return Status(
-            plan,
-            [
-                Window(
-                    name=WINDOWS[view.name],
-                    limit=view.limit,
-                    used=view.used,
-                    reserved=view.reserved,
-                    resets_at=None if view.reset_ms is None else to_moment(view.reset_ms),
-                )
-                for view in views
-            ],
-        )
+        return Status(plan, [_window(view) for view in views])
+
+    async def windows(self, account: Account, *, now: datetime) -> list[Window] | None:
+        """An account's windows as they stand at `now`, for an answer of the developer
+        gateway's to say: what is used of each, what is held for requests that are
+        running, the request's own among them while it runs, and when each starts over.
+
+        One read of the account's counters, which writes nothing: no hold that ran out is
+        given back, as `status` gives them back, so it counts as held until the account's
+        next request; counters that are missing are not rebuilt; and no database is asked.
+        A plan that states no window asks nothing of Valkey, and has none.
+
+        Never raises: `None` when the windows can't be said, Valkey not answering, which
+        the log says by the error's kind, or the account having no counters."""
+        plan = self.plans.plan_for(is_guest=account.is_guest, own_plan=account.own_plan)
+        now_ms = to_ms(now)
+        windows = self.plans.windows(plan, now_ms=now_ms)
+        if not windows:
+            return []
+        try:
+            views = await self._engine.snapshot(str(account.user_id), windows, now_ms=now_ms)
+        except (ValkeyError, OSError) as error:
+            logger.warning(
+                "usage: the windows an answer says couldn't be read in Valkey (%s)",
+                type(error).__name__,
+            )
+            return None
+        return None if views is None else [_window(view) for view in views]
 
     async def _rebuild(
         self, db: AsyncSession, user_id: uuid.UUID, windows: Sequence[Bucket], now_ms: int
@@ -451,6 +477,17 @@ class UsageLimits:
         }
         last = max(resets, key=lambda name: resets[name], default=denied.buckets[-1])
         return LimitReachedError(WINDOWS[last], to_moment(denied.retry_at_ms), alternatives)
+
+
+def _window(view: BucketView) -> Window:
+    """A window as the engine sees it now, in the application's terms."""
+    return Window(
+        name=WINDOWS[view.name],
+        limit=view.limit,
+        used=view.used,
+        reserved=view.reserved,
+        resets_at=None if view.reset_ms is None else to_moment(view.reset_ms),
+    )
 
 
 def _opened_no_earlier_than(window: Bucket, now_ms: int) -> int:
