@@ -125,6 +125,14 @@ repos:
         language: unsupported
         files: (\.md|^scripts/check_docs_lists\.py)$
         pass_filenames: false
+      # The instruction files keep a longer rule by its opening words, and a file under
+      # conventions/ holds it whole: the two must agree. See the script.
+      - id: conventions
+        name: instruction files against their rules under conventions/
+        entry: uv run python scripts/check_conventions.py
+        language: unsupported
+        files: (\.md|^scripts/check_conventions\.py)$
+        pass_filenames: false
 
   # GitHub Actions workflows: correctness (actionlint), then security (zizmor).
   - repo: https://github.com/rhysd/actionlint
