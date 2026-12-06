@@ -1,9 +1,10 @@
 """Anthropic's official Python SDK reads the gateway's messages' paths: proof that a count
-of a request's tokens, a message, whole and streamed, and every error there, are in the
-form Anthropic's Messages API has (ADR 0043, ADR 0044, ADR 0045). The SDK sends its
-requests straight to the app, in this process, and tries nothing twice, but where a test
-says otherwise. And it reads the recorded messages of `fixtures/gateway/`, whole and
-streamed (`test_gateway_fixtures.py`), at a transport that hands it a file's bytes.
+of a request's tokens, a message, whole and streamed, its calls of a program's tools and
+the loop they make, and every error there, are in the form Anthropic's Messages API has
+(ADR 0043, ADR 0044, ADR 0045, ADR 0046). The SDK sends its requests straight to the
+app, in this process, and tries nothing twice, but where a test says otherwise. And it
+reads the recorded messages of `fixtures/gateway/`, whole and streamed
+(`test_gateway_fixtures.py`), at a transport that hands it a file's bytes.
 
 The SDK chooses its exception's class by the status alone, and reads the error's `type`
 and `message` from the body's `error` member, and a request's id from the `request-id`
@@ -36,9 +37,19 @@ from anthropic import (
     PermissionDeniedError,
     RateLimitError,
     ServiceUnavailableError,
+    beta_async_tool,
     omit,
 )
-from anthropic.types import Message, MessageParam, MessageTokensCount, TextBlock, ThinkingBlock
+from anthropic.types import (
+    Message,
+    MessageParam,
+    MessageTokensCount,
+    TextBlock,
+    ThinkingBlock,
+    ToolParam,
+    ToolUseBlock,
+)
+from anthropic.types.beta import BetaMessageParam
 from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -59,6 +70,9 @@ from actio_llm import (
     System,
     TextDelta,
     TookTooLongError,
+    ToolCall,
+    ToolResult,
+    ToolSpec,
     Usage,
     User,
     prompt_tokens,
@@ -288,11 +302,12 @@ async def test_a_model_nobody_offers_is_the_sdks_not_found_error(gateway: Gatewa
                     }
                 ]
             },
-            "`messages[0].content[0].type`: Only text is taken in a message here: send its"
-            " `content` as a string, or as a list of blocks of type `text`.",
+            "`messages[0].content[0].type`: A `user` message here holds blocks of type"
+            " `text`, and of type `tool_result` for the result of an earlier answer's call:"
+            " send its `content` as a string, or as a list of such blocks.",
         ),
     ],
-    ids=["of the wrong form", "with a block that isn't text"],
+    ids=["of the wrong form", "with a block that isn't taken"],
 )
 async def test_a_body_that_isnt_taken_is_the_sdks_bad_request_error(
     gateway: Gateway, sent: dict[str, Any], said: str
@@ -340,9 +355,10 @@ async def test_the_sdk_reads_a_whole_message_as_its_message(gateway: Gateway) ->
     ) == (12, 5, 0, 0)
 
 
-NO_TOOLS = (
-    "`tools`: A model isn't offered tools at `/v1/messages`: leave `tools` out, or send it"
-    " empty. `POST /v1/chat/completions` takes them."
+OTHER_TOOL = (
+    "`tools[0].type`: Only a tool the program runs is offered to a model here, of type"
+    " `custom` or with no type: Anthropic's own tools, which its servers run or define,"
+    " aren't."
 )
 
 
@@ -350,11 +366,11 @@ NO_TOOLS = (
     ("asked", "raised_as", "status", "kind", "said"),
     [
         (
-            {"tools": [{"name": "get_weather", "input_schema": {"type": "object"}}]},
+            {"tools": [{"type": "web_search_20250305", "name": "web_search", "max_uses": 5}]},
             BadRequestError,
             400,
             "invalid_request_error",
-            NO_TOOLS,
+            OTHER_TOOL,
         ),
         (
             {"model": "zeppelin"},
@@ -371,7 +387,7 @@ NO_TOOLS = (
             "This model's server can't be reached.",
         ),
     ],
-    ids=["tools", "a model nobody offers", "a model that isn't ready"],
+    ids=["one of Anthropic's own tools", "a model nobody offers", "a model that isn't ready"],
 )
 @pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
 async def test_a_message_refused_is_the_sdks_error_of_its_status(
@@ -629,6 +645,198 @@ async def test_a_streamed_message_that_breaks_off_is_the_sdks_status_error_with_
     assert read(raised.value) == (200, "api_error", BROKE_OFF, None)
 
 
+# --- A program's own tools ------------------------------------------------------------
+
+WEATHER: ToolParam = {
+    "name": "get_weather",
+    "description": "The weather in a city, now.",
+    "input_schema": {
+        "type": "object",
+        "properties": {"city": {"type": "string"}},
+        "required": ["city"],
+    },
+}
+WEATHER_SPEC = ToolSpec(
+    "get_weather",
+    "The weather in a city, now.",
+    {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]},
+)
+"""`WEATHER`, as the model is offered it, in the neutral format."""
+WEATHER_QUESTION: list[MessageParam] = [{"role": "user", "content": "Weather in Izmir?"}]
+CALLS_DONE = Finish(FinishReason.TOOL_CALLS, Usage(input_tokens=12, output_tokens=5))
+
+
+@pytest.mark.parametrize("helper", [False, True], ids=["whole", "by the stream helper"])
+async def test_the_sdk_runs_a_programs_loop_of_tools_through_the_gateway(
+    gateway: Gateway, helper: bool
+) -> None:
+    """Tools offered; the model's call read as the SDK's `ToolUseBlock`, its signature
+    kept beside it; the answer sent back as the SDK writes it, with the tool's result;
+    and the next answer read. The model is sent the call back with its signature, and
+    the result named by the call's tool (ADR 0046)."""
+    standard = gateway.models["standard"]
+    standard.script = [ToolCall("call_1", "get_weather", {"city": "Izmir"}, "Q2lj"), CALLS_DONE]
+
+    async with gateway.sdk(gateway.key) as sdk:
+        called: Message
+        if helper:
+            async with sdk.messages.stream(
+                model="standard", max_tokens=64, messages=WEATHER_QUESTION, tools=[WEATHER]
+            ) as stream:
+                called = await stream.get_final_message()
+        else:
+            called = await sdk.messages.create(
+                model="standard", max_tokens=64, messages=WEATHER_QUESTION, tools=[WEATHER]
+            )
+        [block] = called.content
+        assert isinstance(block, ToolUseBlock)
+        standard.script = [TextDelta("Sunny in Izmir."), DONE]
+        answered = await sdk.messages.create(
+            model="standard",
+            max_tokens=64,
+            tools=[WEATHER],
+            messages=[
+                *WEATHER_QUESTION,
+                {"role": "assistant", "content": called.content},
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": block.id,
+                            "content": "Sunny, 18 degrees.",
+                        }
+                    ],
+                },
+            ],
+        )
+
+    assert called.stop_reason == "tool_use"
+    assert (block.id, block.name, block.input) == ("call_1", "get_weather", {"city": "Izmir"})
+    assert block.model_extra == {"extra_content": {"google": {"thought_signature": "Q2lj"}}}
+    [said] = answered.content
+    assert isinstance(said, TextBlock)
+    assert (said.text, answered.stop_reason) == ("Sunny in Izmir.", "end_turn")
+    first, second = standard.requests
+    assert first.tools == second.tools == (WEATHER_SPEC,)
+    assert second.messages == [
+        User("Weather in Izmir?"),
+        Assistant("", tool_calls=(ToolCall("call_1", "get_weather", {"city": "Izmir"}, "Q2lj"),)),
+        ToolResult("call_1", "get_weather", "Sunny, 18 degrees."),
+    ]
+
+
+NO_THREAD = (
+    "`thread`: No conversation is kept here between requests: leave `thread` out, and send"
+    " every message of the conversation with each request. An SDK's tool runner does so"
+    " when it is created with its `thread` as false."
+)
+RUNNERS_QUESTION: list[BetaMessageParam] = [{"role": "user", "content": "Weather in Izmir?"}]
+"""`WEATHER_QUESTION`, as the SDK's tool runner types its messages."""
+
+
+async def test_the_sdks_tool_runner_is_refused_for_its_thread_before_it_runs_a_tool(
+    gateway: Gateway,
+) -> None:
+    """The SDK's own tool runner keeps its conversation on the server unless it is told
+    not to: its first request asks for a `thread`, and each later one sends the messages
+    since the last answer alone. Nothing is kept here, so the first request is refused
+    by name, in words that say what to do, before a model was asked or a tool ran."""
+    ran: list[str] = []
+
+    @beta_async_tool
+    async def get_weather(city: str) -> str:
+        """The weather in a city, now."""
+        ran.append(city)
+        return "Sunny, 18 degrees."
+
+    standard = gateway.models["standard"]
+    standard.script = [ToolCall("call_1", "get_weather", {"city": "Izmir"}), CALLS_DONE]
+
+    async with gateway.sdk(gateway.key) as sdk:
+        runner = sdk.beta.messages.tool_runner(
+            model="standard", max_tokens=64, tools=[get_weather], messages=RUNNERS_QUESTION
+        )
+        with pytest.raises(BadRequestError) as raised:
+            async for _ in runner:
+                pass
+
+    assert read(raised.value) == (400, "invalid_request_error", NO_THREAD, None)
+    assert ran == []
+    assert standard.requests == []
+
+
+async def test_the_sdks_tool_runner_runs_its_loop_once_it_is_created_without_a_thread(
+    gateway: Gateway,
+) -> None:
+    """With `thread=False` the runner sends every message with each request, as the
+    gateway takes them: the model's call, the tool run by the runner, its result sent
+    back after the answer that called it, and the next answer."""
+    ran: list[str] = []
+
+    @beta_async_tool
+    async def get_weather(city: str) -> str:
+        """The weather in a city, now."""
+        ran.append(city)
+        return "Sunny, 18 degrees."
+
+    standard = gateway.models["standard"]
+    standard.script = [ToolCall("call_1", "get_weather", {"city": "Izmir"}), CALLS_DONE]
+
+    answers: list[Any] = []
+    async with gateway.sdk(gateway.key) as sdk:
+        runner = sdk.beta.messages.tool_runner(
+            model="standard",
+            max_tokens=64,
+            tools=[get_weather],
+            messages=RUNNERS_QUESTION,
+            thread=False,
+        )
+        async for answered in runner:
+            answers.append((answered.stop_reason, [block.type for block in answered.content]))
+            standard.script = [TextDelta("Sunny in Izmir."), DONE]
+
+    assert answers == [("tool_use", ["tool_use"]), ("end_turn", ["text"])]
+    assert ran == ["Izmir"]
+    first, second = standard.requests
+    assert [tool.name for tool in first.tools] == [tool.name for tool in second.tools]
+    assert [tool.name for tool in second.tools] == ["get_weather"]
+    assert second.messages == [
+        User("Weather in Izmir?"),
+        Assistant("", tool_calls=(ToolCall("call_1", "get_weather", {"city": "Izmir"}),)),
+        ToolResult("call_1", "get_weather", "Sunny, 18 degrees."),
+    ]
+
+
+async def test_a_call_required_and_not_made_is_the_sdks_internal_server_error_asked_once(
+    gateway: Gateway,
+) -> None:
+    """The 502 of a call required and not made, in a message's words: the SDK's
+    `InternalServerError`, which it would try twice more by itself, but for
+    `x-should-retry: false`."""
+    gateway.models["standard"].script = [TextDelta("Hello."), DONE]
+
+    async with gateway.sdk(gateway.key, retries=2) as sdk:
+        with pytest.raises(InternalServerError) as raised:
+            await sdk.messages.create(
+                model="standard",
+                max_tokens=64,
+                messages=WEATHER_QUESTION,
+                tools=[WEATHER],
+                tool_choice={"type": "any"},
+            )
+
+    assert read(raised.value) == (
+        502,
+        "api_error",
+        "The model didn't call a tool, as the request's `tool_choice` requires. Try again, or"
+        ' send `tool_choice` as {"type": "auto"}. What the model wrote was counted against'
+        " this key's account.",
+        None,
+    )
+    assert gateway.sent == ["/v1/messages"]
+
+
 # --- The recorded messages ------------------------------------------------------------
 
 RECORDED = Path(__file__).parent / "fixtures" / "gateway"
@@ -691,13 +899,41 @@ async def test_the_sdk_reads_each_recorded_message_as_it_was_meant(
     }
 
 
+@pytest.mark.parametrize(
+    ("name", "words", "signature"),
+    [
+        ("message_called.json", ["Let me look. "], None),
+        ("message_called_signed.json", [], "made-up-signature"),
+    ],
+)
+async def test_the_sdk_reads_a_recorded_messages_call_as_its_tool_use_block(
+    name: str, words: list[str], signature: str | None
+) -> None:
+    """After the words, the call: the SDK's `ToolUseBlock`, with its id, the tool's name
+    and its input as an object, and the signature its model's server gave with it, kept
+    beside it to be sent back, where there is one; and `tool_use` as why the model
+    stopped."""
+    async with replaying(name) as sdk:
+        answered = await sdk.messages.create(model="standard", max_tokens=64, messages=QUESTION)
+
+    *texts, call = answered.content
+    assert [block.text for block in texts if isinstance(block, TextBlock)] == words
+    assert len(texts) == len(words)
+    assert isinstance(call, ToolUseBlock)
+    assert (call.id, call.name, call.input) == ("call_1", "get_weather", {"city": "Izmir"})
+    signed = {"extra_content": {"google": {"thought_signature": signature}}}
+    assert call.model_extra == ({} if signature is None else signed)
+    assert answered.stop_reason == "tool_use"
+
+
 @dataclass(frozen=True)
 class Streamed:
     """What the SDK made of a recorded message's stream, event by event: each block's
-    place and type, as its start said them; the words and the thought, of the deltas; the
-    model and the tokens it reads, as `message_start` said them; why the model stopped
-    and the tokens counted, as `message_delta` said them; and the error it raised, when
-    it raised one: its status, type and words."""
+    place and type, as its start said them; the words and the thought, of the deltas,
+    and the input of each call, as its delta said it; the model and the tokens it reads,
+    as `message_start` said them; why the model stopped and the tokens counted, as
+    `message_delta` said them; and the error it raised, when it raised one: its status,
+    type and words."""
 
     blocks: list[tuple[int, str]]
     words: str
@@ -707,11 +943,21 @@ class Streamed:
     reasons: list[str | None]
     counted: dict[str, int] | None
     error: tuple[int, str | None, str | None] | None = None
+    inputs: tuple[str, ...] = ()
 
 
 GUESS = prompt_tokens([User("Name three bike parts.")])
 """Actio's guess at the question the recorded streams were asked, which `message_start`
 says: the count's."""
+GUESS_WITH_TOOLS = prompt_tokens(
+    [User("Name three bike parts.")],
+    (
+        WEATHER_SPEC,
+        ToolSpec("get_time", "The time now.", {"type": "object", "properties": {}}),
+    ),
+)
+"""The same, with the two tools the recorded calls were asked with: the program's
+(`test_gateway_fixtures.ANTHROPICS_TOOLS`)."""
 COUNTED = {
     "input_tokens": 12,
     "output_tokens": 5,
@@ -760,6 +1006,36 @@ RECORDED_STREAMS = {
         None,
         (200, "overloaded_error", STOPPING),
     ),
+    "message_called.sse": Streamed(
+        [(0, "text"), (1, "tool_use")],
+        "Let me look. ",
+        "",
+        "standard",
+        GUESS_WITH_TOOLS,
+        ["tool_use"],
+        COUNTED,
+        inputs=('{"city":"Izmir"}',),
+    ),
+    "message_called_twice.sse": Streamed(
+        [(0, "thinking"), (1, "tool_use"), (2, "tool_use")],
+        "",
+        "The weather and the time are tools' to say.",
+        "standard",
+        GUESS_WITH_TOOLS,
+        ["tool_use"],
+        COUNTED,
+        inputs=('{"city":"Izmir"}', "{}"),
+    ),
+    "message_called_signed.sse": Streamed(
+        [(0, "tool_use")],
+        "",
+        "",
+        "standard",
+        GUESS_WITH_TOOLS,
+        ["tool_use"],
+        COUNTED,
+        inputs=('{"city":"Izmir"}',),
+    ),
 }
 
 
@@ -774,6 +1050,7 @@ async def test_the_sdk_reads_each_recorded_message_stream_as_it_was_meant(
     error's type and its words."""
     blocks: list[tuple[int, str]] = []
     words, thought, model, guessed = "", "", "", -1
+    inputs: list[str] = []
     reasons: list[str | None] = []
     counted: dict[str, int] | None = None
     error = None
@@ -791,26 +1068,37 @@ async def test_the_sdk_reads_each_recorded_message_stream_as_it_was_meant(
                         words += event.delta.text
                     elif event.delta.type == "thinking_delta":
                         thought += event.delta.thinking
+                    elif event.delta.type == "input_json_delta":
+                        inputs.append(event.delta.partial_json)
                 elif event.type == "message_delta":
                     reasons.append(event.delta.stop_reason)
                     counted = event.usage.model_dump(exclude_none=True)
         except APIStatusError as raised:
             error = (raised.status_code, raised.type, raised.api_message)
 
-    assert Streamed(blocks, words, thought, model, guessed, reasons, counted, error) == expected
+    assert (
+        Streamed(blocks, words, thought, model, guessed, reasons, counted, error, tuple(inputs))
+        == expected
+    )
 
 
 @pytest.mark.parametrize(
     ("name", "whole"),
-    [("message.sse", "message.json"), ("message_thought.sse", "message_thought.json")],
+    [
+        ("message.sse", "message.json"),
+        ("message_thought.sse", "message_thought.json"),
+        ("message_called.sse", "message_called.json"),
+        ("message_called_signed.sse", "message_called_signed.json"),
+    ],
 )
 async def test_the_sdks_helper_ends_a_recorded_stream_with_the_whole_message(
     name: str, whole: str
 ) -> None:
     """`stream()`, from the recorded stream: its final message is the same answer's,
     recorded whole, member for member, its id, blocks, `stop_reason`, `stop_sequence`,
-    `model` and `usage` among them. The SDK takes all four counters of `message_delta`
-    over those `message_start` said."""
+    `model` and `usage` among them, a call's input the object its one delta's text
+    makes, and its signature kept beside it. The SDK takes all four counters of
+    `message_delta` over those `message_start` said."""
     async with (
         replaying(name) as sdk,
         sdk.messages.stream(model="standard", max_tokens=64, messages=QUESTION) as stream,
@@ -821,3 +1109,27 @@ async def test_the_sdks_helper_ends_a_recorded_stream_with_the_whole_message(
 
     assert isinstance(final, Message)
     assert answers(final) == answers(answered)
+    assert [block.model_extra for block in final.content] == [
+        block.model_extra for block in answered.content
+    ]
+
+
+async def test_the_sdks_helper_ends_a_recorded_stream_of_a_thought_and_two_calls() -> None:
+    """`message_called_twice.sse`: a thought's block, then a `ToolUseBlock` for each call,
+    each with its input as an object, `{}` for none."""
+    async with (
+        replaying("message_called_twice.sse") as sdk,
+        sdk.messages.stream(model="standard", max_tokens=64, messages=QUESTION) as stream,
+    ):
+        final = await stream.get_final_message()
+
+    thought, *calls = final.content
+    assert isinstance(thought, ThinkingBlock)
+    assert (thought.thinking, thought.signature) == (
+        "The weather and the time are tools' to say.",
+        "",
+    )
+    assert [
+        (call.id, call.name, call.input) for call in calls if isinstance(call, ToolUseBlock)
+    ] == [("call_1", "get_weather", {"city": "Izmir"}), ("call_2", "get_time", {})]
+    assert final.stop_reason == "tool_use"

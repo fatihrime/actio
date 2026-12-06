@@ -266,6 +266,7 @@ async def test_a_message_is_described_in_anthropics_form(description: dict[str, 
         "max_tokens",
         "model_context_window_exceeded",
         "refusal",
+        "tool_use",
     }
     asked_members = schemas["AnthropicCreateMessageRequest"]["properties"]
     assert "max_tokens" not in schemas["AnthropicCreateMessageRequest"].get("required", [])
@@ -402,6 +403,58 @@ async def test_the_tools_of_a_chat_completion_and_their_calls_are_described(
         in responses["502"]["description"]
     )
     assert "`x-should-retry` says `false`" in responses["502"]["description"]
+
+
+async def test_the_tools_of_a_message_and_their_calls_are_described(
+    description: dict[str, Any],
+) -> None:
+    """Every model a program's tools are taken in on the messages' paths, an earlier
+    answer's calls and their results, and a model's calls answered in, whole and
+    streamed, and every member of each; a call's block in an answer and a stream's delta
+    of its input among the kinds by their `type`, its signature left out when there is
+    none, and so never required; and the routes' 400 and 502 say what of them is refused,
+    and a call not made as required, in words that name no `param` (ADR 0046)."""
+    schemas = description["components"]["schemas"]
+    ops = operations(description)
+
+    for name in (
+        "AnthropicTool",
+        "AnthropicOtherTool",
+        "AnthropicToolChoice",
+        "AnthropicRequestToolUseBlock",
+        "AnthropicRequestToolResultBlock",
+        "AnthropicToolUseBlock",
+        "AnthropicInputJsonDelta",
+    ):
+        assert schemas[name]["description"], name
+        for member, about in schemas[name]["properties"].items():
+            assert about.get("description"), f"{name}.{member}"
+    for request in ("AnthropicCreateMessageRequest", "AnthropicCountTokensRequest"):
+        asked = schemas[request]["properties"]
+        assert "Refused" not in asked["tools"]["description"], request
+        assert asked["tool_choice"]["description"], request
+    answered = schemas["AnthropicToolUseBlock"]
+    assert list(answered["properties"]) == ["type", "id", "name", "input", "extra_content"]
+    assert "extra_content" not in answered["required"]
+    content = schemas["AnthropicMessageResponse"]["properties"]["content"]["items"]
+    assert content["discriminator"]["mapping"]["tool_use"] == (
+        "#/components/schemas/AnthropicToolUseBlock"
+    )
+    delta = schemas["AnthropicContentBlockDeltaEvent"]["properties"]["delta"]
+    assert delta["discriminator"]["mapping"]["input_json_delta"] == (
+        "#/components/schemas/AnthropicInputJsonDelta"
+    )
+    for name in ("POST /v1/messages", "POST /v1/messages/count_tokens"):
+        refused = ops[name]["responses"]["400"]["description"]
+        assert "a tool of another type than `custom`" in refused, name
+        assert "a tool's result after text" in refused, name
+    message = ops["POST /v1/messages"]
+    assert "can't call them" in message["responses"]["400"]["description"]
+    failed = message["responses"]["502"]["description"]
+    assert "`tool_choice`" in failed
+    assert "counted all the same" in failed
+    assert "`x-should-retry` says `false`" in failed
+    assert "no tools" not in message["description"].lower()
 
 
 async def test_a_chat_completions_429_says_a_keys_pace_beside_the_other_two(

@@ -545,17 +545,20 @@ export interface paths {
         put?: never;
         /**
          * Count Message Tokens
-         * @description How many tokens a request's messages and instructions are to the model named, in
-         *     the form Anthropic's API says it: by Actio's own guess, the one by which the model's
-         *     room, its provider's budget and the credits held for a request go, and not a count
-         *     of the model's own tokenizer, which may say another number.
+         * @description How many tokens a request's messages, instructions and tools are to the model
+         *     named, in the form Anthropic's API says it: by Actio's own guess, the one by which
+         *     the model's room, its provider's budget and the credits held for a request go, and
+         *     not a count of the model's own tokenizer, which may say another number.
          *
          *     No model is asked, nothing is waited for, and nothing is counted: it costs nothing,
-         *     and takes nothing of how often, or how much at once, the key may ask. Text alone is
-         *     counted. Tools, and a block of any other kind than text, are refused; what an
-         *     earlier answer's model thought is passed over, as is every member of the request
-         *     beside `model`, `messages`, `system` and `tools`, and the headers `anthropic-version`
-         *     and `anthropic-beta`.
+         *     and takes nothing of how often, or how much at once, the key may ask. The request is
+         *     read as a message's is: its text, an earlier answer's calls of tools and their
+         *     results, and the tools the model is shown, none with a `tool_choice` of type `none`.
+         *     What a message refuses by name is refused, a `thread` among it, since no conversation
+         *     is kept between requests; what an earlier answer's model thought is passed over, as
+         *     is every member of the request beside `model`, `messages`, `system`, `tools`,
+         *     `tool_choice` and `thread`, and the headers `anthropic-version` and
+         *     `anthropic-beta`.
          */
         post: operations["count_message_tokens"];
         delete?: never;
@@ -631,9 +634,22 @@ export interface paths {
          * Create Message
          * @description An answer to the request's messages, in the form Anthropic's Messages API gives a
          *     message: a block for each part of what the model wrote, in its order, what it
-         *     thought and its words; whole, or with `stream: true` as it is written, as Anthropic's
-         *     API streams one. It is asked as a chat completion is, with the same limits, refusals
-         *     and failures, which say themselves in Anthropic's form.
+         *     thought and its words, and one for each call of a tool it made; whole, or with
+         *     `stream: true` as it is written, as Anthropic's API streams one. It is asked as a
+         *     chat completion is, with the same limits, refusals and failures, which say
+         *     themselves in Anthropic's form.
+         *
+         *     The model may call the tools the request offers: the answer holds the calls, as
+         *     blocks of type `tool_use`, and says `tool_use` as why it stopped; the program runs
+         *     each tool itself, and sends its result back in its next request, after the answer
+         *     that called it, as a block of type `tool_result`. Nothing here runs a tool. With a
+         *     call required by `tool_choice`, nothing of the answer is given before the call,
+         *     streamed or not, and an answer without it isn't given at all, and is counted all the
+         *     same for what the model wrote, as an answer its model's server refused for its use
+         *     of tools is, and one in which the model called a tool though none was offered to
+         *     it. No conversation is kept between requests: each holds every message, and one
+         *     with a `thread` is refused, as an SDK's tool runner sends unless it is created with
+         *     its `thread` as false.
          *
          *     When the model can't answer before its first word, a model asked in its place does,
          *     as `GET /api/models` lists them (`then`): the answer's `model` names the model that
@@ -651,15 +667,16 @@ export interface paths {
          *     request's place is given back once it is answered, before its answer, or its
          *     stream's `message_delta`, is sent.
          *
-         *     Text alone: no tools. `max_tokens` may be left out, which leaves the answer as long as
-         *     the model and the usage limits allow. `thinking` asks the model to reason, or not,
-         *     and nothing else of it is passed on.
+         *     `max_tokens` may be left out, which leaves the answer as long as the model and the
+         *     usage limits allow. `thinking` asks the model to reason, or not, and nothing else of
+         *     it is passed on.
          *
-         *     A stream begins with the model's first piece: until then, a refusal or a model that
-         *     failed is answered with its status, as for a whole answer. Its first event,
-         *     `message_start`, says what the model that writes the answer reads by Actio's guess,
-         *     the number `POST /v1/messages/count_tokens` answers, since nothing is counted yet;
-         *     `message_delta` says what was counted, once the answer is whole.
+         *     A stream begins with the model's first piece, or call: until then, a refusal or a
+         *     model that failed is answered with its status, as for a whole answer. Its first
+         *     event, `message_start`, says what the model that writes the answer reads by Actio's
+         *     guess, the number `POST /v1/messages/count_tokens` answers, since nothing is counted
+         *     yet; `message_delta` says what was counted, once the answer is whole. A call of a
+         *     tool is a block of its own, its input whole in one `input_json_delta`.
          *
          *     A program that closes the connection before the answer is whole stops the model:
          *     what it had written is counted all the same.
@@ -677,17 +694,18 @@ export interface components {
     schemas: {
         /**
          * AnthropicContentBlock
-         * @description A block of a message's content, or of the instructions, as Anthropic's API takes
-         *     one. Any member beside these, such as `cache_control` or `citations`, is passed
-         *     over.
+         * @description A block of the instructions, or of a tool's result, as Anthropic's API takes one;
+         *     and a block of a message of any type but a call of a tool and its result. Any member
+         *     beside these, such as `cache_control` or `citations`, is passed over.
          */
         AnthropicContentBlock: {
             /**
              * Type
              * @description `text`. In an earlier answer, a block of type `thinking` or `redacted_thinking` is
              *     passed over too, whatever it holds: what a model thought isn't sent back to it. Any
-             *     other block, such as an image, a document, a call of a tool or its result, is
-             *     refused: only text is taken here.
+             *     other block, such as an image or a document, is refused: in the instructions and in a
+             *     tool's result only text is taken here, and in a message text, an earlier answer's
+             *     calls of tools and their results.
              */
             type: string;
             /**
@@ -698,9 +716,9 @@ export interface components {
         };
         /**
          * AnthropicCountTokensRequest
-         * @description A request's messages and instructions, whose tokens are to be counted, in the form
-         *     Anthropic's API takes them. Any member beside these, known to Anthropic's API or not,
-         *     such as `thinking`, `tool_choice`, `metadata` or `output_config`, is passed over,
+         * @description A request's messages, instructions and tools, whose tokens are to be counted, in
+         *     the form Anthropic's API takes them. Any member beside these, known to Anthropic's
+         *     API or not, such as `thinking`, `metadata` or `output_config`, is passed over,
          *     whatever it says.
          */
         AnthropicCountTokensRequest: {
@@ -723,16 +741,33 @@ export interface components {
             system?: (string | components["schemas"]["AnthropicContentBlock"][]) | null;
             /**
              * Tools
-             * @description Refused unless it is empty: the tokens of tools aren't counted here.
+             * @description The tools the model may call, 128 at the most, each one the program runs itself:
+             *     the answer holds the calls, as blocks of type `tool_use`, and the program sends each
+             *     result back in its next request, as a block of type `tool_result` in a `user`
+             *     message. Nothing here runs a tool. The tools the model is shown are counted with the
+             *     messages. Empty, or left out: none.
              */
-            tools?: unknown[] | null;
+            tools?: (components["schemas"]["AnthropicTool"] | components["schemas"]["AnthropicOtherTool"])[] | null;
+            /**
+             * @description Whether the model calls a tool, and how many calls its answer may hold. Left out:
+             *     as the model decides, as many as it makes.
+             */
+            tool_choice?: components["schemas"]["AnthropicToolChoice"] | null;
+            /**
+             * Thread
+             * @description Refused unless it is `null`, or left out: no conversation is kept here between
+             *     requests, so each request holds every message of its conversation. An SDK's tool
+             *     runner keeps its conversation on the server unless it is told not to: created with
+             *     its `thread` as false, it sends every message with each request.
+             */
+            thread?: unknown;
         };
         /**
          * AnthropicCreateMessageRequest
          * @description A request for an answer to a conversation's messages, whole or as it is written,
          *     in the form Anthropic's Messages API takes one. Any member beside these, known to
-         *     Anthropic's API or not, such as `tool_choice`, `top_k`, `metadata` or
-         *     `service_tier`, is passed over, whatever it says.
+         *     Anthropic's API or not, such as `top_k`, `metadata` or `service_tier`, is passed
+         *     over, whatever it says.
          */
         AnthropicCreateMessageRequest: {
             /**
@@ -752,6 +787,28 @@ export interface components {
              *     joined by a line break. Left out, or nothing but blank space: none.
              */
             system?: (string | components["schemas"]["AnthropicContentBlock"][]) | null;
+            /**
+             * Tools
+             * @description The tools the model may call, 128 at the most, each one the program runs itself:
+             *     the answer holds the calls, as blocks of type `tool_use`, and the program sends each
+             *     result back in its next request, as a block of type `tool_result` in a `user`
+             *     message. Nothing here runs a tool. The tools the model is shown are counted with the
+             *     messages. Empty, or left out: none.
+             */
+            tools?: (components["schemas"]["AnthropicTool"] | components["schemas"]["AnthropicOtherTool"])[] | null;
+            /**
+             * @description Whether the model calls a tool, and how many calls its answer may hold. Left out:
+             *     as the model decides, as many as it makes.
+             */
+            tool_choice?: components["schemas"]["AnthropicToolChoice"] | null;
+            /**
+             * Thread
+             * @description Refused unless it is `null`, or left out: no conversation is kept here between
+             *     requests, so each request holds every message of its conversation. An SDK's tool
+             *     runner keeps its conversation on the server unless it is told not to: created with
+             *     its `thread` as false, it sends every message with each request.
+             */
+            thread?: unknown;
             /**
              * Max Tokens
              * @description The most tokens the answer may have, its thought included: never more than the
@@ -791,11 +848,6 @@ export interface components {
              */
             stream?: boolean | null;
             /**
-             * Tools
-             * @description Refused unless it is empty: a model isn't offered tools here.
-             */
-            tools?: unknown[] | null;
-            /**
              * @description What form the answer is to have: its `format` is refused, unless it is `null`, and
              *     anything else of it is passed over.
              */
@@ -816,9 +868,11 @@ export interface components {
             /**
              * Content
              * @description What the message says: a string, or a list of blocks of type `text`, whose texts
-             *     are joined by a line break.
+             *     are joined by a line break. An earlier answer's list holds its calls of tools too, of
+             *     type `tool_use`, and what its model thought, which is passed over; and a `user`
+             *     message's the results of those calls, of type `tool_result`, before any text.
              */
-            content: string | components["schemas"]["AnthropicContentBlock"][];
+            content: string | (components["schemas"]["AnthropicRequestToolUseBlock"] | components["schemas"]["AnthropicRequestToolResultBlock"] | components["schemas"]["AnthropicContentBlock"])[];
         };
         /**
          * AnthropicMessageResponse
@@ -852,16 +906,18 @@ export interface components {
             /**
              * Content
              * @description What the model wrote, a block for each part of it, in the order written: what it
-             *     thought, of type `thinking`, and its words, of type `text`. Empty when it wrote
-             *     nothing.
+             *     thought, of type `thinking`, and its words, of type `text`; and after them a block of
+             *     type `tool_use` for each call of the request's tools it made, in the order made.
+             *     Empty when it wrote nothing.
              */
-            content: (components["schemas"]["AnthropicTextBlock"] | components["schemas"]["AnthropicThinkingBlock"])[];
+            content: (components["schemas"]["AnthropicTextBlock"] | components["schemas"]["AnthropicThinkingBlock"] | components["schemas"]["AnthropicToolUseBlock"])[];
             /**
-             * @description Why the model stopped: `end_turn` when it finished, at a stop sequence too;
-             *     `max_tokens` when the answer was cut, at its longest or at its server's time for a
-             *     whole answer; `model_context_window_exceeded` at the end of the model's window; and
-             *     `refusal` when its provider's filter cut it. Never `tool_use`: the answer holds no
-             *     call of a tool.
+             * @description Why the model stopped: `tool_use` when it finished with a call of a tool among its
+             *     blocks; `end_turn` when it finished without one, at a stop sequence too; `max_tokens`
+             *     when the answer was cut, at its longest or at its server's time for a whole answer;
+             *     `model_context_window_exceeded` at the end of the model's window; and `refusal` when
+             *     its provider's filter cut it. An answer that was cut says so, with the calls it
+             *     holds.
              */
             stop_reason: components["schemas"]["AnthropicStopReason"];
             /**
@@ -871,6 +927,18 @@ export interface components {
              */
             stop_sequence: null;
             usage: components["schemas"]["AnthropicUsage"];
+        };
+        /**
+         * AnthropicOtherTool
+         * @description A tool of another type than the program's own, such as one of Anthropic's, which
+         *     its servers run or define: refused, whatever else it holds.
+         */
+        AnthropicOtherTool: {
+            /**
+             * Type
+             * @description Any type but `custom`: refused.
+             */
+            type: string;
         };
         /**
          * AnthropicOutputConfig
@@ -885,8 +953,74 @@ export interface components {
              */
             format?: unknown;
         };
+        /**
+         * AnthropicRequestToolResultBlock
+         * @description The result of a call of a tool that an earlier answer made, as the program sends it
+         *     back, in a `user` message, before any text there. Any member beside these, such as
+         *     `is_error` or `cache_control`, is passed over: the result's text is all the model is
+         *     told.
+         */
+        AnthropicRequestToolResultBlock: {
+            /**
+             * Type
+             * @description Always `tool_result`.
+             * @constant
+             */
+            type: "tool_result";
+            /**
+             * Tool Use Id
+             * @description The `id` of the call it is the result of, a block of type `tool_use` of an earlier
+             *     answer in the request.
+             */
+            tool_use_id: string;
+            /**
+             * Content
+             * @description What the tool gave: a string, or a list of blocks of type `text`, whose texts are
+             *     joined by a line break. Left out, `null` or empty: an empty result.
+             */
+            content?: (string | components["schemas"]["AnthropicContentBlock"][]) | null;
+        };
+        /**
+         * AnthropicRequestToolUseBlock
+         * @description A call of a tool in an earlier answer, as the answer gave it, which goes back to
+         *     the model with the answer. Any member beside these, such as `caller` or
+         *     `cache_control`, is passed over.
+         */
+        AnthropicRequestToolUseBlock: {
+            /**
+             * Type
+             * @description Always `tool_use`.
+             * @constant
+             */
+            type: "tool_use";
+            /**
+             * Id
+             * @description The call's id, as the answer gave it: the result of the call names it as its
+             *     `tool_use_id`.
+             */
+            id: string;
+            /**
+             * Name
+             * @description The name of the tool called.
+             */
+            name: string;
+            /**
+             * Input
+             * @description What it was called with, as the answer gave it: an object, 100 objects and lists
+             *     inside each other at the most, itself included.
+             */
+            input: {
+                [key: string]: unknown;
+            };
+            /**
+             * @description What the answer gave beside the call, such as the thought's signature the model's
+             *     server gave with it: send it back as it came. It goes on with the call to a model
+             *     whose server wants it back. Left out, or `null`: nothing.
+             */
+            extra_content?: components["schemas"]["ChatCompletionRequestToolCallExtraContent"] | null;
+        };
         /** @enum {string} */
-        AnthropicStopReason: "end_turn" | "max_tokens" | "model_context_window_exceeded" | "refusal";
+        AnthropicStopReason: "end_turn" | "max_tokens" | "model_context_window_exceeded" | "refusal" | "tool_use";
         /**
          * AnthropicTextBlock
          * @description A block of the model's words.
@@ -942,18 +1076,130 @@ export interface components {
         };
         /**
          * AnthropicTokensCount
-         * @description How many tokens a request's messages and instructions are, in the form Anthropic's
-         *     API says it.
+         * @description How many tokens a request's messages, its instructions and the tools its model is
+         *     shown are, in the form Anthropic's API says it.
          */
         AnthropicTokensCount: {
             /**
              * Input Tokens
-             * @description About how many tokens the messages and the instructions are to the model named,
-             *     with what its template adds around them, by Actio's own guess: the guess the model's
-             *     room, its provider's budget and the credits held for a request go by. Not a count of
-             *     the model's own tokenizer, which may say another number.
+             * @description About how many tokens the messages, the instructions and the tools the model is
+             *     shown are to the model named, with what its template adds around them, by Actio's own
+             *     guess: the guess the model's room, its provider's budget and the credits held for a
+             *     request go by. Not a count of the model's own tokenizer, which may say another
+             *     number.
              */
             input_tokens: number;
+        };
+        /**
+         * AnthropicTool
+         * @description A tool the program offers the model: the program runs it when the model calls it,
+         *     and sends its result back in its next request. Nothing here runs a tool. Any member
+         *     beside these, such as `cache_control`, `strict`, `input_examples` or
+         *     `defer_loading`, is passed over: nothing here holds the input a model calls it with
+         *     to its schema.
+         */
+        AnthropicTool: {
+            /**
+             * Type
+             * @description `custom`, or left out: a tool the program runs. Any other type is refused, such as
+             *     one of Anthropic's own tools, which its servers run or define: nothing here runs a
+             *     tool.
+             */
+            type?: "custom" | null;
+            /**
+             * Name
+             * @description The name the model calls it by: 1 to 64 letters, digits, `_` and `-`. No two tools
+             *     of a request may have the same.
+             */
+            name: string;
+            /**
+             * Description
+             * @description What it does, which the model chooses by. Left out: nothing.
+             */
+            description?: string | null;
+            /**
+             * Input Schema
+             * @description The JSON Schema of its input, passed on to the model's server as it was sent: what
+             *     that server makes of a schema it doesn't take is its own refusal. 100 objects and
+             *     lists inside each other at the most, itself included. Left out, or `null`: it takes
+             *     no input.
+             */
+            input_schema?: {
+                [key: string]: unknown;
+            } | null;
+        };
+        /**
+         * AnthropicToolChoice
+         * @description Whether the model calls a tool, and how many calls its answer may hold. Any member
+         *     beside these is passed over.
+         */
+        AnthropicToolChoice: {
+            /**
+             * Type
+             * @description `auto`: the model decides. `any`: it has to call one of the request's tools.
+             *     `tool`: it has to call the one `name` names, and a call of any other is dropped.
+             *     `none`: it is shown no tools at all. Any other type is refused. With a call required,
+             *     nothing of the answer is given before that call comes, streamed or not: what the
+             *     model thought and wrote before it comes with it. An answer without it isn't given at
+             *     all: the request fails, 502, streamed too, and what the model wrote is counted all
+             *     the same, which the error says. A model whose server can't be told this may answer
+             *     in words all the same.
+             */
+            type: string;
+            /**
+             * Name
+             * @description Of a choice of type `tool`: the name of the tool the model has to call, one of the
+             *     request's `tools`.
+             */
+            name?: string | null;
+            /**
+             * Disable Parallel Tool Use
+             * @description `true`: the answer holds one call at most, the model's first, and those after it
+             *     are dropped. `false`, or left out: as many as the model makes. The model's server
+             *     isn't told.
+             */
+            disable_parallel_tool_use?: boolean | null;
+        };
+        /**
+         * AnthropicToolUseBlock
+         * @description A call of one of the request's tools. The program runs the tool, and sends back its
+         *     result in its next request, as a block of type `tool_result` whose `tool_use_id` is
+         *     this call's `id`, in a `user` message after this answer, which it sends back with
+         *     this block among its `content`.
+         */
+        AnthropicToolUseBlock: {
+            /**
+             * @description Always `tool_use`. (enum property replaced by openapi-typescript)
+             * @enum {string}
+             */
+            type: "tool_use";
+            /**
+             * Id
+             * @description The call's id, as the model's server gave it, or `call_1` and on when it gave
+             *     none.
+             */
+            id: string;
+            /**
+             * Name
+             * @description The name of the tool called, as the request's `tools` named it.
+             */
+            name: string;
+            /**
+             * Input
+             * @description What the model called it with: an object. Nothing here holds it to the tool's
+             *     `input_schema`: the program checks it before it runs the tool. In a stream,
+             *     `content_block_start` says it empty, and the block's one `content_block_delta` says
+             *     it whole.
+             */
+            input: {
+                [key: string]: unknown;
+            };
+            /**
+             * @description What the model's server gave with the call, such as the signature of the model's
+             *     thought that the Gemini API gives: send it back with the call, as it came, in the
+             *     next request. Left out when it gave nothing.
+             */
+            extra_content?: components["schemas"]["ChatCompletionToolCallExtraContent"] | null;
         };
         /**
          * AnthropicUsage
@@ -2589,7 +2835,8 @@ export interface components {
         };
         /**
          * AnthropicContentBlockDeltaEvent
-         * @description One more piece of the block that is open, as the model wrote it.
+         * @description One more piece of the block that is open, as the model wrote it; or, of a call of a
+         *     tool, all of its input.
          */
         AnthropicContentBlockDeltaEvent: {
             /**
@@ -2606,13 +2853,13 @@ export interface components {
              * Delta
              * @description The piece.
              */
-            delta: components["schemas"]["AnthropicThinkingDelta"] | components["schemas"]["AnthropicTextDelta"];
+            delta: components["schemas"]["AnthropicThinkingDelta"] | components["schemas"]["AnthropicTextDelta"] | components["schemas"]["AnthropicInputJsonDelta"];
         };
         /**
          * AnthropicContentBlockStartEvent
          * @description A block of the answer begins: a run of the model's pieces of one kind, what it
-         *     thought or its words, as the whole answer has a block for each. The block before it,
-         *     if there is one, has stopped.
+         *     thought or its words, as the whole answer has a block for each; or a call of a tool.
+         *     The block before it, if there is one, has stopped.
          */
         AnthropicContentBlockStartEvent: {
             /**
@@ -2629,15 +2876,17 @@ export interface components {
             /**
              * Content Block
              * @description The block, with nothing in it yet: of type `thinking`, its `thinking` and its
-             *     `signature` empty, or of type `text`, its `text` empty. What it holds comes in the
-             *     events after it, and a thought's signature stays empty.
+             *     `signature` empty, or of type `text`, its `text` empty, or of type `tool_use`, its
+             *     id, its name and the signature its model's server gave with it, if any, and its
+             *     `input` empty. What it holds comes in the events after it, and a thought's signature
+             *     stays empty.
              */
-            content_block: components["schemas"]["AnthropicTextBlock"] | components["schemas"]["AnthropicThinkingBlock"];
+            content_block: components["schemas"]["AnthropicTextBlock"] | components["schemas"]["AnthropicThinkingBlock"] | components["schemas"]["AnthropicToolUseBlock"];
         };
         /**
          * AnthropicContentBlockStopEvent
-         * @description A block is whole: a piece of the other kind comes next, or the answer has
-         *     ended.
+         * @description A block is whole: a piece of the other kind, or a call of a tool, comes next, or
+         *     the answer has ended. A call's block stops right after its input.
          */
         AnthropicContentBlockStopEvent: {
             /**
@@ -2650,6 +2899,25 @@ export interface components {
              * @description The place of the block that stopped.
              */
             index: number;
+        };
+        /**
+         * AnthropicInputJsonDelta
+         * @description The input of a call of a tool, in its block of type `tool_use`: all of it, in one
+         *     piece.
+         */
+        AnthropicInputJsonDelta: {
+            /**
+             * @description Always `input_json_delta`. (enum property replaced by openapi-typescript)
+             * @enum {string}
+             */
+            type: "input_json_delta";
+            /**
+             * Partial Json
+             * @description What the model called the tool with, as JSON's compact text of an object, its
+             *     characters as they are: whole, since a call comes whole here, never in fragments,
+             *     and `{}` for nothing.
+             */
+            partial_json: string;
         };
         /**
          * AnthropicMessageBegun
@@ -2686,7 +2954,7 @@ export interface components {
              * Content
              * @description Always empty: each block comes in the events after this one.
              */
-            content: (components["schemas"]["AnthropicTextBlock"] | components["schemas"]["AnthropicThinkingBlock"])[];
+            content: (components["schemas"]["AnthropicTextBlock"] | components["schemas"]["AnthropicThinkingBlock"] | components["schemas"]["AnthropicToolUseBlock"])[];
             /**
              * Stop Reason
              * @description Always `null`: `message_delta` says why the model stopped.
@@ -2706,8 +2974,9 @@ export interface components {
          */
         AnthropicMessageDelta: {
             /**
-             * @description Why the model stopped, as the whole message says it: `end_turn` when it finished,
-             *     at a stop sequence too; `max_tokens` when the answer was cut, at its longest or at its
+             * @description Why the model stopped, as the whole message says it: `tool_use` when it finished
+             *     with a call of a tool among its blocks; `end_turn` when it finished without one, at a
+             *     stop sequence too; `max_tokens` when the answer was cut, at its longest or at its
              *     server's time for a whole answer; `model_context_window_exceeded` at the end of the
              *     model's window; and `refusal` when its provider's filter cut it.
              */
@@ -2772,9 +3041,9 @@ export interface components {
             /**
              * Input Tokens
              * @description About how many tokens the model that writes the answer reads, by Actio's own
-             *     guess: the number `POST /v1/messages/count_tokens` answers for the same messages and
-             *     instructions, and the same model. Not a count: `message_delta` says what was
-             *     counted.
+             *     guess: the number `POST /v1/messages/count_tokens` answers for the same messages,
+             *     instructions and tools, and the same model. Not a count: `message_delta` says what
+             *     was counted.
              */
             input_tokens: number;
             /**
@@ -2793,7 +3062,7 @@ export interface components {
              */
             cache_read_input_tokens: number;
         };
-        /** @description One event of a streamed message, as Anthropic's API streams one: the JSON of its `data:` line, whose `type` names the event, as the `event:` line before it does. `message_start` comes with the model's first piece; then, for each block of the answer, `content_block_start`, a `content_block_delta` for each piece and `content_block_stop`; then `message_delta` and `message_stop`, once the answer is whole and counted. What goes wrong once the stream has begun is its last event, `error`, and nothing comes after it. */
+        /** @description One event of a streamed message, as Anthropic's API streams one: the JSON of its `data:` line, whose `type` names the event, as the `event:` line before it does. `message_start` comes with the model's first piece; then, for each block of the answer, `content_block_start`, a `content_block_delta` for each piece, or of a call of a tool one with all of its input, and `content_block_stop`; then `message_delta` and `message_stop`, once the answer is whole and counted. What goes wrong once the stream has begun is its last event, `error`, and nothing comes after it. */
         AnthropicStreamEvent: components["schemas"]["AnthropicMessageStartEvent"] | components["schemas"]["AnthropicContentBlockStartEvent"] | components["schemas"]["AnthropicContentBlockDeltaEvent"] | components["schemas"]["AnthropicContentBlockStopEvent"] | components["schemas"]["AnthropicMessageDeltaEvent"] | components["schemas"]["AnthropicMessageStopEvent"] | components["schemas"]["AnthropicErrorResponse"];
         /**
          * AnthropicTextDelta
@@ -4217,7 +4486,7 @@ export interface operations {
                     "application/json": components["schemas"]["AnthropicTokensCount"];
                 };
             };
-            /** @description The body isn't of the expected form, or holds what isn't taken here: tools, a block that isn't text, such as an image, a document, a call of a tool or its result, in a message or in `system`, or a role other than `user` and `assistant`. The error's `message` says where, as the request wrote it. */
+            /** @description The body isn't of the expected form, or holds what isn't taken here: a `thread`, since no conversation is kept between requests; a tool of another type than `custom`, such as one of Anthropic's own, two tools of one name, or a `tool_choice` of another type, or that requires a call no tool of the request can be; a block that isn't text in `system` or in a tool's result; a block a message of its role doesn't hold, such as an image, a document, a call of a tool in a `user` message or a tool's result in an earlier answer; a tool's result after text, or of no call an earlier answer made; or a role other than `user` and `assistant`. The error's `message` says where, as the request wrote it. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -4365,7 +4634,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description The answer: whole, as a message; or, asked with `stream: true`, as it is written, in server-sent events, as Anthropic's API streams a message, each an `event:` line that names its type and a `data:` line: `message_start`, then for each block a `content_block_start`, a `content_block_delta` for each piece and a `content_block_stop`, then `message_delta` and `message_stop` once the message is whole and counted. A stream begins with the model's first piece. What goes wrong after that is its last event, an `error`, with nothing after it. */
+            /** @description The answer: whole, as a message; or, asked with `stream: true`, as it is written, in server-sent events, as Anthropic's API streams a message, each an `event:` line that names its type and a `data:` line: `message_start`, then for each block a `content_block_start`, a `content_block_delta` for each piece, or for a call of a tool one with all of its input, and a `content_block_stop`, then `message_delta` and `message_stop` once the message is whole and counted. A stream begins with the model's first piece, or call. What goes wrong after that is its last event, an `error`, with nothing after it. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -4375,7 +4644,7 @@ export interface operations {
                     "text/event-stream": components["schemas"]["AnthropicStreamEvent"];
                 };
             };
-            /** @description The body isn't of the expected form, or holds what isn't taken here: tools, an answer in JSON's form (`output_config.format`), a block that isn't text, such as an image, a document, a call of a tool or its result, in a message or in `system`, or a role other than `user` and `assistant`. The error's `message` says where, as the request wrote it. Or `thinking` asks a model that can't reason to, or the model's server refused the request, or the messages are too long for the model. */
+            /** @description The body isn't of the expected form, or holds what isn't taken here: a `thread`, since no conversation is kept between requests; a tool of another type than `custom`, such as one of Anthropic's own, two tools of one name, or a `tool_choice` of another type, or that requires a call no tool of the request can be; an answer in JSON's form (`output_config.format`); a block that isn't text in `system` or in a tool's result; a block a message of its role doesn't hold, such as an image, a document, a call of a tool in a `user` message or a tool's result in an earlier answer; a tool's result after text, or of no call an earlier answer made; or a role other than `user` and `assistant`. The error's `message` says where, as the request wrote it. Or `thinking` asks a model that can't reason to, or tools are offered to a model that can't call them, or the model's server refused the request, or the messages are too long for the model. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -4420,7 +4689,7 @@ export interface operations {
                     "application/json": components["schemas"]["AnthropicErrorResponse"];
                 };
             };
-            /** @description The model's answer broke off, or its server failed. Or the model called a tool, though none can be offered to it here, or its server refused the answer for it: what the model wrote is counted all the same, the error's `message` then says so, and `x-should-retry` says `false`, so that an SDK doesn't try it again by itself: each try would be counted again. */
+            /** @description The model's answer broke off, or its server failed, or the model called a tool though none was offered to it. Or the model didn't call a tool as `tool_choice` requires, which the error's `message` says: nothing of that answer was given, so a stream never began. What the model wrote for such an answer is counted all the same, as it is for one its server refused for what the model did with the request's tools, and for one in which it called a tool though none was offered to it, and the message then says so. For a call not made, and for an answer that was counted, `x-should-retry` says `false`, so that an SDK doesn't try it again by itself: each try would be counted again. */
             502: {
                 headers: {
                     [name: string]: unknown;

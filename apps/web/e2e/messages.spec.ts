@@ -1,12 +1,13 @@
 // The developer gateway's messages' paths through the whole stack (ADR 0043, ADR 0044,
-// ADR 0045): a key made in the account's place on the page counts a request's tokens with
-// Anthropic's own JavaScript SDK, pointed at the stack's address and trying nothing
-// twice, which costs the account nothing, and is given a message by the fake model, whole
-// and streamed through the proxy as it is written, which the account's usage counts, and
-// so does the key itself; a stream that breaks off is the SDK's error; and the refusals
-// there are Anthropic's errors, which the SDK reads, and the proxy's refusal of a body too
-// large, which is in the form the API answers the same path in. What the routes answer,
-// member by member, and the guess the count says, are the API's tests'
+// ADR 0045, ADR 0046): a key made in the account's place on the page counts a request's
+// tokens with Anthropic's own JavaScript SDK, pointed at the stack's address and trying
+// nothing twice, which costs the account nothing, and is given a message by the fake
+// model, whole and streamed through the proxy as it is written, which the account's
+// usage counts, and so does the key itself; a program's loop of tools runs through it,
+// streamed; a stream that breaks off is the SDK's error; and the refusals there are
+// Anthropic's errors, which the SDK reads, and the proxy's refusal of a body too large,
+// which is in the form the API answers the same path in. What the routes answer, member
+// by member, and the guess the count says, are the API's tests'
 // (apps/api/tests/test_messages_api.py).
 import { randomInt } from "node:crypto";
 
@@ -248,6 +249,75 @@ test("a streamed message arrives through the proxy as it is written, as an event
   expect(spent.map((key) => ({ name: key.name, spent: key.spent }))).toEqual([
     { name: "SDK", spent: { credits: 11, requests: 1 } },
   ]);
+});
+
+/** A program's own tool, which the fake calls when a question says `[[call: …]]`. */
+const WEATHER = {
+  name: "get_weather",
+  description: "The weather in a city, now.",
+  input_schema: {
+    type: "object" as const,
+    properties: { city: { type: "string" } },
+    required: ["city"],
+  },
+};
+
+test("a program's loop of tools runs through the proxy streamed: the call read whole by the SDK's helper, and its result sent back, answered", async ({
+  chat,
+  page,
+  baseURL,
+}) => {
+  const { keys } = await anAccountsKeys(chat, page);
+  const sdk = messagesAt(await make(keys, "SDK"), baseURL);
+  const asked = question('[[call: get_weather {"city": "Izmir"}]] Weather?');
+
+  // The fake streams the arguments in fragments: the call comes whole, in one block,
+  // its input in one delta, which the helper makes an object of.
+  const called = await sdk.messages
+    .stream({
+      model: "standard",
+      max_tokens: 64,
+      messages: asked,
+      tools: [WEATHER],
+    })
+    .finalMessage();
+  expect(called.stop_reason).toBe("tool_use");
+  expect(called.content).toEqual([
+    {
+      type: "tool_use",
+      id: "call_fake_000001",
+      name: "get_weather",
+      input: { city: "Izmir" },
+    },
+  ]);
+
+  // The program runs the tool, and sends back the answer that called it, as the SDK
+  // gave it, and the result: the fake echoes a tool's result.
+  const answered = await sdk.messages
+    .stream({
+      model: "standard",
+      max_tokens: 64,
+      tools: [WEATHER],
+      messages: [
+        ...asked,
+        { role: "assistant", content: called.content },
+        {
+          role: "user",
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: "call_fake_000001",
+              content: "18 degrees",
+            },
+          ],
+        },
+      ],
+    })
+    .finalMessage();
+  expect(answered.content).toEqual([
+    { type: "text", text: "Echo: 18 degrees" },
+  ]);
+  expect(answered.stop_reason).toBe("end_turn");
 });
 
 test("a streamed message that breaks off after its first words is the SDK's error, with no status", async ({

@@ -61,11 +61,12 @@ piece. What differs by form is how each event is written, and that is the form's
 OpenAI's chunks in `openai_format` (`Stream`), Anthropic's events in `anthropic_format`
 (`MessageStream`).
 
-A program may offer its own tools to the model (ADR 0037): they are passed on, and the
-model's calls of them are its answer's, whole, or each in a chunk of its own in a
-stream, which a call begins as a piece does. Nothing here runs a tool. Tools offered to
-a model when no ready model of its chain can call any are refused, at the place where
-reasoning asked of a model that can't is. A call that `tool_choice` requires is passed
+A program may offer its own tools to the model (ADR 0037), in either form (ADR 0046):
+they are passed on, and the model's calls of them are its answer's, whole, or each in a
+chunk, or a block, of its own in a stream, which a call begins as a piece does. Nothing
+here runs a tool. Tools offered to a model when no ready model of its chain can call any
+are refused, at the place where reasoning asked of a model that can't is, in the words
+of the request's form (`_Said`). A call that `tool_choice` requires is passed
 on to the model's server, and its answer held to it in the relay, which hands nothing on
 before the call: so a stream begins with it, and an answer without it fails, 502, as a
 status, having given nothing. What its model wrote is counted all the same, as it is
@@ -179,11 +180,22 @@ CANT_CALL = "This model can't call tools: leave `tools` out, or ask another mode
 """For a request that offers tools when no ready model of its model's chain can call
 any (`ModelStatus.tools`)."""
 
+CANT_CALL_TOOLS = f"`tools`: {CANT_CALL}"
+"""The same refusal on the messages' paths, whose error has no member for the place: its
+words say it."""
+
 NOT_CALLED = (
     "The model didn't call a tool, as the request's `tool_choice` requires. Try again, or"
     ' send `tool_choice` as "auto".'
 )
 """For a request whose answer doesn't hold the call its `tool_choice` requires."""
+
+NOT_CALLED_IN_A_MESSAGE = (
+    "The model didn't call a tool, as the request's `tool_choice` requires. Try again, or"
+    ' send `tool_choice` as {"type": "auto"}.'
+)
+"""The same failure on the messages' paths, which says `tool_choice` as a message's
+request writes it."""
 
 COUNTED = "What the model wrote was counted against this key's account."
 """Said after a failure's own words when the request was counted all the same: a call
@@ -243,10 +255,11 @@ FAILED = {
         code="context_length_exceeded",
         param="messages",
     ),
-    relay.TOOL_NOT_CALLED: _Failed(502, NOT_CALLED, param="tool_choice"),
+    relay.TOOL_NOT_CALLED: _Failed(502, param="tool_choice"),
 }
 """A model that failed, by the code its failure is stored under (`answering.code_for`),
-as the route answers it."""
+as the route answers it. A call required and not made is said in its form's own words,
+which name `tool_choice` as the form writes it (`_Said.not_called`)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -279,22 +292,33 @@ class _Wanted:
 
 @dataclass(frozen=True, slots=True)
 class _Said:
-    """The words of the shared order's refusals that differ by the form a request was
-    asked in: what its requests are called, by the pace and by the number under way, and
-    the refusal of reasoning asked of a model that can't, which names the form's member.
-    Nothing else of the order differs."""
+    """The words of the shared order's refusals and failures that differ by the form a
+    request was asked in: what its requests are called, by the pace and by the number
+    under way; the refusals of reasoning asked of a model that can't, and of tools
+    offered to models that can't call them, which name the form's member; and a call
+    required and not made, which names `tool_choice` as the form writes it. Nothing else
+    of the order differs."""
 
     called: Noun
     cant_reason: str
     cant_reason_param: str | None
     """The member the refusal of reasoning names as its `param`, in a form that has a
     place for one."""
+    cant_call: str
+    cant_call_param: str | None
+    """The member the refusal of tools names as its `param`, in a form that has a place
+    for one."""
+    not_called: str
+    """The words of the 502 of an answer without the call its request requires
+    (`relay.TOOL_NOT_CALLED`)."""
 
 
-AS_A_CHAT_COMPLETION = _Said(CHAT_COMPLETIONS, CANT_REASON, "reasoning_effort")
+AS_A_CHAT_COMPLETION = _Said(
+    CHAT_COMPLETIONS, CANT_REASON, "reasoning_effort", CANT_CALL, "tools", NOT_CALLED
+)
 """`POST /v1/chat/completions`, in OpenAI's form."""
 
-AS_A_MESSAGE = _Said(MESSAGES, CANT_THINK, None)
+AS_A_MESSAGE = _Said(MESSAGES, CANT_THINK, None, CANT_CALL_TOOLS, None, NOT_CALLED_IN_A_MESSAGE)
 """`POST /v1/messages`, in Anthropic's form, whose error says the place in its words."""
 
 
@@ -326,10 +350,15 @@ async def get_gateway_model(model: str, _: CurrentKey, catalog: Models) -> OpenA
     responses={
         400: {
             "description": "The body isn't of the expected form, or holds what isn't taken "
-            "here: tools, a block that isn't text, such as an image, a document, a call of "
-            "a tool or its result, in a message or in `system`, or a role other than "
-            "`user` and `assistant`. The error's `message` says where, as the request "
-            "wrote it."
+            "here: a `thread`, since no conversation is kept between requests; a tool of "
+            "another type than `custom`, such as one of Anthropic's own, "
+            "two tools of one name, or a `tool_choice` of another type, or that requires a "
+            "call no tool of the request can be; a block that isn't text in `system` or in "
+            "a tool's result; a block a message of its role doesn't hold, such as an image, "
+            "a document, a call of a tool in a `user` message or a tool's result in an "
+            "earlier answer; a tool's result after text, or of no call an earlier answer "
+            "made; or a role other than `user` and `assistant`. The error's `message` says "
+            "where, as the request wrote it."
         },
         **NO_KEY,
         404: {"description": "No model is called that."},
@@ -338,17 +367,20 @@ async def get_gateway_model(model: str, _: CurrentKey, catalog: Models) -> OpenA
 async def count_message_tokens(
     body: AnthropicCountTokensRequest, _: CurrentKey, catalog: Models
 ) -> AnthropicTokensCount:
-    """How many tokens a request's messages and instructions are to the model named, in
-    the form Anthropic's API says it: by Actio's own guess, the one by which the model's
-    room, its provider's budget and the credits held for a request go, and not a count
-    of the model's own tokenizer, which may say another number.
+    """How many tokens a request's messages, instructions and tools are to the model
+    named, in the form Anthropic's API says it: by Actio's own guess, the one by which
+    the model's room, its provider's budget and the credits held for a request go, and
+    not a count of the model's own tokenizer, which may say another number.
 
     No model is asked, nothing is waited for, and nothing is counted: it costs nothing,
-    and takes nothing of how often, or how much at once, the key may ask. Text alone is
-    counted. Tools, and a block of any other kind than text, are refused; what an
-    earlier answer's model thought is passed over, as is every member of the request
-    beside `model`, `messages`, `system` and `tools`, and the headers `anthropic-version`
-    and `anthropic-beta`."""
+    and takes nothing of how often, or how much at once, the key may ask. The request is
+    read as a message's is: its text, an earlier answer's calls of tools and their
+    results, and the tools the model is shown, none with a `tool_choice` of type `none`.
+    What a message refuses by name is refused, a `thread` among it, since no conversation
+    is kept between requests; what an earlier answer's model thought is passed over, as
+    is every member of the request beside `model`, `messages`, `system`, `tools`,
+    `tool_choice` and `thread`, and the headers `anthropic-version` and
+    `anthropic-beta`."""
     if (refused := anthropic_format.refused(body)) is not None:
         raise Problem(400, refused)
     # By its name as it is, as a chat completion's: never the default model's.
@@ -356,10 +388,13 @@ async def count_message_tokens(
         raise Problem(404, NO_SUCH_MODEL)
     offered = catalog.get(body.model)
     messages = anthropic_format.messages_of(body)
-    # The very guess a chat completion's is, made by the same two functions, and read as
-    # the model named would read the request.
+    # The very guess a chat completion's is, made by the same two functions, of the
+    # messages and the tools the model is shown, and read as the model named would read
+    # the request: the number a message's stream says at its start.
     return anthropic_format.tokens_count(
-        offered.reads(prompt_tokens(messages), signature_tokens(messages))
+        offered.reads(
+            prompt_tokens(messages, anthropic_format.tools_of(body)), signature_tokens(messages)
+        )
     )
 
 
@@ -535,22 +570,29 @@ async def create_chat_completion(
             "as it is written, in server-sent events, as Anthropic's API streams a message, "
             "each an `event:` line that names its type and a `data:` line: "
             "`message_start`, then for each block a `content_block_start`, a "
-            "`content_block_delta` for each piece and a `content_block_stop`, then "
-            "`message_delta` and `message_stop` once the message is whole and counted. A "
-            "stream begins with the model's first piece. What goes wrong after that is its "
-            "last event, an `error`, with nothing after it.",
+            "`content_block_delta` for each piece, or for a call of a tool one with all of "
+            "its input, and a `content_block_stop`, then `message_delta` and "
+            "`message_stop` once the message is whole and counted. A stream begins with "
+            "the model's first piece, or call. What goes wrong after that is its last "
+            "event, an `error`, with nothing after it.",
             "content": {
                 openai_format.STREAM_MEDIA_TYPE: {"schema": {"$ref": anthropic_format.EVENT_SCHEMA}}
             },
         },
         400: {
             "description": "The body isn't of the expected form, or holds what isn't taken "
-            "here: tools, an answer in JSON's form (`output_config.format`), a block that "
-            "isn't text, such as an image, a document, a call of a tool or its result, in a "
-            "message or in `system`, or a role other than `user` and `assistant`. The "
-            "error's `message` says where, as the request wrote it. Or `thinking` asks a "
-            "model that can't reason to, or the model's server refused the request, or the "
-            "messages are too long for the model."
+            "here: a `thread`, since no conversation is kept between requests; a tool of "
+            "another type than `custom`, such as one of Anthropic's own, "
+            "two tools of one name, or a `tool_choice` of another type, or that requires a "
+            "call no tool of the request can be; an answer in JSON's form "
+            "(`output_config.format`); a block that isn't text in `system` or in a tool's "
+            "result; a block a message of its role doesn't hold, such as an image, a "
+            "document, a call of a tool in a `user` message or a tool's result in an "
+            "earlier answer; a tool's result after text, or of no call an earlier answer "
+            "made; or a role other than `user` and `assistant`. The error's `message` says "
+            "where, as the request wrote it. Or `thinking` asks a model that can't reason "
+            "to, or tools are offered to a model that can't call them, or the model's "
+            "server refused the request, or the messages are too long for the model."
         },
         **NO_KEY,
         404: {"description": "No model is called that."},
@@ -569,11 +611,15 @@ async def create_chat_completion(
             "`false` too, so that an SDK doesn't wait it out by itself."
         },
         502: {
-            "description": "The model's answer broke off, or its server failed. Or the "
-            "model called a tool, though none can be offered to it here, or its server "
-            "refused the answer for it: what the model wrote is counted all the same, the "
-            "error's `message` then says so, and `x-should-retry` says `false`, so that an "
-            "SDK doesn't try it again by itself: each try would be counted again."
+            "description": "The model's answer broke off, or its server failed, or the "
+            "model called a tool though none was offered to it. Or the model didn't call a "
+            "tool as `tool_choice` requires, which the error's `message` says: nothing of "
+            "that answer was given, so a stream never began. What the model wrote for such "
+            "an answer is counted all the same, as it is for one its server refused for "
+            "what the model did with the request's tools, and for one in which it called a "
+            "tool though none was offered to it, and the message then says so. For a call "
+            "not made, and for an answer that was counted, `x-should-retry` says `false`, "
+            "so that an SDK doesn't try it again by itself: each try would be counted again."
         },
         503: {
             "description": "The model can't answer right now, nor can any model asked in "
@@ -600,9 +646,22 @@ async def create_message(
 ) -> AnthropicMessageResponse | Response:
     """An answer to the request's messages, in the form Anthropic's Messages API gives a
     message: a block for each part of what the model wrote, in its order, what it
-    thought and its words; whole, or with `stream: true` as it is written, as Anthropic's
-    API streams one. It is asked as a chat completion is, with the same limits, refusals
-    and failures, which say themselves in Anthropic's form.
+    thought and its words, and one for each call of a tool it made; whole, or with
+    `stream: true` as it is written, as Anthropic's API streams one. It is asked as a
+    chat completion is, with the same limits, refusals and failures, which say
+    themselves in Anthropic's form.
+
+    The model may call the tools the request offers: the answer holds the calls, as
+    blocks of type `tool_use`, and says `tool_use` as why it stopped; the program runs
+    each tool itself, and sends its result back in its next request, after the answer
+    that called it, as a block of type `tool_result`. Nothing here runs a tool. With a
+    call required by `tool_choice`, nothing of the answer is given before the call,
+    streamed or not, and an answer without it isn't given at all, and is counted all the
+    same for what the model wrote, as an answer its model's server refused for its use
+    of tools is, and one in which the model called a tool though none was offered to
+    it. No conversation is kept between requests: each holds every message, and one
+    with a `thread` is refused, as an SDK's tool runner sends unless it is created with
+    its `thread` as false.
 
     When the model can't answer before its first word, a model asked in its place does,
     as `GET /api/models` lists them (`then`): the answer's `model` names the model that
@@ -620,29 +679,37 @@ async def create_message(
     request's place is given back once it is answered, before its answer, or its
     stream's `message_delta`, is sent.
 
-    Text alone: no tools. `max_tokens` may be left out, which leaves the answer as long as
-    the model and the usage limits allow. `thinking` asks the model to reason, or not,
-    and nothing else of it is passed on.
+    `max_tokens` may be left out, which leaves the answer as long as the model and the
+    usage limits allow. `thinking` asks the model to reason, or not, and nothing else of
+    it is passed on.
 
-    A stream begins with the model's first piece: until then, a refusal or a model that
-    failed is answered with its status, as for a whole answer. Its first event,
-    `message_start`, says what the model that writes the answer reads by Actio's guess,
-    the number `POST /v1/messages/count_tokens` answers, since nothing is counted yet;
-    `message_delta` says what was counted, once the answer is whole.
+    A stream begins with the model's first piece, or call: until then, a refusal or a
+    model that failed is answered with its status, as for a whole answer. Its first
+    event, `message_start`, says what the model that writes the answer reads by Actio's
+    guess, the number `POST /v1/messages/count_tokens` answers, since nothing is counted
+    yet; `message_delta` says what was counted, once the answer is whole. A call of a
+    tool is a block of its own, its input whole in one `input_json_delta`.
 
     A program that closes the connection before the answer is whole stops the model:
     what it had written is counted all the same."""
     if (refused := anthropic_format.refused(body)) is not None:
         raise Problem(400, refused)
+    # The tools the models are shown: none when `tool_choice` is of type "none".
+    tools = anthropic_format.tools_of(body)
     asked = await _ask(
         _Wanted(
             model=body.model,
             messages=anthropic_format.messages_of(body),
+            tools=tools,
             thinking=anthropic_format.thinks(body),
             most_written=body.max_tokens,
             temperature=body.temperature,
             top_p=body.top_p,
             stop=anthropic_format.stops(body),
+            # Of any tool, or of the one named: passed on, and the answer held to it
+            # either way, as a chat completion's.
+            must_call=anthropic_format.must_call(body) if tools else None,
+            one_call=anthropic_format.one_call(body),
             streams=anthropic_format.streams(body),
         ),
         AS_A_MESSAGE,
@@ -670,6 +737,7 @@ async def create_message(
         parts=ending.parts,
         finish_reason=ending.finish_reason,
         counted=_counted_as_anthropics(relayed.counted),
+        calls=relayed.calls,
     )
 
 
@@ -756,6 +824,8 @@ class _Asked:
     signatures: int
     """Actio's guess at the thoughts' signatures its earlier calls carry, which a model
     that is sent them reads too (`signature_tokens`)."""
+    said: _Said
+    """The words of the form it was asked in, which its failures are said in."""
 
     def reads(self, model: OfferedModel) -> int:
         """How many tokens the request is to `model`, by the two guesses it was asked by
@@ -800,7 +870,7 @@ class _Asked:
         relayed = _relayed(self.outcome)
         if self.gone:
             return None
-        return _answered(relayed)
+        return _answered(relayed, self.said)
 
 
 async def _ask(
@@ -877,7 +947,7 @@ async def _ask(
         # server refuses, and the walk moves on.
         tools = wanted.tools
         if tools and not any(status.tools for _, status in chain.ready):
-            raise Problem(400, CANT_CALL, param="tools")
+            raise Problem(400, said.cant_call, param=said.cant_call_param)
         messages = wanted.messages
         # Actio's guess at the prompt, made once, as every model reads it: the tools shown
         # to the model are read with the messages. And apart, the thoughts' signatures the
@@ -990,6 +1060,7 @@ async def _ask(
         model=offered.name,
         tokens=tokens,
         signatures=signatures,
+        said=said,
     )
 
 
@@ -1066,7 +1137,7 @@ def describe_streams(document: dict[str, Any]) -> None:
 def _stream(pieces: _Pieces, asked: _Asked, form: _Form, runner: TurnRunner) -> StreamingResponse:
     """The response that streams the request's answer in `form`, as its pieces come."""
     return _Streaming(
-        _streamed(pieces, asked.outcome, form, asked=asked.model),
+        _streamed(pieces, asked.outcome, form, asked=asked.model, said=asked.said),
         runner=runner,
         request_id=asked.request_id,
         outcome=asked.outcome,
@@ -1127,13 +1198,14 @@ def _said_if_a_mistake(outcome: asyncio.Future[Relayed], request_id: uuid.UUID) 
 
 
 async def _streamed(
-    pieces: _Pieces, outcome: asyncio.Future[Relayed], form: _Form, *, asked: str
+    pieces: _Pieces, outcome: asyncio.Future[Relayed], form: _Form, *, asked: str, said: _Said
 ) -> AsyncIterator[bytes]:
     """The request's answer as a stream, in `form`, by one order for both forms: its
     first event with the first piece, or call, the events of each piece and each call as
     it comes, then, once the request is recorded, its last events; or, when it didn't
-    complete, the error its answer would have been given whole, and nothing after it. The
-    model is the one that writes the answer, or else `asked`."""
+    complete, the error its answer would have been given whole, in the words of its form
+    (`said`), and nothing after it. The model is the one that writes the answer, or else
+    `asked`."""
     writing: _Writing | None = None
     while (handed := await pieces.next()) is not None:
         if writing is None:
@@ -1144,7 +1216,7 @@ async def _streamed(
     # Every piece is in, and the request is recorded: how it ended can be said now, and
     # never before.
     try:
-        relayed = _answered(_relayed(outcome))
+        relayed = _answered(_relayed(outcome), said)
     except Problem as problem:
         yield form.failed(problem)
         return
@@ -1270,19 +1342,20 @@ def _relayed(outcome: asyncio.Future[Relayed]) -> Relayed:
     return outcome.result()
 
 
-def _answered(relayed: Relayed) -> Relayed:
+def _answered(relayed: Relayed, said: _Said) -> Relayed:
     """A request that completed, or the problem it is answered with: its model's
-    failure, or a shutdown."""
+    failure, in the words of its form (`said`), or a shutdown."""
     ending = relayed.ending
     if ending.status == "failed":
-        raise _failed(ending.error, counted=relayed.credits is not None)
+        raise _failed(ending.error, said, counted=relayed.credits is not None)
     if ending.status != "completed":
         raise Problem(503, STOPPING)
     return relayed
 
 
-def _failed(code: str | None, *, counted: bool = False) -> Problem:
-    """The error a request whose model failed with `code` is answered with (`FAILED`).
+def _failed(code: str | None, said: _Said, *, counted: bool = False) -> Problem:
+    """The error a request whose model failed with `code` is answered with (`FAILED`), a
+    call required and not made in the words of the form it was asked in (`said`).
 
     One that was `counted` all the same says so after its own words (`COUNTED`). It, and
     a call required and not made whether or not it was counted, carries
@@ -1291,11 +1364,14 @@ def _failed(code: str | None, *, counted: bool = False) -> Problem:
     the program's to decide. A stream that has begun has no headers left to set, and is
     tried again by no SDK."""
     failed = FAILED.get(code or "", FAILED["model_error"])
-    said = failed.said or answering.EXPLANATIONS[code or "model_error"]
+    if code == relay.TOOL_NOT_CALLED:
+        words = said.not_called
+    else:
+        words = failed.said or answering.EXPLANATIONS[code or "model_error"]
     if counted:
-        said = f"{said} {COUNTED}"
+        words = f"{words} {COUNTED}"
     headers = {"x-should-retry": "false"} if counted or code == relay.TOOL_NOT_CALLED else None
-    return Problem(failed.status, said, headers=headers, code=failed.code, param=failed.param)
+    return Problem(failed.status, words, headers=headers, code=failed.code, param=failed.param)
 
 
 async def _take_a_place(

@@ -5,9 +5,9 @@ kept as files, for OpenAI's own SDKs and Anthropic's to read (ADR 0036, ADR 0044
 Each scenario asks the gateway for a chat completion of a scripted model, or a message,
 with known ids and a fixed clock, and compares what it answers, byte for byte, with a
 file in `fixtures/gateway/`: the events of a stream, and for `whole.json` the body of the
-same answer asked whole; and for `message.json` and `message_thought.json` the body of a
-message; and for each `.sse` file whose name starts with `message`, the events of a
-message streamed, in Anthropic's form (`MESSAGE_STREAMS`). OpenAI's SDKs read
+same answer asked whole; and for each `.json` file whose name starts with `message` the
+body of a message; and for each `.sse` file whose name starts with `message`, the events
+of a message streamed, in Anthropic's form (`MESSAGE_STREAMS`). OpenAI's SDKs read
 the chat completions, each at a transport that hands it a file's bytes: the Python one in
 `test_gateway_sdk.py`, and the JavaScript one in
 `apps/web/tests/contract/gateway-stream.test.ts`. Anthropic's read the messages the same
@@ -99,6 +99,34 @@ CALLED_SIGNED = (
 )
 """One call, with the thought's signature its model's server gave with it, made up here:
 the Gemini API's own are some hundreds of characters (ADR 0038)."""
+ANTHROPICS_TOOLS = [
+    {
+        "name": "get_weather",
+        "description": "The weather in a city, now.",
+        "input_schema": {
+            "type": "object",
+            "properties": {"city": {"type": "string"}},
+            "required": ["city"],
+        },
+    },
+    {"name": "get_time", "description": "The time now."},
+]
+"""The program's tools, as a message's request offers them (ADR 0046)."""
+MESSAGE_CALLED = (
+    TextDelta("Let me look. "),
+    ToolCall("call_1", "get_weather", {"city": "Izmir"}),
+    Finish(FinishReason.TOOL_CALLS, Usage(input_tokens=12, output_tokens=5)),
+)
+"""Words, then one call of a tool, and nothing else: the shape of the answer of
+Anthropic's own API recorded in `anthropic/tool_call.sse`, which a message's stream is
+held to."""
+MESSAGE_CALLED_TWICE = (
+    ReasoningDelta("The weather and the time are tools' to say."),
+    ToolCall("call_1", "get_weather", {"city": "Izmir"}),
+    ToolCall("call_2", "get_time", {}),
+    Finish(FinishReason.TOOL_CALLS, Usage(input_tokens=12, output_tokens=5)),
+)
+"""A thought, then two calls, and no words."""
 
 # The key's id comes from the test's `server_ids`, 01900000-0000-7000-8000-000000000001,
 # and the request's after it, …002: every chunk's `id` says `chatcmpl-` and the second.
@@ -282,6 +310,8 @@ async def test_the_answer_of_a_signed_call_asked_whole_is_what_was_recorded(
             (ReasoningDelta("Two "), ReasoningDelta("and two."), TextDelta("Four."), DONE),
             {"thinking": {"type": "enabled", "budget_tokens": 1024}},
         ),
+        ("message_called.json", MESSAGE_CALLED, {"tools": ANTHROPICS_TOOLS}),
+        ("message_called_signed.json", CALLED_SIGNED, {"tools": ANTHROPICS_TOOLS}),
     ],
 )
 async def test_a_message_is_what_was_recorded(
@@ -296,8 +326,9 @@ async def test_a_message_is_what_was_recorded(
     more: Any,
 ) -> None:
     """The body of a message, in Anthropic's form (ADR 0044): the same answer in three
-    pieces as `whole.json`, one block of words; and a thought in two pieces, then words,
-    a block of each."""
+    pieces as `whole.json`, one block of words; a thought in two pieces, then words, a
+    block of each; and, with the program's tools offered, words and one call, and one
+    call with its thought's signature (ADR 0046)."""
     assert migrated
     lineup.add("standard", *script, thinking=True)
 
@@ -386,6 +417,13 @@ async def test_a_stream_a_shutdown_ended_is_what_was_recorded(
             {},
         ),
         ("message_broke_off.sse", (TextDelta("Half an "), StreamInterruptedError("cut")), {}),
+        ("message_called.sse", MESSAGE_CALLED, {"tools": ANTHROPICS_TOOLS}),
+        (
+            "message_called_twice.sse",
+            MESSAGE_CALLED_TWICE,
+            {"tools": ANTHROPICS_TOOLS, "thinking": {"type": "enabled", "budget_tokens": 1024}},
+        ),
+        ("message_called_signed.sse", CALLED_SIGNED, {"tools": ANTHROPICS_TOOLS}),
     ],
 )
 async def test_a_message_stream_is_what_was_recorded(
@@ -402,8 +440,11 @@ async def test_a_message_stream_is_what_was_recorded(
     """A message streamed, in Anthropic's form (ADR 0045): `message.json`'s answer, one
     block of words in three pieces; `message_thought.json`'s, a block of the thought in
     two pieces, then one of words; an answer cut at its longest; one of no piece, three
-    events; and one whose model's stream broke off after some words, which ends with the
-    error, and no `message_delta` or `message_stop`."""
+    events; one whose model's stream broke off after some words, which ends with the
+    error, and no `message_delta` or `message_stop`; and, with the program's tools offered
+    (ADR 0046), `message_called.json`'s answer, a block of words and one of the call;
+    a thought, then two calls; and `message_called_signed.json`'s, one call with its
+    thought's signature."""
     assert migrated
     lineup.add("standard", *script, thinking=True)
 
@@ -500,7 +541,7 @@ def test_every_recorded_stream_is_its_forms_lines_alone() -> None:
     streams = sorted(FIXTURES.glob("*.sse"))
     messages = sorted(FIXTURES.glob(MESSAGE_STREAMS))
 
-    assert len(messages) == 7
+    assert len(messages) == 10
     assert set(messages) < set(streams)
     for path in streams:
         text = path.read_text()

@@ -2,7 +2,7 @@
 //
 // The developer gateway's messages, whole and streamed, read by Anthropic's JavaScript
 // SDK, which a program written for Anthropic's Messages API reads them with (ADR 0044,
-// ADR 0045).
+// ADR 0045), their calls of a program's tools among them (ADR 0046).
 //
 // The files in apps/api/tests/fixtures/gateway/ are recorded from the API, and a Python
 // test fails when the gateway stops answering exactly them. Here the SDK reads the same
@@ -31,18 +31,30 @@ function replaying(name: string): Anthropic {
   });
 }
 
-/** What the SDK made of a recorded message, block by block: each its type and its
- * text, and a thought's signature beside it. */
+/** A block of a recorded message, as the SDK read it: its type and its text, a
+ * thought's signature beside it; or a call's id, name and input, and what its model's
+ * server gave beside it, kept by the SDK. */
+type Read =
+  | { type: string; text: string; signature?: string }
+  | {
+      type: "tool_use";
+      id: string;
+      name: string;
+      input: unknown;
+      beside?: unknown;
+    };
+
+/** What the SDK made of a recorded message, block by block. */
 async function read(name: string): Promise<{
   message: Anthropic.Messages.Message;
-  blocks: { type: string; text: string; signature?: string }[];
+  blocks: Read[];
 }> {
   const message = await replaying(name).messages.create({
     model: "standard",
     max_tokens: 64,
     messages: QUESTION,
   });
-  const blocks = message.content.map((block) => {
+  const blocks = message.content.map((block): Read => {
     switch (block.type) {
       case "thinking":
         return {
@@ -52,6 +64,16 @@ async function read(name: string): Promise<{
         };
       case "text":
         return { type: block.type, text: block.text };
+      case "tool_use": {
+        const { id, name, input } = block;
+        // A member of the gateway's own, which the SDK's types don't name: kept all the
+        // same, to be sent back with the call.
+        const beside: unknown = (block as unknown as Record<string, unknown>)
+          .extra_content;
+        return beside === undefined
+          ? { type: block.type, id, name, input }
+          : { type: block.type, id, name, input, beside };
+      }
       default:
         throw new Error(`A block the gateway never writes: ${block.type}`);
     }
@@ -93,12 +115,42 @@ it("message_thought.json is read as a block of the thought, with no signature, t
   expect(message.usage).toEqual(USAGE);
 });
 
+/** The call of a tool the recorded calls hold. */
+const IZMIR = {
+  type: "tool_use",
+  id: "call_1",
+  name: "get_weather",
+  input: { city: "Izmir" },
+} as const;
+
+it("message_called.json is read as a block of the words, then the call, its input an object", async () => {
+  const { message, blocks } = await read("message_called.json");
+
+  expect(blocks).toEqual([{ type: "text", text: "Let me look. " }, IZMIR]);
+  expect(message.stop_reason).toBe("tool_use");
+  expect(message.usage).toEqual(USAGE);
+});
+
+it("message_called_signed.json is read as a call with its thought's signature beside it", async () => {
+  const { message, blocks } = await read("message_called_signed.json");
+
+  expect(blocks).toEqual([
+    {
+      ...IZMIR,
+      beside: { google: { thought_signature: "made-up-signature" } },
+    },
+  ]);
+  expect(message.stop_reason).toBe("tool_use");
+});
+
 /** What the SDK made of a recorded message's stream, event by event. */
 interface Streamed {
   /** Each block's place and type, as its start said them. */
   blocks: [number, string][];
   words: string;
   thought: string;
+  /** The input of each call, as its delta said it. */
+  inputs: string[];
   /** The model, and the tokens it reads, as `message_start` said them. */
   model: string;
   guessed: number;
@@ -118,6 +170,7 @@ async function streamed(name: string): Promise<Streamed> {
     blocks: [],
     words: "",
     thought: "",
+    inputs: [],
     model: "",
     guessed: -1,
     reasons: [],
@@ -146,6 +199,9 @@ async function streamed(name: string): Promise<Streamed> {
           if (event.delta.type === "thinking_delta") {
             found.thought += event.delta.thinking;
           }
+          if (event.delta.type === "input_json_delta") {
+            found.inputs.push(event.delta.partial_json);
+          }
           break;
         case "message_delta":
           found.reasons.push(event.delta.stop_reason);
@@ -168,15 +224,18 @@ async function streamed(name: string): Promise<Streamed> {
 }
 
 /** Actio's guess at the question the recorded streams were asked, which `message_start`
- * says, as the count says it; and at the one `message_stood_in.sse` was asked. */
+ * says, as the count says it; at the one `message_stood_in.sse` was asked; and at the
+ * question with the program's two tools, which the recorded calls were asked with. */
 const GUESS = 22;
 const GUESS_STOOD_IN = 20;
+const GUESS_WITH_TOOLS = 147;
 
 function answered(words: string, more: Partial<Streamed> = {}): Streamed {
   return {
     blocks: [[0, "text"]],
     words,
     thought: "",
+    inputs: [],
     model: "standard",
     guessed: GUESS,
     reasons: ["end_turn"],
@@ -224,6 +283,32 @@ const STREAMS: Record<string, Streamed> = {
     "overloaded_error",
     "This server is stopping, and the answer wasn't finished. Try again in a moment.",
   ),
+  "message_called.sse": answered("Let me look. ", {
+    blocks: [
+      [0, "text"],
+      [1, "tool_use"],
+    ],
+    inputs: ['{"city":"Izmir"}'],
+    guessed: GUESS_WITH_TOOLS,
+    reasons: ["tool_use"],
+  }),
+  "message_called_twice.sse": answered("", {
+    blocks: [
+      [0, "thinking"],
+      [1, "tool_use"],
+      [2, "tool_use"],
+    ],
+    thought: "The weather and the time are tools' to say.",
+    inputs: ['{"city":"Izmir"}', "{}"],
+    guessed: GUESS_WITH_TOOLS,
+    reasons: ["tool_use"],
+  }),
+  "message_called_signed.sse": answered("", {
+    blocks: [[0, "tool_use"]],
+    inputs: ['{"city":"Izmir"}'],
+    guessed: GUESS_WITH_TOOLS,
+    reasons: ["tool_use"],
+  }),
 };
 
 describe("a recorded stream of a message", () => {
@@ -253,10 +338,14 @@ function answers(message: Anthropic.Messages.Message): unknown {
 for (const [stream, whole] of [
   ["message.sse", "message.json"],
   ["message_thought.sse", "message_thought.json"],
+  ["message_called.sse", "message_called.json"],
+  ["message_called_signed.sse", "message_called_signed.json"],
 ] as const) {
   it(`the helper makes of ${stream} the message ${whole} is`, async () => {
     // The helper takes all four counters of `message_delta` over those `message_start`
-    // said: its final message has the tokens counted, and not the guess.
+    // said: its final message has the tokens counted, and not the guess. A call's
+    // input is the object its one delta's text makes, and its signature stays beside
+    // it.
     const final = await replaying(stream)
       .messages.stream({
         model: "standard",
@@ -273,6 +362,23 @@ for (const [stream, whole] of [
     expect(answers(final)).toEqual(answers(asked));
   });
 }
+
+it("the helper makes of message_called_twice.sse a thought's block, then a call's block for each", async () => {
+  const final = await replaying("message_called_twice.sse")
+    .messages.stream({ model: "standard", max_tokens: 64, messages: QUESTION })
+    .finalMessage();
+
+  expect(final.content).toEqual([
+    {
+      type: "thinking",
+      thinking: "The weather and the time are tools' to say.",
+      signature: "",
+    },
+    IZMIR,
+    { type: "tool_use", id: "call_2", name: "get_time", input: {} },
+  ]);
+  expect(final.stop_reason).toBe("tool_use");
+});
 
 it("the helper raises an error's stream as the SDK's error, with no status", async () => {
   await expect(

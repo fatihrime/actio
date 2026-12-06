@@ -5,12 +5,13 @@ The files in `fixtures/gateway/anthropic/` are answers of Anthropic's Messages A
 recorded once, on 2026-12-04, from `claude-haiku-5-5` at its API version `2026-10-21`,
 each as the bytes its server sent: a short answer streamed (`words.sse`), the same asked
 whole (`whole.json`), an answer with its thought shown (`thought.sse`), one cut at
-`max_tokens` (`cut_off.sse`), one ended at a stop sequence (`stop_sequence.sse`), and the
-refusal of a model that doesn't exist, asked for as a stream (`not_found.json`). Nothing
-of them was changed but what names the account that asked: a message's id and a
-request's are stand-ins, and so is the thought's signature; and the two bodies end with
-a line break, which their server didn't send. No test asks Anthropic's servers, and no
-command records these again: they are what the API sent that day.
+`max_tokens` (`cut_off.sse`), one ended at a stop sequence (`stop_sequence.sse`), one
+that calls a tool, words and then the call (`tool_call.sse`), and the refusal of a model
+that doesn't exist, asked for as a stream (`not_found.json`). Nothing of them was changed
+but what names the account that asked: a message's id, a request's and a call's are
+stand-ins, and so is the thought's signature; and the two bodies end with a line break,
+which their server didn't send. No test asks Anthropic's servers, and no command records
+these again: they are what the API sent that day.
 
 The gateway's own recorded messages, in `fixtures/gateway/`, which
 `test_gateway_fixtures.py` compares with what the route answers, are held against them
@@ -18,10 +19,14 @@ here, so that what the gateway writes can't drift from what Anthropic's API send
 without a test saying so:
 
 - a streamed message has the real stream's events, in the real stream's order, but for
-  the two kinds the gateway never sends (`REAL_ALONE`);
+  the two kinds the gateway never sends (`REAL_ALONE`), a call's among them since the
+  step that offers tools (ADR 0046);
 - every member the gateway writes, in an event, a whole message or an error, is one the
   real answer of that kind has, with a value of the same JSON type: nothing of the
-  gateway's own invention is in Anthropic's form;
+  gateway's own invention is in Anthropic's form, but the one member it lists
+  (`OURS_ALONE`), which a call's block carries when its model's server gave a thought's
+  signature with it. Below a call's `input` nothing is compared, on either side: what a
+  call is made with is the model's;
 - and what the real answers have that the gateway's don't is the list here, member by
   member, which the decision record states.
 """
@@ -41,7 +46,7 @@ REAL = OURS / "anthropic"
 MESSAGE_STREAMS = "message*.sse"
 """The gateway's recorded streams of messages, as `test_gateway_fixtures.py` names them."""
 
-REAL_STREAMS = ["words.sse", "thought.sse", "cut_off.sse", "stop_sequence.sse"]
+REAL_STREAMS = ["words.sse", "thought.sse", "cut_off.sse", "stop_sequence.sse", "tool_call.sse"]
 
 STAND_IN = "01" + "A" * 22
 """What stands in the recorded answers for the rest of an id, after its prefix."""
@@ -52,6 +57,15 @@ SIGNATURE_STAND_IN = "c2lnbmF0dXJl"
 REAL_ALONE = {"ping", "content_block_delta:signature_delta"}
 """The kinds of event Anthropic's stream has and the gateway's never: the line that
 keeps a silent connection open, and the signature of a thought."""
+
+OURS_ALONE = {
+    ".extra_content": {"object"},
+    ".extra_content.google": {"object"},
+    ".extra_content.google.thought_signature": {"string"},
+}
+"""The one member of the gateway's own, below a call's block, that Anthropic's form
+doesn't have: the signature its model's server gave with the call, in the member a chat
+completion's call has it in (ADR 0038, ADR 0046)."""
 
 type Event = tuple[str, dict[str, Any]]
 type Members = dict[str, set[str]]
@@ -107,8 +121,11 @@ JSON_TYPES = {
 
 def members(value: Any, at: str = "") -> Members:
     """Every member of a JSON value, by its path, with the JSON types found there: a
-    list's members all at one path."""
+    list's members all at one path. Nothing below a call's `input`: what a call is made
+    with is the model's, on either side."""
     found = {at or ".": {JSON_TYPES[type(value)]}}
+    if at.endswith(".input"):
+        return found
     inner: list[tuple[str, Any]] = []
     if isinstance(value, dict):
         inner = [(f"{at}.{name}", part) for name, part in value.items()]
@@ -207,14 +224,16 @@ def test_anthropics_own_stream_says_every_counter_at_its_end(name: str) -> None:
         ("message_stood_in.sse", "words.sse"),
         ("message_thought.sse", "thought.sse"),
         ("message_cut_off.sse", "cut_off.sse"),
+        ("message_called.sse", "tool_call.sse"),
     ],
 )
 def test_a_streamed_message_has_anthropics_events_in_anthropics_order(ours: str, real: str) -> None:
     """The gateway's stream of an answer of words, by the model asked and by one that
-    stood in for it, of a thought and words, and of an answer cut at its longest, is the
-    real stream of such an answer, event for event in its order, each run of a block's
-    deltas taken as one, once the two kinds the gateway never sends are taken out of the
-    real one."""
+    stood in for it, of a thought and words, of an answer cut at its longest, and of
+    words and a call of a tool, is the real stream of such an answer, event for event in
+    its order, each run of a block's deltas taken as one, once the two kinds the gateway
+    never sends are taken out of the real one. A call's input comes in one delta here,
+    where the real stream's comes in several, the first of them empty."""
     theirs = [
         (name, data) for name, data in events_of(REAL / real) if kind(name, data) not in REAL_ALONE
     ]
@@ -223,14 +242,37 @@ def test_a_streamed_message_has_anthropics_events_in_anthropics_order(ours: str,
     assert len(order(theirs)) < len(order(events_of(REAL / real)))  # it had some to take out
 
 
+def test_a_streamed_call_ends_as_anthropics_stream_of_a_call_ends() -> None:
+    """With `tool_use` as why its model stopped, which a program runs the calls it found
+    by; and with its input, all of it, the JSON the real stream's deltas make together."""
+    real, ours = events_of(REAL / "tool_call.sse"), events_of(OURS / "message_called.sse")
+
+    def ended(events: list[Event]) -> str:
+        return str(dict(events)["message_delta"]["delta"]["stop_reason"])
+
+    def inputs(events: list[Event]) -> list[str]:
+        return [
+            data["delta"]["partial_json"]
+            for name, data in events
+            if kind(name, data) == "content_block_delta:input_json_delta"
+        ]
+
+    assert ended(real) == ended(ours) == "tool_use"
+    assert json.loads("".join(inputs(real))) == {"city": "Paris"}
+    assert inputs(real)[0] == ""
+    assert inputs(ours) == ['{"city":"Izmir"}']
+
+
 def test_every_member_of_a_streamed_message_is_one_anthropics_stream_has() -> None:
     """Each event of each recorded stream of the gateway's, by the folder's listing, so
     that one recorded later is held too: its kind is one the real streams have, and
-    every member of it, at any depth, is a member of the real events of that kind, with
-    a value of a JSON type found there. An `error` event, which no real stream recorded
-    here ends with, is held to the body of the real refusal, the same error as a
-    status."""
+    every member of it, at any depth above a call's input, is a member of the real
+    events of that kind, with a value of a JSON type found there; but the one member of
+    the gateway's own, on a signed call's block, and no other. An `error` event, which
+    no real stream recorded here ends with, is held to the body of the real refusal, the
+    same error as a status."""
     refusal = members(body_of(REAL / "not_found.json"))
+    found: dict[str, Members] = {}
 
     assert {path.name for path in OUR_STREAMS} >= {"message.sse", "message_broke_off.sse"}
     for path in OUR_STREAMS:
@@ -239,7 +281,15 @@ def test_every_member_of_a_streamed_message_is_one_anthropics_stream_has() -> No
                 assert foreign(members(data), refusal) == {}, path.name
                 continue
             assert kind(name, data) in REAL_EVENTS, (path.name, name)
-            assert foreign(members(data), REAL_EVENTS[kind(name, data)]) == {}, (path.name, name)
+            beside = foreign(members(data), REAL_EVENTS[kind(name, data)])
+            if beside:
+                found[kind(name, data)] = together(found.get(kind(name, data), {}), beside)
+
+    assert found == {
+        "content_block_start:tool_use": {
+            f".content_block{path}": types for path, types in OURS_ALONE.items()
+        }
+    }
 
 
 def test_what_anthropics_stream_has_and_a_streamed_message_does_not() -> None:
@@ -265,6 +315,7 @@ def test_what_anthropics_stream_has_and_a_streamed_message_does_not() -> None:
             ".message.usage.service_tier",
             ".message.usage.speed",
         ],
+        "content_block_start:tool_use": [".content_block.caller", ".content_block.caller.type"],
         "message_delta": [
             ".delta.container",
             ".delta.stop_details",
@@ -291,22 +342,53 @@ def test_anthropics_stream_names_the_stop_sequence_which_a_streamed_message_neve
     assert "stop_sequence" not in {delta["stop_reason"] for delta in ours}
 
 
-@pytest.mark.parametrize("ours", ["message.json", "message_thought.json"])
-def test_every_member_of_a_whole_message_is_one_anthropics_message_has(ours: str) -> None:
-    """A whole message of the gateway's, as recorded: every member of it is one the real
-    whole message has, with a value of the same JSON type; and a thought's block, which
-    the real one recorded whole doesn't hold, is the block the real stream begins a
-    thought with."""
-    thought = next(
-        data["content_block"]
-        for name, data in events_of(REAL / "thought.sse")
-        if kind(name, data) == "content_block_start:thinking"
-    )
-    real = together(members(body_of(REAL / "whole.json")), members({"content": [thought]}))
+def real_whole_message() -> Members:
+    """The members of a whole message of Anthropic's, with every kind of block the
+    gateway writes in it: the real one recorded whole holds words alone, so a thought's
+    block, and a call's, are the blocks the real streams begin them with, a call's above
+    its `input`, whose members are the model's."""
+    begun = {
+        kind(name, data): data["content_block"]
+        for stream in ("thought.sse", "tool_call.sse")
+        for name, data in events_of(REAL / stream)
+        if name == "content_block_start"
+    }
+    blocks = [begun["content_block_start:thinking"], begun["content_block_start:tool_use"]]
+    return together(members(body_of(REAL / "whole.json")), members({"content": blocks}))
 
-    assert foreign(members(body_of(OURS / ours)), real) == {}
-    assert alone(real, members(body_of(OURS / "message_thought.json"))) == [
+
+WHOLE_MESSAGES = [
+    "message.json",
+    "message_thought.json",
+    "message_called.json",
+    "message_called_signed.json",
+]
+"""The gateway's recorded whole messages, as `test_gateway_fixtures.py` names them."""
+
+
+@pytest.mark.parametrize("ours", WHOLE_MESSAGES)
+def test_every_member_of_a_whole_message_is_one_anthropics_message_has(ours: str) -> None:
+    """A whole message of the gateway's, as recorded: every member of it, above a call's
+    input, is one the real whole message has, with a value of the same JSON type, but
+    the one member of the gateway's own, on a signed call's block, and no other."""
+    beside = foreign(members(body_of(OURS / ours)), real_whole_message())
+
+    if ours == "message_called_signed.json":
+        assert beside == {f".content[]{path}": types for path, types in OURS_ALONE.items()}
+    else:
+        assert beside == {}
+
+
+def test_what_anthropics_whole_message_has_and_the_gateways_do_not() -> None:
+    """The whole of the difference, the gateway's recorded whole messages together: a
+    member the gateway begins to say, or stops saying, changes this list on purpose."""
+    ours = together(*(members(body_of(OURS / name)) for name in WHOLE_MESSAGES))
+
+    assert {path.name for path in OURS.glob("message*.json")} == set(WHOLE_MESSAGES)
+    assert alone(real_whole_message(), ours) == [
         ".container",
+        ".content[].caller",
+        ".content[].caller.type",
         ".diagnostics",
         ".stop_details",
         ".usage.cache_creation",

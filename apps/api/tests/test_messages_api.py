@@ -6,7 +6,11 @@ instructions are, by Actio's own guess, from the catalog alone, and costs nothin
 `POST /v1/messages` answers them with one whole message, asked as a chat completion is,
 by the same body, with the same limits and the same ledger (ADR 0044), or with
 `stream: true` streamed, as Anthropic's API streams one, by the stream a chat completion
-has (ADR 0045). What Anthropic's own SDK makes of them is `test_messages_sdk.py`'s, the
+has (ADR 0045). Both take a program's tools, and a message's model may call them, by a
+chat completion's rules, in Anthropic's form (ADR 0046): what those rules do is held by
+the chat completion's tests (`test_gateway_api.py`), and here that each line of the
+message's form is wired to them. What Anthropic's own SDK makes of them is
+`test_messages_sdk.py`'s, the
 recorded answers `test_gateway_fixtures.py`'s, a program that hangs up over a connection
 `test_turns_live.py`'s, and in process, where its 499 is read, `test_gateway_api.py`'s,
 which has the rest of the gateway.
@@ -21,11 +25,12 @@ or drawn as a key is, for one that no row has."""
 import asyncio
 import json
 import logging
+import math
 import secrets
 import string
 import uuid
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from typing import Any
 
@@ -43,6 +48,7 @@ from actio.api.problems import Problem
 from actio.catalog import Catalog
 from actio.core.budget import Budgets
 from actio.core.settings import Settings
+from actio.core.text import NESTED_AT_MOST
 from actio.identity import accounts
 from actio.identity.models import ApiKey
 from actio.usage.limits import UsageLimits
@@ -56,6 +62,7 @@ from actio_llm import (
     LLMError,
     Message,
     ModelNotFoundError,
+    MustCall,
     ProviderError,
     ProviderUnavailableError,
     ReasoningDelta,
@@ -65,10 +72,13 @@ from actio_llm import (
     TextDelta,
     TookTooLongError,
     ToolCall,
+    ToolResult,
+    ToolSpec,
     Usage,
     User,
     call_tokens,
     prompt_tokens,
+    signature_tokens,
     tokens_in,
 )
 
@@ -102,10 +112,15 @@ NOT_CAUGHT = "Something went wrong on the server. Its log says what happened."
 """What a mistake of the API's own is answered with, an exception nobody caught."""
 WRONG_FORM = "The request doesn't have the expected form"
 
-TOOLS = "`tools`: The tokens of tools aren't counted here: leave `tools` out, or send it empty."
-NOT_TEXT = (
-    "Only text is taken in a message here: send its `content` as a string, or as a list of"
-    " blocks of type `text`."
+NOT_TAKEN_FROM_A_QUESTION = (
+    "A `user` message here holds blocks of type `text`, and of type `tool_result` for the"
+    " result of an earlier answer's call: send its `content` as a string, or as a list of"
+    " such blocks."
+)
+NOT_TAKEN_FROM_AN_ANSWER = (
+    "An earlier answer here holds blocks of type `text`, of type `tool_use` for its calls of"
+    " tools, and of type `thinking` or `redacted_thinking`, which are passed over: send its"
+    " `content` as a string, or as a list of such blocks."
 )
 NOT_TEXT_IN_SYSTEM = (
     "Only text is taken in the instructions here: send `system` as a string, or as a list"
@@ -156,6 +171,24 @@ def assistant(content: Any) -> dict[str, Any]:
 def text(words: str, **more: Any) -> dict[str, Any]:
     """A block of text, with `more` members."""
     return {"type": "text", "text": words, **more}
+
+
+def tool_use(
+    call_id: str = "call_1", name: str = "get_weather", given: Any = None, **more: Any
+) -> dict[str, Any]:
+    """A call of a tool in an earlier answer, as a program sends it back: with `given` as
+    its input, none for `None`, and `more` members."""
+    return {"type": "tool_use", "id": call_id, "name": name, "input": given or {}, **more}
+
+
+def tool_result(call_id: str = "call_1", content: Any = "Sunny, 18 degrees.", **more: Any) -> Any:
+    """A tool's result, as a program sends it, with `more` members."""
+    return {"type": "tool_result", "tool_use_id": call_id, "content": content, **more}
+
+
+def signed(signature: Any) -> dict[str, Any]:
+    """What a call is said with beside it, and sent back with, for its signature."""
+    return {"extra_content": {"google": {"thought_signature": signature}}}
 
 
 def counting(*messages: Any, model: str = "standard", **more: Any) -> dict[str, Any]:
@@ -445,6 +478,111 @@ COUNTS: dict[str, tuple[dict[str, Any], list[Message]]] = {
             User("Thanks!"),
         ],
     ),
+    "an earlier answer's call, and its result": (
+        counting(
+            user("Weather in İzmir?"),
+            assistant(
+                [
+                    text("Let me look."),
+                    tool_use(given={"city": "İzmir"}, caller={"type": "direct"}),
+                ]
+            ),
+            user([tool_result(is_error=False, cache_control={"type": "ephemeral"})]),
+        ),
+        [
+            User("Weather in İzmir?"),
+            Assistant(
+                "Let me look.", tool_calls=(ToolCall("call_1", "get_weather", {"city": "İzmir"}),)
+            ),
+            ToolResult("call_1", "get_weather", "Sunny, 18 degrees."),
+        ],
+    ),
+    "an answer's calls among its words and thought, one with its signature": (
+        counting(
+            user("Weather here, and the time?"),
+            assistant(
+                [
+                    {"type": "thinking", "thinking": "Weather, then time.", "signature": ""},
+                    text("Two looks."),
+                    tool_use("a", "get_weather", {"city": "Bursa"}, **signed("Q2lj")),
+                    text("And the time."),
+                    tool_use("b", "get_time"),
+                ]
+            ),
+            user([tool_result("a", "Sunny."), tool_result("b", "Noon.")]),
+        ),
+        [
+            User("Weather here, and the time?"),
+            Assistant(
+                "Two looks.\nAnd the time.",
+                tool_calls=(
+                    ToolCall("a", "get_weather", {"city": "Bursa"}, "Q2lj"),
+                    ToolCall("b", "get_time", {}),
+                ),
+            ),
+            ToolResult("a", "get_weather", "Sunny."),
+            ToolResult("b", "get_time", "Noon."),
+        ],
+    ),
+    "results, then words": (
+        counting(
+            QUESTION,
+            assistant([tool_use("a"), tool_use("b", "get_time")]),
+            user([tool_result("a", "Sunny."), tool_result("b", "Noon."), text("Which is it?")]),
+        ),
+        [
+            User("Name a bike part."),
+            Assistant(
+                "",
+                tool_calls=(ToolCall("a", "get_weather", {}), ToolCall("b", "get_time", {})),
+            ),
+            ToolResult("a", "get_weather", "Sunny."),
+            ToolResult("b", "get_time", "Noon."),
+            User("Which is it?"),
+        ],
+    ),
+    "a result of text blocks, and results of nothing": (
+        counting(
+            QUESTION,
+            assistant([tool_use("a"), tool_use("b"), tool_use("c"), tool_use("d")]),
+            user(
+                [
+                    tool_result("a", [text("Sunny,"), text("18 degrees.")]),
+                    {"type": "tool_result", "tool_use_id": "b"},
+                    tool_result("c", None),
+                    tool_result("d", []),
+                ]
+            ),
+        ),
+        [
+            User("Name a bike part."),
+            Assistant(
+                "",
+                tool_calls=tuple(ToolCall(one, "get_weather", {}) for one in ("a", "b", "c", "d")),
+            ),
+            ToolResult("a", "get_weather", "Sunny,\n18 degrees."),
+            ToolResult("b", "get_weather", ""),
+            ToolResult("c", "get_weather", ""),
+            ToolResult("d", "get_weather", ""),
+        ],
+    ),
+    "a result named by the latest call of its id": (
+        counting(
+            QUESTION,
+            assistant([tool_use("call_1", "get_weather")]),
+            user([tool_result("call_1", "Sunny.")]),
+            assistant([tool_use("call_1", "get_time")]),
+            user([tool_result("call_1", "Noon.")]),
+        ),
+        [
+            User("Name a bike part."),
+            Assistant("", tool_calls=(ToolCall("call_1", "get_weather", {}),)),
+            ToolResult("call_1", "get_weather", "Sunny."),
+            Assistant("", tool_calls=(ToolCall("call_1", "get_time", {}),)),
+            ToolResult("call_1", "get_time", "Noon."),
+        ],
+    ),
+    "no blocks at all": (counting(user([])), [User("")]),
 }
 
 
@@ -454,7 +592,8 @@ async def test_a_count_is_the_guess_at_the_neutral_messages_the_request_stands_f
 ) -> None:
     """Made by the very function a chat completion's guess is made by, of the messages
     as the model would be sent them: the instructions first, then each message in its
-    order, a list's texts joined, and nothing added."""
+    order, a list's texts joined, an earlier answer's calls and their results among
+    them, and nothing added. A model that isn't sent signatures reads none."""
     lineup.add("standard")
     opened = await gateway.opened(lineup.catalog())
     sent, stands_for = COUNTS[case]
@@ -470,13 +609,113 @@ async def test_a_count_is_the_guess_at_the_neutral_messages_the_request_stands_f
 def test_a_requests_neutral_messages_have_their_roles_and_their_order(case: str) -> None:
     """The guess counts a message the same whatever its role and wherever it stands, and
     a line break as nothing: so the count alone holds neither a message's role, nor the
-    order, nor what a list's texts are joined by. A later request's models are sent
-    these very messages."""
+    order, nor what a list's texts are joined by, nor a call's id, a result's name or a
+    signature. A later request's models are sent these very messages: an earlier answer
+    with its calls, each with its id, name, input and signature; and a `user` message's
+    results first, each named by the latest call of its id before it, then its words,
+    when it has some or no result at all."""
     sent, stands_for = COUNTS[case]
     request = AnthropicCountTokensRequest.model_validate(sent)
 
     assert anthropic_format.refused(request) is None
     assert anthropic_format.messages_of(request) == stands_for
+
+
+@pytest.mark.parametrize(
+    ("extra", "taken"),
+    [
+        ({}, ""),
+        ({"extra_content": None}, ""),
+        ({"extra_content": {}}, ""),
+        ({"extra_content": {"google": None}}, ""),
+        ({"extra_content": {"google": {}}}, ""),
+        (signed(None), ""),
+        (signed(""), ""),
+        (
+            {"extra_content": {"google": {"thought_signature": "Q2lj", "more": 1}, "other": 2}},
+            "Q2lj",
+        ),
+    ],
+)
+def test_an_earlier_calls_signature_is_taken_by_a_chat_completions_rule(
+    extra: Any, taken: str
+) -> None:
+    """Left out, `null` or empty at any of its three levels, none; members beside it
+    passed over (ADR 0038, decision 7)."""
+    request = AnthropicCountTokensRequest.model_validate(
+        counting(QUESTION, assistant([tool_use(**extra)]), user([tool_result()]))
+    )
+
+    [_, answer, _] = anthropic_format.messages_of(request)
+
+    assert answer == Assistant("", tool_calls=(ToolCall("call_1", "get_weather", {}, taken),))
+
+
+WEATHER: dict[str, Any] = {
+    "name": "get_weather",
+    "description": "The weather in a city, now.",
+    "input_schema": {
+        "type": "object",
+        "properties": {"city": {"type": "string"}},
+        "required": ["city"],
+    },
+    "cache_control": {"type": "ephemeral"},
+    "strict": True,
+    "input_examples": [{"city": "Bursa"}],
+}
+"""A tool a program offers, as Anthropic's API takes one: the members beside the three
+are passed over."""
+WEATHER_SPEC = ToolSpec(
+    "get_weather",
+    "The weather in a city, now.",
+    {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]},
+)
+"""`WEATHER`, as the model is offered it, in the neutral format."""
+CLOCK: dict[str, Any] = {"type": "custom", "name": "get_time"}
+"""A tool with no description and no schema, of the one type taken."""
+CLOCK_SPEC = ToolSpec("get_time", "", {"type": "object", "properties": {}})
+
+SIGNATURE = "Q2lj" * 100
+"""A thought's signature of 400 characters: 100 tokens by Actio's guess."""
+
+LOOPED = (
+    user("Weather in İzmir?"),
+    assistant([tool_use(given={"city": "İzmir"}, **signed(SIGNATURE))]),
+    user([tool_result()]),
+)
+"""The loop's next request's messages: a question, an earlier answer's call with its
+signature, and its result."""
+LOOPED_AS_SENT: list[Message] = [
+    User("Weather in İzmir?"),
+    Assistant("", tool_calls=(ToolCall("call_1", "get_weather", {"city": "İzmir"}, SIGNATURE),)),
+    ToolResult("call_1", "get_weather", "Sunny, 18 degrees."),
+]
+"""`LOOPED`, as the models are sent it."""
+
+
+async def test_a_count_reads_the_tools_the_model_is_shown_and_the_signatures_it_is_sent(
+    gateway: Gateway, lineup: Any
+) -> None:
+    """The guess a message is asked by, of the messages and the tools shown to the model,
+    more than without them; none with a `tool_choice` of type `none`, which shows the
+    model none; and the signatures of the earlier calls for a model that is sent them,
+    and for no other (ADR 0038)."""
+    lineup.add("standard")
+    lineup.add("signed", thought_signatures=True)
+    opened = await gateway.opened(lineup.catalog())
+    tools = [WEATHER, CLOCK]
+
+    offered = await opened.count(counting(*LOOPED, tools=tools))
+    without = await opened.count(counting(*LOOPED))
+    shown_none = await opened.count(counting(*LOOPED, tools=tools, tool_choice={"type": "none"}))
+    to_signed = await opened.count(counting(*LOOPED, tools=tools, model="signed"))
+
+    with_tools = prompt_tokens(LOOPED_AS_SENT, (WEATHER_SPEC, CLOCK_SPEC))
+    assert offered.json() == {"input_tokens": with_tools}
+    assert with_tools > prompt_tokens(LOOPED_AS_SENT)
+    assert without.json() == shown_none.json() == {"input_tokens": prompt_tokens(LOOPED_AS_SENT)}
+    assert signature_tokens(LOOPED_AS_SENT) == 100
+    assert to_signed.json() == {"input_tokens": with_tools + 100}
 
 
 @pytest.mark.parametrize(
@@ -543,10 +782,10 @@ PASSED_OVER: dict[str, tuple[dict[str, Any], dict[str, str]]] = {
             assistant("A chain."),
             user("And another?"),
             thinking={"type": "enabled", "budget_tokens": 2048},
-            tool_choice={"type": "any"},
             metadata={"user_id": THOUGHT},
             output_config={"effort": "high"},
             tools=[],
+            tool_choice={"type": "auto", "disable_parallel_tool_use": True},
             mcp_servers=[{"name": THOUGHT}],
         ),
         {},
@@ -579,9 +818,10 @@ async def test_what_a_model_thought_and_what_is_passed_over_change_the_count_by_
 async def test_a_messages_own_members_are_passed_over_by_the_count_whatever_they_say(
     gateway: Gateway, lineup: Any
 ) -> None:
-    """The count shares its reading of the model, the messages and the instructions with
-    a message's request (ADR 0044), and nothing else: what a message takes, or refuses
-    by name or for its form, is passed over here, as any member the count doesn't know."""
+    """The count shares its reading of the model, the messages, the instructions and the
+    tools with a message's request (ADR 0044, ADR 0046), and nothing else: what a message
+    takes, or refuses by name or for its form, is passed over here, as any member the
+    count doesn't know."""
     lineup.add("standard")
     opened = await gateway.opened(lineup.catalog())
 
@@ -608,13 +848,9 @@ A_PICTURE = {
 }
 
 REFUSED: dict[str, tuple[dict[str, Any], str]] = {
-    "tools": (
-        counting(QUESTION, tools=[{"name": "get_weather", "input_schema": {"type": "object"}}]),
-        TOOLS,
-    ),
     "an image in a message": (
         counting(user([text("What is this part?"), A_PICTURE])),
-        f"`messages[0].content[1].type`: {NOT_TEXT}",
+        f"`messages[0].content[1].type`: {NOT_TAKEN_FROM_A_QUESTION}",
     ),
     "a document in a message": (
         counting(
@@ -622,31 +858,15 @@ REFUSED: dict[str, tuple[dict[str, Any], str]] = {
             assistant("A chain."),
             user([{"type": "document", "source": {"type": "text", "data": "MARKER"}}]),
         ),
-        f"`messages[2].content[0].type`: {NOT_TEXT}",
-    ),
-    "a call of a tool in an earlier answer": (
-        counting(
-            QUESTION,
-            assistant(
-                [
-                    text("Let me look."),
-                    {"type": "tool_use", "id": "toolu_1", "name": "find", "input": {}},
-                ]
-            ),
-        ),
-        f"`messages[1].content[1].type`: {NOT_TEXT}",
-    ),
-    "a tool's result": (
-        counting(user([{"type": "tool_result", "tool_use_id": "toolu_1", "content": "MARKER"}])),
-        f"`messages[0].content[0].type`: {NOT_TEXT}",
+        f"`messages[2].content[0].type`: {NOT_TAKEN_FROM_A_QUESTION}",
     ),
     "a block of a kind nobody knows": (
         counting(user([{"type": "MARKER", "text": "MARKER"}])),
-        f"`messages[0].content[0].type`: {NOT_TEXT}",
+        f"`messages[0].content[0].type`: {NOT_TAKEN_FROM_A_QUESTION}",
     ),
     "a thought in a question, which no model wrote": (
         counting(user([{"type": "thinking", "thinking": "MARKER", "signature": "c2ln"}])),
-        f"`messages[0].content[0].type`: {NOT_TEXT}",
+        f"`messages[0].content[0].type`: {NOT_TAKEN_FROM_A_QUESTION}",
     ),
     "an image in the instructions": (
         counting(QUESTION, system=[text("Answer in one word."), A_PICTURE]),
@@ -1268,7 +1488,7 @@ async def test_a_member_passed_over_changes_nothing(gateway: Gateway, lineup: An
     model = lineup.add("standard", TextDelta("Fine."), DONE)
     opened = await gateway.opened(lineup.catalog())
     passed_over: dict[str, Any] = {
-        "tool_choice": {"type": "any"},
+        "tool_choice": {"type": "auto", "disable_parallel_tool_use": True},
         "top_k": 5,
         "metadata": {"user_id": "MARKER"},
         "service_tier": "auto",
@@ -1306,9 +1526,18 @@ async def test_a_member_passed_over_changes_nothing(gateway: Gateway, lineup: An
 
 # --- What is refused, and what it leaves ----------------------------------------------
 
-NO_TOOLS = (
-    "`tools`: A model isn't offered tools at `/v1/messages`: leave `tools` out, or send it"
-    " empty. `POST /v1/chat/completions` takes them."
+OTHER_TOOL = (
+    "Only a tool the program runs is offered to a model here, of type `custom` or with no"
+    " type: Anthropic's own tools, which its servers run or define, aren't."
+)
+NO_THREAD = (
+    "No conversation is kept here between requests: leave `thread` out, and send every"
+    " message of the conversation with each request. An SDK's tool runner does so when it"
+    " is created with its `thread` as false."
+)
+CHOICE_TYPE = (
+    "A `tool_choice` here is of type `auto`, `any`, `none`, or `tool` with the `name` of one"
+    " of the request's tools."
 )
 JSON_FORM = (
     "`output_config.format`: An answer is written as text here, never in JSON's form: leave"
@@ -1320,9 +1549,9 @@ CANT_THINK = (
 )
 
 REFUSED_HERE: dict[str, tuple[dict[str, Any], str]] = {
-    "tools": (
-        asked_for(QUESTION, tools=[{"name": "MARKER", "input_schema": {"type": "object"}}]),
-        NO_TOOLS,
+    "one of Anthropic's own tools": (
+        asked_for(QUESTION, tools=[{"type": "web_search_20250305", "name": "web_search"}]),
+        f"`tools[0].type`: {OTHER_TOOL}",
     ),
     "an answer in JSON's form": (
         asked_for(
@@ -1336,11 +1565,11 @@ REFUSED_HERE: dict[str, tuple[dict[str, Any], str]] = {
     ),
     "an image in a message": (
         asked_for(user([text("What is this part?"), A_PICTURE])),
-        f"`messages[0].content[1].type`: {NOT_TEXT}",
+        f"`messages[0].content[1].type`: {NOT_TAKEN_FROM_A_QUESTION}",
     ),
     "a thought in a question": (
         asked_for(user([{"type": "thinking", "thinking": "MARKER", "signature": "c2ln"}])),
-        f"`messages[0].content[0].type`: {NOT_TEXT}",
+        f"`messages[0].content[0].type`: {NOT_TAKEN_FROM_A_QUESTION}",
     ),
     "an image in the instructions": (
         asked_for(QUESTION, system=[text("Answer in one word."), A_PICTURE]),
@@ -1380,21 +1609,24 @@ async def test_what_isnt_done_here_is_refused_by_name_and_reaches_no_model(
 async def test_the_requests_own_members_are_refused_before_its_instructions_and_messages(
     gateway: Gateway, lineup: Any
 ) -> None:
-    """`tools`, then `output_config.format`, then a block of `system`, then a message:
-    each taken away in turn, the next is said. Asked to be streamed, which is taken, as
-    every refusal is a status, before anything of a stream."""
+    """A `thread`, then `tools`, then `tool_choice`, then `output_config.format`, then a
+    block of `system`, then a message: each taken away in turn, the next is said. Asked
+    to be streamed, which is taken, as every refusal is a status, before anything of a
+    stream."""
     lineup.add("standard", TextDelta("Never."), DONE)
     opened = await gateway.opened(lineup.catalog())
     sent = asked_for(
         user([A_PICTURE]),
         system=[A_PICTURE],
         stream=True,
-        tools=[{"name": "get_weather"}],
+        thread={"type": "create"},
+        tools=[{"type": "bash_20250124", "name": "bash"}],
+        tool_choice={"type": "MARKER"},
         output_config={"format": {"type": "json_schema"}},
     )
     said: list[str] = []
 
-    for member in ("tools", "output_config", "system", None):
+    for member in ("thread", "tools", "tool_choice", "output_config", "system", None):
         response = await opened.message(sent)
         assert (response.status_code, response.headers["content-type"]) == (400, JSON)
         said.append(response.json()["error"]["message"])
@@ -1402,10 +1634,12 @@ async def test_the_requests_own_members_are_refused_before_its_instructions_and_
             del sent[member]
 
     assert said == [
-        NO_TOOLS,
+        f"`thread`: {NO_THREAD}",
+        f"`tools[0].type`: {OTHER_TOOL}",
+        f"`tool_choice.type`: {CHOICE_TYPE}",
         JSON_FORM,
         f"`system[0].type`: {NOT_TEXT_IN_SYSTEM}",
-        f"`messages[0].content[0].type`: {NOT_TEXT}",
+        f"`messages[0].content[0].type`: {NOT_TAKEN_FROM_A_QUESTION}",
     ]
 
 
@@ -1787,9 +2021,9 @@ async def test_a_model_that_failed_is_answered_in_anthropics_form_and_costs_noth
 async def test_a_call_by_the_model_offered_no_tools_is_the_502_that_says_it_was_counted(
     gateway: Gateway, lineup: Any, server_ids: Any, db: AsyncSession
 ) -> None:
-    """A message offers no tools: a model that calls one all the same failed, as a chat
-    completion's does, and what it wrote is counted by guess, the call by its own, which
-    the error says, with `x-should-retry: false`."""
+    """A message that offers no tools: a model that calls one all the same failed, as a
+    chat completion's does, and what it wrote is counted by guess, the call by its own,
+    which the error says, with `x-should-retry: false`."""
     call = ToolCall("call_1", "get_weather", {"city": "İzmir"})
     lineup.add("standard", call, Finish(FinishReason.TOOL_CALLS, Usage(12, 5)))
     opened = await gateway.opened(lineup.catalog())
@@ -2035,16 +2269,24 @@ def shape(events: list[dict[str, Any]]) -> list[str]:
 
 
 def blocks_of(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The blocks a program makes of a stream's events, as a whole message has them."""
+    """The blocks a program makes of a stream's events, as a whole message has them: a
+    call's input the JSON its deltas' text makes, once its block has stopped, as both of
+    Anthropic's SDKs make it."""
     made: list[dict[str, Any]] = []
+    inputs: dict[int, str] = {}
     for event in events:
         if event["type"] == "content_block_start":
             assert event["index"] == len(made)
             made.append(dict(event["content_block"]))
         elif event["type"] == "content_block_delta":
             delta = event["delta"]
+            if delta["type"] == "input_json_delta":
+                inputs[event["index"]] = inputs.get(event["index"], "") + delta["partial_json"]
+                continue
             member = "thinking" if delta["type"] == "thinking_delta" else "text"
             made[event["index"]][member] += delta[member]
+        elif event["type"] == "content_block_stop" and event["index"] in inputs:
+            made[event["index"]]["input"] = json.loads(inputs[event["index"]])
     return made
 
 
@@ -2225,12 +2467,14 @@ async def test_a_stand_in_is_named_at_message_start_with_what_it_reads(
     gateway: Gateway, lineup: Any, server_ids: Any, db: AsyncSession
 ) -> None:
     """The asked model failed before its first word: `message_start` names the one asked
-    in its place, and the guess at what that one reads; the ledger's row is the asked
-    model's, at its price. The number alone doesn't say whose reading it is: a message's
-    messages carry no thought's signature, the one thing two models read differently, so
-    every model here reads the request as the same number of tokens."""
+    in its place, and the guess at what that one reads, which differs from the asked
+    model's: the request's earlier call carries a thought's signature, which the stand-in
+    is sent and the asked model isn't. `count_tokens` says each one's for its name. The
+    ledger's row is the asked model's, at its price."""
     lineup.add("deep", ProviderUnavailableError("busy"), then=["plain"])
-    lineup.add("plain", TextDelta("From the "), TextDelta("stand-in."), DONE)
+    lineup.add(
+        "plain", TextDelta("From the "), TextDelta("stand-in."), DONE, thought_signatures=True
+    )
     catalog = lineup.catalog()
     plans = gateway.plans(
         catalog,
@@ -2241,11 +2485,14 @@ async def test_a_stand_in_is_named_at_message_start_with_what_it_reads(
     )
     opened = await gateway.opened(catalog, plans=plans)
 
-    response = await opened.message(streamed_for(QUESTION, model="deep"))
+    response = await opened.message(streamed_for(*LOOPED, model="deep"))
+    deep = (await opened.count(counting(*LOOPED, model="deep"))).json()["input_tokens"]
+    plain = (await opened.count(counting(*LOOPED, model="plain"))).json()["input_tokens"]
 
-    reads = catalog.get("plain").reads(prompt_tokens([User("Name a bike part.")]), 0)
+    assert deep == prompt_tokens(LOOPED_AS_SENT)
+    assert plain == deep + signature_tokens(LOOPED_AS_SENT) > deep
     assert events_of(response) == [
-        started(server_ids.made[-1], reads, model="plain"),
+        started(server_ids.made[-1], plain, model="plain"),
         begins(0, "text"),
         piece(0, "text", "From the "),
         piece(0, "text", "stand-in."),
@@ -2724,6 +2971,1090 @@ async def test_the_log_names_the_key_first_and_nothing_of_the_messages_or_the_an
     )
     assert sum("counts that can't be right" in m for m in caplog.messages) == 1
     assert sum("the model failed (StreamInterruptedError)" in m for m in caplog.messages) == 1
+    for record in caplog.records:
+        written = " ".join([record.getMessage(), str(record.args), record.exc_text or ""])
+        assert "MARK" not in written, record.getMessage()
+
+
+# --- A program's own tools --------------------------------------------------------------
+#
+# A message's model may call the tools its program offers, by a chat completion's rules,
+# in Anthropic's form (ADR 0046). What the rules do, the tools shown, a call required, one
+# call, calls dropped and counted, is held by the chat completion's tests, through the
+# body both routes share; here, each line of the message's own form and wiring.
+
+CALLS_DONE = Finish(FinishReason.TOOL_CALLS, Usage(input_tokens=12, output_tokens=5))
+"""An answer's last event when its model called tools, with its provider's count."""
+IZMIR = ToolCall("call_1", "get_weather", {"city": "İzmir", "days": [1, 2]})
+"""A call as a model's client hands it on: whole, its arguments read."""
+THE_TIME = ToolCall("call_2", "get_time", {})
+"""A call of no arguments."""
+SIGNED_IZMIR = replace(IZMIR, signature="Q2lj")
+"""`IZMIR`, with the signature its model's server gave with it, as the Gemini API's do."""
+CANT_CALL = "`tools`: This model can't call tools: leave `tools` out, or ask another model."
+NOT_CALLED = (
+    "The model didn't call a tool, as the request's `tool_choice` requires. Try again, or"
+    ' send `tool_choice` as {"type": "auto"}.'
+)
+COUNTED = "What the model wrote was counted against this key's account."
+SAME_NAME = "Two tools of this request have the same name: give each a name of its own."
+CHOICE_UNNAMED = (
+    "A `tool_choice` of type `tool` names the tool the model has to call: send its `name`,"
+    " one of the request's tools."
+)
+NO_TOOL_TO_CALL = (
+    "The request offers no tool, so none can be required: send its `tools`, or leave"
+    " `tool_choice` out."
+)
+NOT_OFFERED = (
+    "`tool_choice` names a tool that `tools` doesn't offer: name one of them, by its `name`."
+)
+RESULT_AFTER_TEXT = (
+    "A tool's result comes before any text in its message: send the blocks of type"
+    " `tool_result` first, then the words."
+)
+UNANSWERED = (
+    "A tool's result is the result of a call that an earlier answer in the request made:"
+    " its `tool_use_id` is the `id` of no block of type `tool_use` before it."
+)
+NOT_TEXT_IN_RESULT = (
+    "Only text is taken in a tool's result here: send its `content` as a string, or as a"
+    " list of blocks of type `text`."
+)
+WEATHER_QUESTION = user("Weather in İzmir?")
+
+
+def with_tools(*messages: Any, **more: Any) -> dict[str, Any]:
+    """A request for a message that answers `messages`, a question of the weather unless
+    they are given, which offers `WEATHER` and `CLOCK`, with `more` members."""
+    return asked_for(*(messages or (WEATHER_QUESTION,)), **({"tools": [WEATHER, CLOCK]} | more))
+
+
+def a_call(call: ToolCall, **more: Any) -> dict[str, Any]:
+    """A call, as a whole message's block of type `tool_use` says it, with `more`
+    members."""
+    return {
+        "type": "tool_use",
+        "id": call.id,
+        "name": call.name,
+        "input": dict(call.arguments),
+        **more,
+    }
+
+
+def call_begins(index: int, call: ToolCall, **more: Any) -> dict[str, Any]:
+    """`content_block_start` of a call's block at `index`: its input empty, and `more`
+    members."""
+    block = {"type": "tool_use", "id": call.id, "name": call.name, "input": {}, **more}
+    return {"type": "content_block_start", "index": index, "content_block": block}
+
+
+def call_input(index: int, written: str) -> dict[str, Any]:
+    """`content_block_delta` of a call's block at `index`: all of its input, `written`."""
+    delta = {"type": "input_json_delta", "partial_json": written}
+    return {"type": "content_block_delta", "index": index, "delta": delta}
+
+
+async def asked_at(opened: Opened, path: str, body: Any) -> httpx.Response:
+    """Ask `path` for `body` with the account's key, and wait for the answer."""
+    return await asyncio.wait_for(
+        opened.program.post(path, json=body, headers=bearer(opened.key)), PATIENCE_S
+    )
+
+
+async def sent_as_text(opened: Opened, path: str, body: Any) -> httpx.Response:
+    """Ask `path` for `body`, as Python's own `json` writes it: `NaN` and `Infinity` as
+    they are, which a client's `json=` refuses to write, and half a surrogate pair as its
+    escape."""
+    return await asyncio.wait_for(
+        opened.program.post(
+            path,
+            content=json.dumps(body).encode(),
+            headers=bearer(opened.key) | {"content-type": JSON},
+        ),
+        PATIENCE_S,
+    )
+
+
+TOOLS_REFUSED: dict[str, tuple[dict[str, Any], str]] = {
+    "one of Anthropic's own tools, beside the program's": (
+        {
+            "messages": [QUESTION],
+            "tools": [
+                WEATHER,
+                {"type": "web_search_20250305", "name": "web_search", "max_uses": 5},
+            ],
+        },
+        f"`tools[1].type`: {OTHER_TOOL}",
+    ),
+    "a toolset of Anthropic's, which has no name": (
+        {"messages": [QUESTION], "tools": [{"type": "mcp_toolset", "mcp_server_name": "MARKER"}]},
+        f"`tools[0].type`: {OTHER_TOOL}",
+    ),
+    "a tool of Anthropic's whose name and schema are no tool's here": (
+        {
+            "messages": [QUESTION],
+            "tools": [
+                {"type": "text_editor_20250728", "name": "MARKER!", "input_schema": "MARKER"}
+            ],
+        },
+        f"`tools[0].type`: {OTHER_TOOL}",
+    ),
+    "a tool of a type nobody knows": (
+        {"messages": [QUESTION], "tools": [{"type": "MARKER"}]},
+        f"`tools[0].type`: {OTHER_TOOL}",
+    ),
+    "two tools of one name": (
+        {"messages": [QUESTION], "tools": [WEATHER, CLOCK, WEATHER]},
+        f"`tools[2].name`: {SAME_NAME}",
+    ),
+    "a choice of a type nobody knows": (
+        {"messages": [QUESTION], "tools": [WEATHER], "tool_choice": {"type": "MARKER"}},
+        f"`tool_choice.type`: {CHOICE_TYPE}",
+    ),
+    "a choice in OpenAI's form": (
+        {
+            "messages": [QUESTION],
+            "tools": [WEATHER],
+            "tool_choice": {"type": "function", "function": {"name": "get_weather"}},
+        },
+        f"`tool_choice.type`: {CHOICE_TYPE}",
+    ),
+    "a tool to call, unnamed": (
+        {"messages": [QUESTION], "tools": [WEATHER], "tool_choice": {"type": "tool"}},
+        f"`tool_choice.name`: {CHOICE_UNNAMED}",
+    ),
+    "a tool to call, named by nothing": (
+        {"messages": [QUESTION], "tools": [WEATHER], "tool_choice": {"type": "tool", "name": ""}},
+        f"`tool_choice.name`: {CHOICE_UNNAMED}",
+    ),
+    "a call required with no tools": (
+        {"messages": [QUESTION], "tool_choice": {"type": "any"}},
+        f"`tool_choice`: {NO_TOOL_TO_CALL}",
+    ),
+    "a call required with tools that are none": (
+        {"messages": [QUESTION], "tools": [], "tool_choice": {"type": "any"}},
+        f"`tool_choice`: {NO_TOOL_TO_CALL}",
+    ),
+    "a tool to call, with no tools": (
+        {"messages": [QUESTION], "tool_choice": {"type": "tool", "name": "MARKER"}},
+        f"`tool_choice`: {NO_TOOL_TO_CALL}",
+    ),
+    "a tool to call that no tool is": (
+        {
+            "messages": [QUESTION],
+            "tools": [CLOCK],
+            "tool_choice": {"type": "tool", "name": "MARKER"},
+        },
+        f"`tool_choice.name`: {NOT_OFFERED}",
+    ),
+    "a result of no call": (
+        {"messages": [user([tool_result("MARKER")])]},
+        f"`messages[0].content[0].tool_use_id`: {UNANSWERED}",
+    ),
+    "a result of a call made after it": (
+        {"messages": [user([tool_result()]), assistant([tool_use()])]},
+        f"`messages[0].content[0].tool_use_id`: {UNANSWERED}",
+    ),
+    "a result of an id matched exactly": (
+        {"messages": [QUESTION, assistant([tool_use("Call_1")]), user([tool_result("call_1")])]},
+        f"`messages[2].content[0].tool_use_id`: {UNANSWERED}",
+    ),
+    "a result after words": (
+        {
+            "messages": [
+                QUESTION,
+                assistant([tool_use()]),
+                user([text("MARKER"), tool_result(content="MARKER")]),
+            ]
+        },
+        f"`messages[2].content[1].type`: {RESULT_AFTER_TEXT}",
+    ),
+    "an image in a tool's result": (
+        {
+            "messages": [
+                QUESTION,
+                assistant([tool_use()]),
+                user([tool_result(content=[text("MARKER"), A_PICTURE])]),
+            ]
+        },
+        f"`messages[2].content[0].content[1].type`: {NOT_TEXT_IN_RESULT}",
+    ),
+    "a call in a tool's result": (
+        {
+            "messages": [
+                QUESTION,
+                assistant([tool_use()]),
+                user([tool_result(content=[tool_use("MARKER")])]),
+            ]
+        },
+        f"`messages[2].content[0].content[0].type`: {NOT_TEXT_IN_RESULT}",
+    ),
+    "a call in a question": (
+        {"messages": [user([text("Weather?"), tool_use("MARKER", "MARKER")])]},
+        f"`messages[0].content[1].type`: {NOT_TAKEN_FROM_A_QUESTION}",
+    ),
+    "a result in an earlier answer": (
+        {"messages": [QUESTION, assistant([tool_use(), tool_result(content="MARKER")])]},
+        f"`messages[1].content[1].type`: {NOT_TAKEN_FROM_AN_ANSWER}",
+    ),
+    "an image in an earlier answer": (
+        {"messages": [QUESTION, assistant([text("Here it is."), A_PICTURE])]},
+        f"`messages[1].content[1].type`: {NOT_TAKEN_FROM_AN_ANSWER}",
+    ),
+    "a call of a server's own tool in an earlier answer": (
+        {
+            "messages": [
+                QUESTION,
+                assistant(
+                    [
+                        {
+                            "type": "server_tool_use",
+                            "id": "srvtoolu_1",
+                            "name": "web_search",
+                            "input": 7,
+                        }
+                    ]
+                ),
+            ]
+        },
+        f"`messages[1].content[0].type`: {NOT_TAKEN_FROM_AN_ANSWER}",
+    ),
+    "a server's result of a form of its own in an earlier answer": (
+        {
+            "messages": [
+                QUESTION,
+                assistant(
+                    [
+                        {
+                            "type": "web_search_tool_result",
+                            "tool_use_id": 7,
+                            "content": {
+                                "type": "web_search_tool_result_error",
+                                "error_code": "MARKER",
+                            },
+                        }
+                    ]
+                ),
+            ]
+        },
+        f"`messages[1].content[0].type`: {NOT_TAKEN_FROM_AN_ANSWER}",
+    ),
+    "a call in the instructions": (
+        {"messages": [QUESTION], "system": [text("Be brief."), tool_use(name="MARKER")]},
+        f"`system[1].type`: {NOT_TEXT_IN_SYSTEM}",
+    ),
+    "a tool's result in the instructions": (
+        {"messages": [QUESTION], "system": [tool_result(content="MARKER")]},
+        f"`system[0].type`: {NOT_TEXT_IN_SYSTEM}",
+    ),
+    "a thread the server is to keep, as an SDK's tool runner asks first": (
+        {"messages": [QUESTION], "tools": [WEATHER], "thread": {"type": "create"}},
+        f"`thread`: {NO_THREAD}",
+    ),
+    "a thread to go on from, with the messages since alone, before anything else": (
+        {
+            "messages": [user([tool_result("MARKER")])],
+            "thread": {"type": "continue", "previous_message_id": "MARKER"},
+        },
+        f"`thread`: {NO_THREAD}",
+    ),
+    "a thread of a form nobody knows": (
+        {"messages": [QUESTION], "thread": "MARKER"},
+        f"`thread`: {NO_THREAD}",
+    ),
+    "a thread that says false, which only leaving it out says here": (
+        {"messages": [QUESTION], "thread": False},
+        f"`thread`: {NO_THREAD}",
+    ),
+    "a thread of nothing": (
+        {"messages": [QUESTION], "thread": {}},
+        f"`thread`: {NO_THREAD}",
+    ),
+    "a thread, before a tool that isn't taken and a choice of no tool": (
+        {
+            "messages": [QUESTION],
+            "thread": {"type": "continue", "previous_message_id": "MARKER"},
+            "tools": [{"type": "MARKER"}],
+            "tool_choice": {"type": "any"},
+        },
+        f"`thread`: {NO_THREAD}",
+    ),
+}
+"""What of a program's tools, and of the blocks of calls and their results, is refused by
+name, on both routes, which read a request the same way: a tool of another type, or
+one of a kind nobody knows, whatever else it holds, and a block of a type a message of
+its role doesn't hold, never for a member it lacks. A block of a type nobody knows is
+read by its `type` and its `text` alone; a call or a result where its role holds none
+has the form of its own members checked first, as anywhere (`TOOLS_OF_THE_WRONG_FORM`).
+And a call in the instructions, which hold text alone. And a `thread`, which both SDKs'
+tool runners send unless they are told not to: no conversation is kept here, so it is
+refused before anything else of the request, whatever it says."""
+
+
+@pytest.mark.parametrize("case", TOOLS_REFUSED)
+@pytest.mark.parametrize("path", [COUNT, MESSAGES], ids=["counted", "asked"])
+async def test_what_of_the_tools_isnt_taken_is_refused_by_name_on_both_routes(
+    gateway: Gateway, lineup: Any, db: AsyncSession, path: str, case: str
+) -> None:
+    """A 400 in Anthropic's form whose words begin with the place, as the request wrote
+    it, and say what is taken instead: never a name, an id or a text that was sent. No
+    model is asked, and nothing is held or counted."""
+    model = lineup.add("standard", TextDelta("Never."), DONE)
+    opened = await gateway.opened(lineup.catalog())
+    bits, said = TOOLS_REFUSED[case]
+
+    response = await asked_at(opened, path, {"model": "standard", **bits})
+
+    assert response.status_code == 400
+    assert response.headers["content-type"] == JSON
+    assert response.json() == anthropics(said, "invalid_request_error")
+    assert "MARKER" not in response.text
+    assert model.requests == []
+    assert await ledger(db) == []
+
+
+TOOLS_OF_THE_WRONG_FORM: list[tuple[dict[str, Any], str, str]] = [
+    (
+        {"messages": [QUESTION], "tools": [CLOCK] * 129},
+        "tools",
+        "List should have at most 128 items after validation, not 129",
+    ),
+    *(
+        (
+            {"messages": [QUESTION], "tools": [{"name": name}]},
+            "tools[0].name",
+            "String should match pattern '^[A-Za-z0-9_-]{1,64}$'",
+        )
+        for name in ("get weather", "x" * 65, "")
+    ),
+    (
+        {"messages": [QUESTION], "tools": [{"type": "custom", "description": "MARKER"}]},
+        "tools[0].name",
+        "Field required",
+    ),
+    (
+        {"messages": [QUESTION], "tools": [{"description": "MARKER"}]},
+        "tools[0].name",
+        "Field required",
+    ),
+    (
+        {"messages": [QUESTION], "tools": [{"name": "f", "input_schema": ["MARKER"]}]},
+        "tools[0].input_schema",
+        "Input should be a valid dictionary",
+    ),
+    (
+        {"messages": [QUESTION], "tools": ["MARKER"]},
+        "tools[0]",
+        "Input should be a valid dictionary or object to extract fields from",
+    ),
+    (
+        {"messages": [QUESTION], "tools": [WEATHER], "tool_choice": "auto"},
+        "tool_choice",
+        "Input should be a valid dictionary or object to extract fields from",
+    ),
+    (
+        {"messages": [QUESTION], "tools": [WEATHER], "tool_choice": {"name": "get_weather"}},
+        "tool_choice.type",
+        "Field required",
+    ),
+    (
+        {
+            "messages": [QUESTION],
+            "tools": [WEATHER],
+            "tool_choice": {"type": "auto", "disable_parallel_tool_use": "MARKER"},
+        },
+        "tool_choice.disable_parallel_tool_use",
+        "Input should be a valid boolean, unable to interpret input",
+    ),
+    (
+        {"messages": [QUESTION, assistant([{"type": "tool_use", "name": "f", "input": {}}])]},
+        "messages[1].content[0].id",
+        "Field required",
+    ),
+    (
+        {"messages": [QUESTION, assistant([tool_use("")])]},
+        "messages[1].content[0].id",
+        "String should have at least 1 character",
+    ),
+    (
+        {"messages": [QUESTION, assistant([tool_use(name="")])]},
+        "messages[1].content[0].name",
+        "String should have at least 1 character",
+    ),
+    (
+        {"messages": [QUESTION, assistant([{"type": "tool_use", "id": "a", "name": "f"}])]},
+        "messages[1].content[0].input",
+        "Field required",
+    ),
+    (
+        {"messages": [QUESTION, assistant([tool_use(given=["MARKER"])])]},
+        "messages[1].content[0].input",
+        "Input should be a valid dictionary",
+    ),
+    (
+        {
+            "messages": [
+                QUESTION,
+                assistant([tool_use()]),
+                user([{"type": "tool_result", "content": "MARKER"}]),
+            ]
+        },
+        "messages[2].content[0].tool_use_id",
+        "Field required",
+    ),
+    (
+        {"messages": [QUESTION, assistant([tool_use()]), user([tool_result("")])]},
+        "messages[2].content[0].tool_use_id",
+        "String should have at least 1 character",
+    ),
+    (
+        {"messages": [QUESTION, assistant([tool_use()]), user([tool_result(content=98765)])]},
+        "messages[2].content[0].content",
+        "Input should be a string, or a list of blocks",
+    ),
+    # What an earlier answer gave beside a call, sent back: the form of each of its three
+    # levels is checked, as a chat completion's is, in any message, whatever its role.
+    *(
+        (
+            {"messages": [QUESTION, assistant([tool_use(extra_content=wrong)])]},
+            "messages[1].content[0].extra_content",
+            "Input should be a valid dictionary or object to extract fields from",
+        )
+        for wrong in ("MARKER", ["MARKER"], 7, True)
+    ),
+    *(
+        (
+            {"messages": [QUESTION, assistant([tool_use(extra_content={"google": wrong})])]},
+            "messages[1].content[0].extra_content.google",
+            "Input should be a valid dictionary or object to extract fields from",
+        )
+        for wrong in ("MARKER", ["MARKER"], 7)
+    ),
+    *(
+        (
+            {"messages": [QUESTION, assistant([tool_use(**signed(wrong))])]},
+            "messages[1].content[0].extra_content.google.thought_signature",
+            "Input should be a valid string",
+        )
+        for wrong in ({"MARKER": 1}, ["MARKER"], 7, 7.5, True)
+    ),
+    (
+        {"messages": [user([tool_use(extra_content="MARKER")])]},
+        "messages[0].content[0].extra_content",
+        "Input should be a valid dictionary or object to extract fields from",
+    ),
+]
+
+
+@pytest.mark.parametrize(("bits", "place", "said"), TOOLS_OF_THE_WRONG_FORM)
+@pytest.mark.parametrize("path", [COUNT, MESSAGES], ids=["counted", "asked"])
+async def test_tools_and_blocks_of_the_wrong_form_are_the_forms_400_that_says_where(
+    gateway: Gateway, lineup: Any, path: str, bits: Any, place: str, said: str
+) -> None:
+    """Of a tool of the program's, a `tool_choice`, a call and a result, and what a call
+    is sent back with beside it: in the form's words, which name the place, never what
+    was sent."""
+    model = lineup.add("standard", TextDelta("Never."), DONE)
+    opened = await gateway.opened(lineup.catalog())
+
+    response = await asked_at(opened, path, {"model": "standard", **bits})
+
+    assert response.status_code == 400
+    assert response.json()["error"]["message"].startswith(f"{WRONG_FORM}: `{place}`: {said}.")
+    assert "MARKER" not in response.text
+    assert "98765" not in response.text
+    assert model.requests == []
+
+
+def nested(depth: int, innermost: Any) -> Any:
+    """`innermost` inside `depth` objects, each the member `a` of the one around it: with
+    `{}` innermost, `depth` and one levels in all."""
+    for _ in range(depth):
+        innermost = {"a": innermost}
+    return innermost
+
+
+AT_THE_BOUND = nested(NESTED_AT_MOST - 1, {})
+"""`NESTED_AT_MOST` objects inside each other, the most JSON passed on may hold."""
+PAST_THE_BOUND = nested(NESTED_AT_MOST, {})
+"""One level more."""
+
+
+def a_schema(schema: Any) -> dict[str, Any]:
+    """A request's tools, one with `schema` as its input's."""
+    return {"messages": [QUESTION], "tools": [{"name": "f", "input_schema": schema}]}
+
+
+def an_input(given: Any) -> dict[str, Any]:
+    """A request's messages, an earlier answer's call with `given` as its input among
+    them."""
+    return {"messages": [QUESTION, assistant([tool_use(given=given)]), user([tool_result()])]}
+
+
+@pytest.mark.parametrize("path", [COUNT, MESSAGES], ids=["counted", "asked"])
+@pytest.mark.parametrize(
+    ("bits", "place", "said"),
+    [
+        *(
+            (a_schema(nested(depth, {"t": number})), "tools[0].input_schema", "number")
+            for depth in (0, 30)
+            for number in (math.nan, math.inf, -math.inf)
+        ),
+        *(
+            (an_input(nested(depth, {"t": number})), "messages[1].content[0].input", "number")
+            for depth in (0, 30)
+            for number in (math.nan, math.inf, -math.inf)
+        ),
+        *(
+            (a_schema(deep), "tools[0].input_schema", "deep")
+            for deep in (PAST_THE_BOUND, nested(5_000, {}))
+        ),
+        *(
+            (an_input(deep), "messages[1].content[0].input", "deep")
+            for deep in (PAST_THE_BOUND, nested(5_000, {}))
+        ),
+    ],
+)
+async def test_json_passed_on_that_its_text_cant_write_or_nested_too_deep_is_the_forms_400(
+    gateway: Gateway, lineup: Any, db: AsyncSession, path: str, bits: Any, place: str, said: str
+) -> None:
+    """`NaN`, `Infinity` and `-Infinity` at any depth of a tool's schema, or of an earlier
+    call's input, sent as JSON's text; one level past the bound, and 5,000, which Python
+    reads: the form's 400, by a chat completion's rule (`openai_format.Schema`), never an
+    error of the model's client while it writes the body, nor a 500."""
+    model = lineup.add("standard", TextDelta("Never."), DONE)
+    opened = await gateway.opened(lineup.catalog())
+    words = {
+        "number": "Input should hold JSON's numbers alone, never NaN or Infinity",
+        "deep": f"Input should hold {NESTED_AT_MOST} objects and lists inside each other at"
+        " the most",
+    }
+
+    response = await sent_as_text(opened, path, {"model": "standard", **bits})
+
+    assert response.status_code == 400
+    assert response.json() == anthropics(
+        f"{WRONG_FORM}: `{place}`: {words[said]}.", "invalid_request_error"
+    )
+    assert model.requests == []
+    assert await ledger(db) == []
+
+
+async def test_json_passed_on_at_the_bound_is_taken_whole_and_made_storable(
+    gateway: Gateway, lineup: Any
+) -> None:
+    """`NESTED_AT_MOST` levels, a tool's schema and an earlier call's input: passed on to
+    the model as they came. And half a surrogate pair and U+0000 in either, below the
+    sixteen levels `Body` looks through, names of members too: U+FFFD."""
+    model = lineup.add("standard", TextDelta("Fine."), DONE)
+    opened = await gateway.opened(lineup.catalog())
+    odd = {"description": "\ud800 and \x00", "\udc00": ["\x00"]}
+    made_storable = {"description": "� and �", "�": ["�"]}
+    bound = {
+        "messages": [
+            QUESTION,
+            assistant([tool_use(given=AT_THE_BOUND)]),
+            user([tool_result()]),
+        ],
+        "tools": [{"name": "f", "input_schema": AT_THE_BOUND}],
+    }
+    unstorable = {
+        "messages": [
+            QUESTION,
+            assistant([tool_use(given=nested(30, odd))]),
+            user([tool_result()]),
+        ],
+        "tools": [{"name": "f", "input_schema": nested(30, odd)}],
+    }
+
+    at_the_bound = await asked_at(opened, MESSAGES, {"model": "standard", **bound})
+    model.script = [TextDelta("Fine."), DONE]
+    storable = await sent_as_text(opened, MESSAGES, {"model": "standard", **unstorable})
+
+    assert (at_the_bound.status_code, storable.status_code) == (200, 200), storable.text
+    first, second = model.requests
+    assert [tool.parameters for tool in first.tools] == [AT_THE_BOUND]
+    assert first.messages[1] == Assistant(
+        "", tool_calls=(ToolCall("call_1", "get_weather", AT_THE_BOUND),)
+    )
+    assert [tool.parameters for tool in second.tools] == [nested(30, made_storable)]
+    assert second.messages[1] == Assistant(
+        "", tool_calls=(ToolCall("call_1", "get_weather", nested(30, made_storable)),)
+    )
+
+
+async def test_the_tools_go_to_the_model_as_they_were_taken(gateway: Gateway, lineup: Any) -> None:
+    """In the neutral format, in their order, each with its name, its description and its
+    schema as taken, one with no schema given one of no input, its members beside them
+    passed over; and nothing required of the model, which decides."""
+    model = lineup.add("standard", TextDelta("Sunny."), DONE)
+    opened = await gateway.opened(lineup.catalog())
+
+    response = await opened.message(with_tools())
+
+    assert response.status_code == 200, response.text
+    [request] = model.requests
+    assert request.tools == (WEATHER_SPEC, CLOCK_SPEC)
+    assert request.must_call is None
+    assert request.messages == [User("Weather in İzmir?")]
+    assert response.json()["stop_reason"] == "end_turn"
+
+
+async def test_a_choice_of_none_shows_the_model_no_tools_counts_none_and_asks_nothing_of_it(
+    gateway: Gateway, lineup: Any, db: AsyncSession
+) -> None:
+    """As a chat completion's "none": the model is sent no tools, the guess the request
+    is counted by holds none, and a model that can't call tools is asked all the same,
+    where the same request without the choice is refused."""
+    model = lineup.add("standard", TextDelta("Fine."), Finish(FinishReason.STOP, None), tools=False)
+    opened = await gateway.opened(lineup.catalog())
+
+    shown_none = await opened.message(with_tools(tool_choice={"type": "none"}))
+    refused = await opened.message(with_tools())
+
+    assert shown_none.status_code == 200, shown_none.text
+    [request] = model.requests
+    assert request.tools == ()
+    [entry] = await ledger(db)
+    assert (entry.input_tokens, entry.estimated) == (
+        prompt_tokens([User("Weather in İzmir?")]),
+        True,
+    )
+    assert refused.status_code == 400
+    assert refused.json() == anthropics(CANT_CALL, "invalid_request_error")
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
+async def test_tools_offered_to_a_model_that_cant_call_any_are_refused_in_the_words_of_tools(
+    gateway: Gateway, lineup: Any, db: AsyncSession, stream: bool
+) -> None:
+    """A chat completion's refusal, before anything is held, in Anthropic's form, whose
+    words begin with the place, `tools`: a status, never a stream."""
+    model = lineup.add("standard", TextDelta("Never."), DONE, tools=False)
+    catalog = lineup.catalog()
+    opened = await gateway.opened(
+        catalog, plans=gateway.plans(catalog, session_credits=100_000, week_credits=10**6)
+    )
+
+    response = await opened.message(with_tools(stream=stream))
+
+    assert (response.status_code, response.headers["content-type"]) == (400, JSON)
+    assert response.json() == anthropics(CANT_CALL, "invalid_request_error")
+    assert model.requests == []
+    assert await ledger(db) == []
+    assert await opened.session() == (0, 0)
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
+@pytest.mark.parametrize(
+    ("choice", "required"),
+    [
+        ({"type": "any"}, MustCall()),
+        ({"type": "tool", "name": "get_weather"}, MustCall("get_weather")),
+    ],
+    ids=["any", "a tool named"],
+)
+async def test_a_call_required_and_not_made_is_the_502_in_a_messages_words_counted_never_a_stream(
+    gateway: Gateway,
+    lineup: Any,
+    server_ids: Any,
+    db: AsyncSession,
+    stream: bool,
+    choice: Any,
+    required: MustCall,
+) -> None:
+    """The call is required of the model's server, and the answer held to it: a model
+    that answers in words fails the request, which says `tool_choice` as a message's
+    request writes it, counted for what its model wrote, with `x-should-retry: false`,
+    and nothing of the answer given, so a streamed request is the same status as JSON."""
+    model = lineup.add("standard", TextDelta("Hello there."), DONE)
+    opened = await gateway.opened(lineup.catalog())
+    [key_id] = await sums(db)
+
+    response = await opened.message(with_tools(tool_choice=choice, stream=stream))
+
+    [request] = model.requests
+    assert request.must_call == required
+    assert (response.status_code, response.headers["content-type"]) == (502, JSON)
+    assert response.headers["x-should-retry"] == "false"
+    assert response.json() == anthropics(f"{NOT_CALLED} {COUNTED}", "api_error")
+    assert "Hello" not in response.text
+    [entry] = await ledger(db)
+    assert (entry.reservation_id, entry.key_id, entry.credits) == (server_ids.made[-1], key_id, 17)
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
+async def test_a_tool_named_drops_the_calls_of_other_tools(
+    gateway: Gateway, lineup: Any, stream: bool
+) -> None:
+    """Before the named tool's call and after it: the answer holds the named one's
+    alone."""
+    model = lineup.add("standard", THE_TIME, IZMIR, ToolCall("call_3", "get_time", {}), CALLS_DONE)
+    opened = await gateway.opened(lineup.catalog())
+
+    response = await opened.message(
+        with_tools(tool_choice={"type": "tool", "name": "get_weather"}, stream=stream)
+    )
+
+    [request] = model.requests
+    assert request.must_call == MustCall("get_weather")
+    content = blocks_of(events_of(response)) if stream else response.json()["content"]
+    assert content == [a_call(IZMIR)]
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
+async def test_one_call_at_most_keeps_the_models_first(
+    gateway: Gateway, lineup: Any, stream: bool
+) -> None:
+    """`disable_parallel_tool_use: true`: the first call, and those after it dropped; the
+    model's server isn't told."""
+    model = lineup.add("standard", IZMIR, THE_TIME, CALLS_DONE)
+    opened = await gateway.opened(lineup.catalog())
+    choice = {"type": "auto", "disable_parallel_tool_use": True}
+
+    response = await opened.message(with_tools(tool_choice=choice, stream=stream))
+
+    [request] = model.requests
+    assert request.must_call is None
+    content = blocks_of(events_of(response)) if stream else response.json()["content"]
+    assert content == [a_call(IZMIR)]
+
+
+async def test_a_whole_answers_calls_are_blocks_after_what_its_model_thought_and_wrote(
+    gateway: Gateway, lineup: Any, server_ids: Any
+) -> None:
+    """The thought, the words, then a block of type `tool_use` for each call, in the order
+    made, each with the id its model's server gave it, its name and its input; and
+    `stop_reason` `tool_use`."""
+    lineup.add(
+        "standard",
+        ReasoningDelta("The weather is a tool's to say."),
+        TextDelta("Let me look."),
+        IZMIR,
+        THE_TIME,
+        CALLS_DONE,
+        thinking=True,
+    )
+    opened = await gateway.opened(lineup.catalog())
+
+    response = await opened.message(with_tools(thinking={"type": "adaptive"}))
+
+    assert response.status_code == 200, response.text
+    assert response.json() == a_message(
+        server_ids.made[-1],
+        [
+            thought("The weather is a tool's to say."),
+            text("Let me look."),
+            a_call(IZMIR),
+            a_call(THE_TIME),
+        ],
+        stop_reason="tool_use",
+    )
+
+
+async def test_an_answer_of_calls_alone_is_its_calls(
+    gateway: Gateway, lineup: Any, server_ids: Any
+) -> None:
+    lineup.add("standard", IZMIR, CALLS_DONE)
+    opened = await gateway.opened(lineup.catalog())
+
+    response = await opened.message(with_tools())
+
+    assert response.json() == a_message(
+        server_ids.made[-1], [a_call(IZMIR)], stop_reason="tool_use"
+    )
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
+async def test_an_answer_cut_with_a_call_in_it_says_it_was_cut_and_holds_the_call(
+    gateway: Gateway, lineup: Any, stream: bool
+) -> None:
+    """A cut stays a cut: `max_tokens`, never `tool_use`, with the call."""
+    lineup.add(
+        "standard",
+        TextDelta("Let me"),
+        IZMIR,
+        Finish(FinishReason.LENGTH, Usage(input_tokens=12, output_tokens=5)),
+    )
+    opened = await gateway.opened(lineup.catalog())
+
+    response = await opened.message(with_tools(stream=stream))
+
+    if stream:
+        events = events_of(response)
+        content, reason = blocks_of(events), events[-2]["delta"]["stop_reason"]
+    else:
+        content, reason = response.json()["content"], response.json()["stop_reason"]
+    assert content == [text("Let me"), a_call(IZMIR)]
+    assert reason == "max_tokens"
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
+async def test_an_answer_with_a_call_says_tool_use_whichever_word_its_server_ended_with(
+    gateway: Gateway, lineup: Any, stream: bool
+) -> None:
+    """By whether the answer holds a call, never by its server's word alone: an ending
+    recorded as `stop` beside a call, which no model client here hands on today, is
+    `tool_use` all the same, since a program that reads `end_turn` runs none of the
+    tools its answer calls."""
+    lineup.add(
+        "standard",
+        TextDelta("Let me look."),
+        IZMIR,
+        Finish(FinishReason.STOP, Usage(input_tokens=12, output_tokens=5)),
+    )
+    opened = await gateway.opened(lineup.catalog())
+
+    response = await opened.message(with_tools(stream=stream))
+
+    if stream:
+        events = events_of(response)
+        content, reason = blocks_of(events), events[-2]["delta"]["stop_reason"]
+    else:
+        content, reason = response.json()["content"], response.json()["stop_reason"]
+    assert content == [text("Let me look."), a_call(IZMIR)]
+    assert reason == "tool_use"
+
+
+async def test_a_streamed_call_is_a_block_of_its_own_its_input_whole_in_one_delta(
+    gateway: Gateway, lineup: Any, server_ids: Any, db: AsyncSession
+) -> None:
+    """The bytes exactly: the block of words stopped, then the call's block at the next
+    place, its start with its input empty, one delta with all of it, compact and its
+    characters as they are, and its stop; then `message_delta` with `tool_use`, once the
+    request is recorded. Its row of the ledger is the request's."""
+    lineup.add("standard", TextDelta("Let me look."), IZMIR, CALLS_DONE)
+    opened = await gateway.opened(lineup.catalog())
+
+    response = await opened.message(with_tools(stream=True))
+
+    request_id = server_ids.made[-1]
+    reads = prompt_tokens([User("Weather in İzmir?")], (WEATHER_SPEC, CLOCK_SPEC))
+    assert response.status_code == 200
+    assert response.text == as_sent(
+        started(request_id, reads),
+        begins(0, "text"),
+        piece(0, "text", "Let me look."),
+        stops(0),
+        call_begins(1, IZMIR),
+        call_input(1, '{"city":"İzmir","days":[1,2]}'),
+        stops(1),
+        ends("tool_use"),
+        ENDED,
+    )
+    assert '"partial_json":"{\\"city\\":\\"İzmir\\",\\"days\\":[1,2]}"' in response.text
+    assert [entry.reservation_id for entry in await ledger(db)] == [request_id]
+
+
+@pytest.mark.parametrize(
+    ("script", "shaped"),
+    [
+        (
+            (IZMIR, THE_TIME),
+            [
+                "begin 0 tool_use",
+                "piece 0",
+                "stop 0",
+                "begin 1 tool_use",
+                "piece 1",
+                "stop 1",
+            ],
+        ),
+        (
+            (ReasoningDelta("Weather first."), TextDelta("Let me "), TextDelta("look."), IZMIR),
+            [
+                "begin 0 thinking",
+                "piece 0",
+                "stop 0",
+                "begin 1 text",
+                "piece 1",
+                "piece 1",
+                "stop 1",
+                "begin 2 tool_use",
+                "piece 2",
+                "stop 2",
+            ],
+        ),
+        (
+            (TextDelta("One."), THE_TIME, TextDelta("Two.")),
+            [
+                "begin 0 text",
+                "piece 0",
+                "stop 0",
+                "begin 1 tool_use",
+                "piece 1",
+                "stop 1",
+                "begin 2 text",
+                "piece 2",
+                "stop 2",
+            ],
+        ),
+    ],
+    ids=[
+        "two calls, the first beginning the stream",
+        "a thought, words, a call",
+        "words after a call",
+    ],
+)
+async def test_a_streams_calls_are_blocks_in_the_order_handed_on(
+    gateway: Gateway, lineup: Any, script: tuple[Any, ...], shaped: list[str]
+) -> None:
+    """A call begins the stream when it comes first, stops the block before it, and
+    words or a thought after it begin a block of their own at the next place. Of no
+    arguments, its input is `{}`."""
+    lineup.add("standard", *script, CALLS_DONE, thinking=True)
+    opened = await gateway.opened(lineup.catalog())
+
+    response = await opened.message(with_tools(stream=True, thinking={"type": "adaptive"}))
+
+    events = events_of(response)
+    assert shape(events) == ["message_start", *shaped, "message_delta", "message_stop"]
+    assert events[-2]["delta"]["stop_reason"] == "tool_use"
+    inputs = [
+        event["delta"]["partial_json"]
+        for event in events
+        if event["type"] == "content_block_delta" and event["delta"]["type"] == "input_json_delta"
+    ]
+    assert inputs == [
+        json.dumps(dict(call.arguments), separators=(",", ":"), ensure_ascii=False)
+        for call in script
+        if isinstance(call, ToolCall)
+    ]
+    if THE_TIME in script:
+        assert '"partial_json":"{}"' in response.text
+
+
+async def test_a_streams_blocks_are_the_whole_answers_calls_among_them(
+    gateway: Gateway, lineup: Any
+) -> None:
+    """A thought, words and two calls: the blocks a program makes of the stream are those
+    of the same script asked whole, member for member, and so are `stop_reason` and
+    `usage`."""
+    lineup.add(
+        "standard",
+        ReasoningDelta("Two looks."),
+        TextDelta("Let me look."),
+        IZMIR,
+        THE_TIME,
+        CALLS_DONE,
+        thinking=True,
+    )
+    opened = await gateway.opened(lineup.catalog())
+    sent = with_tools(thinking={"type": "adaptive"})
+
+    streamed = await opened.message(sent | {"stream": True})
+    whole = (await opened.message(sent)).json()
+
+    events = events_of(streamed)
+    assert blocks_of(events) == whole["content"]
+    assert events[-2]["delta"]["stop_reason"] == whole["stop_reason"] == "tool_use"
+    assert events[-2]["usage"] == whole["usage"]
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
+async def test_a_signed_call_says_its_signature_after_its_input_and_another_nothing(
+    gateway: Gateway, lineup: Any, stream: bool
+) -> None:
+    """As a chat completion's call says it (ADR 0038): `extra_content` after `input`, in
+    a whole answer's block and in the call's `content_block_start`, and nothing of the
+    member, `null` or empty, on a call that has none."""
+    lineup.add("standard", SIGNED_IZMIR, THE_TIME, CALLS_DONE)
+    opened = await gateway.opened(lineup.catalog())
+
+    response = await opened.message(with_tools(stream=stream))
+
+    if stream:
+        said = [
+            event["content_block"]
+            for event in events_of(response)
+            if event["type"] == "content_block_start"
+        ]
+        given: list[Any] = [{}, {}]
+    else:
+        said = response.json()["content"]
+        given = [dict(IZMIR.arguments), {}]
+    assert said == [
+        a_call(IZMIR, **signed("Q2lj")) | {"input": given[0]},
+        a_call(THE_TIME) | {"input": given[1]},
+    ]
+    assert list(said[0]) == ["type", "id", "name", "input", "extra_content"]
+    assert list(said[1]) == ["type", "id", "name", "input"]
+
+
+async def test_an_earlier_calls_signature_and_its_results_name_go_to_the_model(
+    gateway: Gateway, lineup: Any
+) -> None:
+    """The loop's next request: the model is sent the earlier answer's call with its
+    input and the signature it came back with, and the result, named by its call's tool,
+    as a chat completion's model is sent them."""
+    model = lineup.add("standard", TextDelta("Sunny in İzmir."), DONE)
+    opened = await gateway.opened(lineup.catalog())
+
+    response = await opened.message(asked_for(*LOOPED, tools=[WEATHER]))
+
+    assert response.status_code == 200, response.text
+    [request] = model.requests
+    assert request.messages == LOOPED_AS_SENT
+    assert request.tools == (WEATHER_SPEC,)
+
+
+@pytest.mark.parametrize(
+    "bits",
+    [
+        {"tools": [WEATHER, CLOCK]},
+        {"messages": list(LOOPED), "tools": [WEATHER, CLOCK]},
+        {"tools": [WEATHER, CLOCK], "tool_choice": {"type": "none"}},
+    ],
+    ids=["with tools", "with an earlier call and its result", "with a choice of none"],
+)
+async def test_message_start_says_the_counts_number_for_a_request_with_tools(
+    gateway: Gateway, lineup: Any, bits: dict[str, Any]
+) -> None:
+    """One reading of a request, for both routes: what `count_tokens` answers for it is
+    what `message_start` says the model reads."""
+    lineup.add("standard", TextDelta("Sunny."), DONE)
+    opened = await gateway.opened(lineup.catalog())
+    sent = {"model": "standard", "messages": [WEATHER_QUESTION]} | bits
+
+    count = await opened.count(sent)
+    streamed = await opened.message(sent | {"stream": True})
+
+    [start, *_] = events_of(streamed)
+    assert start["message"]["usage"]["input_tokens"] == count.json()["input_tokens"]
+
+
+async def test_the_log_says_nothing_of_a_messages_tools(
+    gateway: Gateway, lineup: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """No name, no description, no input, no result, no signature, at any level: a
+    request that offers tools, and sends an earlier call back with its signature and its
+    result, whose answer is a signed call, whole and streamed, and one whose model
+    didn't call as required."""
+    caplog.set_level(logging.DEBUG)
+    call = ToolCall("call_1", "LOOKUPMARK", {"sku": "VALUEMARK"}, "SIGNATUREMARK")
+    model = lineup.add("standard", call, CALLS_DONE)
+    opened = await gateway.opened(lineup.catalog())
+    tool = {
+        "name": "LOOKUPMARK",
+        "description": "DESCRIBEDMARK",
+        "input_schema": {"type": "object", "properties": {"SCHEMAMARK": {"type": "string"}}},
+    }
+    sent = asked_for(
+        user("QUESTIONMARK"),
+        assistant([tool_use(name="LOOKUPMARK", given={"sku": "INPUTMARK"}, **signed("SENTMARK"))]),
+        user([tool_result(content="RESULTMARK")]),
+        tools=[tool],
+    )
+
+    whole = await opened.message(sent)
+    model.script = [call, CALLS_DONE]
+    streamed = await opened.message(sent | {"stream": True})
+    model.script = [TextDelta("WORDSMARK"), DONE]
+    not_called = await opened.message(sent | {"tool_choice": {"type": "any"}})
+
+    assert [r.status_code for r in (whole, streamed, not_called)] == [200, 200, 502]
+    assert "SIGNATUREMARK" in whole.text
     for record in caplog.records:
         written = " ".join([record.getMessage(), str(record.args), record.exc_text or ""])
         assert "MARK" not in written, record.getMessage()

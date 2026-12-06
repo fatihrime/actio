@@ -788,7 +788,9 @@ def messages_of(request: ChatCompletionRequest) -> list[Message]:
             made.append(ToolResult(call_id, called.get(call_id, ""), text))
         elif message.role == "assistant" and message.tool_calls:
             calls = tuple(
-                ToolCall(call.id, function.name, function.arguments, _signature_of(call))
+                ToolCall(
+                    call.id, function.name, function.arguments, signature_of(call.extra_content)
+                )
                 for call in message.tool_calls
                 if (function := call.function) is not None
             )
@@ -799,13 +801,14 @@ def messages_of(request: ChatCompletionRequest) -> list[Message]:
     return made
 
 
-def _signature_of(call: ChatCompletionRequestToolCall) -> str:
-    """The signature an earlier answer gave beside a call, as the request sends it back:
-    empty for none. Nothing looks into it, or asks which model made it: one its model's
-    server can't read is that server's refusal. It is storable already, and isn't made
-    so again: `Body` did, inside seven objects and lists, well within the sixteen levels
-    it looks through."""
-    google = None if call.extra_content is None else call.extra_content.google
+def signature_of(extra: ChatCompletionRequestToolCallExtraContent | None) -> str:
+    """The signature an earlier answer gave beside a call, `extra`, as the request sends
+    it back: empty for none. Nothing looks into it, or asks which model made it: one its
+    model's server can't read is that server's refusal. It is storable already, and isn't
+    made so again: `Body` did, inside seven objects and lists, well within the sixteen
+    levels it looks through. A message's earlier call takes it by this one rule too
+    (`actio.api.anthropic_format`)."""
+    google = None if extra is None else extra.google
     return (google.thought_signature or "") if google is not None else ""
 
 
@@ -930,9 +933,10 @@ class ChatCompletionToolCallExtraContent(Described):
     """What the Gemini API's server gave with the call."""
 
 
-def _extra_of(call: ToolCall) -> ChatCompletionToolCallExtraContent | None:
+def extra_of(call: ToolCall) -> ChatCompletionToolCallExtraContent | None:
     """What a call is said with beside it: the signature its model's server gave with it,
-    or nothing when it gave none."""
+    or nothing when it gave none. A message's call is said with it by this one rule too
+    (`actio.api.anthropic_format`)."""
     if not call.signature:
         return None
     return ChatCompletionToolCallExtraContent(
@@ -1073,7 +1077,7 @@ def completion(
                             id=call.id,
                             type="function",
                             function=_function_of(call),
-                            extra_content=_extra_of(call),
+                            extra_content=extra_of(call),
                         )
                         for call in calls
                     ],
@@ -1087,13 +1091,17 @@ def completion(
 
 
 def _function_of(call: ToolCall) -> ChatCompletionToolCallFunction:
-    """The function a call called, with its arguments as JSON's compact text, their
-    characters as they are. They were made storable, and their numbers JSON's own, where
-    the call came in (`actio.chat.relay`): the text is strict JSON."""
-    arguments = json.dumps(
-        call.arguments, separators=(",", ":"), ensure_ascii=False, allow_nan=False
-    )
-    return ChatCompletionToolCallFunction(name=call.name, arguments=arguments)
+    """The function a call called, with its arguments as JSON's compact text
+    (`arguments_text`)."""
+    return ChatCompletionToolCallFunction(name=call.name, arguments=arguments_text(call))
+
+
+def arguments_text(call: ToolCall) -> str:
+    """A call's arguments as JSON's compact text, their characters as they are, `{}` for
+    none: one rule for a chat completion's `arguments` and a message's `input_json_delta`
+    (`actio.api.anthropic_format`). They were made storable, and their numbers JSON's own,
+    where the call came in (`actio.chat.relay`): the text is strict JSON."""
+    return json.dumps(call.arguments, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
 
 
 def _finish_reason(recorded: str | None) -> CompletionFinishReason:
@@ -1286,7 +1294,7 @@ class Stream:
             id=call.id,
             type="function",
             function=_function_of(call),
-            extra_content=_extra_of(call),
+            extra_content=extra_of(call),
         )
         return self._chunk(ChatCompletionChunkDelta(tool_calls=[made]))
 
