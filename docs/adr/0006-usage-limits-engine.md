@@ -104,3 +104,7 @@ Still to come: the nightly comparison of the two stores.
 - **"How to reverse it"** names the engine's interface: the two reads are part of it now.
 
 Still to come: exporting that as a metric, once there is a route to export it from.
+
+### 2026-12-06: a route for the counts, without the drift
+
+"Once there is a route to export it from", above: there is one, `GET /metrics`, at the API's own port, which says what the API's process counts of the requests it answers and refuses ([ADR 0051](0051-the-api-counts-what-it-answers-and-says-it-at-metrics.md)). The drift is not on it: the worker compares the two stores, in a process that has no port, and the counts are each process's own. Exporting the drift as a metric is still to come, and is said in the worker's log until then.

@@ -213,3 +213,7 @@ Decision 10, "a refusal and a failure count for nothing", and decision 7's "one 
 ### 2026-12-03: a call by a model that was offered no tools is counted
 
 The two failures of the revision above are three: a call of a tool by a model that was offered none is counted for what its model wrote too, by guess, and has its row, which adds its credits and one request to its key's sums ([ADR 0037](0037-a-chat-completions-model-may-call-its-programs-tools.md), revision "at the gateway too, a call by a model that was offered no tools is counted"). The API's description of `spent.requests` says so. A refusal, and every other failure, still cost nothing and leave none.
+
+### 2026-12-06: a refusal is counted, by its limit, at `/metrics`
+
+"A refusal is counted nowhere, and says nothing in the log: the metrics that come later", under "What it leaves", and "What is refused, and how often, is for the metrics that come later", against the second option on whether a refusal counts, no longer hold for what is refused and how often: every refusal, a 429, is counted in the API's process, by its route and the limit that refused it, and `GET /metrics`, at the API's own port, says it to whoever runs the installation ([ADR 0051](0051-the-api-counts-what-it-answers-and-says-it-at-metrics.md)). Decision 10 is as it was: a refusal adds nothing to a key's sums and writes no row. It still says nothing in the log, and which key, or account, was refused is said nowhere.

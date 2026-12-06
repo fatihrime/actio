@@ -194,3 +194,7 @@ Nothing of who is refused, or when, changed: decision 3's "`actio.core.rate_limi
 ### 2026-12-06: a request refused for its pace has an id, which its answer says
 
 "A refusal that … makes no id", under "Tests", no longer holds: every request under `/v1/` is named by one id as it comes in, before its key's pace is asked, and the refusal says it in its header, `x-request-id`, or `request-id` for a message ([ADR 0050](0050-a-request-under-v1-is-named-by-one-id-in-its-answers-and-in-the-log.md)). The test of what a refusal leaves behind holds that exactly one id is made for it, the one its answer says. Everything else of that sentence is as it was: no model asked, nothing held, no row, nothing of a model's budget, no task, and no line of Actio's own in the log, where the web server's line of the refusal now ends with the id.
+
+### 2026-12-06: how often a key's pace refuses is counted
+
+"A refused request is in no log of Actio's, so an owner can't read there which key was refused, or how often", under "What it leaves", no longer holds for how often: every refusal for a key's pace is counted in the API's process, by its route, as `actio_refusals_total{limit="key_pace"}`, which `GET /metrics`, at the API's own port, says to whoever runs the installation ([ADR 0051](0051-the-api-counts-what-it-answers-and-says-it-at-metrics.md)). Decision 8 holds: nothing in the log. Which key was refused is still said nowhere, and an account's owner reads none of it. Decision 6's refusal, its status, words and headers, is as it was.
