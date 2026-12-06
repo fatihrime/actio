@@ -69,6 +69,7 @@ nav = [
     { "0043. The gateway answers in Anthropic's form on its messages' paths" = "adr/0043-the-gateway-answers-in-anthropics-form-on-its-messages-paths.md" },
     { "0044. A message is asked as a chat completion is" = "adr/0044-a-message-is-asked-as-a-chat-completion-is.md" },
     { "0045. A message is streamed as Anthropic's API streams one" = "adr/0045-a-message-is-streamed-as-anthropics-api-streams-one-by-the-one-stream.md" },
+    { "0046. A message's model may call its program's tools" = "adr/0046-a-messages-model-may-call-its-programs-tools.md" },
     { "Template" = "adr/0000-template.md" },
   ] },
 ]

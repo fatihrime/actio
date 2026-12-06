@@ -176,3 +176,14 @@ On 2026-12-04, on the development machine, with Anthropic's Python SDK 2.17.0 an
 - **Decision 7:** the route's 200 names its stream's schema under `text/event-stream`, beside the whole message's, and its 400 no longer names `stream`.
 
 **Tests:** those named in ADR 0045, and the one in `apps/api/tests/test_messages_sdk.py` that held `stream` refused, which now holds each refusal the same streamed and whole; `apps/web/e2e/messages.spec.ts`'s test of the refusal is a message streamed through the proxy.
+
+### 2026-12-06: a message's model may call its program's tools
+
+"No tools", under "What it leaves", no longer holds: a message's request takes a program's tools, and its model may call them, by a chat completion's rules, in Anthropic's form ([ADR 0046](0046-a-messages-model-may-call-its-programs-tools.md)). What changes of this decision:
+
+- **Decision 1:** the route gives the shared body the tools shown to the models, the call required and one call at most (`_Wanted`), as a chat completion's does, and `_Said` holds two more of a form's words: the refusal of tools offered to models that can't call them, "`tools`: This model can't call tools: …", and the 502 of a call required and not made, which says `tool_choice` as `{"type": "auto"}`, as a message's request writes it.
+- **Decision 3:** `tools` is taken, and `tool_choice`, which was passed over; "`tools` | refused unless empty: …" no longer holds, nor its words, "A model isn't offered tools at `/v1/messages` …". An earlier answer's calls and their results are taken; what is refused by name is ADR 0046's, before `output_config.format`.
+- **Decision 4:** the answer has a block of type `tool_use` for each call, after the blocks of what the model thought and wrote; and "`tool_calls` is among the rest: an answer here holds no call of a tool, and a server that says its model stopped to call one, having handed no call on, is answered `end_turn`, never `tool_use`" holds only for an answer that holds no call: one that holds a call and ended by itself says `tool_use`, whatever its server's word, and one that was cut says so.
+- **Decision 7:** the route's 400 lists what of the tools is refused, and tools offered to a model that can't call them; its 502, a call required and not made.
+
+**Tests:** those named in ADR 0046; and in `apps/api/tests/test_messages_api.py`, the refusal of `tools`, now one of Anthropic's own tools, and the order of the refusals, which now has `tool_choice` after `tools`; a member passed over, where `tool_choice` of type `any` with no tools is now refused, and is of type `auto`; and in `apps/api/tests/test_messages_sdk.py`, the refusal of `tools` that is the SDK's `BadRequestError`, now one of Anthropic's own tools.

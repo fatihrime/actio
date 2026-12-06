@@ -346,8 +346,8 @@ The answer is `{"input_tokens": …}`, and nothing else:
 
 - **It is Actio's own guess,** not a count by the model's tokenizer: the same guess by which a request is held to the model's room, its provider's budget and the credits held for it, which can be a third out either way against what the model's server counts (see "A guess at token counts" in the [model clients reference](reference/llm.md)).
 - **It costs nothing:** no model is asked, so it is answered at once, whatever the model's server is doing, and nothing is counted against the account's usage, the key's pace or what the key has under way.
-- **Text alone is counted:** `messages`, each `user` or `assistant`, its `content` a string or a list of blocks of type `text`, and `system`, a string or a list of blocks of type `text`. What an earlier answer's model thought, a block of type `thinking` or `redacted_thinking`, is passed over, as are every other member of the request and the headers `anthropic-version` and `anthropic-beta`.
-- **Refused, with a 400 whose words say where:** `tools` that aren't empty, which aren't counted here; a block that isn't text, such as an image, a document, a call of a tool or its result; and a role other than `user` and `assistant`, `system` among them, which Anthropic's SDKs' own types allow: send the instructions as `system`, beside `messages`. A body that isn't of the expected form is a 400 that names where the first thing wrong is.
+- **What is counted** is what a message reads of the same request (below): `messages`, each `user` or `assistant`, its `content` a string or a list of blocks, of type `text`, and an earlier answer's calls of tools and their results, of type `tool_use` and `tool_result`; `system`, a string or a list of blocks of type `text`; and the `tools` the model is shown, none when `tool_choice` is of type `none` ([ADR 0046](adr/0046-a-messages-model-may-call-its-programs-tools.md)). What an earlier answer's model thought, a block of type `thinking` or `redacted_thinking`, is passed over, as are every other member of the request and the headers `anthropic-version` and `anthropic-beta`.
+- **Refused, with a 400 whose words say where:** what a message refuses of the tools (below); a block a message doesn't hold, such as an image or a document; and a role other than `user` and `assistant`, `system` among them, which Anthropic's SDKs' own types allow: send the instructions as `system`, beside `messages`. A body that isn't of the expected form is a 400 that names where the first thing wrong is.
 - **Every error on `/v1/messages`, and on every path below it,** is Anthropic's, `{"type": "error", "error": {"type": …, "message": …}}`, where the rest of `/v1/` answers in OpenAI's form: a key that is missing or isn't known is 401 with `"type": "authentication_error"`, a plan that allows no keys 403, `permission_error`, a model nobody offers 404, `not_found_error`, and the proxy's refusal of a body over 2 MB 413, `request_too_large`, and its own 502 while the API doesn't answer, `api_error`. An SDK raises its own exception for the status, with the `type` and the words. No error carries a request's id.
 
 ### A question, as Anthropic's API answers one
@@ -365,9 +365,9 @@ The answer is `{"id": "msg_…", "type": "message", "role": "assistant", "model"
 
 - **`content`** has a block for each part of what the model wrote, in its order: with `"thinking": {"type": "enabled", "budget_tokens": 1024}`, or any type but `disabled`, a model that can reason is asked to, and what it thought is a block `{"type": "thinking", "thinking": "…", "signature": ""}` before the words' `{"type": "text", "text": "…"}`. Its `signature` is always empty, and a thought sent back is passed over. The budget isn't passed on: a model is told whether to reason, and nothing else. An answer of no words and no thought has no block.
 - **`model`** names the model that wrote it: the one asked, or one that stood in for it.
-- **`stop_reason`** is `end_turn`, `max_tokens` for an answer cut at its longest or at its server's time, `model_context_window_exceeded` at the end of the model's window, or `refusal` when its provider's filter cut it. No model's server says which stop sequence ended an answer: one that stopped at a sequence of `stop_sequences` says `end_turn`, and `stop_sequence` is always `null`.
+- **`stop_reason`** is `end_turn`, `tool_use` for an answer that called the program's tools (below), `max_tokens` for an answer cut at its longest or at its server's time, `model_context_window_exceeded` at the end of the model's window, or `refusal` when its provider's filter cut it. No model's server says which stop sequence ended an answer: one that stopped at a sequence of `stop_sequences` says `end_turn`, and `stop_sequence` is always `null`.
 - **`usage`** says the tokens counted for it, which its credits were counted by: `input_tokens` leaves out what was read from the model's cache, which `cache_read_input_tokens` says, and with `cache_creation_input_tokens`, always 0 here, the three are all that was read.
-- **`max_tokens`** may be left out, which Anthropic's API doesn't allow: the answer is then as long as the model and the usage limits allow. `stop_sequences`, 4 at the most, `temperature`, from 0 to 1, and `top_p` go to the model; every other member, such as `top_k`, `metadata` or `tool_choice`, is passed over, and so are the headers `anthropic-version` and `anthropic-beta`.
+- **`max_tokens`** may be left out, which Anthropic's API doesn't allow: the answer is then as long as the model and the usage limits allow. `stop_sequences`, 4 at the most, `temperature`, from 0 to 1, and `top_p` go to the model, and `tools` and `tool_choice` (below); every other member, such as `top_k` or `metadata`, is passed over, and so are the headers `anthropic-version` and `anthropic-beta`.
 
 With Anthropic's own SDK, given the installation's address as its base, which it adds `/v1/messages` to itself:
 
@@ -412,10 +412,49 @@ with client.messages.stream(
 
 A stream begins with the model's first piece. Until then, a refusal or a model that can't answer is a status, as for a whole message, and the SDK raises its error for it. After it, what goes wrong is the stream's last event, `event: error`, whose `data` is the error a whole message would have been given, with no `content_block_stop`, `message_delta` or `message_stop` after it: the Python SDK raises it as its `APIStatusError`, with the stream's status, 200, and the error's `type` and words, the JavaScript SDK as its `APIError`, with no status. A stream that ends without `message_stop` or `error`, as when the server's process dies in the middle, is a message whose `stop_reason` is `None` to the Python SDK's helper, and an error to the JavaScript SDK's.
 
-- **Not done yet, and refused with a 400 whose words say where:** `tools` that aren't empty, which `POST /v1/chat/completions` takes; an answer in JSON's form, `output_config.format`; and, as for the count, a block that isn't text and a role other than `user` and `assistant`, `system` among them. A model that can't reason, asked to, is refused with words that say to leave `thinking` out or send its type as `"disabled"`.
+- **Not done, and refused with a 400 whose words say where:** an answer in JSON's form, `output_config.format`; and, as for the count, a block a message doesn't hold, such as an image or a document, and a role other than `user` and `assistant`, `system` among them. A model that can't reason, asked to, is refused with words that say to leave `thinking` out or send its type as `"disabled"`.
 - **A key's messages count with its chat completions:** one pace, `key_requests_a_minute`, and one number under way, `key_answers_at_once`, for both, whichever form the key speaks, each refused in the words of the form it was asked in, such as `This key asks faster than the plan of its account, "Developer", allows: 60 messages a minute. Try again in 1 second.`
 - **A refusal for now** is a 429 with a `Retry-After`, which Anthropic's SDKs wait out by themselves however long it is, the program's call not returning until then: past two minutes it carries `x-should-retry: false`, and they don't try it again. A usage limit reached carries `x-should-retry: false` too.
-- **A model that failed,** the server, and a program that closes its connection before the answer is whole, are as for a chat completion: a 503, 502 or 504 that costs nothing, but a 502 for a model that called a tool, which none can be offered here, counted and carrying `x-should-retry: false`, and in a stream that has begun the same error is its last event; and a closed connection stops the model, streamed or not, what it had written counted.
+- **A model that failed,** the server, and a program that closes its connection before the answer is whole, are as for a chat completion: a 503, 502 or 504 that costs nothing, but the three 502s a program can bring about with tools (below), which are counted and carry `x-should-retry: false`, and in a stream that has begun the same error is its last event; and a closed connection stops the model, streamed or not, what it had written counted.
+
+#### A program's own tools, as Anthropic's API offers them
+
+A message's model may call the program's own tools too, exactly as a chat completion's may (see "A program's own tools", above), in Anthropic's form: the answer holds each call as a block of type `tool_use`, after the words, and says `"stop_reason": "tool_use"`; the program runs each tool itself, and sends the answer back with a block of type `tool_result` for each call, by its id, in a `user` message after it. Actio passes the tools on, and runs none ([ADR 0046](adr/0046-a-messages-model-may-call-its-programs-tools.md)):
+
+```python
+weather = {
+    "name": "get_weather",
+    "description": "The weather in a city, now.",
+    "input_schema": {
+        "type": "object",
+        "properties": {"city": {"type": "string"}},
+        "required": ["city"],
+    },
+}
+messages = [{"role": "user", "content": "What is the weather in Izmir?"}]
+message = client.messages.create(model="standard", max_tokens=1024, messages=messages, tools=[weather])
+calls = [block for block in message.content if block.type == "tool_use"]
+messages += [
+    {"role": "assistant", "content": message.content},
+    {
+        "role": "user",
+        "content": [
+            {"type": "tool_result", "tool_use_id": call.id, "content": "Sunny, 18 degrees."}
+            for call in calls
+        ],
+    },
+]
+message = client.messages.create(model="standard", max_tokens=1024, messages=messages, tools=[weather])
+print(message.content[0].text)
+```
+
+- **`tools`:** each a tool the program runs, its `type` left out or `custom`, a `name`, a `description`, and an `input_schema` passed on as it is; Anthropic's own tools, such as web search or bash, which its servers run or define, are refused, and so are two tools of one name.
+- **`tool_choice`:** `{"type": "auto"}`, or left out, lets the model decide; `{"type": "none"}` shows it no tools at all; `{"type": "any"}`, or one tool by its name, `{"type": "tool", "name": "get_weather"}`, asks for a call, and with a tool named a call of another is dropped; `"disable_parallel_tool_use": true` keeps the model's first call alone. A call required and not made is the 502 "The model didn't call a tool, as the request's `tool_choice` requires. Try again, or send `tool_choice` as {"type": "auto"}.", as a status, streamed too, counted for what the model wrote, as a chat completion's is.
+- **Streamed,** each call is a block of its own, whole: its `content_block_start`, with its `input` empty, one `content_block_delta` of type `input_json_delta` with all of its input as JSON's text, and its `content_block_stop`. The SDK's `stream()` helper gives the final message with the calls.
+- **A result** comes before any words in its message, names a call of an earlier answer before it by `tool_use_id`, and holds text, a string or blocks of type `text`; `is_error` is passed over.
+- **A call of a Gemini model's** carries the signature of the model's thought beside its input, `"extra_content": {"google": {"thought_signature": "…"}}`, which both of Anthropic's SDKs keep and send back with the block, as above (ADR 0038).
+- **The SDKs' own tool runners** keep the conversation on Anthropic's servers by default, and send only the messages since the last answer. No conversation is kept here: a request with a `thread` is refused, at the count too, in words that say so. Create the runner with `thread=False` (`client.beta.messages.tool_runner(…, thread=False)`; in JavaScript, `toolRunner({…, thread: false})`), and it sends every message with each request.
+- **Not done:** a call's id is its model's server's own, never one of Anthropic's `toolu_…`; and nothing checks the input against the tool's schema.
 
 ## Develop it
 
