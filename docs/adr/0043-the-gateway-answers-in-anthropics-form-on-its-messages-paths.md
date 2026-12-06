@@ -187,3 +187,13 @@ A message's model may call its program's tools now ([ADR 0046](0046-a-messages-m
 - **"What it leaves":** "text alone: no tools, no images, documents or tool blocks are counted, and all are refused, until the later steps take them" no longer holds for tools and their blocks: images and documents are still refused.
 
 **Tests:** those named in ADR 0046; and in `apps/api/tests/test_messages_api.py`, the count's table of refusals by name, whose rows of tools, a call and a result are now ADR 0046's table at both routes, and whose words for a block a `user` message doesn't hold changed.
+
+### 2026-12-06: the role `system` is taken among `messages`
+
+A message of the role `system` among a request's `messages` is taken now, at the count and at a message alike, each a neutral `System` at its place, and the model clients send every instruction of a request as one, before the conversation ([ADR 0047](0047-a-requests-instructions-reach-its-model-as-one-before-the-conversation.md)). What changes of this decision:
+
+- **Decision 6:** the table's row "a role other than `user` and `assistant`", with its words "`messages[1].role`: A message's role here is `user` or `assistant`: send the instructions as `system`, beside `messages`.", no longer holds. A role other than `user`, `assistant` and `system` is refused, `developer` among them, in the words "`messages[1].role`: A message's role here is `user`, `assistant`, or `system` for instructions."; and a `system` message holds text alone, any other block refused by name in words of its own. Under "The neutral messages", "then each message as a `User` or an `Assistant`, by its role" holds of those two roles: a `system` message is a `System` of its text at its place, and none when it holds nothing but blank space.
+- **"Measured":** "This decision refuses it, as any role but the two", of the role `system` that both SDKs' types take, no longer holds.
+- **"What it leaves":** "a message with the role `system`, which both SDKs' current types allow in `messages`, is refused like any role but the two, with words that say to send the instructions as `system`" no longer holds.
+
+**Tests:** those named in ADR 0047; and in `apps/api/tests/test_messages_api.py`, the count's case of the instructions as a message, now a message of the role `developer`, refused in the new words.

@@ -187,3 +187,12 @@ On 2026-12-04, on the development machine, with Anthropic's Python SDK 2.17.0 an
 - **Decision 7:** the route's 400 lists what of the tools is refused, and tools offered to a model that can't call them; its 502, a call required and not made.
 
 **Tests:** those named in ADR 0046; and in `apps/api/tests/test_messages_api.py`, the refusal of `tools`, now one of Anthropic's own tools, and the order of the refusals, which now has `tool_choice` after `tools`; a member passed over, where `tool_choice` of type `any` with no tools is now refused, and is of type `auto`; and in `apps/api/tests/test_messages_sdk.py`, the refusal of `tools` that is the SDK's `BadRequestError`, now one of Anthropic's own tools.
+
+### 2026-12-06: the role `system` is taken among `messages`
+
+"The role `system` in `messages` is still refused", under "What it leaves", no longer holds: the model clients send every instruction of a request as one message of the role `system`, before the conversation, and a message's request takes the role `system` among its `messages`, each a `System` at its place, as the count does ([ADR 0047](0047-a-requests-instructions-reach-its-model-as-one-before-the-conversation.md)). What changes of this decision:
+
+- **Decision 3:** of `model`, `messages` and `system`, "the roles `user` and `assistant`" no longer holds: the roles are `user`, `assistant` and `system`, a `system` message of text alone.
+- **"Measured":** the conclusion of "Instructions in the middle of a conversation", that it "decided that the role `system` in `messages` stays refused", since "on those models a `system` message among `messages` would replace the request's own `system`", no longer holds. Sent as one message, every instruction was read and followed on the Gemini API's two models, and far more often by the shipped local model, in 116 requests to the same five models (ADR 0047, "Measured").
+
+**Tests:** those named in ADR 0047; and in `apps/api/tests/test_messages_api.py`, the case of the instructions as a message in the message's table of refusals, now a message of the role `developer`, refused in the new words.
