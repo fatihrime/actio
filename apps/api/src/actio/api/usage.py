@@ -1,20 +1,28 @@
-"""The route that says how much of its usage limits an account has used.
+"""The route that says how much of its usage limits an account has used, and what the
+developer gateway's answers say of it in their headers.
 
 `GET /api/usage` answers with the caller's plan and its windows: the session, which
 opens with the first question and lasts some hours, and the week. What a question may
 cost, and when it is refused, is decided where turns start (`actio.api.turns`); this
 only reads.
+
+A chat completion and a message say the same of the account whose key asked, in headers
+of Actio's own, the same in either form (`usage_headers`, ADR 0049): each window as it
+stands when the answer's headers are written, and what the request cost, where it had
+ended by then.
 """
 
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Literal
 
 from fastapi import APIRouter
 
+from actio.api.anthropic_format import reset_at
 from actio.api.dependencies import NO_SESSION, CurrentPrincipal, Database, Now, Usage
 from actio.api.described import Described
 from actio.api.problems import Problem
-from actio.usage.limits import Account, UsageUnavailableError
+from actio.usage.limits import Account, UsageUnavailableError, Window
 
 router = APIRouter(tags=["usage"], responses=NO_SESSION)
 
@@ -75,3 +83,34 @@ async def get_usage(principal: CurrentPrincipal, db: Database, usage: Usage, now
             for window in status.windows
         ],
     )
+
+
+# --- An account's usage, in the headers of the gateway's answers ----------------------
+
+
+def usage_headers(windows: Sequence[Window] | None, *, cost: int | None) -> dict[str, str]:
+    """What an answer of the developer gateway's says of its account's usage, in headers
+    of Actio's own, by the same names on a chat completion and a message (ADR 0049).
+
+    For each window of the plan, by its name, `session` or `week`: `x-usage-<name>-limit`,
+    the credits it allows; `x-usage-<name>-remaining`, what a new request could still
+    hold, the limit less what is used and what is held, never under 0; and
+    `x-usage-<name>-reset`, the moment it starts over, in RFC 3339, in UTC, at whole
+    seconds rounded up (`reset_at`), left out for a session that isn't open. None for a
+    plan that states no window, or for `windows` that couldn't be read (`None`).
+
+    And `x-usage-cost`, the credits the request was counted for, `0` for one that cost
+    nothing, where `cost` is known: left out for `None`.
+
+    No header of tokens: these are credits by a window of hours or a week, where the
+    headers of tokens of OpenAI's form and Anthropic's mean tokens a minute to the tools
+    that read them."""
+    said: dict[str, str] = {}
+    for window in windows or ():
+        said[f"x-usage-{window.name}-limit"] = str(window.limit)
+        said[f"x-usage-{window.name}-remaining"] = str(window.remaining)
+        if window.resets_at is not None:
+            said[f"x-usage-{window.name}-reset"] = reset_at(window.resets_at)
+    if cost is not None:
+        said["x-usage-cost"] = str(cost)
+    return said

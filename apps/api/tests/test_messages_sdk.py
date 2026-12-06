@@ -2,7 +2,8 @@
 of a request's tokens, a message, whole and streamed, its calls of a program's tools and
 the loop they make, and every error there, are in the form Anthropic's Messages API has
 (ADR 0043, ADR 0044, ADR 0045, ADR 0046), and so are the headers that say a key's pace
-(ADR 0048). The SDK sends its requests straight to the
+(ADR 0048), beside which a program reads its account's usage (ADR 0049). The SDK sends
+its requests straight to the
 app, in this process, and tries nothing twice, but where a test says otherwise. And it
 reads the recorded messages of `fixtures/gateway/`, whole and streamed
 (`test_gateway_fixtures.py`), at a transport that hands it a file's bytes.
@@ -22,7 +23,7 @@ import secrets
 import string
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -87,6 +88,15 @@ DEV = {"dev": {"title": "Developer", "api_keys": 2}}
 """A plan beside the tests' two, `guest` and `member`, which allow no keys: two at once."""
 PACED = {"paced": {"title": "Paced", "api_keys": 2, "key_requests_a_minute": 1}}
 """One more, whose keys may each ask for one message, or chat completion, a minute."""
+METERED = {
+    "metered": {
+        "title": "Metered",
+        "api_keys": 2,
+        "session_credits": 1_000,
+        "week_credits": 10_000,
+    }
+}
+"""And one with a thousand credits a session and ten thousand a week, a credit a token."""
 DONE = Finish(FinishReason.STOP, Usage(input_tokens=12, output_tokens=5))
 BROKE_OFF = (
     "The answer broke off: nothing more of it came from the model's server. Try again in a moment."
@@ -174,7 +184,7 @@ async def gateway(
         settings,
         passwords=passwords,
         catalog=catalog,
-        plans=plans_with(plans=DEV | PACED, models=lineup.names),
+        plans=plans_with(plans=DEV | PACED | METERED, models=lineup.names),
     )
     async with (
         app.router.lifespan_context(app),
@@ -564,6 +574,48 @@ async def test_a_program_reads_its_keys_pace_from_the_raw_response_and_the_refus
 
 RATE_LIMIT = ("limit", "remaining", "reset")
 """What Anthropic's headers of a pace of requests say, each in one of its own."""
+
+
+async def test_a_program_reads_its_accounts_usage_from_the_raw_response(
+    gateway: Gateway,
+) -> None:
+    """The SDK reads none of the gateway's headers of the account's usage itself: a
+    program reads them from the response, as its raw response gives them, by the names a
+    chat completion's says them in (ADR 0049). On `metered`, a thousand credits a session
+    and ten thousand a week, and the message cost 17. The app reads the real clock: the
+    session the request opened starts over five hours after it, at a whole second, held
+    between the moments around the request, and the week at a Monday's start within the
+    next seven days."""
+    await accounts.put_on_plan(gateway.db, email=DENIZ["email"], plan="metered")
+    await gateway.db.commit()
+    gateway.models["standard"].script = [TextDelta("Fine."), DONE]
+
+    async with gateway.sdk(gateway.key) as sdk:
+        before = datetime.now(UTC)
+        raw = await sdk.messages.with_raw_response.create(
+            model="standard", max_tokens=64, messages=QUESTION
+        )
+        after = datetime.now(UTC)
+        answered = await raw.parse()
+
+    assert answered.content == [TextBlock(type="text", text="Fine.")]
+    said = [
+        raw.headers[f"x-usage-{name}"]
+        for name in ("session-limit", "session-remaining", "week-limit", "week-remaining", "cost")
+    ]
+    assert said == ["1000", "983", "10000", "9983", "17"]
+    five_hours = timedelta(hours=5)
+    session_ends = moment(raw.headers["x-usage-session-reset"])
+    assert before.replace(microsecond=0) + five_hours <= session_ends
+    assert session_ends <= after.replace(microsecond=0) + five_hours + timedelta(seconds=1)
+    week_ends = moment(raw.headers["x-usage-week-reset"])
+    assert (week_ends.weekday(), week_ends.time()) == (0, time(0))
+    assert after < week_ends <= before + timedelta(days=7)
+
+
+def moment(said: str) -> datetime:
+    """A moment as a header of the gateway's says it, in RFC 3339, at whole seconds."""
+    return datetime.strptime(said, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
 
 
 async def test_with_its_own_retries_the_sdk_asks_a_long_refusal_for_now_once(

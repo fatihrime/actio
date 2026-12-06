@@ -4,7 +4,8 @@
 // nothing twice, which costs the account nothing, and is given a message by the fake
 // model, whole and streamed through the proxy as it is written, which the account's
 // usage counts, and so does the key itself, and which says the key's pace in Anthropic's
-// headers (ADR 0048); a program's loop of tools runs through it,
+// headers (ADR 0048), and the account's usage in Actio's own (ADR 0049); a program's loop
+// of tools runs through it,
 // streamed; a stream that breaks off is the SDK's error; and the refusals there are
 // Anthropic's errors, which the SDK reads, and the proxy's refusal of a body too large,
 // which is in the form the API answers the same path in. What the routes answer, member
@@ -148,6 +149,29 @@ test("a key made in the page is given a whole message with Anthropic's SDK, whic
   expect(fullAgain).toBeGreaterThanOrEqual(sent - 5_000);
   expect(fullAgain).toBeLessThanOrEqual(received + 10_000);
   expect(response.headers.get("x-ratelimit-limit-requests")).toBeNull();
+  // And the account's usage once the message is counted, by the names a chat
+  // completion's says it in (ADR 0049): the stack's 500 credits a session and 5,000 a
+  // week, a credit a word, less what the message's own usage says it cost, this new
+  // account's first; the session it opened starting over five hours on.
+  const cost = answered.usage.input_tokens + answered.usage.output_tokens;
+  expect(response.headers.get("x-usage-cost")).toBe(String(cost));
+  expect(response.headers.get("x-usage-session-limit")).toBe("500");
+  expect(response.headers.get("x-usage-session-remaining")).toBe(
+    String(500 - cost),
+  );
+  expect(response.headers.get("x-usage-week-limit")).toBe("5000");
+  expect(response.headers.get("x-usage-week-remaining")).toBe(
+    String(5000 - cost),
+  );
+  const fiveHours = 5 * 60 * 60 * 1_000;
+  const startsOver = Date.parse(
+    response.headers.get("x-usage-session-reset") ?? "",
+  );
+  expect(startsOver).toBeGreaterThanOrEqual(sent + fiveHours - 5_000);
+  expect(startsOver).toBeLessThanOrEqual(received + fiveHours + 10_000);
+  expect(response.headers.get("x-usage-week-reset")).toMatch(
+    /^\d{4}-\d{2}-\d{2}T00:00:00Z$/,
+  );
 
   expect(answered.id).toMatch(/^msg_/);
   expect(answered.type).toBe("message");

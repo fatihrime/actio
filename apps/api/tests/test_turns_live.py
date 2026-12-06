@@ -1,9 +1,10 @@
 """Turns over a real connection: answers that arrive piece by piece, and readers who
 leave before the end, or come back. And a chat completion of the developer gateway's
 whose program hangs up before its answer is whole, which stops its model and gives its
-place among its key's back, and a message, asked as one is, the same; one that is
-streamed, which arrives piece by piece too, and a message streamed, the same; and one
-that meets a mistake of Actio's own, which the server logs once, with its trace.
+place among its key's back, and a message, asked as one is, the same; one that the
+process, told to stop, halts, whose 503 says its account's usage; one that is streamed,
+which arrives piece by piece too, and a message streamed, the same; and one that meets
+a mistake of Actio's own, which the server logs once, with its trace.
 
 The app runs under uvicorn on a port of this machine, and the test reads the response
 as it comes. The model is a `ScriptedModel`, which a test can hold half-way through
@@ -695,6 +696,61 @@ async def test_a_program_that_hangs_up_gives_its_place_among_its_keys_back(
 
     assert held == [1]
     assert after.status_code == 200, after.text
+
+
+async def test_told_to_stop_the_process_answers_a_chat_completion_with_its_accounts_usage(
+    serve: Any,
+    browser: httpx2.AsyncClient,
+    db: AsyncSession,
+    lineup: Any,
+    plans_with: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stop as Docker sends it, while a chat completion is written (ADR 0049): the
+    answer gets its moment, and is halted, while the server waits for its request; its
+    503 says the account's windows, read before anything is closed, its hold back, and
+    what it cost, nothing. The session opened at the test's noon, five hours before it
+    starts over."""
+    monkeypatch.setattr(running, "GRACE", timedelta(milliseconds=300))
+    handled: list[int] = []
+    # Whoever started the server gets the signal back when it has stopped. Without a
+    # handler of the test's own, that would end the test run.
+    before = signal.signal(signal.SIGTERM, lambda received, _: handled.append(received))
+    try:
+        never = asyncio.Event()
+        model = lineup.add("standard", TextDelta("Half an "), never, DONE)
+        address = await serve(lineup.catalog(), plans=plans_with(plans=DEV, models=lineup.names))
+        key = await a_key_at(browser, address, db)
+        asking = asyncio.create_task(
+            browser.post(
+                f"{address}/v1/chat/completions",
+                json={"model": "standard", "messages": [{"role": "user", "content": QUESTION}]},
+                headers={"Authorization": f"Bearer {key}"},
+            )
+        )
+        await asyncio.wait_for(model.waiting.wait(), PATIENCE_S)
+        os.kill(os.getpid(), signal.SIGTERM)
+        response = await asyncio.wait_for(asking, PATIENCE_S)
+        async with asyncio.timeout(PATIENCE_S):
+            while True:
+                if handled:  # the server has stopped, and handed the signal on
+                    break
+                await asyncio.sleep(0.01)
+    finally:
+        signal.signal(signal.SIGTERM, before)
+
+    assert response.status_code == 503
+    assert response.json()["error"]["message"].startswith("This server is stopping")
+    said = {name: value for name, value in response.headers.items() if name.startswith("x-usage")}
+    assert said == {
+        "x-usage-session-limit": "100000",
+        "x-usage-session-remaining": "100000",
+        "x-usage-session-reset": "2026-11-10T17:00:00Z",
+        "x-usage-week-limit": "1000000",
+        "x-usage-week-remaining": "1000000",
+        "x-usage-week-reset": "2026-11-16T00:00:00Z",
+        "x-usage-cost": "0",
+    }
 
 
 def streaming(browser: httpx2.AsyncClient, address: str, key: str) -> Any:

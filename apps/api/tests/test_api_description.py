@@ -499,6 +499,29 @@ async def test_each_forms_answers_say_a_keys_pace_in_the_forms_own_headers(
         assert others not in refused, route
 
 
+async def test_both_forms_answers_say_the_accounts_usage_by_the_same_names(
+    description: dict[str, Any],
+) -> None:
+    """The 200 of each route names the seven headers of the account's usage, the same in
+    either form; its 429 names the six of the windows, which a usage limit's refusal
+    says, and not the cost, which it doesn't (ADR 0049)."""
+    ops = operations(description)
+    windows = [
+        f"x-usage-{window}-{name}"
+        for window in ("session", "week")
+        for name in ("limit", "remaining", "reset")
+    ]
+
+    for route in ("POST /v1/chat/completions", "POST /v1/messages"):
+        answered = ops[route]["responses"]["200"]["description"]
+        refused = ops[route]["responses"]["429"]["description"]
+        for name in [*windows, "x-usage-cost"]:
+            assert f"`{name}`" in answered, (route, name)
+        for name in windows:
+            assert f"`{name}`" in refused, (route, name)
+        assert "x-usage-cost" not in refused, route
+
+
 async def test_a_chat_completions_429_says_a_keys_answers_at_once_beside_the_other_three(
     description: dict[str, Any],
 ) -> None:

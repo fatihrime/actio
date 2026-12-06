@@ -14,7 +14,7 @@ which only the test moves, forward, and by no more than a bucket's minute: a key
 Valkey expires in real time. One test moves it back by 30 ms, as the requests of a burst
 are stamped when they reach the limiter in another order than they arrived in. Every
 wait has a time limit. The few helpers here are this file's own, as
-`test_gateway_sdk.py` writes its own.
+`test_gateway_sdk.py` writes its own, and `test_gateway_usage_api.py` imports them.
 
 No key is written in this file: each is made when the test runs, through the routes,
 or drawn as a key is, for one that no row has."""

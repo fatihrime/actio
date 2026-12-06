@@ -242,7 +242,9 @@ def rate_limit_headers(left: Left) -> dict[str, str]:
 def reset_at(moment: datetime) -> str:
     """When a bucket is full again, as Anthropic's `anthropic-ratelimit-*-reset` headers
     say it: RFC 3339, in UTC, ending in `Z`, at whole seconds, rounded up, so that it is
-    never earlier than the moment itself: `2026-12-06T15:04:05Z`."""
+    never earlier than the moment itself: `2026-12-06T15:04:05Z`. And, in either form,
+    when a window of the account's usage starts over (`actio.api.usage.usage_headers`):
+    one writer of the moment for both."""
     whole = moment.astimezone(UTC)
     if whole.microsecond:
         whole = whole.replace(microsecond=0) + timedelta(seconds=1)

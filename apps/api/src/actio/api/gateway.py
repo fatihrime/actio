@@ -56,6 +56,18 @@ forms share: `_ask` puts them on every problem it raises past the take, and `_As
 the answer, whole or streamed, and on the problem its outcome is. Nothing before the
 take says them, nor the 503 of a limiter that couldn't count.
 
+Every answer from the hold on the account's credits on says each window of the account's
+plan as it stands when its headers are written, and, where the request had ended with
+its record by then, what it was counted for, in headers of Actio's own, the same on both
+routes (`actio.api.usage.usage_headers`, ADR 0049): the usage limit's own refusal, by a
+read at the request's moment, nothing held for it, in `_reserve`; and the answer, whole
+or streamed, and the problem its outcome is, by a read once its outcome or its first
+piece is in (`_ask`), which `_Asked` holds and puts on beside the pace's. One read of
+the counters, which writes nothing and never fails an answer: one it can't make says
+no window. A stream that has begun says no cost, its headers leaving before it is known.
+Nothing before the hold says them, nor the 503 of usage counters away, the 499 nobody
+reads, for which nothing is read, or the 500 of a mistake nobody caught.
+
 A streamed answer's response begins with the model's first piece (ADR 0036), in either
 form (ADR 0045). Until then everything is as for a whole answer: a model that failed, a
 shutdown, a row of the ledger that couldn't be written and a mistake of Actio's own are
@@ -148,7 +160,7 @@ from actio.api.rate_limits import (
     TooFast,
     in_words,
 )
-from actio.api.usage import UNAVAILABLE
+from actio.api.usage import UNAVAILABLE, usage_headers
 from actio.catalog import Asked, Catalog, ModelStatus, OfferedModel, Spent
 from actio.chat import answering, relay
 from actio.chat.answering import Asking, Halt, Used
@@ -183,6 +195,31 @@ NO_SUCH_MODEL = "No model is called that. GET /v1/models lists them."
 NOT_OFFERED: dict[int | str, dict[str, Any]] = {
     404: {"description": "No model is called that. `code` says `model_not_found`."}
 }
+
+USAGE_SAID = (
+    "Headers of Actio's own, the same for a chat completion and a message, say the usage "
+    "of the key's account, each window of its plan as it stands when the answer's headers "
+    "are written: `x-usage-session-limit`, the credits a session allows; "
+    "`x-usage-session-remaining`, how many a new request could still hold; and "
+    "`x-usage-session-reset`, the moment the session starts over, in RFC 3339, such as "
+    "`2026-12-06T20:04:05Z`, left out while no session is open; the same for the week, "
+    "`x-usage-week-limit`, `x-usage-week-remaining` and `x-usage-week-reset`; none for a "
+    "window the plan doesn't have. And `x-usage-cost`, the credits this request was "
+    "counted for, once it has ended. A stream says the windows at its start, with what is "
+    "held for its answer, and no cost: its last events say its tokens, a chat "
+    "completion's when it is asked with `stream_options.include_usage`. Every refusal and "
+    "failure after the credits are held says the windows too, and a failure says its cost "
+    "where what it used was recorded, 0 when it cost nothing."
+)
+"""What the 200 of a chat completion and of a message says of the usage headers."""
+
+USAGE_SAID_AT_ITS_LIMIT = (
+    "The windows' headers say where each stands, nothing held for this request: "
+    "`x-usage-session-limit`, `x-usage-session-remaining` and `x-usage-session-reset`, "
+    "and `x-usage-week-limit`, `x-usage-week-remaining` and `x-usage-week-reset`."
+)
+"""What the 429 of a chat completion and of a message says of the usage headers at a usage
+limit."""
 
 CANT_REASON = (
     'This model can\'t reason before it answers: leave `reasoning_effort` out, or send "none".'
@@ -450,7 +487,7 @@ async def count_message_tokens(
             "a minute; `x-ratelimit-remaining-requests`, how many more may be asked right "
             "away; and `x-ratelimit-reset-requests`, how long from this request until that "
             "many may again, such as `1s` or `1m0s`. Every refusal and failure after the "
-            "pace is counted says them too.",
+            "pace is counted says them too. " + USAGE_SAID,
             "content": {
                 openai_format.STREAM_MEDIA_TYPE: {"schema": {"$ref": openai_format.CHUNK_SCHEMA}}
             },
@@ -479,7 +516,9 @@ async def count_message_tokens(
             "an answer ends: one more can be asked once one is answered. Or the usage limit "
             "of the key's account is reached: `code` says `insufficient_quota`, "
             "`x-should-retry` says `false`, and `Retry-After` how long until it starts over, "
-            "unless the request alone needs more than the plan allows. Or no model that "
+            "unless the request alone needs more than the plan allows. "
+            + USAGE_SAID_AT_ITS_LIMIT
+            + " Or no model that "
             "could answer can take the request right now, the installation having reached "
             "the limits of its models' providers: `code` says `rate_limit_exceeded`, and "
             "`Retry-After` how long to wait; when that is longer than two minutes, "
@@ -537,8 +576,10 @@ async def create_chat_completion(
     as `GET /api/models` lists them (`then`): the answer's `model` names the model that
     wrote it. The request costs what a request to the model named costs, whoever
     answers, and its credits are counted for the key's account, as the usage limits of
-    its plan allow: `GET /api/usage` says how much is left. Its messages and its answer
-    are kept nowhere.
+    its plan allow: the answer says how much is left of each, in the `x-usage-*` headers,
+    and what the request cost, `x-usage-cost`, as a message's does, and so do its
+    refusals and failures once its credits are held; `GET /api/usage` says it to the
+    account's browser. Its messages and its answer are kept nowhere.
 
     One key may ask for N chat completions a minute and no more, when the plan of its
     account says N: N at once, and then one more every 60/N seconds. A request past them
@@ -629,7 +670,7 @@ async def create_chat_completion(
             "minute; `anthropic-ratelimit-requests-remaining`, how many more may be asked "
             "right away; and `anthropic-ratelimit-requests-reset`, the moment that many may "
             "again, in RFC 3339, such as `2026-12-06T15:04:05Z`. Every refusal and failure "
-            "after the pace is counted says them too.",
+            "after the pace is counted says them too. " + USAGE_SAID,
             "content": {
                 openai_format.STREAM_MEDIA_TYPE: {"schema": {"$ref": anthropic_format.EVENT_SCHEMA}}
             },
@@ -662,8 +703,9 @@ async def create_chat_completion(
             "`Retry-After`, since nobody knows when an answer ends, and one more can be "
             "asked once one is answered. Or the usage limit of the key's account is "
             "reached: `x-should-retry` says `false`, and `Retry-After` how long until it "
-            "starts over, unless the request alone needs more than the plan allows. Or no "
-            "model that could answer can take the request right now, the installation "
+            "starts over, unless the request alone needs more than the plan allows. "
+            + USAGE_SAID_AT_ITS_LIMIT
+            + " Or no model that could answer can take the request right now, the installation "
             "having reached the limits of its models' providers: `Retry-After` says how "
             "long to wait; when that is longer than two minutes, `x-should-retry` says "
             "`false` too, so that an SDK doesn't wait it out by itself."
@@ -726,8 +768,11 @@ async def create_message(
     as `GET /api/models` lists them (`then`): the answer's `model` names the model that
     wrote it. The request costs what a request to the model named costs, whoever
     answers, and its credits are counted for the key's account, as the usage limits of
-    its plan allow: `GET /api/usage` says how much is left. Its messages and its answer
-    are kept nowhere.
+    its plan allow: the answer says how much is left of each, in the `x-usage-*`
+    headers, and what the request cost, `x-usage-cost`, by the names a chat completion's
+    says them in, and so do its refusals and failures once its credits are held;
+    `GET /api/usage` says it to the account's browser. Its messages and its answer are
+    kept nowhere.
 
     A key's messages and its chat completions are counted together. One key may ask for
     N of them a minute and no more, when the plan of its account says N: N at once, and
@@ -891,6 +936,11 @@ class _Asked:
     paced: Mapping[str, str]
     """What its take left of its key's pace, in the headers of its form: none where the
     plan states no pace."""
+    used: Mapping[str, str]
+    """Its account's windows as they stood once its outcome, or its first piece, was in,
+    and what it cost where it had ended with its record by then, in the gateway's own
+    headers (`usage_headers`): none for a program that hung up, and no window when the
+    counters couldn't be read."""
 
     def reads(self, model: OfferedModel) -> int:
         """How many tokens the request is to `model`, by the two guesses it was asked by
@@ -905,13 +955,14 @@ class _Asked:
         for its route to answer whole in its own form, with the headers `whole`, the
         route's own response, is given here. Raised as a problem, as `answered` raises
         it. A stream, a whole answer and a problem each say what the request's take left
-        of its key's pace (`paced`); the 499, which nobody reads, doesn't."""
+        of its key's pace (`paced`), and its account's usage (`used`); the 499, which
+        nobody reads, doesn't."""
         if (pieces := self.streaming()) is not None:
             # From its first piece on, the answer is a stream, and whatever goes wrong is
             # its last event: the walk moves on to a model in another's place only before
             # then.
             return _stream(pieces, self, form, runner)
-        with _saying(self.paced):
+        with _saying({**self.paced, **self.used}):
             relayed = self.answered()
         if relayed is None:
             # Nobody reads this: the program has hung up, and the server sends nothing,
@@ -922,6 +973,7 @@ class _Asked:
             # An answer that completed without a piece is a stream all the same.
             return _stream(self.pieces, self, form, runner)
         whole.headers.update(self.paced)
+        whole.headers.update(self.used)
         return relayed
 
     def streaming(self) -> _Pieces | None:
@@ -966,7 +1018,11 @@ async def _ask(
     leaves nothing behind but the token of the key's pace, which every request takes once
     its model is found: a place taken is back before the refusal leaves. From the take
     on, a refusal says what the take left of the key's pace, in the headers of the form
-    (`_Said.paced`), as the request's answer will (`_Asked.paced`).
+    (`_Said.paced`), as the request's answer will (`_Asked.paced`). From the hold on the
+    account's credits on, the usage limit's refusal says the account's windows as they
+    stand, and the request's answer says them as they stand once the first of the three
+    came, with what it cost where it had ended (`_Asked.used`), read once here: never for
+    a program that hung up.
 
     The model by its name as it is, never the default model's; the key's own pace; the
     request's id and its place among what its key has under way; the line that says which
@@ -1129,6 +1185,11 @@ async def _ask(
     gone = await _answered_or_gone(
         outcome, receive, runner, request_id, begun=None if pieces is None else pieces.begun
     )
+    # The account's windows as they stand now that the outcome, or the first piece, is in,
+    # and what the request cost where it has ended: said on every way out from here,
+    # beside the pace's. Nobody reads the 499 of a program that hung up: nothing is read
+    # for it. No database connection is held now: the session was committed above.
+    used = {} if gone else await _usage_now(usage, key.holder, outcome, pieces, clock())
     return _Asked(
         request_id,
         outcome,
@@ -1139,6 +1200,7 @@ async def _ask(
         signatures=signatures,
         said=said,
         paced=paced,
+        used=used,
     )
 
 
@@ -1158,21 +1220,57 @@ async def _take_a_token(limits: RateLimits, key: KeyUse, said: _Said) -> Mapping
 
 
 @contextmanager
-def _saying(paced: Mapping[str, str]) -> Iterator[None]:
-    """Give every problem raised inside the headers `paced`, beside its own: what the
+def _saying(said: Mapping[str, str]) -> Iterator[None]:
+    """Give every problem raised inside the headers `said`, beside its own: what the
     request's take left of its key's pace, which every refusal and failure after the take
-    says."""
+    says, and, once its outcome is in, its account's usage."""
     try:
         yield
     except Problem as problem:
-        _said_beside(problem, paced)
+        _said_beside(problem, said)
         raise
 
 
-def _said_beside(problem: Problem, paced: Mapping[str, str]) -> None:
-    """Give `problem` the headers `paced` beside its own, which stay as they were."""
-    if paced:
-        problem.headers = {**(problem.headers or {}), **paced}
+def _said_beside(problem: Problem, said: Mapping[str, str]) -> None:
+    """Give `problem` the headers `said` beside its own, which stay as they were: put in
+    a new dict, never into its own, which may outlive its request."""
+    if said:
+        problem.headers = {**(problem.headers or {}), **said}
+
+
+def _account(holder: KeyHolder) -> Account:
+    """The account a key's request is counted for, as the usage limits know it: never a
+    guest's, since a key on a guest's row is nobody's (`keys.recognize`)."""
+    return Account(holder.user_id, is_guest=False, own_plan=holder.own_plan)
+
+
+async def _usage_now(
+    usage: UsageLimits,
+    holder: KeyHolder,
+    outcome: asyncio.Future[Relayed],
+    pieces: _Pieces | None,
+    now: datetime,
+) -> dict[str, str]:
+    """What a request's answer says of its account's usage, once its outcome, or its
+    first piece, is in (`usage_headers`): each window of the plan as it stands at `now`,
+    by one read that writes nothing and never raises, none when it can't be made; and
+    what the request was counted for, where it had ended with its record (`_cost`)."""
+    return usage_headers(
+        await usage.windows(_account(holder), now=now), cost=_cost(outcome, pieces)
+    )
+
+
+def _cost(outcome: asyncio.Future[Relayed], pieces: _Pieces | None) -> int | None:
+    """What a request was counted for, as its answer says it: its record's credits, 0 for
+    one that wrote nothing to the ledger, a model that failed and a shutdown that left a
+    record among them. `None` for a stream that has begun, whose headers leave before its
+    cost is known, and for an outcome that is no record: a row that couldn't be written,
+    a cancellation, or a mistake of Actio's own."""
+    if pieces is not None and pieces.begun.done():
+        return None
+    if not outcome.done() or outcome.cancelled() or outcome.exception() is not None:
+        return None
+    return outcome.result().credits or 0
 
 
 def _tokens(counted: Used | None) -> tuple[int, int, int]:
@@ -1247,13 +1345,15 @@ def describe_streams(document: dict[str, Any]) -> None:
 
 def _stream(pieces: _Pieces, asked: _Asked, form: _Form, runner: TurnRunner) -> StreamingResponse:
     """The response that streams the request's answer in `form`, as its pieces come, and
-    says at its start what the request's take left of its key's pace."""
+    says at its start what the request's take left of its key's pace, and its account's
+    usage."""
     return _Streaming(
         _streamed(pieces, asked.outcome, form, asked=asked.model, said=asked.said),
         runner=runner,
         request_id=asked.request_id,
         outcome=asked.outcome,
         paced=asked.paced,
+        used=asked.used,
     )
 
 
@@ -1276,12 +1376,14 @@ class _Streaming(StreamingResponse):
         request_id: uuid.UUID,
         outcome: asyncio.Future[Relayed],
         paced: Mapping[str, str],
+        used: Mapping[str, str],
     ) -> None:
         super().__init__(
             content,
             media_type=openai_format.STREAM_MEDIA_TYPE,
-            # And what the request's take left of its key's pace, in its form's names.
-            headers={**openai_format.STREAM_HEADERS, **paced},
+            # And what the request's take left of its key's pace, in its form's names, and
+            # its account's usage, in the gateway's own.
+            headers={**openai_format.STREAM_HEADERS, **paced, **used},
         )
         self._runner = runner
         self._request_id = request_id
@@ -1567,13 +1669,15 @@ async def _reserve(
     of about `prompt` tokens and an answer of no more than its longest, nor than the
     request asked for. The hold lasts as long as a turn's, and is renewed while the
     request runs (`relay.HELD_FOR`). The reservation names the key, which the request's
-    row of the ledger names, and whose sums its cost is added to (ADR 0041)."""
+    row of the ledger names, and whose sums its cost is added to (ADR 0041). A refusal
+    for the usage limit says the account's windows as they stand at `now`, beside its own
+    headers (`usage_headers`, ADR 0049), nothing held for it, and no cost."""
     longest = offered.max_output_tokens
+    account = _account(holder)
     try:
         return await usage.reserve(
             db,
-            # Never a guest's: a key on a guest's row is nobody's (`keys.recognize`).
-            Account(holder.user_id, is_guest=False, own_plan=holder.own_plan),
+            account,
             request_id,
             key_id=holder.key_id,
             model=offered.name,
@@ -1585,7 +1689,9 @@ async def _reserve(
     except UsageUnavailableError:
         raise Problem(503, UNAVAILABLE) from None
     except LimitReachedError as reached:
-        raise _limit_reached(reached, now) from None
+        refused = _limit_reached(reached, now)
+        _said_beside(refused, usage_headers(await usage.windows(account, now=now), cost=None))
+        raise refused from None
 
 
 def _limit_reached(reached: LimitReachedError, now: datetime) -> Problem:

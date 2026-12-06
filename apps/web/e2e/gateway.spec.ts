@@ -6,7 +6,8 @@
 // counts, and so does the key itself, which the account's place says, revoked too, and
 // the fake's calls of the program's own tools, with the thought's signature a call comes
 // with, which goes back with it to the server of a model that is sent it, as often as
-// its pace allows, which each answer says in OpenAI's headers (ADR 0048), and as many at
+// its pace allows, which each answer says in OpenAI's headers (ADR 0048), beside the
+// account's usage in Actio's own (ADR 0049), and as many at
 // once as it may have under way; and the gateway's
 // refusals are OpenAI's errors, which the SDK reads, the proxy's refusal of a body too
 // large among them, and so is a model's server's refusal of an answer for its use of
@@ -116,7 +117,7 @@ const LONG = Array.from(
     `On ride ${String(index + 1)} the Velora Cycles club went along the river to the old mill.`,
 ).join(" ");
 
-test("a key made in the page is given a whole answer with OpenAI's SDK, which the account's usage counts", async ({
+test("a key made in the page is given a whole answer with OpenAI's SDK, which the account's usage counts, and which says it", async ({
   chat,
   page,
   baseURL,
@@ -124,10 +125,37 @@ test("a key made in the page is given a whole answer with OpenAI's SDK, which th
   const { keys } = await anAccountsKeys(chat, page);
   const sdk = gateway(await make(keys, "SDK"), baseURL);
 
-  const answered = await sdk.chat.completions.create({
-    model: "standard",
-    messages: question("Name a bike part."),
-  });
+  const sent = Date.now();
+  const { data: answered, response } = await sdk.chat.completions
+    .create({ model: "standard", messages: question("Name a bike part.") })
+    .withResponse();
+  const received = Date.now();
+
+  // Through the proxy, the account's usage once the answer is counted, in headers of
+  // Actio's own (ADR 0049): the stack's 500 credits a session and 5,000 a week, a credit
+  // a word, less what the answer's own usage says it cost, this new account's first; and
+  // the session it opened starting over five hours on, at a whole second.
+  const cost = answered.usage?.total_tokens ?? Number.NaN;
+  expect(response.headers.get("x-usage-cost")).toBe(String(cost));
+  expect(response.headers.get("x-usage-session-limit")).toBe("500");
+  expect(response.headers.get("x-usage-session-remaining")).toBe(
+    String(500 - cost),
+  );
+  expect(response.headers.get("x-usage-week-limit")).toBe("5000");
+  expect(response.headers.get("x-usage-week-remaining")).toBe(
+    String(5000 - cost),
+  );
+  const sessionEnds = response.headers.get("x-usage-session-reset");
+  expect(sessionEnds).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+  // The stack's clock is the machine's, by a few seconds either way at the most.
+  const fiveHours = 5 * 60 * 60 * 1_000;
+  const startsOver = Date.parse(sessionEnds ?? "");
+  expect(startsOver).toBeGreaterThanOrEqual(sent + fiveHours - 5_000);
+  expect(startsOver).toBeLessThanOrEqual(received + fiveHours + 10_000);
+  // The week starts over on a Monday, at its first moment in UTC.
+  const weekEnds = response.headers.get("x-usage-week-reset");
+  expect(weekEnds).toMatch(/^\d{4}-\d{2}-\d{2}T00:00:00Z$/);
+  expect(new Date(Date.parse(weekEnds ?? "")).getUTCDay()).toBe(1);
 
   expect(answered.id).toMatch(/^chatcmpl-/);
   expect(answered.object).toBe("chat.completion");

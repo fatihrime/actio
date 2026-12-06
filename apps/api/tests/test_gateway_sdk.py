@@ -1,8 +1,8 @@
 """OpenAI's official Python SDK reads the gateway's answers: proof that their form is
 OpenAI's (ADR 0034, ADR 0035, ADR 0036), the calls of a program's tools among them, and
 that what it sends back of them is taken (ADR 0037), and a key's pace (ADR 0039), which a
-program reads in the headers of its answers (ADR 0048), and what it has under way
-(ADR 0040). The SDK sends its requests straight to the app, in this
+program reads in the headers of its answers (ADR 0048), as it reads its account's usage
+(ADR 0049), and what it has under way (ADR 0040). The SDK sends its requests straight to the app, in this
 process, and tries nothing twice, but where a test says otherwise.
 And it reads the recorded answers of `fixtures/gateway/` (`test_gateway_fixtures.py`),
 each at a transport that hands it a file's bytes.
@@ -22,7 +22,7 @@ import secrets
 import string
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -408,6 +408,45 @@ async def test_a_program_reads_its_keys_pace_from_the_raw_response_and_the_refus
         refused[f"x-ratelimit-{name}-requests"] for name in ("limit", "remaining", "reset")
     ] == ["1", "0", reset_after(timedelta(milliseconds=wait_ms))]
     assert not [name for name in refused if name.startswith("anthropic-")]
+
+
+async def test_a_program_reads_its_accounts_usage_from_the_raw_response(
+    gateway: Gateway,
+) -> None:
+    """The SDK reads none of the gateway's headers of the account's usage itself: a
+    program reads them from the response, as its raw response gives them (ADR 0049).
+    `dev` allows a thousand credits a session and ten thousand a week, and the answer
+    cost 17. The app reads the real clock: the session the request opened starts over
+    five hours after it, at a whole second, held between the moments around the request,
+    and the week at a Monday's start within the next seven days."""
+    gateway.models["standard"].script = [TextDelta("Fine."), DONE]
+
+    async with gateway.sdk(gateway.key) as sdk:
+        before = datetime.now(UTC)
+        raw = await sdk.chat.completions.with_raw_response.create(
+            model="standard", messages=question()
+        )
+        after = datetime.now(UTC)
+        answered = raw.parse()
+
+    assert answered.choices[0].message.content == "Fine."
+    said = [
+        raw.headers[f"x-usage-{name}"]
+        for name in ("session-limit", "session-remaining", "week-limit", "week-remaining", "cost")
+    ]
+    assert said == ["1000", "983", "10000", "9983", "17"]
+    five_hours = timedelta(hours=5)
+    session_ends = moment(raw.headers["x-usage-session-reset"])
+    assert before.replace(microsecond=0) + five_hours <= session_ends
+    assert session_ends <= after.replace(microsecond=0) + five_hours + timedelta(seconds=1)
+    week_ends = moment(raw.headers["x-usage-week-reset"])
+    assert (week_ends.weekday(), week_ends.time()) == (0, time(0))
+    assert after < week_ends <= before + timedelta(days=7)
+
+
+def moment(said: str) -> datetime:
+    """A moment as a header of the gateway's says it, in RFC 3339, at whole seconds."""
+    return datetime.strptime(said, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
 
 
 async def test_a_key_with_as_many_under_way_as_its_plan_allows_is_the_sdks_rate_limit_error(
