@@ -4,8 +4,12 @@
 -- ARGV: now (ms), how much later than now a bucket's last moment may be and still count
 --       (ms), then for each bucket its size, and the time (ms) one token takes to come
 --       back.
--- Reply: 0 when a token was taken from each. Otherwise the time (ms) until every bucket
---        has one, and nothing was taken.
+-- Reply: a list. First the wait: 0 when a token was taken from each; otherwise the time
+--        (ms) until every bucket has one, and nothing was taken. Then, for each bucket in
+--        the order of KEYS, two moments (ms): the one it judged the request at, and the
+--        one it is full again as the call left it: after its token was taken, or, when
+--        nothing was taken, as it stands, corrected as below. From those two and its rate
+--        the caller works out how long until it is full, and how many tokens it has left.
 --
 -- A bucket is stored as two numbers, "<full again> <written at>": the moment it will be
 -- full again, and the moment it was last written at, the moment the request that wrote
@@ -31,10 +35,21 @@ local late = tonumber(ARGV[2])
 local wait = 0
 local judged_at = {}
 local full_at = {}
+local standing = {}
 local corrected = {}
 
 local function store(key, at, judged)
   redis.call('SET', key, string.format('%d %d', at, judged), 'PX', string.format('%d', at - judged))
+end
+
+-- The wait, then each bucket's moment judged at and moment full again, from `full`.
+local function reply(full)
+  local said = {wait}
+  for i = 1, #KEYS do
+    said[2 * i] = judged_at[i]
+    said[2 * i + 1] = full[i]
+  end
+  return said
 end
 
 for i, key in ipairs(KEYS) do
@@ -66,6 +81,7 @@ for i, key in ipairs(KEYS) do
     corrected[i] = at
   end
 
+  standing[i] = at
   at = at + interval
   local short_for = at - empty_for - judged
   if short_for > wait then wait = short_for end
@@ -77,8 +93,8 @@ if wait > 0 then
   for i, key in ipairs(KEYS) do
     if corrected[i] then store(key, corrected[i], judged_at[i]) end
   end
-  return wait
+  return reply(standing)
 end
 
 for i, key in ipairs(KEYS) do store(key, full_at[i], judged_at[i]) end
-return 0
+return reply(full_at)

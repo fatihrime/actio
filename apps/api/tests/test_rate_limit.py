@@ -1,8 +1,9 @@
 """The rate limiter, against a real Valkey server.
 
-The examples pin down what a limit means. The property test then plays random
-sequences of attempts, stamped in order and out of it, to the Lua script and to token
-buckets written the plain way, and requires the same answer at every step.
+The examples pin down what a limit means, and what a call says it left of each bucket.
+The property test then plays random sequences of attempts, stamped in order and out of
+it, to the Lua script and to token buckets written the plain way, and requires the same
+answer at every step, and the same said of every bucket.
 """
 
 import asyncio
@@ -17,6 +18,8 @@ from valkey.asyncio import Valkey
 
 from actio.core.rate_limit import (
     LATE_AT_MOST,
+    Charged,
+    Left,
     LimiterUnavailableError,
     Rate,
     RateLimiter,
@@ -339,6 +342,130 @@ async def test_a_bucket_written_as_one_number_is_read_as_it_is(
     assert written == held_as(NOON + seconds(40), early)
 
 
+# --- What a call says it left of each bucket ------------------------------------------
+#
+# Three a minute, a token every 20 s, from a moment 100 ms past noon, and the later
+# moments never a whole number of intervals from it either: a count of tokens rounded to
+# the nearest, or up, and a moment counted from the wrong one, come out otherwise.
+
+AT = NOON + timedelta(milliseconds=100)
+
+
+def three(tokens: int, full_at: datetime, until_full: timedelta) -> Left:
+    """What a call left of a bucket of three a minute."""
+    return Left(size=3, tokens=tokens, full_at=full_at, until_full=until_full)
+
+
+async def test_a_new_buckets_first_take_leaves_all_but_one_and_one_interval(
+    limiter: RateLimiter,
+) -> None:
+    charged = await limiter.charge(logins("a"), now=AT)
+
+    assert charged == Charged(NOTHING, (three(2, AT + seconds(20), seconds(20)),))
+
+
+async def test_the_last_token_leaves_none_and_the_whole_refill(limiter: RateLimiter) -> None:
+    said = [await limiter.charge(logins("a"), now=AT) for _ in range(3)]
+
+    assert [charged.left for charged in said] == [
+        (three(2, AT + seconds(20), seconds(20)),),
+        (three(1, AT + seconds(40), seconds(40)),),
+        (three(0, AT + seconds(60), seconds(60)),),
+    ]
+
+
+async def test_a_refusal_says_none_left_as_the_bucket_stands_and_takes_nothing(
+    limiter: RateLimiter,
+) -> None:
+    """Asked twice, 7.3 s after the last token went, the same both times: the wait, and
+    the bucket as it stands, full again a minute after the three. A token comes back
+    when the first refusal said it would."""
+    for _ in range(3):
+        await limiter.charge(logins("a"), now=AT)
+
+    refused = [await limiter.charge(logins("a"), now=AT + seconds(7.3)) for _ in range(2)]
+    taken = await limiter.charge(logins("a"), now=AT + seconds(20))
+
+    assert refused == [Charged(seconds(12.7), (three(0, AT + seconds(60), seconds(52.7)),))] * 2
+    assert taken == Charged(NOTHING, (three(0, AT + seconds(80), seconds(60)),))
+
+
+async def test_a_take_after_part_of_a_token_came_back_counts_whole_tokens_alone(
+    limiter: RateLimiter,
+) -> None:
+    """One taken, then another 12.1 s later: 27.9 s from full, which is 1.6 tokens left
+    of the three, and one whole one."""
+    await limiter.charge(logins("a"), now=AT)
+
+    charged = await limiter.charge(logins("a"), now=AT + seconds(12.1))
+
+    assert charged == Charged(NOTHING, (three(1, AT + seconds(40), seconds(27.9)),))
+
+
+async def test_a_bucket_that_judges_at_its_own_later_moment_counts_from_it(
+    limiter: RateLimiter,
+) -> None:
+    """One taken, then one stamped 30 ms before it, judged at the moment the bucket was
+    last written at: 40 s from full counted from there, one token left; from the
+    request's own stamp it would be 40.03 s, and none."""
+    await limiter.charge(logins("a"), now=AT)
+
+    charged = await limiter.charge(logins("a"), now=AT - seconds(0.03))
+
+    assert charged == Charged(NOTHING, (three(1, AT + seconds(40), seconds(40)),))
+
+
+async def test_a_bucket_taken_for_empty_says_what_it_was_corrected_to(
+    limiter: RateLimiter,
+) -> None:
+    """Three taken by a clock a month ahead: asked at the right time, the bucket is taken
+    for empty, full a minute from then, and says so, not the moment that clock wrote."""
+    next_month = AT + timedelta(days=30)
+    for _ in range(3):
+        await limiter.charge(logins("a"), now=next_month)
+
+    refused = await limiter.charge(logins("a"), now=AT)
+
+    assert refused == Charged(seconds(20), (three(0, AT + seconds(60), seconds(60)),))
+
+
+async def test_a_value_of_one_number_says_what_it_left_from_the_requests_own_moment(
+    limiter: RateLimiter, valkey: Valkey
+) -> None:
+    """As the script wrote a bucket before it kept the moment it was written at, full
+    again at 20 s past `AT`: a take 5.1 s past it is judged at its own moment, and leaves
+    the bucket 34.9 s from full, one whole token."""
+    take = logins("a")
+    await valkey.set(limiter.key(take), str(ms(AT + seconds(20))), px=20_000)
+
+    charged = await limiter.charge(take, now=AT + seconds(5.1))
+
+    assert charged == Charged(NOTHING, (three(1, AT + seconds(40), seconds(34.9)),))
+
+
+async def test_a_call_of_several_buckets_says_each_in_the_order_they_were_named(
+    limiter: RateLimiter,
+) -> None:
+    """A bucket of three a minute and one of one an hour, taken together, then asked
+    again 100 ms later: refused by the second, which says none left, while the first says
+    what it has as it stands, nothing taken of it."""
+    by_address = logins("203.0.113.7")
+    by_email = Take("logins-email", "deniz@example.com", ONE_AN_HOUR)
+    one = Left(size=1, tokens=0, full_at=AT + timedelta(hours=1), until_full=timedelta(hours=1))
+
+    taken = await limiter.charge(by_address, by_email, now=AT)
+    refused = await limiter.charge(by_address, by_email, now=AT + seconds(0.1))
+
+    assert taken == Charged(NOTHING, (three(2, AT + seconds(20), seconds(20)), one))
+    assert refused == Charged(
+        timedelta(hours=1) - seconds(0.1),
+        (
+            three(2, AT + seconds(20), seconds(19.9)),
+            Left(1, 0, AT + timedelta(hours=1), timedelta(hours=1) - seconds(0.1)),
+        ),
+    )
+
+
 # --- What Valkey holds ----------------------------------------------------------------
 
 
@@ -444,13 +571,20 @@ class TokenBuckets:
     stamped before that by no more than `LATE_AT_MOST`, and otherwise at the request's
     own moment. From a moment that far before its last one, a bucket may hold less than
     nothing: it is empty then, and is kept so even when the request is refused.
+
+    After each request, each of its buckets says what it holds: its whole tokens, how
+    long the refill it lacks takes to come back, and the moment that is, from the moment
+    it judged the request at. As the request left it: less the token it took, or, when it
+    took nothing, as it is.
     """
 
     def __init__(self) -> None:
         self._buckets: dict[tuple[str, str], tuple[int, int]] = {}  # refill held, as of when
 
-    def spend(self, takes: list[Take], now_ms: int) -> int:
-        """Milliseconds to wait, or 0 after taking one token from every bucket."""
+    def spend(self, takes: list[Take], now_ms: int) -> tuple[int, list[tuple[int, int, int]]]:
+        """Milliseconds to wait, or 0 after taking one token from every bucket; and what
+        each bucket holds then, in the order of `takes`: its whole tokens, the
+        milliseconds until it is full, and the moment it is, in milliseconds."""
         held: dict[tuple[str, str], tuple[int, int]] = {}  # refill held, as of the moment judged at
         emptied: dict[tuple[str, str], tuple[int, int]] = {}
         wait = 0
@@ -467,12 +601,19 @@ class TokenBuckets:
             wait = max(wait, interval - has)
         if wait > 0:
             self._buckets.update(emptied)
-            return wait
+            return wait, [self._holds(take, *held[(take.name, take.subject)]) for take in takes]
         for take in takes:
             bucket = (take.name, take.subject)
             has, at = held[bucket]
             self._buckets[bucket] = (has - take.rate.interval_ms, at)
-        return 0
+        return 0, [self._holds(take, *self._buckets[(take.name, take.subject)]) for take in takes]
+
+    @staticmethod
+    def _holds(take: Take, has: int, at: int) -> tuple[int, int, int]:
+        """What a bucket that holds `has` of refill, as of `at`, says: its whole tokens,
+        the refill it lacks, and the moment it has that back."""
+        lacks = take.rate.count * take.rate.interval_ms - has
+        return has // take.rate.interval_ms, lacks, at + lacks
 
 
 # Every interval is a minute or longer: a key must not expire, in real time, while an
@@ -531,10 +672,22 @@ def test_the_script_agrees_with_plain_token_buckets(
                     used.update(limiter.key(take) for take in takes)
                     now = NOON + timedelta(milliseconds=stamped_ms)
 
-                    answer = await limiter.spend(*takes, now=now)
+                    charged = await limiter.charge(*takes, now=now)
 
-                    expected = model.spend(takes, ms(NOON) + stamped_ms)
-                    assert answer == timedelta(milliseconds=expected)
+                    wait_ms, holds = model.spend(takes, ms(NOON) + stamped_ms)
+                    assert charged.wait == timedelta(milliseconds=wait_ms)
+                    assert [
+                        (left.size, left.tokens, left.until_full, left.full_at)
+                        for left in charged.left
+                    ] == [
+                        (
+                            take.rate.count,
+                            tokens,
+                            timedelta(milliseconds=lacks_ms),
+                            EPOCH + timedelta(milliseconds=full_at_ms),
+                        )
+                        for take, (tokens, lacks_ms, full_at_ms) in zip(takes, holds, strict=True)
+                    ]
             finally:
                 await client.delete(*used)
 

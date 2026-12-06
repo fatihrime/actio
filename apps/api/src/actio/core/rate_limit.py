@@ -9,6 +9,11 @@ One Lua script does the counting (`rate_limit.lua`), so it is atomic across ever
 process that shares the Valkey server: two requests arriving together can't both take
 the last token. Several limits can be charged in one call, all or nothing.
 
+A call also says what it left of each bucket (`charge`): how many whole tokens, and
+when the bucket is full again, as its attempt's own take left it, or as it stands when
+nothing was taken. That is what a caller can say of a limit before an attempt is
+refused.
+
 An attempt comes with the moment it arrived, which the caller stamps it with. Attempts
 that arrive together can reach the script in another order than they arrived in, so a
 bucket judges an attempt at its own moment, or at the moment the bucket was last written
@@ -95,6 +100,32 @@ class Take:
             raise ValueError("a limit's name is lower-case letters, digits, '-' and '_'")
 
 
+@dataclass(frozen=True, slots=True)
+class Left:
+    """What a call left of one bucket: after its token was taken, or, when the call took
+    nothing, as the bucket stands. Counted from the moment the bucket judged the attempt
+    at, which is the attempt's own, or the moment the bucket was last written at."""
+
+    size: int
+    """How many tokens the bucket holds when it is full: its rate's count."""
+    tokens: int
+    """How many whole tokens it has left: 0 when it is the bucket that refused the
+    attempt, or when only part of its next token has come back."""
+    full_at: datetime
+    """When it is full again, if nothing more is taken."""
+    until_full: timedelta
+    """How long from the moment it judged the attempt at until then."""
+
+
+@dataclass(frozen=True, slots=True)
+class Charged:
+    """What one call did: the wait, nothing for a call that took a token of each bucket,
+    and what it left of each, in the order the buckets were named."""
+
+    wait: timedelta
+    left: tuple[Left, ...]
+
+
 class RateLimiter:
     """Token buckets for any number of limits and subjects, in one Valkey database."""
 
@@ -122,12 +153,39 @@ class RateLimiter:
         returns how long until every bucket has one, each counted from the moment it
         judged the attempt at, and nothing was taken: a refused attempt costs nothing.
         """
+        return (await self.charge(*takes, now=now)).wait
+
+    async def charge(self, *takes: Take, now: datetime) -> Charged:
+        """Take one token from each bucket, if every one of them has a token, as `spend`
+        does, and say what the call left of each: its wait, and for each bucket, in the
+        order of `takes`, its tokens left and when it is full again, after its token was
+        taken, or as it stands when nothing was."""
         # Whole milliseconds, without a float between.
         args = [(now - _EPOCH) // _MILLISECOND, LATE_AT_MOST // _MILLISECOND]
         for take in takes:
             args += [take.rate.count, take.rate.interval_ms]
         try:
-            wait_ms = await self._spend(keys=[self.key(take) for take in takes], args=args)
+            said = await self._spend(keys=[self.key(take) for take in takes], args=args)
         except (ValkeyError, OSError) as error:
             raise LimiterUnavailableError from error
-        return timedelta(milliseconds=int(wait_ms))
+        wait_ms, *moments = (int(number) for number in said)
+        return Charged(
+            wait=timedelta(milliseconds=wait_ms),
+            left=tuple(
+                _left(take.rate, judged_ms=moments[2 * at], full_ms=moments[2 * at + 1])
+                for at, take in enumerate(takes)
+            ),
+        )
+
+
+def _left(rate: Rate, *, judged_ms: int, full_ms: int) -> Left:
+    """What a bucket of `rate` holds, from the two moments the script said of it: it is
+    empty when it is full again `count` intervals after the moment it judged the attempt
+    at, and has one token more for each whole interval nearer than that."""
+    until_ms = full_ms - judged_ms
+    return Left(
+        size=rate.count,
+        tokens=(rate.count * rate.interval_ms - until_ms) // rate.interval_ms,
+        full_at=_EPOCH + timedelta(milliseconds=full_ms),
+        until_full=timedelta(milliseconds=until_ms),
+    )
