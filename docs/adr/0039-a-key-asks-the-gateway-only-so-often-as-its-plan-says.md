@@ -190,3 +190,7 @@ Two bullets of "What it leaves" no longer hold ([ADR 0048](0048-a-keys-pace-is-s
 - **"the pace isn't said by `GET /api/key` or the page: a program learns it from its first refusal":** `GET /api/key` says the plan's number, `limits.requests_a_minute`, and the answers say what is left of it. The page still says nothing of it.
 
 Nothing of who is refused, or when, changed: decision 3's "`actio.core.rate_limit` and its Lua are as they were" holds for what they take and refuse, and the script now also says what a call left of each bucket ([ADR 0011](0011-rate-limits-as-token-buckets-in-valkey.md), revision of this day). **Tests:** those named in ADR 0048.
+
+### 2026-12-06: a request refused for its pace has an id, which its answer says
+
+"A refusal that … makes no id", under "Tests", no longer holds: every request under `/v1/` is named by one id as it comes in, before its key's pace is asked, and the refusal says it in its header, `x-request-id`, or `request-id` for a message ([ADR 0050](0050-a-request-under-v1-is-named-by-one-id-in-its-answers-and-in-the-log.md)). The test of what a refusal leaves behind holds that exactly one id is made for it, the one its answer says. Everything else of that sentence is as it was: no model asked, nothing held, no row, nothing of a model's budget, no task, and no line of Actio's own in the log, where the web server's line of the refusal now ends with the id.

@@ -222,3 +222,7 @@ Decision 1's "A first piece" lists the response's headers. Where the plan of the
 ### 2026-12-06: a stream's response says its account's usage
 
 Decision 1's "A first piece" lists the response's headers. The response also carries, at its start, each window of the key's account's plan as it stands then, in headers of Actio's own, `x-usage-session-limit`, `-remaining` and `-reset` and the week's, with what is held for its answer still in, and no `x-usage-cost`: its cost isn't known before its last chunks, which say its tokens when it is asked with `stream_options.include_usage` ([ADR 0049](0049-an-accounts-usage-is-said-in-the-headers-of-the-gateways-answers.md)). An answer of no piece, answered as a stream once its outcome is in, says its cost too; and the statuses a request is answered with until a piece is handed on say the windows from the hold on, with a cost where the request had ended with its record. **Tests:** those named in ADR 0049.
+
+### 2026-12-06: a stream's response names its request
+
+Decision 1's "A first piece" lists the response's headers: it says `x-request-id` too, the request's id, the one every chunk's `id` says after `chatcmpl-`, as every answer under `/v1/` does ([ADR 0050](0050-a-request-under-v1-is-named-by-one-id-in-its-answers-and-in-the-log.md)). "And no request id in a header, which the SDKs would read", under "What it leaves", no longer holds. Nothing of a chunk changes. **Tests:** those named in ADR 0050.

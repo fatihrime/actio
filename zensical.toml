@@ -73,6 +73,7 @@ nav = [
     { "0047. A request's instructions reach its model as one" = "adr/0047-a-requests-instructions-reach-its-model-as-one-before-the-conversation.md" },
     { "0048. A key's pace is said in the headers of its answers" = "adr/0048-a-keys-pace-is-said-in-the-headers-of-its-answers.md" },
     { "0049. An account's usage is said in the gateway's answers" = "adr/0049-an-accounts-usage-is-said-in-the-headers-of-the-gateways-answers.md" },
+    { "0050. A request under /v1 is named by one id" = "adr/0050-a-request-under-v1-is-named-by-one-id-in-its-answers-and-in-the-log.md" },
     { "Template" = "adr/0000-template.md" },
   ] },
 ]

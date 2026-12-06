@@ -647,3 +647,7 @@ On 2026-11-29, on the development machine.
 - **the log is lines of text,** not JSON.
 
 **How to reverse it:** give uvicorn the config in the `all` role alone again, in `cli.main`, and put the three tests of `test_cli.py` back as they were. The gateway's line would then be written under `make dev` alone.
+
+### 2026-12-06: uvicorn's access line of a request under `/v1/` ends with its id
+
+"No line of the log is tied to uvicorn's own line for its request: uvicorn's access line carries no id", under the revision above's "What it leaves", no longer holds for a request under `/v1/`. `cli._log_config` gives uvicorn's access handler a filter, named by its dotted path, and the access formatter's `fmt`, uvicorn's own, one more field at its end, so that the access line of such a request ends with ` request <id>`: the id its answer's header says, and Actio's own lines about it say, `request <id>: …` ([ADR 0050](0050-a-request-under-v1-is-named-by-one-id-in-its-answers-and-in-the-log.md)). The access line of every other request, and every other line of uvicorn's, is uvicorn's own, byte for byte, as that revision has them; and uvicorn writes none at `ACTIO_LOG_LEVEL=warning`, as before. **Tests:** in `apps/api/tests/test_cli.py`, the config given to uvicorn its own but for the filter and the field, and a record of its access logger made outside any request written as uvicorn writes it; in `apps/api/tests/test_turns_live.py`, the lines of a real server.

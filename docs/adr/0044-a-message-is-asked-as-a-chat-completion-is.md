@@ -196,3 +196,7 @@ On 2026-12-04, on the development machine, with Anthropic's Python SDK 2.17.0 an
 - **"Measured":** the conclusion of "Instructions in the middle of a conversation", that it "decided that the role `system` in `messages` stays refused", since "on those models a `system` message among `messages` would replace the request's own `system`", no longer holds. Sent as one message, every instruction was read and followed on the Gemini API's two models, and far more often by the shipped local model, in 116 requests to the same five models (ADR 0047, "Measured").
 
 **Tests:** those named in ADR 0047; and in `apps/api/tests/test_messages_api.py`, the case of the instructions as a message in the message's table of refusals, now a message of the role `developer`, refused in the new words.
+
+### 2026-12-06: a message names its request
+
+"No request id, in the body or as `request-id`, as ADR 0043 left it", under "What it leaves", no longer holds: every answer of a message says its request's id in `request-id`, and an error answered with a status in its body too, as `request_id` ([ADR 0050](0050-a-request-under-v1-is-named-by-one-id-in-its-answers-and-in-the-log.md)). In decision 1's order of `_ask`, "the request's id and its place" is now its place by the request's id: the id is made as the request comes in, before any route, and the routes give it to `_ask`, which makes none. It is the id a message's `id` says after `msg_`, as before. **Tests:** those named in ADR 0050.
