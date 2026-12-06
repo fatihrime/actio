@@ -7305,7 +7305,8 @@ def toy_app() -> FastAPI:
 
     @app.get("/v1/raised/{status}")
     async def raised_on_the_gateway(status: int) -> None:
-        raise Problem(status, "Something happened.")
+        # A 429 names the limit that refused it, which no answer says.
+        raise Problem(status, "Something happened.", limit="key_pace" if status == 429 else None)
 
     @app.get("/v1/refused-with-a-code")
     async def refused_with_a_code_of_its_own() -> None:
@@ -7319,6 +7320,7 @@ def toy_app() -> FastAPI:
             headers={"Retry-After": "7"},
             code="slow_down",
             param="speed",
+            limit="key_pace",
             retry_after=7,
         )
 
@@ -7330,6 +7332,7 @@ def toy_app() -> FastAPI:
             headers={"Retry-After": "7"},
             code="slow_down",
             param="speed",
+            limit="turn_pace",
             retry_after=7,
         )
 

@@ -919,7 +919,7 @@ def test_a_problems_own_headers_are_left_as_they_were_made() -> None:
     a take left of one key's pace is put beside them in a new one, and never into
     theirs, where the next request's answer would say it too."""
     shared = {"x-should-retry": "false"}
-    problem = Problem(429, "Refused.", headers=shared)
+    problem = Problem(429, "Refused.", headers=shared, limit="key_pace")
 
     the_gateway._said_beside(problem, openais_pace(3, 2, "20s"))
 

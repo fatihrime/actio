@@ -10,7 +10,18 @@ from fastapi import FastAPI
 
 from actio import __version__, worker
 from actio.api import catalog as catalog_routes
-from actio.api import conversations, gateway, health, identity, keys, problems, turns, usage
+from actio.api import (
+    conversations,
+    gateway,
+    health,
+    identity,
+    keys,
+    metrics,
+    problems,
+    turns,
+    usage,
+)
+from actio.api.metrics import CountedRequests, Counts
 from actio.api.no_store import NoStore
 from actio.api.request_ids import NamedRequests
 from actio.api.same_origin import SameOriginOnly
@@ -166,12 +177,17 @@ def create_app(
     )
     app.state.settings = settings
     app.state.passwords = passwords or Passwords()
+    # The app's own counts, from when it is made: two apps in one process count apart.
+    app.state.counts = counts = Counts()
     # The description says what the gateway streams too, which isn't an error.
     problems.install(app, also=gateway.describe_streams)
     app.add_middleware(SameOriginOnly, origin=settings.public_url)
     # After it, so it is outside it: the refusal of a request from another site's page
     # says that nothing may keep it too.
     app.add_middleware(NoStore)
+    # After both, so it is outside them: that refusal is counted too. Inside the one
+    # added last, which names a request before anything else of the app runs.
+    app.add_middleware(CountedRequests, counts=counts)
     # Added last, so it is the outermost of the app's own: a request on the gateway is
     # named before anything else of the app runs, and no answer made inside the app
     # leaves without its id. The 500 of a mistake nobody caught is sent outside it, and
@@ -185,6 +201,7 @@ def create_app(
     app.include_router(catalog_routes.router)
     app.include_router(usage.router)
     app.include_router(gateway.router)
+    app.include_router(metrics.router)
     return app
 
 

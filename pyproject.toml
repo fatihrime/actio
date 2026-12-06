@@ -214,3 +214,12 @@ source_modules = ["actio", "actio_fakellm", "actio_llm", "actio_quota"]
 forbidden_modules = ["procrastinate"]
 ignore_imports = ["actio.core.jobs -> procrastinate"]
 broken_contract_guidance = "Defer a job with actio.core.jobs.defer, and list its handler in actio.worker. Keeping the queue behind one module keeps it replaceable (ADR 0024)."
+
+[[tool.importlinter.contracts]]
+id = "prometheus-only-in-metrics"
+name = "Only actio.api.metrics imports Prometheus's client library"
+type = "forbidden"
+source_modules = ["actio", "actio_fakellm", "actio_llm", "actio_quota"]
+forbidden_modules = ["prometheus_client"]
+ignore_imports = ["actio.api.metrics -> prometheus_client"]
+broken_contract_guidance = "Count what the API answers in actio.api.metrics, and read it at GET /metrics. Keeping the library behind one module keeps it replaceable (ADR 0051)."

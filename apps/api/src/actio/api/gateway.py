@@ -1636,6 +1636,7 @@ def _too_many_at_once(title: str, at_most: int, called: Noun) -> Problem:
         429,
         f"This key asks for more {called.many} at once than the plan of its account,"
         f' "{title}", allows: {at_most}. {wait}',
+        limit="key_at_once",
     )
 
 
@@ -1654,6 +1655,7 @@ def _no_budget(refused: Spent) -> Problem:
         "This model can't take this request right now: this installation has reached a limit"
         f" of its models' providers. Try again in {in_words(seconds)}.",
         headers=headers,
+        limit="providers_budget",
     )
 
 
@@ -1712,6 +1714,7 @@ def _limit_reached(reached: LimitReachedError, now: datetime) -> Problem:
             f" {window}.",
             headers=headers,
             code="insufficient_quota",
+            limit="usage",
         )
     seconds = max(1, math.ceil((reached.resets_at - now).total_seconds()))
     return Problem(
@@ -1720,6 +1723,7 @@ def _limit_reached(reached: LimitReachedError, now: datetime) -> Problem:
         f" {in_words(seconds)}.",
         headers={**headers, "Retry-After": str(seconds)},
         code="insufficient_quota",
+        limit="usage",
     )
 
 

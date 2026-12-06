@@ -4771,7 +4771,13 @@ def toy_app() -> FastAPI:
     @app.get("/v1/messages/raised/{status}")
     async def raised(status: int) -> None:
         raise Problem(
-            status, "Something happened.", code="its_own", param="its_param", window="session"
+            status,
+            "Something happened.",
+            code="its_own",
+            param="its_param",
+            # A 429 names the limit that refused it, which no answer says.
+            limit="key_pace" if status == 429 else None,
+            window="session",
         )
 
     @app.get("/v1/messages/too-fast")
@@ -4782,6 +4788,7 @@ def toy_app() -> FastAPI:
             headers={"Retry-After": "7", "x-should-retry": "false"},
             code="slow_down",
             param="speed",
+            limit="key_pace",
             retry_after=7,
         )
 

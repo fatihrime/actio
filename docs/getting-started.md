@@ -459,6 +459,63 @@ print(message.content[0].text)
 - **The SDKs' own tool runners** keep the conversation on Anthropic's servers by default, and send only the messages since the last answer. No conversation is kept here: a request with a `thread` is refused, at the count too, in words that say so. Create the runner with `thread=False` (`client.beta.messages.tool_runner(…, thread=False)`; in JavaScript, `toolRunner({…, thread: false})`), and it sends every message with each request.
 - **Not done:** a call's id is its model's server's own, never one of Anthropic's `toolu_…`; and nothing checks the input against the tool's schema.
 
+## What the API counts
+
+The API counts, in its own process, every request it answers and every request it refuses, and says the counts at `GET /metrics`, in Prometheus's text format ([ADR 0051](adr/0051-the-api-counts-what-it-answers-and-says-it-at-metrics.md)). The proxy doesn't hand them out: at <http://localhost:8080/metrics> the web app answers 404. They are read at the API's own port, with no session and no key:
+
+- under `make up`, from inside the API's container:
+
+    ```sh
+    docker compose exec api python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8000/metrics').read().decode())"
+    ```
+
+- under `make dev`, where the API listens on your machine:
+
+    ```sh
+    curl http://127.0.0.1:8000/metrics
+    ```
+
+There are two families of counts:
+
+- **`actio_http_requests_total{method, route, status}`:** every request the API answered, once, when its answer began, a stream's at its start. `method` is `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE` or `OPTIONS`, and `other` for any other; `route` the route it matched, as the API's description writes its path, such as `/api/conversations/{conversation_id}` or `/v1/models/{model}`, and `none` for a request that matched no route of the API's, such as a path no route has, `/api/docs`, or a request refused because a page on another site sent it; and `status` the status it was answered with.
+- **`actio_refusals_total{route, limit}`:** every request refused with a 429, once more, by its route and by the limit that refused it.
+
+The limits a refusal is counted by:
+
+| `limit` | What refused the request |
+|---|---|
+| `key_pace` | An API key asked faster than the plan of its account allows, `key_requests_a_minute` |
+| `key_at_once` | An API key had as many chat completions and messages under way as its plan allows, `key_answers_at_once` |
+| `usage` | The account's usage limit, of the session or of the week, or a request that alone needs more than one of them allows |
+| `providers_budget` | No model that could answer had anything left of its provider's limits: refused for now |
+| `turn_pace` | Too many messages from one account in a short time, `ACTIO_LIMIT_TURNS_PER_USER` |
+| `answers_at_once` | As many answers being written for the account as its plan allows at once, `answers_at_once` |
+| `readers` | As many windows or tabs reading answers along as an account may have, six |
+| `warm_ups` | Too many requests of one account to load a model, `ACTIO_LIMIT_WARM_UPS_PER_USER` |
+| `guests` | Too many new guests from one network, `ACTIO_LIMIT_GUESTS_PER_ADDRESS` |
+| `sign_ups` | Too many sign-up attempts from one network, `ACTIO_LIMIT_SIGNUPS_PER_ADDRESS` |
+| `logins` | Too many login attempts, from one network or for one email address, `ACTIO_LIMIT_LOGINS_PER_ADDRESS` and `ACTIO_LIMIT_LOGINS_PER_EMAIL` |
+| `password_attempts` | Too many attempts at an account's password, at a change of it or the making of an API key, which take from its logins' attempts, `ACTIO_LIMIT_LOGINS_PER_EMAIL` |
+
+The counts hold nothing of who asked: no address, account, key, model, path a request was sent to, or anything a person wrote. Which key or account was refused is said nowhere, and a refusal writes no line in the log. The counts are the process's own, from its start: a restart, or under `make dev` a reload, starts them again at zero. Each read of them is counted too, as `GET /metrics`.
+
+To keep them over time, run a Prometheus of your own beside `make up`, on the stack's network `edge`, which holds the proxy, the web app and the API, and none of the data. A `prometheus.yml` that reads the API:
+
+```yaml
+scrape_configs:
+  - job_name: actio
+    static_configs:
+      - targets: ["api:8000"]
+```
+
+And Prometheus, with it, at <http://localhost:9090>:
+
+```sh
+docker run --rm --network actio_edge -p 127.0.0.1:9090:9090 -v "$PWD/prometheus.yml:/etc/prometheus/prometheus.yml:ro" prom/prometheus:v3.16.0
+```
+
+Actio ships no Prometheus and no dashboard.
+
 ## Develop it
 
 ```sh

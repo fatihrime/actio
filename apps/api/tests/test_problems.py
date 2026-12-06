@@ -45,7 +45,9 @@ async def toy() -> httpx.AsyncClient:
         if number == 13:
             raise Problem(409, "Item 13 is taken.", item=13)
         if number == 99:
-            raise Problem(429, "Too fast.", headers={"Retry-After": "7"}, retry_after=7)
+            raise Problem(
+                429, "Too fast.", headers={"Retry-After": "7"}, limit="turn_pace", retry_after=7
+            )
         return {"number": number}
 
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://toy")

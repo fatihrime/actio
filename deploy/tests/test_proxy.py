@@ -126,8 +126,21 @@ TO_THE_API = [
 """Paths, some of them odd, that the proxy sends to the API: the matcher that sends
 `/api/*` and `/v1/*` there is Caddy's path matcher, which ignores the letters' case,
 merges doubled slashes and resolves dots before it matches."""
-TO_THE_WEB_APP = ["/v10/x", "/v1"]
-"""Paths beside the API's that look like its own: the web app's."""
+TO_THE_WEB_APP = [
+    "/v10/x",
+    "/v1",
+    # The API's own counts, which the proxy never hands out (ADR 0051), as a client may
+    # spell the path.
+    "/metrics",
+    "/Metrics",
+    "//metrics",
+    "/metrics/",
+    "/%6Detrics",
+    "/api/../metrics",
+    "/v1/../metrics",
+]
+"""Paths beside the API's that look like its own, and the API's counts at `/metrics`,
+which are read at its own port: the web app's."""
 
 REFUSED_IN: dict[str, tuple[str, Any]] = {
     "messages": (JSON, TOO_LARGE_ON_THE_MESSAGES),

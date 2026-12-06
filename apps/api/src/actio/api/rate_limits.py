@@ -30,7 +30,7 @@ from typing import Annotated
 from fastapi import Depends, Request
 
 from actio.api.dependencies import AppResources, AppSettings, KeyUse, Now
-from actio.api.problems import Problem
+from actio.api.problems import Limit, Problem
 from actio.core.rate_limit import (
     Charged,
     Left,
@@ -87,6 +87,7 @@ class TooFast(Problem):
             429,
             _try_again(what, seconds),
             headers={"Retry-After": str(seconds), "retry-after-ms": str(wait // _MILLISECOND)},
+            limit="key_pace",
             retry_after=seconds,
         )
         self.left = left
@@ -132,6 +133,7 @@ class RateLimits:
         await self._spend(
             "Too many new guests from your network.",
             Take("guests-address", self._address, self._settings.limit_guests_per_address),
+            limit="guests",
         )
 
     async def sign_up(self) -> None:
@@ -139,6 +141,7 @@ class RateLimits:
         await self._spend(
             "Too many sign-up attempts from your network.",
             Take("signups-address", self._address, self._settings.limit_signups_per_address),
+            limit="sign_ups",
         )
 
     async def log_in(self, email: str) -> None:
@@ -150,19 +153,28 @@ class RateLimits:
             "Too many login attempts.",
             Take("logins-address", self._address, self._settings.limit_logins_per_address),
             self._password_attempt(email),
+            limit="logins",
         )
 
     async def change_password(self, email: str) -> None:
         """Count an attempt at an account's current password. It shares the bucket of
         logins to that account: both are guesses at the same password."""
-        await self._spend("Too many password attempts.", self._password_attempt(email))
+        await self._spend(
+            "Too many password attempts.",
+            self._password_attempt(email),
+            limit="password_attempts",
+        )
 
     async def make_key(self, email: str) -> None:
         """Count an attempt at an account's password made to make an API key, in the same
         bucket and words as a change of the password: all of them are guesses at the same
         password. So making keys has no bucket of its own: it is paced as password
         attempts are (ADR 0033, revision of 2026-12-03)."""
-        await self._spend("Too many password attempts.", self._password_attempt(email))
+        await self._spend(
+            "Too many password attempts.",
+            self._password_attempt(email),
+            limit="password_attempts",
+        )
 
     async def turn(self, user_id: uuid.UUID) -> None:
         """Count a question put to a model against the account that asks.
@@ -174,6 +186,7 @@ class RateLimits:
         await self._spend(
             "Too many messages in a short time.",
             Take("turns-user", str(user_id), self._settings.limit_turns_per_user),
+            limit="turn_pace",
         )
 
     async def warm_up(self, user_id: uuid.UUID) -> None:
@@ -185,6 +198,7 @@ class RateLimits:
         await self._spend(
             "Too many requests to load a model.",
             Take("warm-ups-user", str(user_id), self._settings.limit_warm_ups_per_user),
+            limit="warm_ups",
         )
 
     async def chat_completion(self, key: KeyUse, *, called: Noun = CHAT_COMPLETIONS) -> Left | None:
@@ -222,7 +236,7 @@ class RateLimits:
     def _password_attempt(self, email: str) -> Take:
         return Take("logins-email", normalize_email(email), self._settings.limit_logins_per_email)
 
-    async def _spend(self, what: str, *takes: Take) -> None:
+    async def _spend(self, what: str, *takes: Take, limit: Limit) -> None:
         charged = await self._charged(*takes)
         if charged.wait:
             seconds = math.ceil(charged.wait.total_seconds())
@@ -230,6 +244,7 @@ class RateLimits:
                 429,
                 _try_again(what, seconds),
                 headers={"Retry-After": str(seconds)},
+                limit=limit,
                 retry_after=seconds,
             )
 

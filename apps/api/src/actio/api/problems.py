@@ -42,6 +42,13 @@ server logs it with its trace, once, as before (ADR 0034, revision of 2026-12-03
 answer is sent outside every middleware the app adds: it says `Cache-Control: no-store`
 itself, and on the gateway the header that names its request.
 
+A refusal, a 429, names the limit that refused it where it is raised, by one of a closed
+set of words (`Limit`): a `Problem` of 429 can't be made without one, and no other status
+carries one. The handler keeps it in the request's scope (`keep_limit`), where the
+middleware that counts what the app answers reads it (`limit_of`, `actio.api.metrics`,
+ADR 0051). It is said nowhere else: in no error's body or header, and in no line of the
+log.
+
 The API's description of itself (OpenAPI) says the same: :func:`install` gives every
 error response the `Problem` schema, or under `/v1/` OpenAI's error, and on the messages'
 paths Anthropic's, where the framework would describe a body this API never sends.
@@ -50,7 +57,7 @@ paths Anthropic's, where the framework would describe a body this API never send
 import uuid
 from collections.abc import Callable
 from http import HTTPStatus
-from typing import Any
+from typing import Any, Literal, get_args
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -141,6 +148,49 @@ def request_id_said(scope: Scope) -> dict[str, str]:
     return {named_in: str(request_id)}
 
 
+type Limit = Literal[
+    "key_pace",
+    "key_at_once",
+    "usage",
+    "providers_budget",
+    "turn_pace",
+    "answers_at_once",
+    "readers",
+    "warm_ups",
+    "guests",
+    "sign_ups",
+    "logins",
+    "password_attempts",
+]
+"""The limit a refusal, a 429, was refused by, as whoever runs the installation reads it
+in the counts (`actio.api.metrics`): an API key's pace and its answers under way at once;
+the account's usage limit, either window, and a request that alone needs more than a
+window; the providers' budgets, a refusal for now; the pace of a person's messages and
+the answers an account may have written at once; the windows reading along; the loads of
+a model asked ahead; new guests, sign-ups and logins from a network, a login also by its
+email; and the attempts at an account's password, a change of it and the making of an
+API key."""
+
+LIMITS: tuple[Limit, ...] = get_args(Limit.__value__)
+"""Every word a refusal names its limit by, in the order `Limit` writes them."""
+
+_LIMIT = "actio.limit"
+"""Where the limit a request was refused by is kept in its scope, once its 429 is made."""
+
+
+def keep_limit(scope: Scope, limit: Limit) -> None:
+    """Keep the limit a request was refused by in its scope, as its 429 is made: the very
+    scope the middleware that counts it reads when the response starts."""
+    scope[_LIMIT] = limit
+
+
+def limit_of(scope: Scope) -> Limit | None:
+    """The limit the request of `scope` was refused by, or `None` for a request no limit
+    refused: one answered with any status but 429."""
+    kept: Limit | None = scope.get(_LIMIT)
+    return kept
+
+
 def _named(request: Request) -> uuid.UUID:
     """The id of a request on the gateway's messages' paths, which every one there has."""
     request_id = request_id_of(request.scope)
@@ -182,7 +232,11 @@ class Problem(Exception):  # noqa: N818 - "problem" is RFC 9457's own word for i
     is about, as the request wrote it, such as `stream`: only OpenAI's error says them,
     and a problem document and Anthropic's error never show either. `extra` members are
     a problem document's alone: neither error of the gateway's has a place for them, and
-    under `/v1/` they are left out."""
+    under `/v1/` they are left out.
+
+    `limit` is the limit a 429 was refused by, which the counts say (`Limit`), and no
+    answer: a 429 can't be made without one, nor any other status with one, so that no
+    refusal leaves the app uncounted."""
 
     def __init__(
         self,
@@ -192,14 +246,21 @@ class Problem(Exception):  # noqa: N818 - "problem" is RFC 9457's own word for i
         headers: dict[str, str] | None = None,
         code: str | None = None,
         param: str | None = None,
+        limit: Limit | None = None,
         **extra: Any,
     ) -> None:
+        if (status == 429) != (limit is not None):
+            raise ValueError(
+                f"A 429 names the limit that refused it, and no other status names one:"
+                f" status {status}, limit {limit!r}"
+            )
         super().__init__(detail)
         self.status = status
         self.detail = detail
         self.headers = headers
         self.code = code
         self.param = param
+        self.limit = limit
         self.extra = extra
 
 
@@ -319,6 +380,10 @@ def install(app: FastAPI, *, also: Callable[[dict[str, Any]], None] | None = Non
 
     @app.exception_handler(Problem)
     async def raised_here(request: Request, problem: Problem) -> JSONResponse:
+        if problem.limit is not None:
+            # For the count of refusals, by the limit, when the response starts: never in
+            # the answer.
+            keep_limit(request.scope, problem.limit)
         return error_response(
             request,
             problem.status,

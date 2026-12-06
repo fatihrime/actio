@@ -445,7 +445,9 @@ async def follow_turn(
     try:
         reader = readers.join(principal.user_id)
     except TooManyReadersError as error:
-        raise Problem(429, _too_many_readers(error.reading, error.at_once)) from None
+        raise Problem(
+            429, _too_many_readers(error.reading, error.at_once), limit="readers"
+        ) from None
     return _following(events, turn.id, reader)
 
 
@@ -549,7 +551,7 @@ def _too_many_answers(running: int, at_once: int) -> Problem:
             f"{running} answers are already being written for you, {share} your plan "
             "allows at once. Wait for one to finish, or stop one."
         )
-    return Problem(429, said, at_once=at_once)
+    return Problem(429, said, limit="answers_at_once", at_once=at_once)
 
 
 def _no_budget(offered: OfferedModel, refused: Spent) -> Problem:
@@ -566,6 +568,7 @@ def _no_budget(offered: OfferedModel, refused: Spent) -> Problem:
         f"{offered.title} can't take this message right now: this installation has reached"
         f" a limit of its models' providers. Try again in {in_words(seconds)}.",
         headers={"Retry-After": str(seconds)},
+        limit="providers_budget",
         retry_after=seconds,
         model=offered.name,
     )
@@ -625,6 +628,7 @@ def _limit_reached(reached: LimitReachedError, now: datetime) -> Problem:
         return Problem(
             429,
             f"This message alone needs more than your plan allows in a {window}.",
+            limit="usage",
             window=window,
             resets_at=None,
             alternatives=reached.alternatives,
@@ -634,6 +638,7 @@ def _limit_reached(reached: LimitReachedError, now: datetime) -> Problem:
         429,
         f"You've reached your usage limit for this {window}. It resets in {in_words(seconds)}.",
         headers={"Retry-After": str(seconds)},
+        limit="usage",
         retry_after=seconds,
         window=window,
         # Written as every other moment in this API is: in UTC, ending in `Z`.

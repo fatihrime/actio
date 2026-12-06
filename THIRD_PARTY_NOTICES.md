@@ -2,7 +2,7 @@
 
 Actio's own code is [MIT-licensed](LICENSE). Its dependencies are declared in the `pyproject.toml` files and `uv.lock` (Python), and in the `package.json` files and `pnpm-lock.yaml` (JavaScript). They are installed from the package registries: none of their code is copied into this repository.
 
-This file records what Actio's three container images ship: the API's, the web app's, and the proxy's. The API image was checked on 2026-11-11, on 2026-11-14 for the one package it gained since (`tzdata`), and on 2026-11-18 for the seven that came with the job queue; the web image on 2026-11-14, and on 2026-11-21 for the one package it lost (`@streamdown/code`, whose work a plugin written here does, with Shiki, which the image had already); the proxy image on 2026-11-18. Each check read the installed packages' own metadata, inside the built image.
+This file records what Actio's three container images ship: the API's, the web app's, and the proxy's. The API image was checked on 2026-11-11, on 2026-11-14 for the one package it gained since (`tzdata`), and on 2026-11-18 for the seven that came with the job queue, and on 2026-12-06 for the one that came with the counts at `/metrics` (`prometheus-client`); the web image on 2026-11-14, and on 2026-11-21 for the one package it lost (`@streamdown/code`, whose work a plugin written here does, with Shiki, which the image had already); the proxy image on 2026-11-18. Each check read the installed packages' own metadata, inside the built image.
 
 ## Components under the LGPL
 
@@ -22,7 +22,7 @@ Actio allows LGPL libraries that are used unmodified, as separate libraries ([AD
 
 ## Everything else the images ship
 
-**The API image** (Python, 46 packages besides Actio's own three): MIT, BSD-3-Clause, Apache-2.0, ISC and PSF-2.0 licenses, and one public-domain dedication.
+**The API image** (Python, 47 packages besides Actio's own three): MIT, BSD-3-Clause, Apache-2.0, BSD-2-Clause, ISC and PSF-2.0 licenses, and one public-domain dedication.
 
 | License | Packages |
 |---|---|
@@ -33,6 +33,7 @@ Actio allows LGPL libraries that are used unmodified, as separate libraries ([AD
 | BSD-3-Clause | asgiref, click, httpcore2, httpx2, idna, markupsafe, pycparser, python-dateutil, python-dotenv, starlette, uvicorn, websockets |
 | Apache-2.0 | opentelemetry-api, tzdata |
 | Apache-2.0 or BSD-2-Clause | packaging |
+| Apache-2.0 and BSD-2-Clause | prometheus-client |
 | ISC | dnspython |
 | PSF-2.0 | typing-extensions |
 | The Unlicense (public domain) | email-validator |
