@@ -521,7 +521,9 @@ class ChatCompletionRequest(Body):
     named costs, whoever answers."""
     messages: list[ChatCompletionRequestMessage] = Field(min_length=1)
     """The conversation so far, oldest first, at least one message. The model is shown
-    them as they are, in this order, and nothing else: no instructions are added."""
+    them in this order, and nothing else: no instructions are added. Its instructions,
+    the messages of the role `system` or `developer`, wherever they stand, are shown it
+    as one, before the conversation."""
     max_completion_tokens: int | None = Field(default=None, ge=1)
     """The most tokens the answer may have, its reasoning included: never more than the
     model's own longest answer, nor than the usage limits of the key's account leave

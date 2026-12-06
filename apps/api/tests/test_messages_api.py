@@ -126,10 +126,11 @@ NOT_TEXT_IN_SYSTEM = (
     "Only text is taken in the instructions here: send `system` as a string, or as a list"
     " of blocks of type `text`."
 )
-ROLE = (
-    "A message's role here is `user` or `assistant`: send the instructions as `system`,"
-    " beside `messages`."
+NOT_TAKEN_FROM_INSTRUCTIONS = (
+    "A `system` message here holds blocks of type `text` alone: send its `content` as a"
+    " string, or as a list of such blocks."
 )
+ROLE = "A message's role here is `user`, `assistant`, or `system` for instructions."
 
 TYPES = {
     400: "invalid_request_error",
@@ -166,6 +167,11 @@ def user(content: Any) -> dict[str, Any]:
 
 def assistant(content: Any) -> dict[str, Any]:
     return {"role": "assistant", "content": content}
+
+
+def system_message(content: Any) -> dict[str, Any]:
+    """Instructions among the messages, as both of Anthropic's SDKs' types write them."""
+    return {"role": "system", "content": content}
 
 
 def text(words: str, **more: Any) -> dict[str, Any]:
@@ -583,6 +589,42 @@ COUNTS: dict[str, tuple[dict[str, Any], list[Message]]] = {
         ],
     ),
     "no blocks at all": (counting(user([])), [User("")]),
+    "instructions among the messages, after the request's own": (
+        counting(
+            user("Plan a ride along the river."),
+            assistant("How far?"),
+            system_message("Answer in kilometres."),
+            user("Forty, or so."),
+            system_message([text("Be brief."), text("No emoji.", cache_control={"x": 1})]),
+            system="You plan rides.",
+        ),
+        [
+            System("You plan rides."),
+            User("Plan a ride along the river."),
+            Assistant("How far?"),
+            System("Answer in kilometres."),
+            User("Forty, or so."),
+            System("Be brief.\nNo emoji."),
+        ],
+    ),
+    "instructions between an earlier answer's call and its result": (
+        counting(
+            QUESTION,
+            assistant([tool_use("a", "get_weather", {"city": "Bursa"})]),
+            system_message("Say the weather in one line."),
+            user([tool_result("a", "Sunny.")]),
+        ),
+        [
+            User("Name a bike part."),
+            Assistant("", tool_calls=(ToolCall("a", "get_weather", {"city": "Bursa"}),)),
+            System("Say the weather in one line."),
+            ToolResult("a", "get_weather", "Sunny."),
+        ],
+    ),
+    "instructions alone among the messages": (
+        counting(system_message("Answer in one word."), QUESTION),
+        [System("Answer in one word."), User("Name a bike part.")],
+    ),
 }
 
 
@@ -611,9 +653,11 @@ def test_a_requests_neutral_messages_have_their_roles_and_their_order(case: str)
     a line break as nothing: so the count alone holds neither a message's role, nor the
     order, nor what a list's texts are joined by, nor a call's id, a result's name or a
     signature. A later request's models are sent these very messages: an earlier answer
-    with its calls, each with its id, name, input and signature; and a `user` message's
+    with its calls, each with its id, name, input and signature; a `user` message's
     results first, each named by the latest call of its id before it, then its words,
-    when it has some or no result at all."""
+    when it has some or no result at all; and a `system` message a `System` at its place,
+    after the request's own `system`, which its model's client joins with them (ADR
+    0047)."""
     sent, stands_for = COUNTS[case]
     request = AnthropicCountTokensRequest.model_validate(sent)
 
@@ -738,6 +782,29 @@ async def test_instructions_that_hold_no_text_add_no_message(
     assert left_out.json() == counted(User("Name a bike part."))
     assert empty.json() == left_out.json()
     assert prompt_tokens([System(""), User("Name a bike part.")]) > left_out.json()["input_tokens"]
+
+
+@pytest.mark.parametrize(
+    "content",
+    ["", [], " \n\t", [text(""), text("")], [text(" "), text("\n")]],
+    ids=["empty", "no blocks", "blank", "two empty blocks", "blank blocks"],
+)
+async def test_a_system_message_that_holds_no_text_adds_no_message(
+    gateway: Gateway, lineup: Any, content: Any
+) -> None:
+    """As instructions in `system` that hold none: a message of nothing would be counted
+    as a message, whose template's tokens are more than none."""
+    lineup.add("standard")
+    opened = await gateway.opened(lineup.catalog())
+    sent = counting(QUESTION, system_message(content), assistant("A chain."))
+
+    response = await opened.count(sent)
+
+    left_out: list[Message] = [User("Name a bike part."), Assistant("A chain.")]
+    assert response.json() == counted(*left_out)
+    request = AnthropicCountTokensRequest.model_validate(sent)
+    assert anthropic_format.refused(request) is None
+    assert anthropic_format.messages_of(request) == left_out
 
 
 THOUGHT = "Let me weigh a chain against a belt, at length, before I answer. " * 8
@@ -876,8 +943,8 @@ REFUSED: dict[str, tuple[dict[str, Any], str]] = {
         counting(QUESTION, system=[{"type": "thinking", "thinking": "MARKER"}]),
         f"`system[0].type`: {NOT_TEXT_IN_SYSTEM}",
     ),
-    "the instructions as a message": (
-        counting(QUESTION, {"role": "system", "content": "MARKER"}),
+    "a developer's instructions as a message, as OpenAI's form takes them": (
+        counting(QUESTION, {"role": "developer", "content": "MARKER"}),
         f"`messages[1].role`: {ROLE}",
     ),
     "a role nobody knows": (
@@ -1559,8 +1626,8 @@ REFUSED_HERE: dict[str, tuple[dict[str, Any], str]] = {
         ),
         JSON_FORM,
     ),
-    "the instructions as a message": (
-        asked_for(QUESTION, {"role": "system", "content": "MARKER"}),
+    "a developer's instructions as a message, as OpenAI's form takes them": (
+        asked_for(QUESTION, {"role": "developer", "content": "MARKER"}),
         f"`messages[1].role`: {ROLE}",
     ),
     "an image in a message": (
@@ -2463,6 +2530,52 @@ async def test_message_start_says_the_counts_guess_and_message_delta_the_ledgers
     assert entry.output_tokens == written
 
 
+INSTRUCTED = (
+    user("Plan a ride along the river."),
+    assistant("How far?"),
+    system_message("Answer in kilometres."),
+    user("Forty, or so."),
+    system_message([text("Be brief."), text("No emoji.")]),
+)
+"""A conversation with instructions among its messages: one before its last question,
+and one after it, of two blocks."""
+INSTRUCTED_AS_ASKED: list[Message] = [
+    System("You plan rides."),
+    User("Plan a ride along the river."),
+    Assistant("How far?"),
+    System("Answer in kilometres."),
+    User("Forty, or so."),
+    System("Be brief.\nNo emoji."),
+]
+"""`INSTRUCTED`, with `system` "You plan rides.", as each model is asked it: every
+instruction at its place, which the model's client joins (ADR 0047)."""
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
+async def test_instructions_among_the_messages_are_counted_and_asked_at_their_places(
+    gateway: Gateway, lineup: Any, stream: bool
+) -> None:
+    """Both routes take a `system` message: the count is the guess at the neutral
+    messages, each instruction a `System` at its place, and a message, whole or
+    streamed, asks its model with those very messages; streamed, `message_start` says the
+    count's number."""
+    model = lineup.add("standard", TextDelta("Forty km, flat."), DONE)
+    opened = await gateway.opened(lineup.catalog())
+
+    count = await opened.count(counting(*INSTRUCTED, system="You plan rides."))
+    response = await opened.message(asked_for(*INSTRUCTED, system="You plan rides.", stream=stream))
+
+    assert count.json() == counted(*INSTRUCTED_AS_ASKED)
+    assert response.status_code == 200, response.text
+    [request] = model.requests
+    assert request.messages == INSTRUCTED_AS_ASKED
+    if stream:
+        [start, *_] = events_of(response)
+        assert start["message"]["usage"]["input_tokens"] == count.json()["input_tokens"]
+    else:
+        assert response.json()["content"] == [text("Forty km, flat.")]
+
+
 async def test_a_stand_in_is_named_at_message_start_with_what_it_reads(
     gateway: Gateway, lineup: Any, server_ids: Any, db: AsyncSession
 ) -> None:
@@ -3312,6 +3425,138 @@ async def test_what_of_the_tools_isnt_taken_is_refused_by_name_on_both_routes(
     assert "MARKER" not in response.text
     assert model.requests == []
     assert await ledger(db) == []
+
+
+INSTRUCTIONS_REFUSED: dict[str, tuple[dict[str, Any], str]] = {
+    "an image in a system message": (
+        {"messages": [QUESTION, system_message([text("Be brief."), A_PICTURE])]},
+        f"`messages[1].content[1].type`: {NOT_TAKEN_FROM_INSTRUCTIONS}",
+    ),
+    "a document in a system message": (
+        {
+            "messages": [
+                system_message(
+                    [{"type": "document", "source": {"type": "text", "data": "MARKER"}}]
+                ),
+                QUESTION,
+            ]
+        },
+        f"`messages[0].content[0].type`: {NOT_TAKEN_FROM_INSTRUCTIONS}",
+    ),
+    "a thought in a system message": (
+        {
+            "messages": [
+                QUESTION,
+                assistant("A chain."),
+                system_message([{"type": "thinking", "thinking": "MARKER", "signature": "c2ln"}]),
+            ]
+        },
+        f"`messages[2].content[0].type`: {NOT_TAKEN_FROM_INSTRUCTIONS}",
+    ),
+    "a thought hidden from view in a system message": (
+        {"messages": [QUESTION, system_message([{"type": "redacted_thinking", "data": "MARKER"}])]},
+        f"`messages[1].content[0].type`: {NOT_TAKEN_FROM_INSTRUCTIONS}",
+    ),
+    "a call in a system message": (
+        {"messages": [QUESTION, system_message([text("Be brief."), tool_use("MARKER", "MARKER")])]},
+        f"`messages[1].content[1].type`: {NOT_TAKEN_FROM_INSTRUCTIONS}",
+    ),
+    "a result in a system message, after its call": (
+        {
+            "messages": [
+                QUESTION,
+                assistant([tool_use()]),
+                system_message([tool_result(content="MARKER")]),
+            ]
+        },
+        f"`messages[2].content[0].type`: {NOT_TAKEN_FROM_INSTRUCTIONS}",
+    ),
+    "a block of a type nobody knows in a system message": (
+        {"messages": [QUESTION, system_message([{"type": "MARKER", "text": "MARKER"}])]},
+        f"`messages[1].content[0].type`: {NOT_TAKEN_FROM_INSTRUCTIONS}",
+    ),
+}
+"""What a message of the role `system` doesn't hold, which is anything but text, refused
+by name, on both routes, in words of its own: an image, a document, a thought's, of
+either kind, which no model wrote there, a call of a tool and its result, each of its
+form, and a block of a type nobody knows."""
+
+
+@pytest.mark.parametrize("case", INSTRUCTIONS_REFUSED)
+@pytest.mark.parametrize("path", [COUNT, MESSAGES], ids=["counted", "asked"])
+async def test_what_a_system_message_doesnt_hold_is_refused_by_name_on_both_routes(
+    gateway: Gateway, lineup: Any, db: AsyncSession, path: str, case: str
+) -> None:
+    """A 400 in Anthropic's form whose words begin with the place, as the request wrote
+    it, and say what such a message holds: never a name, an id or a text that was sent.
+    No model is asked, and nothing is held or counted."""
+    model = lineup.add("standard", TextDelta("Never."), DONE)
+    opened = await gateway.opened(lineup.catalog())
+    bits, said = INSTRUCTIONS_REFUSED[case]
+
+    response = await asked_at(opened, path, {"model": "standard", **bits})
+
+    assert response.status_code == 400
+    assert response.headers["content-type"] == JSON
+    assert response.json() == anthropics(said, "invalid_request_error")
+    assert "MARKER" not in response.text
+    assert model.requests == []
+    assert await ledger(db) == []
+
+
+NOTHING_SAID = (
+    "The messages hold nothing but blank instructions, which are none: send a message"
+    " that says something, such as a `user` message with what is asked."
+)
+
+
+@pytest.mark.parametrize(
+    "bits",
+    [
+        {"messages": [system_message("")]},
+        {"messages": [system_message([text(" "), text("\n")]), system_message("\t")]},
+        {"messages": [system_message(" ")], "system": [text(""), text(" \n")]},
+    ],
+    ids=["one, empty", "two, of blank space", "one, and blank instructions beside"],
+)
+@pytest.mark.parametrize("path", [COUNT, MESSAGES], ids=["counted", "asked"])
+async def test_messages_that_are_blank_instructions_alone_are_refused_by_name_on_both_routes(
+    gateway: Gateway, lineup: Any, db: AsyncSession, path: str, bits: dict[str, Any]
+) -> None:
+    """A blank `system` message is no message: a request of such alone would leave
+    nothing to ask a model with, which a model's request refuses to be made of, an error
+    of the server's own after credits were held, and nothing to count. A 400 at
+    `messages`, on both routes; no model is asked, and nothing is held or counted."""
+    model = lineup.add("standard", TextDelta("Never."), DONE)
+    opened = await gateway.opened(lineup.catalog())
+
+    response = await asked_at(opened, path, {"model": "standard", **bits})
+
+    assert response.status_code == 400
+    assert response.headers["content-type"] == JSON
+    assert response.json() == anthropics(f"`messages`: {NOTHING_SAID}", "invalid_request_error")
+    assert model.requests == []
+    assert await ledger(db) == []
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
+async def test_instructions_beside_blank_system_messages_alone_are_counted_and_asked(
+    gateway: Gateway, lineup: Any, stream: bool
+) -> None:
+    """Not refused: the request's own `system` says something, so a neutral message is
+    left, the instructions alone, as a chat completion of instructions alone is asked.
+    And a `system` message that says something, alone, is one too."""
+    model = lineup.add("standard", TextDelta("Rome."), DONE)
+    opened = await gateway.opened(lineup.catalog())
+
+    count = await opened.count(counting(system_message(" "), system="Be brief."))
+    beside = await opened.message(asked_for(system_message(""), system="Be brief.", stream=stream))
+    alone = await opened.message(asked_for(system_message("Be brief."), stream=stream))
+
+    left: list[Message] = [System("Be brief.")]
+    assert count.json() == counted(*left)
+    assert (beside.status_code, alone.status_code) == (200, 200)
+    assert [request.messages for request in model.requests] == [left, left]
 
 
 TOOLS_OF_THE_WRONG_FORM: list[tuple[dict[str, Any], str, str]] = [

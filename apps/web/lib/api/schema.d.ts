@@ -729,14 +729,17 @@ export interface components {
             model: string;
             /**
              * Messages
-             * @description The conversation so far, oldest first, at least one message: taken as they are,
-             *     in this order, and nothing added.
+             * @description The conversation so far, oldest first, at least one message: taken in this order,
+             *     and nothing added. A message of the role `system` is an instruction, wherever it
+             *     stands: the model is sent the request's instructions as one, before the
+             *     conversation.
              */
             messages: components["schemas"]["AnthropicMessage"][];
             /**
              * System
-             * @description The instructions: a string, or a list of blocks of type `text`, whose texts are
-             *     joined by a line break. Left out, or nothing but blank space: none.
+             * @description Instructions: a string, or a list of blocks of type `text`, whose texts are joined
+             *     by a line break. Left out, or nothing but blank space: none. The model is sent them
+             *     first, and any message of the role `system` joined after them.
              */
             system?: (string | components["schemas"]["AnthropicContentBlock"][]) | null;
             /**
@@ -777,14 +780,17 @@ export interface components {
             model: string;
             /**
              * Messages
-             * @description The conversation so far, oldest first, at least one message: taken as they are,
-             *     in this order, and nothing added.
+             * @description The conversation so far, oldest first, at least one message: taken in this order,
+             *     and nothing added. A message of the role `system` is an instruction, wherever it
+             *     stands: the model is sent the request's instructions as one, before the
+             *     conversation.
              */
             messages: components["schemas"]["AnthropicMessage"][];
             /**
              * System
-             * @description The instructions: a string, or a list of blocks of type `text`, whose texts are
-             *     joined by a line break. Left out, or nothing but blank space: none.
+             * @description Instructions: a string, or a list of blocks of type `text`, whose texts are joined
+             *     by a line break. Left out, or nothing but blank space: none. The model is sent them
+             *     first, and any message of the role `system` joined after them.
              */
             system?: (string | components["schemas"]["AnthropicContentBlock"][]) | null;
             /**
@@ -861,8 +867,10 @@ export interface components {
         AnthropicMessage: {
             /**
              * Role
-             * @description `user`, what the person asks, or `assistant`, an earlier answer. Any other role is
-             *     refused: the instructions are `system`, beside the messages.
+             * @description `user`, what the person asks; `assistant`, an earlier answer; or `system`,
+             *     instructions, which may stand anywhere among the messages. The model is sent every
+             *     instruction of the request as one, before the conversation: the request's `system`
+             *     first, then these, in their order. Any other role is refused.
              */
             role: string;
             /**
@@ -870,7 +878,9 @@ export interface components {
              * @description What the message says: a string, or a list of blocks of type `text`, whose texts
              *     are joined by a line break. An earlier answer's list holds its calls of tools too, of
              *     type `tool_use`, and what its model thought, which is passed over; and a `user`
-             *     message's the results of those calls, of type `tool_result`, before any text.
+             *     message's the results of those calls, of type `tool_result`, before any text. A
+             *     `system` message's holds text alone, and one of nothing but blank space is no
+             *     instruction.
              */
             content: string | (components["schemas"]["AnthropicRequestToolUseBlock"] | components["schemas"]["AnthropicRequestToolResultBlock"] | components["schemas"]["AnthropicContentBlock"])[];
         };
@@ -1411,7 +1421,9 @@ export interface components {
             /**
              * Messages
              * @description The conversation so far, oldest first, at least one message. The model is shown
-             *     them as they are, in this order, and nothing else: no instructions are added.
+             *     them in this order, and nothing else: no instructions are added. Its instructions,
+             *     the messages of the role `system` or `developer`, wherever they stand, are shown it
+             *     as one, before the conversation.
              */
             messages: components["schemas"]["ChatCompletionRequestMessage"][];
             /**
@@ -4486,7 +4498,7 @@ export interface operations {
                     "application/json": components["schemas"]["AnthropicTokensCount"];
                 };
             };
-            /** @description The body isn't of the expected form, or holds what isn't taken here: a `thread`, since no conversation is kept between requests; a tool of another type than `custom`, such as one of Anthropic's own, two tools of one name, or a `tool_choice` of another type, or that requires a call no tool of the request can be; a block that isn't text in `system` or in a tool's result; a block a message of its role doesn't hold, such as an image, a document, a call of a tool in a `user` message or a tool's result in an earlier answer; a tool's result after text, or of no call an earlier answer made; or a role other than `user` and `assistant`. The error's `message` says where, as the request wrote it. */
+            /** @description The body isn't of the expected form, or holds what isn't taken here: a `thread`, since no conversation is kept between requests; a tool of another type than `custom`, such as one of Anthropic's own, two tools of one name, or a `tool_choice` of another type, or that requires a call no tool of the request can be; a block that isn't text in `system` or in a tool's result; a block a message of its role doesn't hold, such as an image, a document, a call of a tool in a `user` message or a tool's result in an earlier answer; a tool's result after text, or of no call an earlier answer made; a role other than `user`, `assistant` and `system`; or messages that are blank instructions alone. The error's `message` says where, as the request wrote it. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -4644,7 +4656,7 @@ export interface operations {
                     "text/event-stream": components["schemas"]["AnthropicStreamEvent"];
                 };
             };
-            /** @description The body isn't of the expected form, or holds what isn't taken here: a `thread`, since no conversation is kept between requests; a tool of another type than `custom`, such as one of Anthropic's own, two tools of one name, or a `tool_choice` of another type, or that requires a call no tool of the request can be; an answer in JSON's form (`output_config.format`); a block that isn't text in `system` or in a tool's result; a block a message of its role doesn't hold, such as an image, a document, a call of a tool in a `user` message or a tool's result in an earlier answer; a tool's result after text, or of no call an earlier answer made; or a role other than `user` and `assistant`. The error's `message` says where, as the request wrote it. Or `thinking` asks a model that can't reason to, or tools are offered to a model that can't call them, or the model's server refused the request, or the messages are too long for the model. */
+            /** @description The body isn't of the expected form, or holds what isn't taken here: a `thread`, since no conversation is kept between requests; a tool of another type than `custom`, such as one of Anthropic's own, two tools of one name, or a `tool_choice` of another type, or that requires a call no tool of the request can be; an answer in JSON's form (`output_config.format`); a block that isn't text in `system` or in a tool's result; a block a message of its role doesn't hold, such as an image, a document, a call of a tool in a `user` message or a tool's result in an earlier answer; a tool's result after text, or of no call an earlier answer made; a role other than `user`, `assistant` and `system`; or messages that are blank instructions alone. The error's `message` says where, as the request wrote it. Or `thinking` asks a model that can't reason to, or tools are offered to a model that can't call them, or the model's server refused the request, or the messages are too long for the model. */
             400: {
                 headers: {
                     [name: string]: unknown;

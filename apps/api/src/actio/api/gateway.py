@@ -357,8 +357,9 @@ async def get_gateway_model(model: str, _: CurrentKey, catalog: Models) -> OpenA
             "a tool's result; a block a message of its role doesn't hold, such as an image, "
             "a document, a call of a tool in a `user` message or a tool's result in an "
             "earlier answer; a tool's result after text, or of no call an earlier answer "
-            "made; or a role other than `user` and `assistant`. The error's `message` says "
-            "where, as the request wrote it."
+            "made; a role other than `user`, `assistant` and `system`; or messages that are "
+            "blank instructions alone. The error's `message` says where, as the request "
+            "wrote it."
         },
         **NO_KEY,
         404: {"description": "No model is called that."},
@@ -589,10 +590,11 @@ async def create_chat_completion(
             "result; a block a message of its role doesn't hold, such as an image, a "
             "document, a call of a tool in a `user` message or a tool's result in an "
             "earlier answer; a tool's result after text, or of no call an earlier answer "
-            "made; or a role other than `user` and `assistant`. The error's `message` says "
-            "where, as the request wrote it. Or `thinking` asks a model that can't reason "
-            "to, or tools are offered to a model that can't call them, or the model's "
-            "server refused the request, or the messages are too long for the model."
+            "made; a role other than `user`, `assistant` and `system`; or messages that are "
+            "blank instructions alone. The error's `message` says where, as the request "
+            "wrote it. Or `thinking` asks a model that "
+            "can't reason to, or tools are offered to a model that can't call them, or the "
+            "model's server refused the request, or the messages are too long for the model."
         },
         **NO_KEY,
         404: {"description": "No model is called that."},

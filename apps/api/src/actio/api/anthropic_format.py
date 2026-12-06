@@ -25,9 +25,10 @@ An error, with the status and the headers the error had:
   `request-id` header: nothing here names a refused request by an id, and a made-up one
   would read as a fact.
 
-A request's model, its messages, its instructions, `system`, and the program's tools
-with its `tool_choice`, as Anthropic's API takes them, read once for both requests of the
-paths (`AnthropicRequest`): the count of its tokens (`AnthropicCountTokensRequest`) and a
+A request's model, its messages, its instructions, `system` and the messages of the role
+`system` among the others (ADR 0047), and the program's tools with its `tool_choice`, as
+Anthropic's API takes them, read once for both requests of the paths
+(`AnthropicRequest`): the count of its tokens (`AnthropicCountTokensRequest`) and a
 message (`AnthropicCreateMessageRequest`, ADR 0044). A member is taken, refused by name,
 or passed over, as a chat completion's are (`openai_format`). A block of an earlier
 answer that holds what its model thought is passed over, whatever it says: what a model
@@ -329,13 +330,17 @@ class AnthropicMessage(Described):
     beside these is passed over."""
 
     role: str
-    """`user`, what the person asks, or `assistant`, an earlier answer. Any other role is
-    refused: the instructions are `system`, beside the messages."""
+    """`user`, what the person asks; `assistant`, an earlier answer; or `system`,
+    instructions, which may stand anywhere among the messages. The model is sent every
+    instruction of the request as one, before the conversation: the request's `system`
+    first, then these, in their order. Any other role is refused."""
     content: AnthropicMessageContent
     """What the message says: a string, or a list of blocks of type `text`, whose texts
     are joined by a line break. An earlier answer's list holds its calls of tools too, of
     type `tool_use`, and what its model thought, which is passed over; and a `user`
-    message's the results of those calls, of type `tool_result`, before any text."""
+    message's the results of those calls, of type `tool_result`, before any text. A
+    `system` message's holds text alone, and one of nothing but blank space is no
+    instruction."""
 
 
 class AnthropicTool(Described):
@@ -415,11 +420,14 @@ class AnthropicRequest(Body):
     model: str
     """The name of the model, as `GET /v1/models` lists it, such as `standard`."""
     messages: list[AnthropicMessage] = Field(min_length=1)
-    """The conversation so far, oldest first, at least one message: taken as they are,
-    in this order, and nothing added."""
+    """The conversation so far, oldest first, at least one message: taken in this order,
+    and nothing added. A message of the role `system` is an instruction, wherever it
+    stands: the model is sent the request's instructions as one, before the
+    conversation."""
     system: AnthropicContent | None = None
-    """The instructions: a string, or a list of blocks of type `text`, whose texts are
-    joined by a line break. Left out, or nothing but blank space: none."""
+    """Instructions: a string, or a list of blocks of type `text`, whose texts are joined
+    by a line break. Left out, or nothing but blank space: none. The model is sent them
+    first, and any message of the role `system` joined after them."""
     tools: list[AnthropicToolOffered] | None = Field(default=None, max_length=128)
     """The tools the model may call, 128 at the most, each one the program runs itself:
     the answer holds the calls, as blocks of type `tool_use`, and the program sends each
@@ -506,8 +514,8 @@ class AnthropicCreateMessageRequest(AnthropicRequest):
         return None
 
 
-ROLES = frozenset({"user", "assistant"})
-"""The roles a message may have here."""
+ROLES = frozenset({"user", "assistant", "system"})
+"""The roles a message may have here: `system` for instructions among the messages."""
 
 THOUGHTS = frozenset({"thinking", "redacted_thinking"})
 """The blocks of an earlier answer that hold what its model thought: passed over."""
@@ -515,6 +523,7 @@ THOUGHTS = frozenset({"thinking", "redacted_thinking"})
 TAKEN: dict[str, frozenset[str]] = {
     "user": frozenset({"text", "tool_result"}),
     "assistant": frozenset({"text", "tool_use", *THOUGHTS}),
+    "system": frozenset({"text"}),
 }
 """The types of the blocks a message of each role may hold."""
 
@@ -562,10 +571,14 @@ NOT_TEXT_IN_SYSTEM = (
     " of blocks of type `text`."
 )
 
-ROLE = (
-    "A message's role here is `user` or `assistant`: send the instructions as `system`,"
-    " beside `messages`."
+ROLE = "A message's role here is `user`, `assistant`, or `system` for instructions."
+
+NOTHING_SAID = (
+    "The messages hold nothing but blank instructions, which are none: send a message"
+    " that says something, such as a `user` message with what is asked."
 )
+"""For a request that leaves nothing to ask a model with: every one of its messages a
+`system` message of nothing but blank space, and no instructions in `system` either."""
 
 NOT_TAKEN = {
     "user": (
@@ -578,9 +591,14 @@ NOT_TAKEN = {
         " calls of tools, and of type `thinking` or `redacted_thinking`, which are passed"
         " over: send its `content` as a string, or as a list of such blocks."
     ),
+    "system": (
+        "A `system` message here holds blocks of type `text` alone: send its `content` as a"
+        " string, or as a list of such blocks."
+    ),
 }
 """For a block a message of each role doesn't hold: an image, a document, a call of a
-tool in a `user` message, a result in an earlier answer, or a block of any other type."""
+tool in a `user` message, a result in an earlier answer, anything but text in a `system`
+message, or a block of any other type."""
 
 RESULT_AFTER_TEXT = (
     "A tool's result comes before any text in its message: send the blocks of type"
@@ -606,8 +624,10 @@ def refused(request: AnthropicRequest) -> str | None:
     a request that counts on a conversation kept here holds only part of it; then its
     tools' and its `tool_choice`'s, then each request's own
     (`AnthropicRequest.refused_of_its_own`), then a block of the instructions that isn't
-    text, then a message's (`_refused_in`). Never what was sent: a name, an id or a
-    text."""
+    text, then a message's (`_refused_in`), and last, messages that are blank
+    instructions alone, with none in `system`: no neutral message would be left of them
+    (`messages_of`), and a model is asked with one at the least. Never what was sent: a
+    name, an id or a text."""
     if request.thread is not None:
         return _at("thread", NO_THREAD)
     if (found := _refused_tools(request)) is not None:
@@ -626,6 +646,11 @@ def refused(request: AnthropicRequest) -> str | None:
             return found
         if message.role == "assistant":
             called.update(call.id for call in _calls_in(message.content))
+    if not _text_of(request.system).strip() and all(
+        message.role == "system" and not _text_of(message.content).strip()
+        for message in request.messages
+    ):
+        return _at("messages", NOTHING_SAID)
     return None
 
 
@@ -670,10 +695,11 @@ def _refused_choice(request: AnthropicRequest) -> str | None:
 
 def _refused_in(message: AnthropicMessage, at: str, called: set[str]) -> str | None:
     """What of `message`, at `at` in its request, is refused, if anything: a role other
-    than `user` and `assistant`; a block that a message of its role doesn't hold; and of
-    a tool's result, one after a block of text, one whose `tool_use_id` is the id of no
-    call before it, and a block in it that isn't text. `called`: the ids of the calls
-    that the earlier answers before it made."""
+    than `user`, `assistant` and `system`; a block that a message of its role doesn't
+    hold, anything but text in a `system` message among them; and of a tool's result,
+    one after a block of text, one whose `tool_use_id` is the id of no call before it,
+    and a block in it that isn't text. `called`: the ids of the calls that the earlier
+    answers before it made."""
     if message.role not in ROLES:
         return _at(f"{at}.role", ROLE)
     if isinstance(message.content, str):
@@ -719,12 +745,15 @@ def messages_of(request: AnthropicRequest) -> list[Message]:
     """The messages of a request that nothing in was refused (`refused`), in the neutral
     format: the instructions first, as they were sent, unless they hold nothing but blank
     space, as two empty blocks do, which are no instructions; and then each message in
-    the order sent, and nothing added. An earlier answer is an `Assistant` with its text,
-    a list's text blocks joined by a line break, what its model thought left out, and its
-    calls of tools in their order (`_calls_in`). A `user` message is first a `ToolResult`
-    for each of its results, in their order, named by the tool of the latest call before
-    it of its id; and then, when it holds a block of text, or holds no result at all, a
-    `User` of its text."""
+    the order sent, and nothing added. A `system` message is a `System` of its text at
+    its place, a list's text blocks joined by a line break, and none when it holds
+    nothing but blank space: a model's client sends them all as one, before the
+    conversation (ADR 0047). An earlier answer is an `Assistant` with its text, a list's
+    text blocks joined by a line break, what its model thought left out, and its calls of
+    tools in their order (`_calls_in`). A `user` message is first a `ToolResult` for each
+    of its results, in their order, named by the tool of the latest call before it of its
+    id; and then, when it holds a block of text, or holds no result at all, a `User` of
+    its text."""
     made: list[Message] = []
     instructions = _text_of(request.system)
     if instructions.strip():
@@ -732,12 +761,16 @@ def messages_of(request: AnthropicRequest) -> list[Message]:
     called: dict[str, str] = {}  # each call's id, and the name of the tool it called
     for message in request.messages:
         content = message.content
+        if message.role == "system":
+            if (said := _text_of(content)).strip():
+                made.append(System(said))
+            continue
         if message.role == "assistant":
             calls = _calls_in(content)
             called.update((call.id, call.name) for call in calls)
             made.append(Assistant(_text_of(content), tool_calls=calls))
             continue
-        # A role that isn't one of the two was refused: none is taken for another here.
+        # A role that isn't one of the three was refused: none is taken for another here.
         if isinstance(content, str):
             made.append(User(content))
             continue

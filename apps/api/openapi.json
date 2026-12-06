@@ -1539,7 +1539,7 @@
             }
           },
           "400": {
-            "description": "The body isn't of the expected form, or holds what isn't taken here: a `thread`, since no conversation is kept between requests; a tool of another type than `custom`, such as one of Anthropic's own, two tools of one name, or a `tool_choice` of another type, or that requires a call no tool of the request can be; a block that isn't text in `system` or in a tool's result; a block a message of its role doesn't hold, such as an image, a document, a call of a tool in a `user` message or a tool's result in an earlier answer; a tool's result after text, or of no call an earlier answer made; or a role other than `user` and `assistant`. The error's `message` says where, as the request wrote it.",
+            "description": "The body isn't of the expected form, or holds what isn't taken here: a `thread`, since no conversation is kept between requests; a tool of another type than `custom`, such as one of Anthropic's own, two tools of one name, or a `tool_choice` of another type, or that requires a call no tool of the request can be; a block that isn't text in `system` or in a tool's result; a block a message of its role doesn't hold, such as an image, a document, a call of a tool in a `user` message or a tool's result in an earlier answer; a tool's result after text, or of no call an earlier answer made; a role other than `user`, `assistant` and `system`; or messages that are blank instructions alone. The error's `message` says where, as the request wrote it.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1749,7 +1749,7 @@
             }
           },
           "400": {
-            "description": "The body isn't of the expected form, or holds what isn't taken here: a `thread`, since no conversation is kept between requests; a tool of another type than `custom`, such as one of Anthropic's own, two tools of one name, or a `tool_choice` of another type, or that requires a call no tool of the request can be; an answer in JSON's form (`output_config.format`); a block that isn't text in `system` or in a tool's result; a block a message of its role doesn't hold, such as an image, a document, a call of a tool in a `user` message or a tool's result in an earlier answer; a tool's result after text, or of no call an earlier answer made; or a role other than `user` and `assistant`. The error's `message` says where, as the request wrote it. Or `thinking` asks a model that can't reason to, or tools are offered to a model that can't call them, or the model's server refused the request, or the messages are too long for the model.",
+            "description": "The body isn't of the expected form, or holds what isn't taken here: a `thread`, since no conversation is kept between requests; a tool of another type than `custom`, such as one of Anthropic's own, two tools of one name, or a `tool_choice` of another type, or that requires a call no tool of the request can be; an answer in JSON's form (`output_config.format`); a block that isn't text in `system` or in a tool's result; a block a message of its role doesn't hold, such as an image, a document, a call of a tool in a `user` message or a tool's result in an earlier answer; a tool's result after text, or of no call an earlier answer made; a role other than `user`, `assistant` and `system`; or messages that are blank instructions alone. The error's `message` says where, as the request wrote it. Or `thinking` asks a model that can't reason to, or tools are offered to a model that can't call them, or the model's server refused the request, or the messages are too long for the model.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1883,7 +1883,7 @@
             "type": "array",
             "minItems": 1,
             "title": "Messages",
-            "description": "The conversation so far, oldest first, at least one message: taken as they are,\nin this order, and nothing added."
+            "description": "The conversation so far, oldest first, at least one message: taken in this order,\nand nothing added. A message of the role `system` is an instruction, wherever it\nstands: the model is sent the request's instructions as one, before the\nconversation."
           },
           "system": {
             "anyOf": [
@@ -1905,7 +1905,7 @@
               }
             ],
             "title": "System",
-            "description": "The instructions: a string, or a list of blocks of type `text`, whose texts are\njoined by a line break. Left out, or nothing but blank space: none."
+            "description": "Instructions: a string, or a list of blocks of type `text`, whose texts are joined\nby a line break. Left out, or nothing but blank space: none. The model is sent them\nfirst, and any message of the role `system` joined after them."
           },
           "tools": {
             "anyOf": [
@@ -1968,7 +1968,7 @@
             "type": "array",
             "minItems": 1,
             "title": "Messages",
-            "description": "The conversation so far, oldest first, at least one message: taken as they are,\nin this order, and nothing added."
+            "description": "The conversation so far, oldest first, at least one message: taken in this order,\nand nothing added. A message of the role `system` is an instruction, wherever it\nstands: the model is sent the request's instructions as one, before the\nconversation."
           },
           "system": {
             "anyOf": [
@@ -1990,7 +1990,7 @@
               }
             ],
             "title": "System",
-            "description": "The instructions: a string, or a list of blocks of type `text`, whose texts are\njoined by a line break. Left out, or nothing but blank space: none."
+            "description": "Instructions: a string, or a list of blocks of type `text`, whose texts are joined\nby a line break. Left out, or nothing but blank space: none. The model is sent them\nfirst, and any message of the role `system` joined after them."
           },
           "tools": {
             "anyOf": [
@@ -2135,7 +2135,7 @@
           "role": {
             "type": "string",
             "title": "Role",
-            "description": "`user`, what the person asks, or `assistant`, an earlier answer. Any other role is\nrefused: the instructions are `system`, beside the messages."
+            "description": "`user`, what the person asks; `assistant`, an earlier answer; or `system`,\ninstructions, which may stand anywhere among the messages. The model is sent every\ninstruction of the request as one, before the conversation: the request's `system`\nfirst, then these, in their order. Any other role is refused."
           },
           "content": {
             "oneOf": [
@@ -2160,7 +2160,7 @@
               }
             ],
             "title": "Content",
-            "description": "What the message says: a string, or a list of blocks of type `text`, whose texts\nare joined by a line break. An earlier answer's list holds its calls of tools too, of\ntype `tool_use`, and what its model thought, which is passed over; and a `user`\nmessage's the results of those calls, of type `tool_result`, before any text."
+            "description": "What the message says: a string, or a list of blocks of type `text`, whose texts\nare joined by a line break. An earlier answer's list holds its calls of tools too, of\ntype `tool_use`, and what its model thought, which is passed over; and a `user`\nmessage's the results of those calls, of type `tool_result`, before any text. A\n`system` message's holds text alone, and one of nothing but blank space is no\ninstruction."
           }
         },
         "type": "object",
@@ -2868,7 +2868,7 @@
             "type": "array",
             "minItems": 1,
             "title": "Messages",
-            "description": "The conversation so far, oldest first, at least one message. The model is shown\nthem as they are, in this order, and nothing else: no instructions are added."
+            "description": "The conversation so far, oldest first, at least one message. The model is shown\nthem in this order, and nothing else: no instructions are added. Its instructions,\nthe messages of the role `system` or `developer`, wherever they stand, are shown it\nas one, before the conversation."
           },
           "max_completion_tokens": {
             "anyOf": [

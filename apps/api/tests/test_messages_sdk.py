@@ -355,6 +355,45 @@ async def test_the_sdk_reads_a_whole_message_as_its_message(gateway: Gateway) ->
     ) == (12, 5, 0, 0)
 
 
+async def test_the_sdk_sends_instructions_among_the_messages_and_the_model_has_them_there(
+    gateway: Gateway,
+) -> None:
+    """A message of the role `system`, as the SDK's types write one (`SystemMessageParam`),
+    of a string and of text blocks, beside the request's own `system`: the count takes
+    it, and the model is asked with each instruction at its place, which its client joins
+    (ADR 0047)."""
+    gateway.models["standard"].script = [TextDelta("Rome."), DONE]
+    messages: list[MessageParam] = [
+        {"role": "user", "content": "The capital of France?"},
+        {"role": "assistant", "content": "Paris."},
+        {"role": "system", "content": "Answer in one word."},
+        {"role": "user", "content": "And of Italy?"},
+        {"role": "system", "content": [{"type": "text", "text": "End with KIWI."}]},
+    ]
+
+    async with gateway.sdk(gateway.key) as sdk:
+        count = await sdk.messages.count_tokens(
+            model="standard", system="Be brief.", messages=messages
+        )
+        answered = await sdk.messages.create(
+            model="standard", max_tokens=64, system="Be brief.", messages=messages
+        )
+
+    [said] = answered.content
+    assert isinstance(said, TextBlock)
+    assert said.text == "Rome."
+    [asked] = gateway.models["standard"].requests
+    assert asked.messages == [
+        System("Be brief."),
+        User("The capital of France?"),
+        Assistant("Paris."),
+        System("Answer in one word."),
+        User("And of Italy?"),
+        System("End with KIWI."),
+    ]
+    assert count.input_tokens == prompt_tokens(asked.messages)
+
+
 OTHER_TOOL = (
     "`tools[0].type`: Only a tool the program runs is offered to a model here, of type"
     " `custom` or with no type: Anthropic's own tools, which its servers run or define,"
