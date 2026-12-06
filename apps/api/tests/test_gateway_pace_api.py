@@ -3,8 +3,11 @@ one API key may ask for in a minute, as the plan of its account says
 (`key_requests_a_minute`). It is a token bucket of the rate limiter's, the key's own, N
 at once and then one more every 60/N seconds, asked right after the model's name is
 found: what is refused before that takes nothing of it, and every request past it takes
-one, however it ends. What OpenAI's own SDK makes of the refusal is
-`test_gateway_sdk.py`'s, and the rest of a chat completion `test_gateway_api.py`'s.
+one, however it ends. Every answer from the take on says what it left of the key's
+bucket, in OpenAI's three headers of a pace of requests, and the refusal its wait in
+milliseconds too (ADR 0048): a message's, in Anthropic's names, are
+`test_messages_api.py`'s. What OpenAI's own SDK makes of the refusal, and of the headers,
+is `test_gateway_sdk.py`'s, and the rest of a chat completion `test_gateway_api.py`'s.
 
 The models are scripted (`lineup`). The app reads the time from the test's `clock`,
 which only the test moves, forward, and by no more than a bucket's minute: a key in
@@ -31,17 +34,23 @@ import httpx
 import pytest
 from pydantic import SecretStr
 from sqlalchemy import func, select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 from valkey.asyncio import Valkey
 
+from actio.api import gateway as the_gateway
+from actio.api import openai_format
+from actio.api.problems import Problem
 from actio.catalog import Budget, Catalog
+from actio.core.at_once import AtOnce, AtOnceUnavailableError
 from actio.core.budget import Budgets
 from actio.core.rate_limit import Rate, RateLimiter, Take
 from actio.core.settings import Settings
 from actio.identity import accounts
+from actio.usage.limits import UsageLimits, UsageUnavailableError
 from actio.usage.models import UsageEntry
 from actio.usage.plans import Plans
-from actio_llm import Finish, FinishReason, ProviderError, TextDelta, Usage
+from actio_llm import Finish, FinishReason, ProviderError, TextDelta, TookTooLongError, Usage
 
 pytestmark = pytest.mark.anyio
 
@@ -106,6 +115,22 @@ def too_fast(title: str, pace: str, wait: str) -> Any:
 
 ONCE_A_MINUTE = too_fast("Developer", "1 chat completion", "60 seconds")
 """The refusal of a key with a pace of one a minute, right after its one request."""
+
+
+def pace_headers(response: httpx.Response) -> dict[str, str]:
+    """The headers of `response` that say a pace, in OpenAI's names or Anthropic's, of
+    requests or of tokens: none where nothing is said of one."""
+    return {name: value for name, value in response.headers.items() if "ratelimit" in name}
+
+
+def openais_pace(limit: int, remaining: int, reset: str) -> dict[str, str]:
+    """What a chat completion's answer says of its key's pace: the plan's number, the
+    tokens the request's take left, and how long until the bucket is full again."""
+    return {
+        "x-ratelimit-limit-requests": str(limit),
+        "x-ratelimit-remaining-requests": str(remaining),
+        "x-ratelimit-reset-requests": reset,
+    }
 
 
 @dataclass(frozen=True)
@@ -257,15 +282,20 @@ def runners_tasks() -> list[str]:
 
 
 @pytest.mark.parametrize(
-    ("pace", "said", "wait"),
-    [(1, "1 chat completion", "60 seconds"), (3, "3 chat completions", "20 seconds")],
+    ("pace", "said", "wait", "interval"),
+    [
+        (1, "1 chat completion", "60 seconds", "1m0s"),
+        (3, "3 chat completions", "20 seconds", "20s"),
+    ],
 )
 async def test_a_key_is_answered_its_pace_at_one_moment_and_refused_the_next_time(
-    gateway: Gateway, lineup: Any, pace: int, said: str, wait: str
+    gateway: Gateway, lineup: Any, pace: int, said: str, wait: str, interval: str
 ) -> None:
-    """In OpenAI's form, the status's own `code`, no `param`, `Retry-After` in seconds,
-    nothing more of the problem it was raised as, and nothing that says not to try
-    again: an SDK waits it out by itself."""
+    """In OpenAI's form, the status's own `code`, no `param`, `Retry-After` in seconds
+    and `retry-after-ms` in milliseconds, nothing more of the problem it was raised as,
+    and nothing that says not to try again: an SDK waits it out by itself. Each answer
+    says what its take left: the first all but one, and an interval from full; the last
+    none, and the whole minute; and the refusal the same, nothing taken."""
     model = lineup.add("standard", TextDelta("Fine."), DONE)
     opened = await gateway.opened(lineup.catalog(), pace=pace)
 
@@ -273,9 +303,13 @@ async def test_a_key_is_answered_its_pace_at_one_moment_and_refused_the_next_tim
     refused = await opened.ask()
 
     assert [response.status_code for response in answered] == [200] * pace
+    assert pace_headers(answered[0]) == openais_pace(pace, pace - 1, interval)
+    assert pace_headers(answered[-1]) == openais_pace(pace, 0, "1m0s")
     assert refused.status_code == 429
     assert refused.headers["content-type"] == JSON
     assert refused.headers["retry-after"] == wait.split()[0]
+    assert refused.headers["retry-after-ms"] == str(int(wait.split()[0]) * 1_000)
+    assert pace_headers(refused) == openais_pace(pace, 0, "1m0s")
     assert "x-should-retry" not in refused.headers
     assert refused.json() == too_fast("Developer", said, wait)
     assert len(model.requests) == pace
@@ -287,7 +321,8 @@ async def test_a_wait_under_a_second_is_said_as_one(
     """At a pace of 60 a minute, a token a second. The bucket is emptied through the
     limiter, under the app's prefix and the key's id, as 60 answered requests would,
     and the key asks 900 ms later: 100 ms before its next token, which rounded to the
-    nearest second would be none."""
+    nearest second would be none. In milliseconds, as it is; and the bucket as it
+    stands, none left, 59.1 s from full."""
     lineup.add("standard", TextDelta("Fine."), DONE)
     opened = await gateway.opened(lineup.catalog(), pace=60)
     limiter = RateLimiter(valkey, prefix=f"{settings.valkey_prefix}:rl")
@@ -299,6 +334,8 @@ async def test_a_wait_under_a_second_is_said_as_one(
     refused = await opened.ask()
 
     assert refused.headers["retry-after"] == "1"
+    assert refused.headers["retry-after-ms"] == "100"
+    assert pace_headers(refused) == openais_pace(60, 0, "59.1s")
     assert refused.json() == too_fast("Developer", "60 chat completions", "1 second")
 
 
@@ -495,8 +532,9 @@ async def test_a_plan_without_a_pace_refuses_nothing_and_asks_nothing_of_valkey(
     answered: int,
     kept: int,
 ) -> None:
-    """25 at one moment: without a pace each is answered, and no key's bucket is kept;
-    with one of 20, 20 are, and its bucket is there."""
+    """25 at one moment: without a pace each is answered, says nothing of a pace, and no
+    key's bucket is kept; with one of 20, 20 are, each answer and refusal says what is
+    left of it, and its bucket is there."""
     lineup.add("standard", TextDelta("Fine."), DONE)
     opened = await gateway.opened(lineup.catalog(), pace=pace)
 
@@ -506,6 +544,12 @@ async def test_a_plan_without_a_pace_refuses_nothing_and_asks_nothing_of_valkey(
         25 - answered
     )
     assert len(await paces_kept(valkey, settings)) == kept
+    if pace is None:
+        assert [pace_headers(response) for response in responses] == [{}] * 25
+    else:
+        assert [
+            pace_headers(response)["x-ratelimit-remaining-requests"] for response in responses
+        ] == [str(left) for left in range(19, -1, -1)] + ["0"] * 5
 
 
 async def test_a_change_of_plan_holds_from_the_keys_next_request(
@@ -537,7 +581,7 @@ async def test_the_gateways_other_routes_and_get_api_key_take_nothing_of_the_pac
     gateway: Gateway, lineup: Any
 ) -> None:
     """More of each than the pace, one a minute, before a chat completion, which is
-    answered, and the next refused."""
+    answered, and the next refused. None says anything of the pace in its headers."""
     lineup.add("standard", TextDelta("Fine."), DONE)
     opened = await gateway.opened(lineup.catalog(), pace=1)
 
@@ -545,6 +589,7 @@ async def test_the_gateways_other_routes_and_get_api_key_take_nothing_of_the_pac
         for _ in range(3):
             read = await opened.program.get(path, headers=bearer(opened.key.text))
             assert read.status_code == 200, path
+            assert pace_headers(read) == {}, path
     answered = await opened.ask()
     refused = await opened.ask()
 
@@ -555,7 +600,8 @@ async def test_the_gateways_other_routes_and_get_api_key_take_nothing_of_the_pac
 async def test_a_streamed_request_refused_for_its_pace_is_a_status_and_never_a_stream(
     gateway: Gateway, lineup: Any
 ) -> None:
-    """As every refusal before a model is asked: nothing was asked."""
+    """As every refusal before a model is asked: nothing was asked. The stream says what
+    its take left from its start, in its headers, and the refusal the same."""
     lineup.add("standard", TextDelta("Fine."), DONE)
     opened = await gateway.opened(lineup.catalog(), pace=1)
 
@@ -563,8 +609,11 @@ async def test_a_streamed_request_refused_for_its_pace_is_a_status_and_never_a_s
     refused = await opened.ask(asked(stream=True))
 
     assert (streamed.status_code, streamed.headers["content-type"]) == (200, STREAM)
+    assert pace_headers(streamed) == openais_pace(1, 0, "1m0s")
     assert refused.status_code == 429
     assert refused.headers["content-type"] == JSON
+    assert refused.headers["retry-after-ms"] == "60000"
+    assert pace_headers(refused) == openais_pace(1, 0, "1m0s")
     assert refused.json() == ONCE_A_MINUTE
 
 
@@ -587,6 +636,9 @@ async def test_without_valkey_a_key_with_a_pace_is_refused_and_its_model_not_ask
         kind="service_unavailable_error",
         code=None,
     )
+    # Nothing was counted, so nothing of the bucket is known to say.
+    assert pace_headers(response) == {}
+    assert "retry-after-ms" not in response.headers
     assert model.requests == []
     said = [record.getMessage() for record in caplog.records if record.name.startswith("actio")]
     assert "rate limits: Valkey is unreachable (ConnectionError)" in said
@@ -611,8 +663,9 @@ async def test_without_valkey_a_key_with_a_pace_is_refused_and_its_model_not_ask
 async def test_a_request_refused_before_its_model_is_found_takes_nothing_of_the_pace(
     gateway: Gateway, lineup: Any, refusal: str
 ) -> None:
-    """Each refused three times, at a pace of one a minute: the next request is
-    answered, and the one after it refused, which shows the pace in force."""
+    """Each refused three times, at a pace of one a minute, saying nothing of the pace:
+    the next request is answered, and the one after it refused, which shows the pace in
+    force."""
     model = lineup.add("standard", TextDelta("Fine."), DONE)
     opened = await gateway.opened(lineup.catalog(), pace=1)
     with_the_key = bearer(opened.key.text)
@@ -634,6 +687,7 @@ async def test_a_request_refused_before_its_model_is_found_takes_nothing_of_the_
     for _ in range(3):
         response = await asyncio.wait_for(opened.program.post(COMPLETIONS, **sent), PATIENCE_S)
         assert response.status_code == status, response.text
+        assert pace_headers(response) == {}
     await opened.put_on("dev")
     answered = await opened.ask()
     refused = await opened.ask()
@@ -725,3 +779,209 @@ async def test_a_request_past_its_models_name_takes_its_token_whatever_its_answe
     assert first.status_code == status
     assert first.json() == said
     assert again.json() == ONCE_A_MINUTE
+
+
+# --- What an answer says of the pace --------------------------------------------------
+
+WEATHER: dict[str, Any] = {
+    "type": "function",
+    "function": {"name": "get_weather", "parameters": {"type": "object", "properties": {}}},
+}
+"""A tool a program offers, as OpenAI's API takes one."""
+
+PAST_THE_PACE: dict[str, int] = {
+    "a whole answer": 200,
+    "a streamed answer": 200,
+    "its number under way": 429,
+    "none ready": 503,
+    "reasoning asked of a model that can't": 400,
+    "tools offered to a model that can't call them": 400,
+    "a refusal for now": 429,
+    "a usage limit reached": 429,
+    "Valkey away at its place": 503,
+    "the usage counters away": 503,
+    "a model that failed": 502,
+    "a model that took too long": 504,
+    "a call required and not made": 502,
+    "a row that couldn't be written": 503,
+}
+"""Each way a request that took its token of the pace can end, by its status."""
+
+
+@pytest.mark.parametrize("pace", [3, None], ids=["a pace", "no pace"])
+@pytest.mark.parametrize("case", PAST_THE_PACE)
+async def test_every_answer_past_the_take_says_what_it_left_and_none_without_a_pace(
+    gateway: Gateway,
+    lineup: Any,
+    clock: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+    pace: int | None,
+) -> None:
+    """At three a minute, the first request: answered or refused, failed or ended by a
+    store that couldn't be reached, its answer says what its take left, two tokens and a
+    bucket full again in 20 s, beside its own headers, in OpenAI's names alone. Refused
+    for the number, it is the second, the first under way: one left, 40 s. On a plan
+    without a pace, the same answer says nothing of one."""
+    hold = asyncio.Event()
+    script: list[Any] = [TextDelta("Fine."), DONE]
+    body = asked()
+    more: dict[str, Any] = {}
+    kind: dict[str, Any] = {}
+    match case:
+        case "a streamed answer":
+            body = asked(stream=True)
+        case "its number under way":
+            script = [hold, TextDelta("Fine."), DONE]
+            more = {"key_answers_at_once": 1}
+        case "none ready":
+            kind = {"state": "unreachable"}
+        case "reasoning asked of a model that can't":
+            body = asked(reasoning_effort="low")
+        case "tools offered to a model that can't call them":
+            kind = {"tools": False}
+            body = asked(tools=[WEATHER])
+        case "a usage limit reached":
+            more = {"session_credits": 10, "week_credits": 100}
+        case "Valkey away at its place":
+            more = {"key_answers_at_once": 4}
+        case "a model that failed":
+            script = [ProviderError("broken")]
+        case "a model that took too long":
+            script = [TookTooLongError("slow")]
+        case "a call required and not made":
+            body = asked(tools=[WEATHER], tool_choice="required")
+    model = lineup.add("standard", *script, **kind)
+    catalog = lineup.catalog()
+    if case == "a refusal for now":
+        catalog.get("standard").own_wait.told(clock.now + timedelta(seconds=49))
+    opened = await gateway.opened(catalog, plans=gateway.plans(catalog, pace, **more))
+    match case:
+        case "Valkey away at its place":
+            monkeypatch.setattr(AtOnce, "take", unanswered(AtOnceUnavailableError))
+        case "the usage counters away":
+            monkeypatch.setattr(UsageLimits, "reserve", unanswered(UsageUnavailableError))
+        case "a row that couldn't be written":
+            monkeypatch.setattr(UsageLimits, "record", cannot_write)
+    under_way = None
+    if case == "its number under way":
+        under_way = opened.asking()
+        await asyncio.wait_for(model.waiting.wait(), PATIENCE_S)
+
+    try:
+        response = await opened.ask(body)
+    finally:
+        hold.set()
+    if under_way is not None:
+        assert (await asyncio.wait_for(under_way, PATIENCE_S)).status_code == 200
+
+    assert response.status_code == PAST_THE_PACE[case], response.text
+    if pace is None:
+        assert pace_headers(response) == {}
+    elif case == "its number under way":
+        assert pace_headers(response) == openais_pace(3, 1, "40s")
+    else:
+        assert pace_headers(response) == openais_pace(3, 2, "20s")
+    # Only the pace's own refusal says its wait in milliseconds; a problem's own headers
+    # stay as they were.
+    assert "retry-after-ms" not in response.headers
+    if case == "a refusal for now":
+        assert response.headers["retry-after"] == "49"
+    if case in ("a usage limit reached", "a call required and not made"):
+        assert response.headers["x-should-retry"] == "false"
+
+
+def unanswered(error: type[Exception]) -> Any:
+    """A stand-in for a call that Valkey doesn't answer: it raises `error`, from the
+    client's own, as the real call does then."""
+
+    async def fails(*_args: Any, **_kwargs: Any) -> Any:
+        raise error from ConnectionError("gone")
+
+    return fails
+
+
+def cannot_write(*_args: Any, **_kwargs: Any) -> Any:
+    """A stand-in for writing a request's row of the ledger, whose database is gone."""
+    raise OperationalError("INSERT INTO usage_ledger", None, OSError("connection lost"))
+
+
+def test_a_problems_own_headers_are_left_as_they_were_made() -> None:
+    """A problem's headers may be a dict that outlives its request, as the 401s' is: what
+    a take left of one key's pace is put beside them in a new one, and never into
+    theirs, where the next request's answer would say it too."""
+    shared = {"x-should-retry": "false"}
+    problem = Problem(429, "Refused.", headers=shared)
+
+    the_gateway._said_beside(problem, openais_pace(3, 2, "20s"))
+
+    assert problem.headers == {"x-should-retry": "false", **openais_pace(3, 2, "20s")}
+    assert shared == {"x-should-retry": "false"}
+
+
+async def test_a_request_a_shutdown_ends_says_what_its_take_left(
+    open_app: Any,
+    settings: Settings,
+    migrated: str,
+    lineup: Any,
+    plans_with: Any,
+    db: AsyncSession,
+) -> None:
+    """Answered 503, as after any shutdown, with what its take left of the pace."""
+    assert migrated
+    never = asyncio.Event()
+    model = lineup.add("standard", TextDelta("Half an "), never, DONE)
+    plans = plans_with(plans={"dev": developer(3)}, models=lineup.names)
+    async with (
+        asyncio.timeout(PATIENCE_S),
+        open_app(settings, catalog=lineup.catalog(), plans=plans) as program,
+    ):
+        assert (await program.post("/api/account", json=DENIZ)).status_code == 201
+        await accounts.put_on_plan(db, email=DENIZ["email"], plan="dev")
+        await db.commit()
+        made = await program.post(
+            "/api/keys", json={"name": "Script", "password": DENIZ["password"]}
+        )
+        assert made.status_code == 201, made.text
+        program.cookies.clear()
+        asking = asyncio.create_task(
+            program.post(COMPLETIONS, json=asked(), headers=bearer(made.json()["key"]))
+        )
+        await asyncio.wait_for(model.waiting.wait(), PATIENCE_S)
+        # Leaving the block is the shutdown.
+    response = await asyncio.wait_for(asking, PATIENCE_S)
+
+    assert response.status_code == 503
+    assert response.json()["error"]["message"].startswith("This server is stopping")
+    assert pace_headers(response) == openais_pace(3, 2, "20s")
+
+
+@pytest.mark.parametrize(
+    ("until", "said"),
+    [
+        (timedelta(0), "0s"),
+        (timedelta(milliseconds=1), "1ms"),
+        (timedelta(milliseconds=250), "250ms"),
+        (timedelta(milliseconds=999), "999ms"),
+        (timedelta(seconds=1), "1s"),
+        (timedelta(milliseconds=1_500), "1.5s"),
+        (timedelta(milliseconds=1_050), "1.05s"),
+        (timedelta(milliseconds=1_001), "1.001s"),
+        (timedelta(seconds=20), "20s"),
+        (timedelta(milliseconds=59_999), "59.999s"),
+        (timedelta(minutes=1), "1m0s"),
+        (timedelta(milliseconds=60_500), "1m0.5s"),
+        (timedelta(minutes=2, seconds=10), "2m10s"),
+        (timedelta(minutes=59, milliseconds=59_999), "59m59.999s"),
+        (timedelta(hours=1), "1h0m0s"),
+        (timedelta(hours=2, minutes=3, milliseconds=4_100), "2h3m4.1s"),
+        (timedelta(hours=30), "30h0m0s"),
+        (timedelta(microseconds=1_500), "1ms"),
+    ],
+)
+def test_how_long_until_a_bucket_is_full_is_said_in_gos_notation(
+    until: timedelta, said: str
+) -> None:
+    """As OpenAI's API says it, and Groq's: at whole milliseconds, what is under one
+    passed over."""
+    assert openai_format.reset_after(until) == said

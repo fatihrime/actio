@@ -255,6 +255,8 @@ async def test_password_attempts_for_one_account_are_limited_across_addresses(
 
     assert refused.status_code == 429
     assert refused.headers["retry-after"] == "1200"
+    # In whole seconds alone: only a key's pace says its wait in milliseconds too.
+    assert "retry-after-ms" not in refused.headers
     assert refused.json() == {
         "type": "about:blank",
         "title": "Too Many Requests",

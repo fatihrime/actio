@@ -596,7 +596,7 @@
           "keys"
         ],
         "summary": "Get Key",
-        "description": "What the API key this request carries is, whose it is, and the plan that lets it\nbe used. It takes a key, in `Authorization: Bearer …` or in `x-api-key`, and no\nsession: a session's cookie is not looked at.",
+        "description": "What the API key this request carries is, whose it is, the plan that lets it be\nused, and how often and how many at once that plan lets it ask the developer gateway.\nIt takes a key, in `Authorization: Bearer …` or in `x-api-key`, and no session: a\nsession's cookie is not looked at. It takes nothing of the key's pace.",
         "operationId": "get_key",
         "responses": {
           "200": {
@@ -1595,7 +1595,7 @@
           "gateway"
         ],
         "summary": "Create Chat Completion",
-        "description": "An answer to the request's messages, in the form OpenAI's API gives a chat\ncompletion: whole, or with `stream: true` as it is written, as OpenAI's API streams\none.\n\nThe model may call the tools the request offers: the answer holds the calls, and the\nprogram runs each tool itself, and sends its result back in its next request, after\nthe answer that called it. Nothing here runs a tool. With a call required by\n`tool_choice`, nothing of the answer is given before the call, streamed or not, and\nan answer without it isn't given at all, and is counted all the same for what the\nmodel wrote, as an answer its model's server refused for its use of tools is, and one\nin which the model called a tool though none was offered to it.\n\nWhen the model can't answer before its first word, a model asked in its place does,\nas `GET /api/models` lists them (`then`): the answer's `model` names the model that\nwrote it. The request costs what a request to the model named costs, whoever\nanswers, and its credits are counted for the key's account, as the usage limits of\nits plan allow: `GET /api/usage` says how much is left. Its messages and its answer\nare kept nowhere.\n\nOne key may ask for N chat completions a minute and no more, when the plan of its\naccount says N: N at once, and then one more every 60/N seconds. A request past them\nis refused, with `Retry-After`, and asks nothing of a model. And one key may have M\nchat completions under way at once and no more, when the plan says M: one more is\nrefused, without `Retry-After`, since nobody knows when an answer ends, and asks\nnothing of a model. A request's place is given back once it is answered, before its\nanswer, or its stream's last chunk, is sent. A key's messages, `POST /v1/messages`,\nare counted with its chat completions, for both.\n\nA stream begins with the model's first piece: until then, a refusal or a model that\nfailed is answered with its status, as for a whole answer. With\n`stream_options.include_usage`, one more chunk after the last says the tokens\ncounted.\n\nA program that closes the connection before the answer is whole stops the model:\nwhat it had written is counted all the same.",
+        "description": "An answer to the request's messages, in the form OpenAI's API gives a chat\ncompletion: whole, or with `stream: true` as it is written, as OpenAI's API streams\none.\n\nThe model may call the tools the request offers: the answer holds the calls, and the\nprogram runs each tool itself, and sends its result back in its next request, after\nthe answer that called it. Nothing here runs a tool. With a call required by\n`tool_choice`, nothing of the answer is given before the call, streamed or not, and\nan answer without it isn't given at all, and is counted all the same for what the\nmodel wrote, as an answer its model's server refused for its use of tools is, and one\nin which the model called a tool though none was offered to it.\n\nWhen the model can't answer before its first word, a model asked in its place does,\nas `GET /api/models` lists them (`then`): the answer's `model` names the model that\nwrote it. The request costs what a request to the model named costs, whoever\nanswers, and its credits are counted for the key's account, as the usage limits of\nits plan allow: `GET /api/usage` says how much is left. Its messages and its answer\nare kept nowhere.\n\nOne key may ask for N chat completions a minute and no more, when the plan of its\naccount says N: N at once, and then one more every 60/N seconds. A request past them\nis refused, with `Retry-After`, and asks nothing of a model. And one key may have M\nchat completions under way at once and no more, when the plan says M: one more is\nrefused, without `Retry-After`, since nobody knows when an answer ends, and asks\nnothing of a model. A request's place is given back once it is answered, before its\nanswer, or its stream's last chunk, is sent. A key's messages, `POST /v1/messages`,\nare counted with its chat completions, for both. Where the plan sets a pace, the\nanswer says what the request left of it, in OpenAI's `x-ratelimit-*-requests`\nheaders, and so does a refusal or a failure once the pace is counted; its own refusal\nsays the wait in milliseconds too, `retry-after-ms`.\n\nA stream begins with the model's first piece: until then, a refusal or a model that\nfailed is answered with its status, as for a whole answer. With\n`stream_options.include_usage`, one more chunk after the last says the tokens\ncounted.\n\nA program that closes the connection before the answer is whole stops the model:\nwhat it had written is counted all the same.",
         "operationId": "create_chat_completion",
         "requestBody": {
           "content": {
@@ -1609,7 +1609,7 @@
         },
         "responses": {
           "200": {
-            "description": "The answer: whole, as a chat completion; or, asked with `stream: true`, as it is written, in server-sent events, each a chunk of it on a `data:` line, and `data: [DONE]` once it is whole and counted. A stream begins with the model's first piece. What goes wrong after that is its last event, OpenAI's error, with nothing after it.",
+            "description": "The answer: whole, as a chat completion; or, asked with `stream: true`, as it is written, in server-sent events, each a chunk of it on a `data:` line, and `data: [DONE]` once it is whole and counted. A stream begins with the model's first piece. What goes wrong after that is its last event, OpenAI's error, with nothing after it. Where the plan of the key's account sets a pace, three headers say what this request left of it, as OpenAI's API says a pace of requests: `x-ratelimit-limit-requests`, how many a minute; `x-ratelimit-remaining-requests`, how many more may be asked right away; and `x-ratelimit-reset-requests`, how long from this request until that many may again, such as `1s` or `1m0s`. Every refusal and failure after the pace is counted says them too.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1664,7 +1664,7 @@
             }
           },
           "429": {
-            "description": "This key asks faster than the plan of its account allows, in chat completions a minute, its messages counted with them: `code` says `rate_limit_exceeded`, and `Retry-After` how long to wait, a minute at most. Or this key has as many chat completions under way as the plan of its account allows at once, its messages counted with them: `code` says `rate_limit_exceeded`, and there is no `Retry-After`, since nobody knows when an answer ends: one more can be asked once one is answered. Or the usage limit of the key's account is reached: `code` says `insufficient_quota`, `x-should-retry` says `false`, and `Retry-After` how long until it starts over, unless the request alone needs more than the plan allows. Or no model that could answer can take the request right now, the installation having reached the limits of its models' providers: `code` says `rate_limit_exceeded`, and `Retry-After` how long to wait; when that is longer than two minutes, `x-should-retry` says `false` too, so that an SDK doesn't try it again by itself before then.",
+            "description": "This key asks faster than the plan of its account allows, in chat completions a minute, its messages counted with them: `code` says `rate_limit_exceeded`, `Retry-After` how long to wait, in seconds and a minute at most, `retry-after-ms` the same in milliseconds, and `x-ratelimit-remaining-requests` 0. Or this key has as many chat completions under way as the plan of its account allows at once, its messages counted with them: `code` says `rate_limit_exceeded`, and there is no `Retry-After`, since nobody knows when an answer ends: one more can be asked once one is answered. Or the usage limit of the key's account is reached: `code` says `insufficient_quota`, `x-should-retry` says `false`, and `Retry-After` how long until it starts over, unless the request alone needs more than the plan allows. Or no model that could answer can take the request right now, the installation having reached the limits of its models' providers: `code` says `rate_limit_exceeded`, and `Retry-After` how long to wait; when that is longer than two minutes, `x-should-retry` says `false` too, so that an SDK doesn't try it again by itself before then.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1720,7 +1720,7 @@
           "gateway"
         ],
         "summary": "Create Message",
-        "description": "An answer to the request's messages, in the form Anthropic's Messages API gives a\nmessage: a block for each part of what the model wrote, in its order, what it\nthought and its words, and one for each call of a tool it made; whole, or with\n`stream: true` as it is written, as Anthropic's API streams one. It is asked as a\nchat completion is, with the same limits, refusals and failures, which say\nthemselves in Anthropic's form.\n\nThe model may call the tools the request offers: the answer holds the calls, as\nblocks of type `tool_use`, and says `tool_use` as why it stopped; the program runs\neach tool itself, and sends its result back in its next request, after the answer\nthat called it, as a block of type `tool_result`. Nothing here runs a tool. With a\ncall required by `tool_choice`, nothing of the answer is given before the call,\nstreamed or not, and an answer without it isn't given at all, and is counted all the\nsame for what the model wrote, as an answer its model's server refused for its use\nof tools is, and one in which the model called a tool though none was offered to\nit. No conversation is kept between requests: each holds every message, and one\nwith a `thread` is refused, as an SDK's tool runner sends unless it is created with\nits `thread` as false.\n\nWhen the model can't answer before its first word, a model asked in its place does,\nas `GET /api/models` lists them (`then`): the answer's `model` names the model that\nwrote it. The request costs what a request to the model named costs, whoever\nanswers, and its credits are counted for the key's account, as the usage limits of\nits plan allow: `GET /api/usage` says how much is left. Its messages and its answer\nare kept nowhere.\n\nA key's messages and its chat completions are counted together. One key may ask for\nN of them a minute and no more, when the plan of its account says N: N at once, and\nthen one more every 60/N seconds. A request past them is refused, with\n`Retry-After`, and asks nothing of a model. And one key may have M of them under way\nat once and no more, when the plan says M: one more is refused, without\n`Retry-After`, since nobody knows when an answer ends, and asks nothing of a model. A\nrequest's place is given back once it is answered, before its answer, or its\nstream's `message_delta`, is sent.\n\n`max_tokens` may be left out, which leaves the answer as long as the model and the\nusage limits allow. `thinking` asks the model to reason, or not, and nothing else of\nit is passed on.\n\nA stream begins with the model's first piece, or call: until then, a refusal or a\nmodel that failed is answered with its status, as for a whole answer. Its first\nevent, `message_start`, says what the model that writes the answer reads by Actio's\nguess, the number `POST /v1/messages/count_tokens` answers, since nothing is counted\nyet; `message_delta` says what was counted, once the answer is whole. A call of a\ntool is a block of its own, its input whole in one `input_json_delta`.\n\nA program that closes the connection before the answer is whole stops the model:\nwhat it had written is counted all the same.",
+        "description": "An answer to the request's messages, in the form Anthropic's Messages API gives a\nmessage: a block for each part of what the model wrote, in its order, what it\nthought and its words, and one for each call of a tool it made; whole, or with\n`stream: true` as it is written, as Anthropic's API streams one. It is asked as a\nchat completion is, with the same limits, refusals and failures, which say\nthemselves in Anthropic's form.\n\nThe model may call the tools the request offers: the answer holds the calls, as\nblocks of type `tool_use`, and says `tool_use` as why it stopped; the program runs\neach tool itself, and sends its result back in its next request, after the answer\nthat called it, as a block of type `tool_result`. Nothing here runs a tool. With a\ncall required by `tool_choice`, nothing of the answer is given before the call,\nstreamed or not, and an answer without it isn't given at all, and is counted all the\nsame for what the model wrote, as an answer its model's server refused for its use\nof tools is, and one in which the model called a tool though none was offered to\nit. No conversation is kept between requests: each holds every message, and one\nwith a `thread` is refused, as an SDK's tool runner sends unless it is created with\nits `thread` as false.\n\nWhen the model can't answer before its first word, a model asked in its place does,\nas `GET /api/models` lists them (`then`): the answer's `model` names the model that\nwrote it. The request costs what a request to the model named costs, whoever\nanswers, and its credits are counted for the key's account, as the usage limits of\nits plan allow: `GET /api/usage` says how much is left. Its messages and its answer\nare kept nowhere.\n\nA key's messages and its chat completions are counted together. One key may ask for\nN of them a minute and no more, when the plan of its account says N: N at once, and\nthen one more every 60/N seconds. A request past them is refused, with\n`Retry-After`, and asks nothing of a model. And one key may have M of them under way\nat once and no more, when the plan says M: one more is refused, without\n`Retry-After`, since nobody knows when an answer ends, and asks nothing of a model. A\nrequest's place is given back once it is answered, before its answer, or its\nstream's `message_delta`, is sent. Where the plan sets a pace, the answer says what\nthe request left of it, in Anthropic's `anthropic-ratelimit-requests-*` headers, and\nso does a refusal or a failure once the pace is counted; its own refusal says the\nwait in milliseconds too, `retry-after-ms`.\n\n`max_tokens` may be left out, which leaves the answer as long as the model and the\nusage limits allow. `thinking` asks the model to reason, or not, and nothing else of\nit is passed on.\n\nA stream begins with the model's first piece, or call: until then, a refusal or a\nmodel that failed is answered with its status, as for a whole answer. Its first\nevent, `message_start`, says what the model that writes the answer reads by Actio's\nguess, the number `POST /v1/messages/count_tokens` answers, since nothing is counted\nyet; `message_delta` says what was counted, once the answer is whole. A call of a\ntool is a block of its own, its input whole in one `input_json_delta`.\n\nA program that closes the connection before the answer is whole stops the model:\nwhat it had written is counted all the same.",
         "operationId": "create_message",
         "requestBody": {
           "content": {
@@ -1734,7 +1734,7 @@
         },
         "responses": {
           "200": {
-            "description": "The answer: whole, as a message; or, asked with `stream: true`, as it is written, in server-sent events, as Anthropic's API streams a message, each an `event:` line that names its type and a `data:` line: `message_start`, then for each block a `content_block_start`, a `content_block_delta` for each piece, or for a call of a tool one with all of its input, and a `content_block_stop`, then `message_delta` and `message_stop` once the message is whole and counted. A stream begins with the model's first piece, or call. What goes wrong after that is its last event, an `error`, with nothing after it.",
+            "description": "The answer: whole, as a message; or, asked with `stream: true`, as it is written, in server-sent events, as Anthropic's API streams a message, each an `event:` line that names its type and a `data:` line: `message_start`, then for each block a `content_block_start`, a `content_block_delta` for each piece, or for a call of a tool one with all of its input, and a `content_block_stop`, then `message_delta` and `message_stop` once the message is whole and counted. A stream begins with the model's first piece, or call. What goes wrong after that is its last event, an `error`, with nothing after it. Where the plan of the key's account sets a pace, three headers say what this request left of it, as Anthropic's API says a pace of requests: `anthropic-ratelimit-requests-limit`, how many a minute; `anthropic-ratelimit-requests-remaining`, how many more may be asked right away; and `anthropic-ratelimit-requests-reset`, the moment that many may again, in RFC 3339, such as `2026-12-06T15:04:05Z`. Every refusal and failure after the pace is counted says them too.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1789,7 +1789,7 @@
             }
           },
           "429": {
-            "description": "This key asks faster than the plan of its account allows, in messages a minute, its chat completions counted with them: `Retry-After` says how long to wait, a minute at most. Or this key has as many messages and chat completions under way as the plan of its account allows at once: there is no `Retry-After`, since nobody knows when an answer ends, and one more can be asked once one is answered. Or the usage limit of the key's account is reached: `x-should-retry` says `false`, and `Retry-After` how long until it starts over, unless the request alone needs more than the plan allows. Or no model that could answer can take the request right now, the installation having reached the limits of its models' providers: `Retry-After` says how long to wait; when that is longer than two minutes, `x-should-retry` says `false` too, so that an SDK doesn't wait it out by itself.",
+            "description": "This key asks faster than the plan of its account allows, in messages a minute, its chat completions counted with them: `Retry-After` says how long to wait, in seconds and a minute at most, `retry-after-ms` the same in milliseconds, and `anthropic-ratelimit-requests-remaining` 0. Or this key has as many messages and chat completions under way as the plan of its account allows at once: there is no `Retry-After`, since nobody knows when an answer ends, and one more can be asked once one is answered. Or the usage limit of the key's account is reached: `x-should-retry` says `false`, and `Retry-After` how long until it starts over, unless the request alone needs more than the plan allows. Or no model that could answer can take the request right now, the installation having reached the limits of its models' providers: `Retry-After` says how long to wait; when that is longer than two minutes, `x-should-retry` says `false` too, so that an SDK doesn't wait it out by itself.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3753,6 +3753,10 @@
           "plan": {
             "$ref": "#/components/schemas/PlanOut",
             "description": "The plan of the key's account, as `GET /api/usage` names it."
+          },
+          "limits": {
+            "$ref": "#/components/schemas/KeyLimits",
+            "description": "What the plan lets the key ask of the developer gateway, as it says now: a change\nof plan holds from the key's next request."
           }
         },
         "type": "object",
@@ -3764,10 +3768,46 @@
           "last_used_at",
           "spent",
           "account",
-          "plan"
+          "plan",
+          "limits"
         ],
         "title": "KeyInUse",
-        "description": "The key a request carries: what it is, whose it is, and the plan that lets it be\nused."
+        "description": "The key a request carries: what it is, whose it is, the plan that lets it be\nused, and what that plan lets it ask."
+      },
+      "KeyLimits": {
+        "properties": {
+          "requests_a_minute": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requests A Minute",
+            "description": "How many chat completions and messages the key may ask for in a minute: that many\nat once, and then one more each time that share of the minute passes, one a second\nfor 60. One counts whether it is answered or not, unless it is refused for its form,\nfor something it asks that isn't taken here, or for naming no model on offer. Nothing\nelse the key asks counts. Empty when the plan sets no such limit."
+          },
+          "answers_at_once": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answers At Once",
+            "description": "How many requests the key may have under way at once, each from when its pace\nlets it in until it is answered. Empty when the plan sets no such limit."
+          }
+        },
+        "type": "object",
+        "required": [
+          "requests_a_minute",
+          "answers_at_once"
+        ],
+        "title": "KeyLimits",
+        "description": "How often, and how many requests at once, the plan of the key's account lets one\nkey ask the developer gateway. Each key of the account has the whole of each, and a\nkey's chat completions and its messages are counted together."
       },
       "KeyList": {
         "properties": {

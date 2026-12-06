@@ -6,7 +6,8 @@
 // counts, and so does the key itself, which the account's place says, revoked too, and
 // the fake's calls of the program's own tools, with the thought's signature a call comes
 // with, which goes back with it to the server of a model that is sent it, as often as
-// its pace allows and as many at once as it may have under way; and the gateway's
+// its pace allows, which each answer says in OpenAI's headers (ADR 0048), and as many at
+// once as it may have under way; and the gateway's
 // refusals are OpenAI's errors, which the SDK reads, the proxy's refusal of a body too
 // large among them, and so is a model's server's refusal of an answer for its use of
 // tools, and a model's call of a tool where it was offered none, which is counted all the
@@ -880,6 +881,18 @@ test("a call by a model that was offered no tools is the model's failure, whole 
   }
 });
 
+/** What a response says of its key's pace, in OpenAI's three headers: the plan's number,
+ * the tokens left, and how long until the bucket is full again. */
+function paceOf(headers: Headers): (string | null)[] {
+  return ["limit", "remaining", "reset"].map((name) =>
+    headers.get(`x-ratelimit-${name}-requests`),
+  );
+}
+
+/** How long until a bucket of the stack's pace is full again, in Go's notation, as
+ * OpenAI's API says it: from a millisecond up to the whole minute. */
+const RESET = /^(1m0s|[1-9][0-9]{0,2}ms|[1-5]?[0-9](\.[0-9]{1,3})?s)$/;
+
 test("a key that asks for more chat completions at once than its plan's pace is refused the rest, each with how long to wait", async ({
   chat,
   page,
@@ -896,10 +909,12 @@ test("a key that asks for more chat completions at once than its plan's pace is 
   // under way, which is the number, so every one of them is answered.
   const asked = await Promise.allSettled(
     Array.from({ length: 22 }, () =>
-      sdk.chat.completions.create({
-        model: "local",
-        messages: question("Name a bike part."),
-      }),
+      sdk.chat.completions
+        .create({
+          model: "local",
+          messages: question("Name a bike part."),
+        })
+        .withResponse(),
     ),
   );
 
@@ -910,9 +925,23 @@ test("a key that asks for more chat completions at once than its plan's pace is 
     one.status === "rejected" ? [one.reason as unknown] : [],
   );
   expect(answered).toHaveLength(20);
-  for (const one of answered) {
-    expect(one.choices[0]?.message.content).toBe("Echo: Name a bike part.");
+  for (const { data, response } of answered) {
+    expect(data.choices[0]?.message.content).toBe("Echo: Name a bike part.");
+    // Through the proxy, what each answer's take left of the key's pace: of the 20,
+    // from 19 down, and in OpenAI's names alone.
+    const [limit, remaining, reset] = paceOf(response.headers);
+    expect(limit).toBe("20");
+    expect(Number(remaining)).toBeGreaterThanOrEqual(0);
+    expect(Number(remaining)).toBeLessThanOrEqual(19);
+    expect(reset).toMatch(RESET);
+    expect(
+      response.headers.get("anthropic-ratelimit-requests-limit"),
+    ).toBeNull();
   }
+  // The key's first take finds its bucket full: 19 left, full again a token later.
+  expect(
+    answered.map(({ response }) => paceOf(response.headers)),
+  ).toContainEqual(["20", "19", "3s"]);
   expect(refused).toHaveLength(2);
   for (const refusal of refused) {
     expect(refusal).toBeInstanceOf(RateLimitError);
@@ -929,6 +958,15 @@ test("a key that asks for more chat completions at once than its plan's pace is 
     const wait = Number(tooFast.headers.get("retry-after"));
     expect(wait).toBeGreaterThanOrEqual(1);
     expect(wait).toBeLessThanOrEqual(3);
+    // The same wait in milliseconds, which the SDK waits out first, and the bucket as it
+    // stands: none left.
+    const waitMs = Number(tooFast.headers.get("retry-after-ms"));
+    expect(Number.isInteger(waitMs)).toBe(true);
+    expect(waitMs).toBeGreaterThan(0);
+    expect(Math.ceil(waitMs / 1000)).toBe(wait);
+    const [limit, remaining, reset] = paceOf(tooFast.headers);
+    expect([limit, remaining]).toEqual(["20", "0"]);
+    expect(reset).toMatch(RESET);
   }
 });
 

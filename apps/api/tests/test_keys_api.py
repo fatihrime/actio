@@ -518,7 +518,33 @@ async def test_a_key_says_what_it_is_whose_and_on_which_plan(lot: Keys, clock: A
         "spent": {"credits": 0, "requests": 0},
         "account": {"id": me["id"], "email": "deniz@example.com"},
         "plan": {"id": "dev", "title": "Developer"},
+        # This plan states neither, and sets no such limit.
+        "limits": {"requests_a_minute": None, "answers_at_once": None},
     }
+
+
+async def test_a_key_says_how_often_and_how_many_at_once_its_plan_lets_it_ask(
+    start_app: Any, settings: Settings, migrated: str, plans_with: Any, db: AsyncSession
+) -> None:
+    """The plan's two numbers, as the plans file states them, each by its own name; and
+    on another plan, from the key's next request, that plan's, the one it doesn't state
+    empty."""
+    assert migrated == settings.database_url.get_secret_value()
+    stated = {
+        "dev": DEV["dev"] | {"key_requests_a_minute": 60, "key_answers_at_once": 4},
+        "slow": {"title": "Slow", "api_keys": 2, "key_requests_a_minute": 1},
+    }
+    lot = Keys(start_app, settings, plans_with(plans=stated), db)
+    browser = await lot.account()
+    made = await lot.made(browser)
+
+    on_dev = await lot.use(made["key"])
+    await lot.put_on(DENIZ, "slow")
+    on_slow = await lot.use(made["key"])
+
+    assert on_dev.json()["limits"] == {"requests_a_minute": 60, "answers_at_once": 4}
+    assert on_slow.json()["plan"] == {"id": "slow", "title": "Slow"}
+    assert on_slow.json()["limits"] == {"requests_a_minute": 1, "answers_at_once": None}
 
 
 async def test_each_key_says_what_it_has_spent_as_its_row_has_it(lot: Keys) -> None:
@@ -1292,3 +1318,14 @@ async def test_the_routes_are_in_the_api_description(client: httpx.AsyncClient) 
     assert "the password is wrong, and `errors` names `body.password`" in said(made_with["403"])
     assert said(made_with["429"])
     assert said(made_with["503"])
+    # A key says the two numbers its plan sets on it, each there and empty where the plan
+    # sets none.
+    assert "limits" in schemas["KeyInUse"]["required"]
+    assert "a change of plan holds" in said(schemas["KeyInUse"]["properties"]["limits"])
+    limits = schemas["KeyLimits"]
+    assert limits["required"] == ["requests_a_minute", "answers_at_once"]
+    assert "counted together" in said(limits)
+    assert "one a second for 60" in said(limits["properties"]["requests_a_minute"])
+    assert "under way at once" in said(limits["properties"]["answers_at_once"])
+    for member in ("requests_a_minute", "answers_at_once"):
+        assert "Empty when the plan sets no such limit" in said(limits["properties"][member])

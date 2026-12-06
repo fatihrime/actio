@@ -48,6 +48,14 @@ log says which key asked, once the request is past its key's own limits. Not pas
 purpose: the chat's rate limit, a person's pace, and the plan's answers at once, counted
 from turns' rows.
 
+Where the plan of a key's account states a pace, every answer from the request's token
+on says what the take left of the key's bucket, in the three headers of its form
+(`_Said.paced`, ADR 0048): the pace's own 429, every later refusal and failure, a whole
+answer and a stream, which sends them at its start. Written once, here in the order both
+forms share: `_ask` puts them on every problem it raises past the take, and `_Asked` on
+the answer, whole or streamed, and on the problem its outcome is. Nothing before the
+take says them, nor the 503 of a limiter that couldn't count.
+
 A streamed answer's response begins with the model's first piece (ADR 0036), in either
 form (ADR 0045). Until then everything is as for a whole answer: a model that failed, a
 shutdown, a row of the ledger that couldn't be written and a mistake of Actio's own are
@@ -80,7 +88,16 @@ import asyncio
 import logging
 import math
 import uuid
-from collections.abc import AsyncIterator, Callable, Coroutine, Iterable, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Callable,
+    Coroutine,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Protocol
@@ -128,6 +145,7 @@ from actio.api.rate_limits import (
     Limits,
     Noun,
     RateLimits,
+    TooFast,
     in_words,
 )
 from actio.api.usage import UNAVAILABLE
@@ -138,6 +156,7 @@ from actio.chat.relay import Handed, Relayed, UnderWay
 from actio.chat.running import TurnRunner
 from actio.core.at_once import AtOnce, AtOnceUnavailableError, Place
 from actio.core.budget import Budgets, BudgetsUnavailableError
+from actio.core.rate_limit import Left
 from actio.core.resources import Resources
 from actio.identity.keys import KeyHolder
 from actio.usage.limits import (
@@ -296,8 +315,8 @@ class _Said:
     request was asked in: what its requests are called, by the pace and by the number
     under way; the refusals of reasoning asked of a model that can't, and of tools
     offered to models that can't call them, which name the form's member; and a call
-    required and not made, which names `tool_choice` as the form writes it. Nothing else
-    of the order differs."""
+    required and not made, which names `tool_choice` as the form writes it. And the
+    headers its answers say the key's pace in. Nothing else of the order differs."""
 
     called: Noun
     cant_reason: str
@@ -311,14 +330,31 @@ class _Said:
     not_called: str
     """The words of the 502 of an answer without the call its request requires
     (`relay.TOOL_NOT_CALLED`)."""
+    paced: Callable[[Left], dict[str, str]]
+    """What a request's take left of its key's pace, in the headers of the form, by its
+    own names: written in the form's own module."""
 
 
 AS_A_CHAT_COMPLETION = _Said(
-    CHAT_COMPLETIONS, CANT_REASON, "reasoning_effort", CANT_CALL, "tools", NOT_CALLED
+    CHAT_COMPLETIONS,
+    CANT_REASON,
+    "reasoning_effort",
+    CANT_CALL,
+    "tools",
+    NOT_CALLED,
+    openai_format.rate_limit_headers,
 )
 """`POST /v1/chat/completions`, in OpenAI's form."""
 
-AS_A_MESSAGE = _Said(MESSAGES, CANT_THINK, None, CANT_CALL_TOOLS, None, NOT_CALLED_IN_A_MESSAGE)
+AS_A_MESSAGE = _Said(
+    MESSAGES,
+    CANT_THINK,
+    None,
+    CANT_CALL_TOOLS,
+    None,
+    NOT_CALLED_IN_A_MESSAGE,
+    anthropic_format.rate_limit_headers,
+)
 """`POST /v1/messages`, in Anthropic's form, whose error says the place in its words."""
 
 
@@ -408,7 +444,13 @@ async def count_message_tokens(
             "`stream: true`, as it is written, in server-sent events, each a chunk of it on "
             "a `data:` line, and `data: [DONE]` once it is whole and counted. A stream "
             "begins with the model's first piece. What goes wrong after that is its last "
-            "event, OpenAI's error, with nothing after it.",
+            "event, OpenAI's error, with nothing after it. Where the plan of the key's "
+            "account sets a pace, three headers say what this request left of it, as "
+            "OpenAI's API says a pace of requests: `x-ratelimit-limit-requests`, how many "
+            "a minute; `x-ratelimit-remaining-requests`, how many more may be asked right "
+            "away; and `x-ratelimit-reset-requests`, how long from this request until that "
+            "many may again, such as `1s` or `1m0s`. Every refusal and failure after the "
+            "pace is counted says them too.",
             "content": {
                 openai_format.STREAM_MEDIA_TYPE: {"schema": {"$ref": openai_format.CHUNK_SCHEMA}}
             },
@@ -428,7 +470,9 @@ async def count_message_tokens(
         429: {
             "description": "This key asks faster than the plan of its account allows, in "
             "chat completions a minute, its messages counted with them: `code` says "
-            "`rate_limit_exceeded`, and `Retry-After` how long to wait, a minute at most. "
+            "`rate_limit_exceeded`, `Retry-After` how long to wait, in seconds and a minute "
+            "at most, `retry-after-ms` the same in milliseconds, and "
+            "`x-ratelimit-remaining-requests` 0. "
             "Or this key has as many chat completions under way as the plan of its account "
             "allows at once, its messages counted with them: `code` says "
             "`rate_limit_exceeded`, and there is no `Retry-After`, since nobody knows when "
@@ -466,6 +510,7 @@ async def create_chat_completion(
     body: ChatCompletionRequest,
     key: CurrentKey,
     request: Request,
+    response: Response,
     db: Database,
     catalog: Models,
     limits: Limits,
@@ -502,7 +547,10 @@ async def create_chat_completion(
     refused, without `Retry-After`, since nobody knows when an answer ends, and asks
     nothing of a model. A request's place is given back once it is answered, before its
     answer, or its stream's last chunk, is sent. A key's messages, `POST /v1/messages`,
-    are counted with its chat completions, for both.
+    are counted with its chat completions, for both. Where the plan sets a pace, the
+    answer says what the request left of it, in OpenAI's `x-ratelimit-*-requests`
+    headers, and so does a refusal or a failure once the pace is counted; its own refusal
+    says the wait in milliseconds too, `retry-after-ms`.
 
     A stream begins with the model's first piece: until then, a refusal or a model that
     failed is answered with its status, as for a whole answer. With
@@ -546,8 +594,8 @@ async def create_chat_completion(
         new_id=new_id,
     )
     # As its stream, from its first piece on, or as the 499 of a program that hung up;
-    # otherwise whole, here.
-    relayed = asked.answered_as(_as_chunks(asked.request_id, now, body), runner)
+    # otherwise whole, here, with the headers `response` is given.
+    relayed = asked.answered_as(_as_chunks(asked.request_id, now, body), runner, response)
     if isinstance(relayed, Response):
         return relayed
     ending = relayed.ending
@@ -575,7 +623,13 @@ async def create_chat_completion(
             "its input, and a `content_block_stop`, then `message_delta` and "
             "`message_stop` once the message is whole and counted. A stream begins with "
             "the model's first piece, or call. What goes wrong after that is its last "
-            "event, an `error`, with nothing after it.",
+            "event, an `error`, with nothing after it. Where the plan of the key's account "
+            "sets a pace, three headers say what this request left of it, as Anthropic's "
+            "API says a pace of requests: `anthropic-ratelimit-requests-limit`, how many a "
+            "minute; `anthropic-ratelimit-requests-remaining`, how many more may be asked "
+            "right away; and `anthropic-ratelimit-requests-reset`, the moment that many may "
+            "again, in RFC 3339, such as `2026-12-06T15:04:05Z`. Every refusal and failure "
+            "after the pace is counted says them too.",
             "content": {
                 openai_format.STREAM_MEDIA_TYPE: {"schema": {"$ref": anthropic_format.EVENT_SCHEMA}}
             },
@@ -601,7 +655,9 @@ async def create_chat_completion(
         429: {
             "description": "This key asks faster than the plan of its account allows, in "
             "messages a minute, its chat completions counted with them: `Retry-After` says "
-            "how long to wait, a minute at most. Or this key has as many messages and chat "
+            "how long to wait, in seconds and a minute at most, `retry-after-ms` the same in "
+            "milliseconds, and `anthropic-ratelimit-requests-remaining` 0. Or this key has "
+            "as many messages and chat "
             "completions under way as the plan of its account allows at once: there is no "
             "`Retry-After`, since nobody knows when an answer ends, and one more can be "
             "asked once one is answered. Or the usage limit of the key's account is "
@@ -636,6 +692,7 @@ async def create_message(
     body: AnthropicCreateMessageRequest,
     key: CurrentKey,
     request: Request,
+    response: Response,
     db: Database,
     catalog: Models,
     limits: Limits,
@@ -679,7 +736,10 @@ async def create_message(
     at once and no more, when the plan says M: one more is refused, without
     `Retry-After`, since nobody knows when an answer ends, and asks nothing of a model. A
     request's place is given back once it is answered, before its answer, or its
-    stream's `message_delta`, is sent.
+    stream's `message_delta`, is sent. Where the plan sets a pace, the answer says what
+    the request left of it, in Anthropic's `anthropic-ratelimit-requests-*` headers, and
+    so does a refusal or a failure once the pace is counted; its own refusal says the
+    wait in milliseconds too, `retry-after-ms`.
 
     `max_tokens` may be left out, which leaves the answer as long as the model and the
     usage limits allow. `thinking` asks the model to reason, or not, and nothing else of
@@ -728,8 +788,8 @@ async def create_message(
         new_id=new_id,
     )
     # As its stream, from its first piece on, or as the 499 of a program that hung up, as
-    # for a chat completion; otherwise whole, here.
-    relayed = asked.answered_as(_as_events(asked, catalog), runner)
+    # for a chat completion; otherwise whole, here, with the headers `response` is given.
+    relayed = asked.answered_as(_as_events(asked, catalog), runner, response)
     if isinstance(relayed, Response):
         return relayed
     ending = relayed.ending
@@ -828,25 +888,31 @@ class _Asked:
     that is sent them reads too (`signature_tokens`)."""
     said: _Said
     """The words of the form it was asked in, which its failures are said in."""
+    paced: Mapping[str, str]
+    """What its take left of its key's pace, in the headers of its form: none where the
+    plan states no pace."""
 
     def reads(self, model: OfferedModel) -> int:
         """How many tokens the request is to `model`, by the two guesses it was asked by
         (`OfferedModel.reads`)."""
         return model.reads(self.tokens, self.signatures)
 
-    def answered_as(self, form: _Form, runner: TurnRunner) -> Relayed | Response:
+    def answered_as(self, form: _Form, runner: TurnRunner, whole: Response) -> Relayed | Response:
         """How the request is answered, by the one order both forms share: as a stream
         in `form` once its first piece, or call, was handed on and its program is still
         there; the empty 499 when its program hung up; as a stream all the same when it
         was streamed and completed without a piece; and otherwise the request, completed,
-        for its route to answer whole in its own form. Raised as a problem, as
-        `answered` raises it."""
+        for its route to answer whole in its own form, with the headers `whole`, the
+        route's own response, is given here. Raised as a problem, as `answered` raises
+        it. A stream, a whole answer and a problem each say what the request's take left
+        of its key's pace (`paced`); the 499, which nobody reads, doesn't."""
         if (pieces := self.streaming()) is not None:
             # From its first piece on, the answer is a stream, and whatever goes wrong is
             # its last event: the walk moves on to a model in another's place only before
             # then.
             return _stream(pieces, self, form, runner)
-        relayed = self.answered()
+        with _saying(self.paced):
+            relayed = self.answered()
         if relayed is None:
             # Nobody reads this: the program has hung up, and the server sends nothing,
             # nor writes its access line, to a connection that is gone. Its model was
@@ -855,6 +921,7 @@ class _Asked:
         if self.pieces is not None:
             # An answer that completed without a piece is a stream all the same.
             return _stream(self.pieces, self, form, runner)
+        whole.headers.update(self.paced)
         return relayed
 
     def streaming(self) -> _Pieces | None:
@@ -897,7 +964,9 @@ async def _ask(
     program's hang-up, heard through `receive`, which stops its model. A refusal on the
     way is raised as a `Problem`, in words of the form's where they name it (`said`), and
     leaves nothing behind but the token of the key's pace, which every request takes once
-    its model is found: a place taken is back before the refusal leaves.
+    its model is found: a place taken is back before the refusal leaves. From the take
+    on, a refusal says what the take left of the key's pace, in the headers of the form
+    (`_Said.paced`), as the request's answer will (`_Asked.paced`).
 
     The model by its name as it is, never the default model's; the key's own pace; the
     request's id and its place among what its key has under way; the line that says which
@@ -916,13 +985,16 @@ async def _ask(
     # that was read and checked already.) From here on the
     # request has taken its token, however it ends. One bucket for a key's chat
     # completions and its messages: a key has its plan's pace once, whichever it asks.
-    await limits.chat_completion(key, called=said.called)
+    # What the take left of the bucket goes on every answer from here: a refusal below,
+    # and the request's answer (`_Asked`).
+    paced = await _take_a_token(limits, key, said)
     # Made here, since the request takes its place among what its key has under way by
     # its id: one refused for that has used an id, and nothing else.
     request_id = new_id()
     # Right after the pace, so that a request refused for its pace asks nothing of the
     # count, and before anything that costs more than the refusal.
-    under_way = await _take_a_place(resources.at_once, key, request_id, now, said.called)
+    with _saying(paced):
+        under_way = await _take_a_place(resources.at_once, key, request_id, now, said.called)
     # Which key asked, once it is past its key's own limits, whose refusals say nothing:
     # so every later line of the request's has one before it that names its key, also
     # when it fails and leaves no row. Ids and the model's name alone, never the key's
@@ -1046,8 +1118,11 @@ async def _ask(
             ),
             kind="request",
         )
-    except BaseException:
-        # Refused, or anything else, before the runner had the work.
+    except BaseException as error:
+        # Refused, or anything else, before the runner had the work. A refusal says what
+        # the take left of the key's pace, beside its own headers.
+        if isinstance(error, Problem):
+            _said_beside(error, paced)
         if under_way is not None:
             await relay.give_back(under_way, request_id)
         raise
@@ -1063,7 +1138,41 @@ async def _ask(
         tokens=tokens,
         signatures=signatures,
         said=said,
+        paced=paced,
     )
+
+
+async def _take_a_token(limits: RateLimits, key: KeyUse, said: _Said) -> Mapping[str, str]:
+    """Take the request's token of its key's pace (`RateLimits.chat_completion`), and say
+    what the take left of the key's bucket, in the headers of the request's form
+    (`_Said.paced`): none where the plan states no pace, which asks nothing of Valkey. A
+    request refused for its pace is told the same of the bucket as it stands, none of it
+    left, beside its `Retry-After` and `retry-after-ms`; the 503 of a limiter that
+    couldn't count knows nothing of the bucket, and says none of it."""
+    try:
+        left = await limits.chat_completion(key, called=said.called)
+    except TooFast as refused:
+        _said_beside(refused, said.paced(refused.left))
+        raise
+    return {} if left is None else said.paced(left)
+
+
+@contextmanager
+def _saying(paced: Mapping[str, str]) -> Iterator[None]:
+    """Give every problem raised inside the headers `paced`, beside its own: what the
+    request's take left of its key's pace, which every refusal and failure after the take
+    says."""
+    try:
+        yield
+    except Problem as problem:
+        _said_beside(problem, paced)
+        raise
+
+
+def _said_beside(problem: Problem, paced: Mapping[str, str]) -> None:
+    """Give `problem` the headers `paced` beside its own, which stay as they were."""
+    if paced:
+        problem.headers = {**(problem.headers or {}), **paced}
 
 
 def _tokens(counted: Used | None) -> tuple[int, int, int]:
@@ -1137,12 +1246,14 @@ def describe_streams(document: dict[str, Any]) -> None:
 
 
 def _stream(pieces: _Pieces, asked: _Asked, form: _Form, runner: TurnRunner) -> StreamingResponse:
-    """The response that streams the request's answer in `form`, as its pieces come."""
+    """The response that streams the request's answer in `form`, as its pieces come, and
+    says at its start what the request's take left of its key's pace."""
     return _Streaming(
         _streamed(pieces, asked.outcome, form, asked=asked.model, said=asked.said),
         runner=runner,
         request_id=asked.request_id,
         outcome=asked.outcome,
+        paced=asked.paced,
     )
 
 
@@ -1164,11 +1275,13 @@ class _Streaming(StreamingResponse):
         runner: TurnRunner,
         request_id: uuid.UUID,
         outcome: asyncio.Future[Relayed],
+        paced: Mapping[str, str],
     ) -> None:
         super().__init__(
             content,
             media_type=openai_format.STREAM_MEDIA_TYPE,
-            headers=openai_format.STREAM_HEADERS,
+            # And what the request's take left of its key's pace, in its form's names.
+            headers={**openai_format.STREAM_HEADERS, **paced},
         )
         self._runner = runner
         self._request_id = request_id

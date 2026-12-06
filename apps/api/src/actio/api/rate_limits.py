@@ -4,7 +4,10 @@ a chat completion or a message, which take from one bucket.
 
 A route counts an attempt before doing its work, in one line: `await limits.log_in(...)`.
 With no room left, that raises a 429 problem with a `Retry-After` header, and the work
-never starts: a refused login costs one question to Valkey, and no password hashing.
+never starts: a refused login costs one question to Valkey, and no password hashing. A
+key's pace says more: what its request's take left of the key's bucket, which the
+gateway says in the headers of its answers, and on its refusal the wait in milliseconds
+too (`TooFast`).
 
 Attempts are counted per client address. Password attempts are also counted per email
 address, wherever they come from, so that guessing one account's password from many
@@ -21,20 +24,28 @@ import logging
 import math
 import uuid
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Annotated
 
 from fastapi import Depends, Request
 
 from actio.api.dependencies import AppResources, AppSettings, KeyUse, Now
 from actio.api.problems import Problem
-from actio.core.rate_limit import LimiterUnavailableError, Rate, RateLimiter, Take
+from actio.core.rate_limit import (
+    Charged,
+    Left,
+    LimiterUnavailableError,
+    Rate,
+    RateLimiter,
+    Take,
+)
 from actio.core.settings import Settings
 from actio.identity.accounts import normalize_email
 
 logger = logging.getLogger(__name__)
 
 _MINUTE_MS = 60_000
+_MILLISECOND = timedelta(milliseconds=1)
 
 AWAY = "This can't be done right now. Try again in a moment."
 """For the 503 when Valkey doesn't answer, where a limit can't be counted: here, and at
@@ -60,6 +71,25 @@ CHAT_COMPLETIONS = Noun("chat completion", "chat completions")
 
 MESSAGES = Noun("message", "messages")
 """What `POST /v1/messages` asks for, in Anthropic's form."""
+
+
+class TooFast(Problem):
+    """The 429 of a request past its API key's pace: `Retry-After` in whole seconds,
+    rounded up, as every limit's refusal says it, and beside it `retry-after-ms`, the wait
+    in whole milliseconds as the limiter said it, which the SDKs of OpenAI and Anthropic
+    read first, so that a wait under a second is waited out as it is (ADR 0048). No other
+    refusal says it. `left` is the key's bucket as it stands, nothing taken, none of it
+    left: the gateway says it in the headers of the request's form."""
+
+    def __init__(self, what: str, wait: timedelta, left: Left) -> None:
+        seconds = math.ceil(wait.total_seconds())
+        super().__init__(
+            429,
+            _try_again(what, seconds),
+            headers={"Retry-After": str(seconds), "retry-after-ms": str(wait // _MILLISECOND)},
+            retry_after=seconds,
+        )
+        self.left = left
 
 
 def client_address(request: Request) -> str:
@@ -157,7 +187,7 @@ class RateLimits:
             Take("warm-ups-user", str(user_id), self._settings.limit_warm_ups_per_user),
         )
 
-    async def chat_completion(self, key: KeyUse, *, called: Noun = CHAT_COMPLETIONS) -> None:
+    async def chat_completion(self, key: KeyUse, *, called: Noun = CHAT_COMPLETIONS) -> Left | None:
         """Count a chat completion of the developer gateway's, or a message, against the
         API key that asks for it, at the pace the plan of its account says: N a minute, N
         at once and then one more every 60/N seconds. A key's chat completions and its
@@ -166,36 +196,58 @@ class RateLimits:
 
         Per key, by its id, never by its account, its name or its prefix: each key of an
         account has the whole pace, and a key is what its owner revokes when its program
-        misbehaves. A plan that says no pace asks nothing of Valkey. The plan is the one
-        `CurrentKey` asked for this request, so a change of plan holds from the next."""
+        misbehaves. A plan that says no pace asks nothing of Valkey, and is told nothing:
+        `None`. The plan is the one `CurrentKey` asked for this request, so a change of
+        plan holds from the next.
+
+        Returns what the request's take left of the key's bucket: the plan's number, the
+        tokens left, and when it is full again. Refused, it raises `TooFast`, which says
+        the same of the bucket as it stands."""
         pace = key.plan.key_requests_a_minute
         if pace is None:
-            return
-        await self._spend(
-            f'This key asks faster than the plan of its account, "{key.plan.title}", allows:'
-            f" {called.of(pace)} a minute.",
-            Take("completions-key", str(key.holder.key_id), Rate(pace, _MINUTE_MS)),
+            return None
+        charged = await self._charged(
+            Take("completions-key", str(key.holder.key_id), Rate(pace, _MINUTE_MS))
         )
+        [left] = charged.left
+        if charged.wait:
+            raise TooFast(
+                f'This key asks faster than the plan of its account, "{key.plan.title}",'
+                f" allows: {called.of(pace)} a minute.",
+                charged.wait,
+                left,
+            )
+        return left
 
     def _password_attempt(self, email: str) -> Take:
         return Take("logins-email", normalize_email(email), self._settings.limit_logins_per_email)
 
     async def _spend(self, what: str, *takes: Take) -> None:
+        charged = await self._charged(*takes)
+        if charged.wait:
+            seconds = math.ceil(charged.wait.total_seconds())
+            raise Problem(
+                429,
+                _try_again(what, seconds),
+                headers={"Retry-After": str(seconds)},
+                retry_after=seconds,
+            )
+
+    async def _charged(self, *takes: Take) -> Charged:
+        """A token of each of `takes`, if each has one, and what the call left of each;
+        or, Valkey away, the 503, with a warning that names the error's kind alone."""
         try:
-            wait = await self._limiter.spend(*takes, now=self._now)
+            return await self._limiter.charge(*takes, now=self._now)
         except LimiterUnavailableError as error:
             logger.warning(
                 "rate limits: Valkey is unreachable (%s)", type(error.__cause__).__name__
             )
             raise Problem(503, AWAY) from None
-        if wait:
-            seconds = math.ceil(wait.total_seconds())
-            raise Problem(
-                429,
-                f"{what} Try again in {in_words(seconds)}.",
-                headers={"Retry-After": str(seconds)},
-                retry_after=seconds,
-            )
+
+
+def _try_again(what: str, seconds: int) -> str:
+    """A refusal's words: why, then how long to wait, in words (`in_words`)."""
+    return f"{what} Try again in {in_words(seconds)}."
 
 
 def in_words(seconds: int) -> str:

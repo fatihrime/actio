@@ -107,11 +107,21 @@ would have been given, and nothing follows it: no `content_block_stop`, no
 
 Which responses get this form is `actio.api.problems`'s to say, from the request's path:
 whoever raises an error raises a `Problem`, here as anywhere.
+
+Where the plan of a key's account states a pace, a message's answers from its take on say
+what the take left of the key's bucket, in the three headers Anthropic's API says a pace
+of requests in, the moment its bucket is full again in RFC 3339 (`rate_limit_headers`,
+ADR 0048):
+
+    anthropic-ratelimit-requests-limit: 60
+    anthropic-ratelimit-requests-remaining: 59
+    anthropic-ratelimit-requests-reset: 2026-12-06T15:04:05Z
 """
 
 import json
 import uuid
 from collections.abc import Iterator, Mapping, Sequence
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal, Self
 
 from fastapi.responses import JSONResponse
@@ -133,6 +143,7 @@ from actio.api.openai_format import (
 from actio.chat.answering import Kind
 from actio.chat.parts import Part, ReasoningPart
 from actio.chat.relay import Called, Handed, Piece
+from actio.core.rate_limit import Left
 from actio_llm import (
     Assistant,
     Message,
@@ -211,6 +222,31 @@ def error_response(
     return JSONResponse(
         error_body(status, message).model_dump(), status_code=status, headers=headers
     )
+
+
+# --- A key's pace, in an answer's headers ---------------------------------------------
+
+
+def rate_limit_headers(left: Left) -> dict[str, str]:
+    """What a request's take left of its key's pace, in the three headers Anthropic's API
+    says a pace of requests in: the plan's number, the whole tokens left, none at a
+    refusal, and the moment the bucket is full again (`reset_at`). No headers of tokens:
+    nothing here is counted in tokens a minute (ADR 0048)."""
+    return {
+        "anthropic-ratelimit-requests-limit": str(left.size),
+        "anthropic-ratelimit-requests-remaining": str(left.tokens),
+        "anthropic-ratelimit-requests-reset": reset_at(left.full_at),
+    }
+
+
+def reset_at(moment: datetime) -> str:
+    """When a bucket is full again, as Anthropic's `anthropic-ratelimit-*-reset` headers
+    say it: RFC 3339, in UTC, ending in `Z`, at whole seconds, rounded up, so that it is
+    never earlier than the moment itself: `2026-12-06T15:04:05Z`."""
+    whole = moment.astimezone(UTC)
+    if whole.microsecond:
+        whole = whole.replace(microsecond=0) + timedelta(seconds=1)
+    return whole.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 # --- A request's messages -------------------------------------------------------------

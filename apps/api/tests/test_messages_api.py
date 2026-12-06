@@ -31,7 +31,7 @@ import string
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, replace
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 
 import httpx
@@ -46,12 +46,14 @@ from actio.api import anthropic_format, problems
 from actio.api.anthropic_format import AnthropicCountTokensRequest
 from actio.api.problems import Problem
 from actio.catalog import Catalog
+from actio.core.at_once import AtOnce, AtOnceUnavailableError
 from actio.core.budget import Budgets
+from actio.core.rate_limit import LimiterUnavailableError, Rate, RateLimiter, Take
 from actio.core.settings import Settings
 from actio.core.text import NESTED_AT_MOST
 from actio.identity import accounts
 from actio.identity.models import ApiKey
-from actio.usage.limits import UsageLimits
+from actio.usage.limits import UsageLimits, UsageUnavailableError
 from actio.usage.models import UsageEntry
 from actio.usage.plans import Plans
 from actio_llm import (
@@ -1115,8 +1117,9 @@ async def test_no_models_server_is_asked_and_one_that_isnt_ready_is_counted_all_
 
 
 async def test_a_count_takes_nothing_of_the_keys_pace(gateway: Gateway, lineup: Any) -> None:
-    """Two counts in a row with a pace of one a minute; and the pace is there, as the two
-    chat completions after them show: the first answered, the second refused."""
+    """Two counts in a row with a pace of one a minute, which say nothing of it; and the
+    pace is there, as the two chat completions after them show: the first answered, the
+    second refused."""
     lineup.add("standard", TextDelta("Fine."), DONE)
     catalog = lineup.catalog()
     opened = await gateway.opened(catalog, plans=gateway.plans(catalog, key_requests_a_minute=1))
@@ -1126,6 +1129,7 @@ async def test_a_count_takes_nothing_of_the_keys_pace(gateway: Gateway, lineup: 
     second = await asyncio.wait_for(opened.asking(), PATIENCE_S)
 
     assert [response.status_code for response in counts] == [200, 200]
+    assert [pace_headers(response) for response in counts] == [{}, {}]
     assert first.status_code == 200
     assert second.status_code == 429
 
@@ -1861,6 +1865,343 @@ async def test_a_message_and_a_chat_completion_take_from_one_number_under_way(
     )
     assert message_refused.json() == anthropics(too_many("messages"), "rate_limit_error")
     assert len(model.requests) == 2
+
+
+# --- What a message's answer says of the pace ------------------------------------------
+#
+# Every answer from the take of the key's pace on says what the take left of its bucket,
+# in the three headers Anthropic's API says a pace of requests in, the bucket's full
+# moment in RFC 3339, rounded up to the second (ADR 0048). A chat completion's, in
+# OpenAI's names, are `test_gateway_pace_api.py`'s.
+
+
+def pace_headers(response: httpx.Response) -> dict[str, str]:
+    """The headers of `response` that say a pace, in Anthropic's names or OpenAI's, of
+    requests or of tokens: none where nothing is said of one."""
+    return {name: value for name, value in response.headers.items() if "ratelimit" in name}
+
+
+def anthropics_pace(limit: int, remaining: int, reset: str) -> dict[str, str]:
+    """What a message's answer says of its key's pace: the plan's number, the tokens the
+    request's take left, and the moment the bucket is full again."""
+    return {
+        "anthropic-ratelimit-requests-limit": str(limit),
+        "anthropic-ratelimit-requests-remaining": str(remaining),
+        "anthropic-ratelimit-requests-reset": reset,
+    }
+
+
+async def test_a_message_says_what_its_take_left_of_the_pace_in_anthropics_names(
+    gateway: Gateway, lineup: Any, clock: Any
+) -> None:
+    """Three a minute, from 100 ms past noon: the first answer, all but one left and full
+    again at 20.1 s past noon, said as the second after it; the third, none and a minute
+    later; and the refusal the same, nothing taken, with its wait in seconds and in
+    milliseconds. In Anthropic's names alone."""
+    lineup.add("standard", TextDelta("Fine."), DONE)
+    catalog = lineup.catalog()
+    opened = await gateway.opened(catalog, plans=gateway.plans(catalog, key_requests_a_minute=3))
+    assert clock.now.isoformat() == "2026-11-10T12:00:00+00:00"
+    clock.advance(milliseconds=100)
+
+    answered = [await opened.message() for _ in range(3)]
+    refused = await opened.message()
+
+    assert [response.status_code for response in answered] == [200] * 3
+    assert pace_headers(answered[0]) == anthropics_pace(3, 2, "2026-11-10T12:00:21Z")
+    assert pace_headers(answered[1]) == anthropics_pace(3, 1, "2026-11-10T12:00:41Z")
+    assert pace_headers(answered[2]) == anthropics_pace(3, 0, "2026-11-10T12:01:01Z")
+    assert refused.status_code == 429
+    assert (refused.headers["retry-after"], refused.headers["retry-after-ms"]) == ("20", "20000")
+    assert pace_headers(refused) == anthropics_pace(3, 0, "2026-11-10T12:01:01Z")
+    assert refused.json() == anthropics(
+        'This key asks faster than the plan of its account, "Developer", allows: 3 messages a'
+        " minute. Try again in 20 seconds.",
+        "rate_limit_error",
+    )
+
+
+async def test_a_message_refused_less_than_a_second_before_its_token_says_the_wait_in_ms(
+    gateway: Gateway, lineup: Any, clock: Any
+) -> None:
+    """Sixty a minute, the bucket emptied through the limiter, under the app's prefix and
+    the key's id, and a message 900 ms later: 100 ms before its next token, one second
+    rounded up, and 100 in milliseconds; full again a minute after noon, on the second."""
+    lineup.add("standard", TextDelta("Fine."), DONE)
+    catalog = lineup.catalog()
+    opened = await gateway.opened(catalog, plans=gateway.plans(catalog, key_requests_a_minute=60))
+    key = await opened.program.get("/api/key", headers=bearer(opened.key))
+    take = Take("completions-key", key.json()["id"], Rate(60, 60_000))
+    async with Valkey.from_url(gateway.settings.valkey_url.get_secret_value()) as valkey:
+        limiter = RateLimiter(valkey, prefix=f"{gateway.settings.valkey_prefix}:rl")
+        for _ in range(60):
+            assert await limiter.spend(take, now=clock.now) == timedelta(0)
+    clock.advance(milliseconds=900)
+
+    refused = await opened.message()
+
+    assert refused.status_code == 429
+    assert (refused.headers["retry-after"], refused.headers["retry-after-ms"]) == ("1", "100")
+    assert pace_headers(refused) == anthropics_pace(60, 0, "2026-11-10T12:01:00Z")
+
+
+async def test_a_streamed_message_says_what_its_take_left_at_its_start(
+    gateway: Gateway, lineup: Any
+) -> None:
+    lineup.add("standard", TextDelta("Fine."), DONE)
+    catalog = lineup.catalog()
+    opened = await gateway.opened(catalog, plans=gateway.plans(catalog, key_requests_a_minute=1))
+
+    streamed = await opened.message(streamed_for(QUESTION))
+
+    assert (streamed.status_code, streamed.headers["content-type"]) == (200, STREAM)
+    assert pace_headers(streamed) == anthropics_pace(1, 0, "2026-11-10T12:01:00Z")
+
+
+async def test_a_chat_completion_and_a_message_of_one_key_each_say_the_one_bucket(
+    gateway: Gateway, lineup: Any
+) -> None:
+    """Three a minute: a chat completion, then a message, each in its own form's names
+    alone, the message one token fewer: the two take from one bucket."""
+    lineup.add("standard", TextDelta("Fine."), DONE)
+    catalog = lineup.catalog()
+    opened = await gateway.opened(catalog, plans=gateway.plans(catalog, key_requests_a_minute=3))
+
+    completion = await asyncio.wait_for(opened.asking(), PATIENCE_S)
+    message = await opened.message()
+
+    assert (completion.status_code, message.status_code) == (200, 200)
+    assert pace_headers(completion) == {
+        "x-ratelimit-limit-requests": "3",
+        "x-ratelimit-remaining-requests": "2",
+        "x-ratelimit-reset-requests": "20s",
+    }
+    assert pace_headers(message) == anthropics_pace(3, 1, "2026-11-10T12:00:40Z")
+
+
+PAST_THE_PACE: dict[str, int] = {
+    "a whole message": 200,
+    "its number under way": 429,
+    "none ready": 503,
+    "reasoning asked of a model that can't": 400,
+    "tools offered to a model that can't call them": 400,
+    "a refusal for now": 429,
+    "a usage limit reached": 429,
+    "Valkey away at its place": 503,
+    "the usage counters away": 503,
+    "a model that failed": 502,
+    "a model that took too long": 504,
+    "a call required and not made": 502,
+    "a row that couldn't be written": 503,
+}
+"""Each way a message that took its token of the pace can end, by its status: its stream
+is `test_a_streamed_message_says_what_its_take_left_at_its_start`'s."""
+
+
+@pytest.mark.parametrize("pace", [3, None], ids=["a pace", "no pace"])
+@pytest.mark.parametrize("case", PAST_THE_PACE)
+async def test_every_answer_to_a_message_past_the_take_says_what_it_left(
+    gateway: Gateway,
+    lineup: Any,
+    clock: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+    pace: int | None,
+) -> None:
+    """At three a minute, the first message: answered or refused, failed or ended by a
+    store that couldn't be reached, its answer says what its take left, beside its own
+    headers, in Anthropic's names alone. Refused for the number, it is the second, the
+    first under way. On a plan without a pace, the same answer says nothing of one."""
+    hold = asyncio.Event()
+    script: list[Any] = [TextDelta("Fine."), DONE]
+    body = asked_for(QUESTION)
+    more: dict[str, Any] = {} if pace is None else {"key_requests_a_minute": pace}
+    kind: dict[str, Any] = {}
+    match case:
+        case "its number under way":
+            script = [hold, TextDelta("Fine."), DONE]
+            more |= {"key_answers_at_once": 1}
+        case "none ready":
+            kind = {"state": "unreachable"}
+        case "reasoning asked of a model that can't":
+            body = asked_for(QUESTION, thinking={"type": "enabled"})
+        case "tools offered to a model that can't call them":
+            kind = {"tools": False}
+            body = asked_for(QUESTION, tools=[WEATHER])
+        case "a usage limit reached":
+            more |= {"session_credits": 10, "week_credits": 100}
+        case "Valkey away at its place":
+            more |= {"key_answers_at_once": 4}
+        case "a model that failed":
+            script = [ProviderError("broken")]
+        case "a model that took too long":
+            script = [TookTooLongError("slow")]
+        case "a call required and not made":
+            body = asked_for(QUESTION, tools=[WEATHER], tool_choice={"type": "any"})
+    model = lineup.add("standard", *script, **kind)
+    catalog = lineup.catalog()
+    if case == "a refusal for now":
+        catalog.get("standard").own_wait.told(clock.now + timedelta(seconds=49))
+    opened = await gateway.opened(catalog, plans=gateway.plans(catalog, **more))
+    match case:
+        case "Valkey away at its place":
+            monkeypatch.setattr(AtOnce, "take", unanswered(AtOnceUnavailableError))
+        case "the usage counters away":
+            monkeypatch.setattr(UsageLimits, "reserve", unanswered(UsageUnavailableError))
+        case "a row that couldn't be written":
+            monkeypatch.setattr(UsageLimits, "record", cannot_write)
+    under_way = None
+    if case == "its number under way":
+        under_way = opened.messaging()
+        await asyncio.wait_for(model.waiting.wait(), PATIENCE_S)
+
+    try:
+        response = await opened.message(body)
+    finally:
+        hold.set()
+    if under_way is not None:
+        assert (await asyncio.wait_for(under_way, PATIENCE_S)).status_code == 200
+
+    assert response.status_code == PAST_THE_PACE[case], response.text
+    if pace is None:
+        assert pace_headers(response) == {}
+    elif case == "its number under way":
+        assert pace_headers(response) == anthropics_pace(3, 1, "2026-11-10T12:00:40Z")
+    else:
+        assert pace_headers(response) == anthropics_pace(3, 2, "2026-11-10T12:00:20Z")
+    # Only the pace's own refusal says its wait in milliseconds; a problem's own headers
+    # stay as they were.
+    assert "retry-after-ms" not in response.headers
+    if case == "a refusal for now":
+        assert response.headers["retry-after"] == "49"
+    if case in ("a usage limit reached", "a call required and not made"):
+        assert response.headers["x-should-retry"] == "false"
+
+
+def unanswered(error: type[Exception]) -> Any:
+    """A stand-in for a call that Valkey doesn't answer: it raises `error`, from the
+    client's own, as the real call does then."""
+
+    async def fails(*_args: Any, **_kwargs: Any) -> Any:
+        raise error from ConnectionError("gone")
+
+    return fails
+
+
+def cannot_write(*_args: Any, **_kwargs: Any) -> Any:
+    """A stand-in for writing a request's row of the ledger, whose database is gone."""
+    raise OperationalError("INSERT INTO usage_ledger", None, OSError("connection lost"))
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        "no key",
+        "a plan that allows no keys",
+        "a body of the wrong form",
+        "a member refused by name",
+        "a model nobody offers",
+        "a limiter that can't count",
+    ],
+)
+async def test_a_message_refused_before_or_without_its_take_says_nothing_of_the_pace(
+    gateway: Gateway, lineup: Any, monkeypatch: pytest.MonkeyPatch, refusal: str
+) -> None:
+    """Nothing of the bucket was taken, or known: no header of a pace, in either form's
+    names."""
+    lineup.add("standard", TextDelta("Fine."), DONE)
+    catalog = lineup.catalog()
+    opened = await gateway.opened(catalog, plans=gateway.plans(catalog, key_requests_a_minute=3))
+    body, headers, status = asked_for(QUESTION), bearer(opened.key), 200
+    match refusal:
+        case "no key":
+            headers, status = {}, 401
+        case "a plan that allows no keys":
+            await gateway.put_on(None)
+            status = 403
+        case "a body of the wrong form":
+            body, status = asked_for(), 400
+        case "a member refused by name":
+            body, status = asked_for(QUESTION, output_config={"format": {"type": "json"}}), 400
+        case "a model nobody offers":
+            body, status = asked_for(QUESTION, model="zeppelin"), 404
+        case _:
+            monkeypatch.setattr(RateLimiter, "charge", unanswered(LimiterUnavailableError))
+            status = 503
+
+    response = await asyncio.wait_for(
+        opened.program.post(MESSAGES, json=body, headers=headers), PATIENCE_S
+    )
+
+    assert response.status_code == status, response.text
+    assert pace_headers(response) == {}
+    assert "retry-after-ms" not in response.headers
+
+
+async def test_a_message_a_shutdown_ends_says_what_its_take_left(
+    open_app: Any,
+    settings: Settings,
+    migrated: str,
+    lineup: Any,
+    plans_with: Any,
+    db: AsyncSession,
+) -> None:
+    """Answered 503, as after any shutdown, with what its take left of the pace."""
+    assert migrated
+    never = asyncio.Event()
+    model = lineup.add("standard", TextDelta("Half an "), never, DONE)
+    plans = plans_with(plans={"dev": developer(key_requests_a_minute=3)}, models=lineup.names)
+    async with (
+        asyncio.timeout(PATIENCE_S),
+        open_app(settings, catalog=lineup.catalog(), plans=plans) as program,
+    ):
+        assert (await program.post("/api/account", json=DENIZ)).status_code == 201
+        await accounts.put_on_plan(db, email=DENIZ["email"], plan="dev")
+        await db.commit()
+        made = await program.post(
+            "/api/keys", json={"name": "Script", "password": DENIZ["password"]}
+        )
+        assert made.status_code == 201, made.text
+        program.cookies.clear()
+        asking = asyncio.create_task(
+            program.post(MESSAGES, json=asked_for(QUESTION), headers=bearer(made.json()["key"]))
+        )
+        await asyncio.wait_for(model.waiting.wait(), PATIENCE_S)
+        # Leaving the block is the shutdown.
+    response = await asyncio.wait_for(asking, PATIENCE_S)
+
+    assert response.status_code == 503
+    assert response.json()["error"]["message"].startswith("This server is stopping")
+    assert pace_headers(response) == anthropics_pace(3, 2, "2026-11-10T12:00:20Z")
+
+
+@pytest.mark.parametrize(
+    ("moment", "said"),
+    [
+        (datetime(2026, 12, 6, 15, 4, 5, tzinfo=UTC), "2026-12-06T15:04:05Z"),
+        (datetime(2026, 12, 6, 15, 4, 5, 1_000, tzinfo=UTC), "2026-12-06T15:04:06Z"),
+        (datetime(2026, 12, 6, 15, 4, 5, 999_000, tzinfo=UTC), "2026-12-06T15:04:06Z"),
+        (datetime(2026, 12, 6, 15, 4, 59, 500_000, tzinfo=UTC), "2026-12-06T15:05:00Z"),
+        (datetime(2026, 12, 31, 23, 59, 59, 1_000, tzinfo=UTC), "2027-01-01T00:00:00Z"),
+        (
+            datetime(2026, 12, 6, 18, 4, 5, tzinfo=timezone(timedelta(hours=3))),
+            "2026-12-06T15:04:05Z",
+        ),
+    ],
+    ids=[
+        "on a second",
+        "a millisecond past it",
+        "a millisecond before the next",
+        "into the next minute",
+        "into the next year",
+        "told in another zone",
+    ],
+)
+def test_when_a_bucket_is_full_again_is_said_in_rfc_3339_rounded_up(
+    moment: datetime, said: str
+) -> None:
+    """In UTC, with `Z`, at whole seconds, never earlier than the moment itself."""
+    assert anthropic_format.reset_at(moment) == said
 
 
 async def test_a_message_of_a_model_that_isnt_ready_nor_any_in_its_place_is_a_503(

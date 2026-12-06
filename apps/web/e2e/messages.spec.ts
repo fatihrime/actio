@@ -3,7 +3,8 @@
 // tokens with Anthropic's own JavaScript SDK, pointed at the stack's address and trying
 // nothing twice, which costs the account nothing, and is given a message by the fake
 // model, whole and streamed through the proxy as it is written, which the account's
-// usage counts, and so does the key itself; a program's loop of tools runs through it,
+// usage counts, and so does the key itself, and which says the key's pace in Anthropic's
+// headers (ADR 0048); a program's loop of tools runs through it,
 // streamed; a stream that breaks off is the SDK's error; and the refusals there are
 // Anthropic's errors, which the SDK reads, and the proxy's refusal of a body too large,
 // which is in the form the API answers the same path in. What the routes answer, member
@@ -123,11 +124,30 @@ test("a key made in the page is given a whole message with Anthropic's SDK, whic
   const { keys } = await anAccountsKeys(chat, page);
   const sdk = messagesAt(await make(keys, "SDK"), baseURL);
 
-  const answered = await sdk.messages.create({
-    model: "standard",
-    max_tokens: 64,
-    messages: question("Name a bike part."),
-  });
+  const sent = Date.now();
+  const { data: answered, response } = await sdk.messages
+    .create({
+      model: "standard",
+      max_tokens: 64,
+      messages: question("Name a bike part."),
+    })
+    .withResponse();
+  const received = Date.now();
+
+  // Through the proxy, what the message's take left of the key's pace, in Anthropic's
+  // names alone: the stack's 20 a minute, this key's first, so 19 left, and the bucket
+  // full again a token's 3 seconds later, said as a moment, at whole seconds rounded up.
+  expect(response.headers.get("anthropic-ratelimit-requests-limit")).toBe("20");
+  expect(response.headers.get("anthropic-ratelimit-requests-remaining")).toBe(
+    "19",
+  );
+  const reset = response.headers.get("anthropic-ratelimit-requests-reset");
+  expect(reset).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+  // The stack's clock is the machine's, by a few seconds either way at the most.
+  const fullAgain = Date.parse(reset ?? "");
+  expect(fullAgain).toBeGreaterThanOrEqual(sent - 5_000);
+  expect(fullAgain).toBeLessThanOrEqual(received + 10_000);
+  expect(response.headers.get("x-ratelimit-limit-requests")).toBeNull();
 
   expect(answered.id).toMatch(/^msg_/);
   expect(answered.type).toBe("message");

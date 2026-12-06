@@ -78,6 +78,14 @@ each time, as its specification requires:
   isn't of the expected form names the place of the first thing wrong in it
   (`what_is_wrong`); otherwise `null`.
 
+Where the plan of a key's account states a pace, a chat completion's answers from its
+take on say what the take left of the key's bucket, in the three headers OpenAI's API
+says a pace of requests in (`rate_limit_headers`, ADR 0048):
+
+    x-ratelimit-limit-requests: 60
+    x-ratelimit-remaining-requests: 59
+    x-ratelimit-reset-requests: 1s
+
 The official SDKs choose the class of the exception they raise by the status alone, and
 read `message`, `type`, `param` and `code` from the `error` member: OpenAI's Python SDK in
 the API's tests, its JavaScript one end to end. A stream's error has no status, and each
@@ -91,7 +99,7 @@ import json
 import uuid
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Annotated, Any, Literal, Self
 
 from fastapi.responses import JSONResponse
@@ -112,6 +120,7 @@ from actio.api.no_store import NO_STORE
 from actio.chat.answering import Kind
 from actio.chat.parts import Part, ReasoningPart, TextPart
 from actio.chat.relay import Called, Handed, Piece
+from actio.core.rate_limit import Left
 from actio.core.text import NESTED_AT_MOST, TooDeepError, storable_json
 from actio_llm import (
     Assistant,
@@ -1140,6 +1149,43 @@ def error_response(
     """An error of this status, in OpenAI's form, with these headers (`error_body`)."""
     body = error_body(status, message, code=code, param=param)
     return JSONResponse(body.model_dump(), status_code=status, headers=headers)
+
+
+# --- A key's pace, in an answer's headers ---------------------------------------------
+
+
+def rate_limit_headers(left: Left) -> dict[str, str]:
+    """What a request's take left of its key's pace, in the three headers OpenAI's API
+    says a pace of requests in: the plan's number, the whole tokens left, none at a
+    refusal, and how long from the take until the bucket is full again (`reset_after`).
+    No headers of tokens: nothing here is counted in tokens a minute (ADR 0048)."""
+    return {
+        "x-ratelimit-limit-requests": str(left.size),
+        "x-ratelimit-remaining-requests": str(left.tokens),
+        "x-ratelimit-reset-requests": reset_after(left.until_full),
+    }
+
+
+def reset_after(until: timedelta) -> str:
+    """How long until a bucket is full again, as OpenAI's `x-ratelimit-reset-*` headers
+    say it, in Go's notation for a duration, at whole milliseconds: `250ms` under a
+    second; from a second on, seconds with up to three decimals and no trailing zero,
+    `1s`, `1.5s`, `59.999s`, after minutes from a minute on, `1m0s`, and after hours from
+    an hour on, `1h0m0s`; and `0s` for none."""
+    whole_ms = until // timedelta(milliseconds=1)
+    if whole_ms == 0:
+        return "0s"
+    if whole_ms < 1_000:
+        return f"{whole_ms}ms"
+    hours, rest = divmod(whole_ms, 3_600_000)
+    minutes, rest = divmod(rest, 60_000)
+    seconds, rest = divmod(rest, 1_000)
+    said = f"{seconds}.{rest:03d}".rstrip("0").rstrip(".") + "s"
+    if hours:
+        return f"{hours}h{minutes}m{said}"
+    if minutes:
+        return f"{minutes}m{said}"
+    return said
 
 
 # --- A chat completion, streamed ------------------------------------------------------

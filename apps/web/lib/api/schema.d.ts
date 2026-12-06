@@ -256,9 +256,10 @@ export interface paths {
         };
         /**
          * Get Key
-         * @description What the API key this request carries is, whose it is, and the plan that lets it
-         *     be used. It takes a key, in `Authorization: Bearer …` or in `x-api-key`, and no
-         *     session: a session's cookie is not looked at.
+         * @description What the API key this request carries is, whose it is, the plan that lets it be
+         *     used, and how often and how many at once that plan lets it ask the developer gateway.
+         *     It takes a key, in `Authorization: Bearer …` or in `x-api-key`, and no session: a
+         *     session's cookie is not looked at. It takes nothing of the key's pace.
          */
         get: operations["get_key"];
         put?: never;
@@ -604,7 +605,10 @@ export interface paths {
          *     refused, without `Retry-After`, since nobody knows when an answer ends, and asks
          *     nothing of a model. A request's place is given back once it is answered, before its
          *     answer, or its stream's last chunk, is sent. A key's messages, `POST /v1/messages`,
-         *     are counted with its chat completions, for both.
+         *     are counted with its chat completions, for both. Where the plan sets a pace, the
+         *     answer says what the request left of it, in OpenAI's `x-ratelimit-*-requests`
+         *     headers, and so does a refusal or a failure once the pace is counted; its own refusal
+         *     says the wait in milliseconds too, `retry-after-ms`.
          *
          *     A stream begins with the model's first piece: until then, a refusal or a model that
          *     failed is answered with its status, as for a whole answer. With
@@ -665,7 +669,10 @@ export interface paths {
          *     at once and no more, when the plan says M: one more is refused, without
          *     `Retry-After`, since nobody knows when an answer ends, and asks nothing of a model. A
          *     request's place is given back once it is answered, before its answer, or its
-         *     stream's `message_delta`, is sent.
+         *     stream's `message_delta`, is sent. Where the plan sets a pace, the answer says what
+         *     the request left of it, in Anthropic's `anthropic-ratelimit-requests-*` headers, and
+         *     so does a refusal or a failure once the pace is counted; its own refusal says the
+         *     wait in milliseconds too, `retry-after-ms`.
          *
          *     `max_tokens` may be left out, which leaves the answer as long as the model and the
          *     usage limits allow. `thinking` asks the model to reason, or not, and nothing else of
@@ -1915,8 +1922,8 @@ export interface components {
         };
         /**
          * KeyInUse
-         * @description The key a request carries: what it is, whose it is, and the plan that lets it be
-         *     used.
+         * @description The key a request carries: what it is, whose it is, the plan that lets it be
+         *     used, and what that plan lets it ask.
          */
         KeyInUse: {
             /**
@@ -1954,6 +1961,34 @@ export interface components {
             account: components["schemas"]["KeyAccount"];
             /** @description The plan of the key's account, as `GET /api/usage` names it. */
             plan: components["schemas"]["PlanOut"];
+            /**
+             * @description What the plan lets the key ask of the developer gateway, as it says now: a change
+             *     of plan holds from the key's next request.
+             */
+            limits: components["schemas"]["KeyLimits"];
+        };
+        /**
+         * KeyLimits
+         * @description How often, and how many requests at once, the plan of the key's account lets one
+         *     key ask the developer gateway. Each key of the account has the whole of each, and a
+         *     key's chat completions and its messages are counted together.
+         */
+        KeyLimits: {
+            /**
+             * Requests A Minute
+             * @description How many chat completions and messages the key may ask for in a minute: that many
+             *     at once, and then one more each time that share of the minute passes, one a second
+             *     for 60. One counts whether it is answered or not, unless it is refused for its form,
+             *     for something it asks that isn't taken here, or for naming no model on offer. Nothing
+             *     else the key asks counts. Empty when the plan sets no such limit.
+             */
+            requests_a_minute: number | null;
+            /**
+             * Answers At Once
+             * @description How many requests the key may have under way at once, each from when its pace
+             *     lets it in until it is answered. Empty when the plan sets no such limit.
+             */
+            answers_at_once: number | null;
         };
         /** KeyList */
         KeyList: {
@@ -4549,7 +4584,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description The answer: whole, as a chat completion; or, asked with `stream: true`, as it is written, in server-sent events, each a chunk of it on a `data:` line, and `data: [DONE]` once it is whole and counted. A stream begins with the model's first piece. What goes wrong after that is its last event, OpenAI's error, with nothing after it. */
+            /** @description The answer: whole, as a chat completion; or, asked with `stream: true`, as it is written, in server-sent events, each a chunk of it on a `data:` line, and `data: [DONE]` once it is whole and counted. A stream begins with the model's first piece. What goes wrong after that is its last event, OpenAI's error, with nothing after it. Where the plan of the key's account sets a pace, three headers say what this request left of it, as OpenAI's API says a pace of requests: `x-ratelimit-limit-requests`, how many a minute; `x-ratelimit-remaining-requests`, how many more may be asked right away; and `x-ratelimit-reset-requests`, how long from this request until that many may again, such as `1s` or `1m0s`. Every refusal and failure after the pace is counted says them too. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -4595,7 +4630,7 @@ export interface operations {
                     "application/json": components["schemas"]["OpenAIErrorResponse"];
                 };
             };
-            /** @description This key asks faster than the plan of its account allows, in chat completions a minute, its messages counted with them: `code` says `rate_limit_exceeded`, and `Retry-After` how long to wait, a minute at most. Or this key has as many chat completions under way as the plan of its account allows at once, its messages counted with them: `code` says `rate_limit_exceeded`, and there is no `Retry-After`, since nobody knows when an answer ends: one more can be asked once one is answered. Or the usage limit of the key's account is reached: `code` says `insufficient_quota`, `x-should-retry` says `false`, and `Retry-After` how long until it starts over, unless the request alone needs more than the plan allows. Or no model that could answer can take the request right now, the installation having reached the limits of its models' providers: `code` says `rate_limit_exceeded`, and `Retry-After` how long to wait; when that is longer than two minutes, `x-should-retry` says `false` too, so that an SDK doesn't try it again by itself before then. */
+            /** @description This key asks faster than the plan of its account allows, in chat completions a minute, its messages counted with them: `code` says `rate_limit_exceeded`, `Retry-After` how long to wait, in seconds and a minute at most, `retry-after-ms` the same in milliseconds, and `x-ratelimit-remaining-requests` 0. Or this key has as many chat completions under way as the plan of its account allows at once, its messages counted with them: `code` says `rate_limit_exceeded`, and there is no `Retry-After`, since nobody knows when an answer ends: one more can be asked once one is answered. Or the usage limit of the key's account is reached: `code` says `insufficient_quota`, `x-should-retry` says `false`, and `Retry-After` how long until it starts over, unless the request alone needs more than the plan allows. Or no model that could answer can take the request right now, the installation having reached the limits of its models' providers: `code` says `rate_limit_exceeded`, and `Retry-After` how long to wait; when that is longer than two minutes, `x-should-retry` says `false` too, so that an SDK doesn't try it again by itself before then. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -4646,7 +4681,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description The answer: whole, as a message; or, asked with `stream: true`, as it is written, in server-sent events, as Anthropic's API streams a message, each an `event:` line that names its type and a `data:` line: `message_start`, then for each block a `content_block_start`, a `content_block_delta` for each piece, or for a call of a tool one with all of its input, and a `content_block_stop`, then `message_delta` and `message_stop` once the message is whole and counted. A stream begins with the model's first piece, or call. What goes wrong after that is its last event, an `error`, with nothing after it. */
+            /** @description The answer: whole, as a message; or, asked with `stream: true`, as it is written, in server-sent events, as Anthropic's API streams a message, each an `event:` line that names its type and a `data:` line: `message_start`, then for each block a `content_block_start`, a `content_block_delta` for each piece, or for a call of a tool one with all of its input, and a `content_block_stop`, then `message_delta` and `message_stop` once the message is whole and counted. A stream begins with the model's first piece, or call. What goes wrong after that is its last event, an `error`, with nothing after it. Where the plan of the key's account sets a pace, three headers say what this request left of it, as Anthropic's API says a pace of requests: `anthropic-ratelimit-requests-limit`, how many a minute; `anthropic-ratelimit-requests-remaining`, how many more may be asked right away; and `anthropic-ratelimit-requests-reset`, the moment that many may again, in RFC 3339, such as `2026-12-06T15:04:05Z`. Every refusal and failure after the pace is counted says them too. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -4692,7 +4727,7 @@ export interface operations {
                     "application/json": components["schemas"]["AnthropicErrorResponse"];
                 };
             };
-            /** @description This key asks faster than the plan of its account allows, in messages a minute, its chat completions counted with them: `Retry-After` says how long to wait, a minute at most. Or this key has as many messages and chat completions under way as the plan of its account allows at once: there is no `Retry-After`, since nobody knows when an answer ends, and one more can be asked once one is answered. Or the usage limit of the key's account is reached: `x-should-retry` says `false`, and `Retry-After` how long until it starts over, unless the request alone needs more than the plan allows. Or no model that could answer can take the request right now, the installation having reached the limits of its models' providers: `Retry-After` says how long to wait; when that is longer than two minutes, `x-should-retry` says `false` too, so that an SDK doesn't wait it out by itself. */
+            /** @description This key asks faster than the plan of its account allows, in messages a minute, its chat completions counted with them: `Retry-After` says how long to wait, in seconds and a minute at most, `retry-after-ms` the same in milliseconds, and `anthropic-ratelimit-requests-remaining` 0. Or this key has as many messages and chat completions under way as the plan of its account allows at once: there is no `Retry-After`, since nobody knows when an answer ends, and one more can be asked once one is answered. Or the usage limit of the key's account is reached: `x-should-retry` says `false`, and `Retry-After` how long until it starts over, unless the request alone needs more than the plan allows. Or no model that could answer can take the request right now, the installation having reached the limits of its models' providers: `Retry-After` says how long to wait; when that is longer than two minutes, `x-should-retry` says `false` too, so that an SDK doesn't wait it out by itself. */
             429: {
                 headers: {
                     [name: string]: unknown;

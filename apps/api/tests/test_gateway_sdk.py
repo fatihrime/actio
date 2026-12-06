@@ -1,7 +1,8 @@
 """OpenAI's official Python SDK reads the gateway's answers: proof that their form is
 OpenAI's (ADR 0034, ADR 0035, ADR 0036), the calls of a program's tools among them, and
-that what it sends back of them is taken (ADR 0037), and a key's pace (ADR 0039) and what
-it has under way (ADR 0040). The SDK sends its requests straight to the app, in this
+that what it sends back of them is taken (ADR 0037), and a key's pace (ADR 0039), which a
+program reads in the headers of its answers (ADR 0048), and what it has under way
+(ADR 0040). The SDK sends its requests straight to the app, in this
 process, and tries nothing twice, but where a test says otherwise.
 And it reads the recorded answers of `fixtures/gateway/` (`test_gateway_fixtures.py`),
 each at a transport that hands it a file's bytes.
@@ -16,10 +17,12 @@ or drawn as a key is, for one that no row has."""
 
 import asyncio
 import json
+import math
 import secrets
 import string
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +47,7 @@ from openai.types.chat import ChatCompletion, ChatCompletionChunk
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from actio.api import gateway as gateway_routes
+from actio.api.openai_format import reset_after
 from actio.api.rate_limits import in_words
 from actio.app import create_app
 from actio.core.settings import Settings
@@ -369,6 +373,41 @@ async def test_a_key_that_asks_faster_than_its_pace_is_the_sdks_rate_limit_error
     )
     assert "x-should-retry" not in raised.value.response.headers
     assert len(gateway.models["standard"].requests) == 1
+
+
+async def test_a_program_reads_its_keys_pace_from_the_raw_response_and_the_refusal(
+    gateway: Gateway,
+) -> None:
+    """The SDK reads none of OpenAI's three headers of a pace itself: a program reads
+    them from the response, as its raw response gives them, and from a refusal's. One a
+    minute: the answer leaves none, and a minute until the bucket is full; the refusal
+    says none, and the wait, which for a bucket of one is the time until it is full, in
+    milliseconds too, which the SDK waits out first when it tries again. The app reads
+    the real clock, so the wait is whatever is left of the minute."""
+    await accounts.put_on_plan(gateway.db, email=DENIZ["email"], plan="paced")
+    await gateway.db.commit()
+    gateway.models["standard"].script = [TextDelta("Fine."), DONE]
+
+    async with gateway.sdk(gateway.key) as sdk:
+        raw = await sdk.chat.completions.with_raw_response.create(
+            model="standard", messages=question()
+        )
+        answered = raw.parse()
+        with pytest.raises(RateLimitError) as raised:
+            await sdk.chat.completions.create(model="standard", messages=question())
+
+    assert answered.choices[0].message.content == "Fine."
+    assert [
+        raw.headers[f"x-ratelimit-{name}-requests"] for name in ("limit", "remaining", "reset")
+    ] == ["1", "0", "1m0s"]
+    refused = raised.value.response.headers
+    wait_ms = int(refused["retry-after-ms"])
+    assert 0 < wait_ms <= 60_000
+    assert int(refused["retry-after"]) == math.ceil(wait_ms / 1_000)
+    assert [
+        refused[f"x-ratelimit-{name}-requests"] for name in ("limit", "remaining", "reset")
+    ] == ["1", "0", reset_after(timedelta(milliseconds=wait_ms))]
+    assert not [name for name in refused if name.startswith("anthropic-")]
 
 
 async def test_a_key_with_as_many_under_way_as_its_plan_allows_is_the_sdks_rate_limit_error(

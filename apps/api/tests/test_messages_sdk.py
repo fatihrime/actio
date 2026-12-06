@@ -1,7 +1,8 @@
 """Anthropic's official Python SDK reads the gateway's messages' paths: proof that a count
 of a request's tokens, a message, whole and streamed, its calls of a program's tools and
 the loop they make, and every error there, are in the form Anthropic's Messages API has
-(ADR 0043, ADR 0044, ADR 0045, ADR 0046). The SDK sends its requests straight to the
+(ADR 0043, ADR 0044, ADR 0045, ADR 0046), and so are the headers that say a key's pace
+(ADR 0048). The SDK sends its requests straight to the
 app, in this process, and tries nothing twice, but where a test says otherwise. And it
 reads the recorded messages of `fixtures/gateway/`, whole and streamed
 (`test_gateway_fixtures.py`), at a transport that hands it a file's bytes.
@@ -15,6 +16,7 @@ No key is written in this file: each is made when the test runs, through the rou
 or drawn as a key is, for one that no row has."""
 
 import asyncio
+import math
 import os
 import secrets
 import string
@@ -516,6 +518,52 @@ async def test_a_key_that_asks_faster_than_its_pace_is_the_sdks_rate_limit_error
         None,
     )
     assert len(gateway.models["standard"].requests) == 1
+
+
+async def test_a_program_reads_its_keys_pace_from_the_raw_response_and_the_refusal(
+    gateway: Gateway,
+) -> None:
+    """The SDK reads none of Anthropic's three headers of a pace itself: a program reads
+    them from the response, as its raw response gives them, and from a refusal's. One a
+    minute: the answer leaves none, and the bucket is full again a minute after it, said
+    in RFC 3339, in UTC and at whole seconds, rounded up; the refusal says none, and its
+    wait in milliseconds too, which the SDK waits out first when it tries again. The app
+    reads the real clock: the moment is held between those around the request."""
+    await accounts.put_on_plan(gateway.db, email=DENIZ["email"], plan="paced")
+    await gateway.db.commit()
+    gateway.models["standard"].script = [TextDelta("Fine."), DONE]
+
+    async with gateway.sdk(gateway.key) as sdk:
+        before = datetime.now(UTC)
+        raw = await sdk.messages.with_raw_response.create(
+            model="standard", max_tokens=64, messages=QUESTION
+        )
+        after = datetime.now(UTC)
+        answered = await raw.parse()
+        with pytest.raises(RateLimitError) as raised:
+            await sdk.messages.create(model="standard", max_tokens=64, messages=QUESTION)
+
+    assert answered.content == [TextBlock(type="text", text="Fine.")]
+    said = [raw.headers[f"anthropic-ratelimit-requests-{name}"] for name in RATE_LIMIT]
+    assert said[:2] == ["1", "0"]
+    full_again = datetime.strptime(said[2], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+    whole_minute = timedelta(minutes=1)
+    assert before.replace(microsecond=0) + whole_minute <= full_again
+    assert full_again <= after.replace(microsecond=0) + whole_minute + timedelta(seconds=1)
+    refused = raised.value.response.headers
+    wait_ms = int(refused["retry-after-ms"])
+    assert 0 < wait_ms <= 60_000
+    assert int(refused["retry-after"]) == math.ceil(wait_ms / 1_000)
+    assert [refused[f"anthropic-ratelimit-requests-{name}"] for name in RATE_LIMIT] == [
+        "1",
+        "0",
+        said[2],
+    ]
+    assert not [name for name in refused if name.startswith("x-ratelimit-")]
+
+
+RATE_LIMIT = ("limit", "remaining", "reset")
+"""What Anthropic's headers of a pace of requests say, each in one of its own."""
 
 
 async def test_with_its_own_retries_the_sdk_asks_a_long_refusal_for_now_once(

@@ -470,6 +470,35 @@ async def test_a_chat_completions_429_says_a_keys_pace_beside_the_other_two(
     assert "limits of its models' providers" in said
 
 
+async def test_each_forms_answers_say_a_keys_pace_in_the_forms_own_headers(
+    description: dict[str, Any],
+) -> None:
+    """The 200 of each route names its form's three headers of a pace of requests, and
+    none of the other form's; its 429 says the pace's wait in milliseconds too, and its
+    tokens left, none (ADR 0048)."""
+    ops = operations(description)
+    own = {
+        "POST /v1/chat/completions": (
+            [f"x-ratelimit-{name}-requests" for name in ("limit", "remaining", "reset")],
+            "anthropic-",
+        ),
+        "POST /v1/messages": (
+            [f"anthropic-ratelimit-requests-{name}" for name in ("limit", "remaining", "reset")],
+            "x-ratelimit-",
+        ),
+    }
+
+    for route, (names, others) in own.items():
+        answered = ops[route]["responses"]["200"]["description"]
+        refused = ops[route]["responses"]["429"]["description"]
+        for name in names:
+            assert f"`{name}`" in answered, (route, name)
+        assert others not in answered, route
+        assert "`retry-after-ms` the same in milliseconds" in refused, route
+        assert f"`{names[1]}` 0" in refused, route
+        assert others not in refused, route
+
+
 async def test_a_chat_completions_429_says_a_keys_answers_at_once_beside_the_other_three(
     description: dict[str, Any],
 ) -> None:

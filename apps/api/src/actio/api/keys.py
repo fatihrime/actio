@@ -5,7 +5,8 @@
 - `GET /api/keys`: the account's keys, how many its plan allows, and the keys it
   revoked last;
 - `DELETE /api/keys/{key_id}`: revoke one, whose row is kept, without its hash;
-- `GET /api/key`: what the key a request carries is, whose, and on which plan.
+- `GET /api/key`: what the key a request carries is, whose, on which plan, and what that
+  plan lets it ask of the developer gateway.
 
 The first three take a session, never a key: a key can't make, list or revoke keys. The
 first takes the account's password too, so that a session alone can't make a key, and
@@ -157,13 +158,32 @@ class KeyAccount(Described):
     """Its email address."""
 
 
+class KeyLimits(Described):
+    """How often, and how many requests at once, the plan of the key's account lets one
+    key ask the developer gateway. Each key of the account has the whole of each, and a
+    key's chat completions and its messages are counted together."""
+
+    requests_a_minute: int | None
+    """How many chat completions and messages the key may ask for in a minute: that many
+    at once, and then one more each time that share of the minute passes, one a second
+    for 60. One counts whether it is answered or not, unless it is refused for its form,
+    for something it asks that isn't taken here, or for naming no model on offer. Nothing
+    else the key asks counts. Empty when the plan sets no such limit."""
+    answers_at_once: int | None
+    """How many requests the key may have under way at once, each from when its pace
+    lets it in until it is answered. Empty when the plan sets no such limit."""
+
+
 class KeyInUse(KeyOut):
-    """The key a request carries: what it is, whose it is, and the plan that lets it be
-    used."""
+    """The key a request carries: what it is, whose it is, the plan that lets it be
+    used, and what that plan lets it ask."""
 
     account: KeyAccount
     plan: PlanOut
     """The plan of the key's account, as `GET /api/usage` names it."""
+    limits: KeyLimits
+    """What the plan lets the key ask of the developer gateway, as it says now: a change
+    of plan holds from the key's next request."""
 
 
 class MakeKey(Body):
@@ -282,9 +302,10 @@ async def revoke_key(
 
 @router.get("/api/key", responses=NO_KEY)
 async def get_key(used: CurrentKey) -> KeyInUse:
-    """What the API key this request carries is, whose it is, and the plan that lets it
-    be used. It takes a key, in `Authorization: Bearer …` or in `x-api-key`, and no
-    session: a session's cookie is not looked at."""
+    """What the API key this request carries is, whose it is, the plan that lets it be
+    used, and how often and how many at once that plan lets it ask the developer gateway.
+    It takes a key, in `Authorization: Bearer …` or in `x-api-key`, and no session: a
+    session's cookie is not looked at. It takes nothing of the key's pace."""
     holder = used.holder
     return KeyInUse(
         id=holder.key_id,
@@ -295,6 +316,10 @@ async def get_key(used: CurrentKey) -> KeyInUse:
         spent=KeySpent(credits=holder.spent_credits, requests=holder.spent_requests),
         account=KeyAccount(id=holder.user_id, email=holder.email),
         plan=PlanOut(id=used.plan.name, title=used.plan.title),
+        limits=KeyLimits(
+            requests_a_minute=used.plan.key_requests_a_minute,
+            answers_at_once=used.plan.key_answers_at_once,
+        ),
     )
 
 
