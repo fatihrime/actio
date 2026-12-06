@@ -394,10 +394,11 @@ async def test_a_refusal_for_its_pace_leaves_nothing_behind_and_says_nothing(
     db: AsyncSession,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """No model asked, no id made, nothing held, no row of the ledger, nothing taken of
-    the model's budget, no task of a request's, and no line in the log: a program can
-    bring a refusal about at will, as fast as it asks. All but the log as the request
-    before it left them."""
+    """No model asked, nothing held, no row of the ledger, nothing taken of the model's
+    budget, no task of a request's, and no line in the log: a program can bring a refusal
+    about at will, as fast as it asks. All but the log as the request before it left
+    them; and one id made, as every request on the gateway is named as it comes in
+    (ADR 0050), the one its answer says, and no other."""
     model = lineup.add("standard", TextDelta("Fine."), DONE, budget={"requests_a_minute": 10})
     catalog = lineup.catalog()
     # A session the usage can say: a plan without one has no window to read.
@@ -411,7 +412,8 @@ async def test_a_refusal_for_its_pace_leaves_nothing_behind_and_says_nothing(
 
     assert refused.json() == ONCE_A_MINUTE
     assert len(model.requests) == 1
-    assert server_ids.made == made
+    assert server_ids.made == [*made, server_ids.number(len(made) + 1)]
+    assert refused.headers["x-request-id"] == str(server_ids.made[-1])
     assert await opened.session() == (17, 0)
     assert await rows(db) == 1
     budget = catalog.get("standard").budget
@@ -814,6 +816,7 @@ async def test_every_answer_past_the_take_says_what_it_left_and_none_without_a_p
     gateway: Gateway,
     lineup: Any,
     clock: Any,
+    server_ids: Any,
     monkeypatch: pytest.MonkeyPatch,
     case: str,
     pace: int | None,
@@ -822,7 +825,9 @@ async def test_every_answer_past_the_take_says_what_it_left_and_none_without_a_p
     store that couldn't be reached, its answer says what its take left, two tokens and a
     bucket full again in 20 s, beside its own headers, in OpenAI's names alone. Refused
     for the number, it is the second, the first under way: one left, 40 s. On a plan
-    without a pace, the same answer says nothing of one."""
+    without a pace, the same answer says nothing of one. Either way, it names its request
+    in one line of `x-request-id`, by the id the app made next as it came in, and says no
+    `request-id` (ADR 0050)."""
     hold = asyncio.Event()
     script: list[Any] = [TextDelta("Fine."), DONE]
     body = asked()
@@ -867,6 +872,7 @@ async def test_every_answer_past_the_take_says_what_it_left_and_none_without_a_p
     if case == "its number under way":
         under_way = opened.asking()
         await asyncio.wait_for(model.waiting.wait(), PATIENCE_S)
+    request_id = server_ids.number(len(server_ids.made) + 1)
 
     try:
         response = await opened.ask(body)
@@ -876,6 +882,8 @@ async def test_every_answer_past_the_take_says_what_it_left_and_none_without_a_p
         assert (await asyncio.wait_for(under_way, PATIENCE_S)).status_code == 200
 
     assert response.status_code == PAST_THE_PACE[case], response.text
+    assert response.headers.get_list("x-request-id") == [str(request_id)]
+    assert "request-id" not in response.headers
     if pace is None:
         assert pace_headers(response) == {}
     elif case == "its number under way":

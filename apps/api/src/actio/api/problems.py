@@ -20,26 +20,34 @@ where it is a 422 problem document everywhere else (ADR 0035).
 
 And on the gateway's messages' paths, `/v1/messages` and every path below it, where
 programs that speak Anthropic's Messages API ask: there the same error is Anthropic's,
-with the same status and headers, its `detail` as its `message`. Its code, its param and
-its extra members have no place there, and are left out. A body that isn't of the
-expected form is a 400 there too, in the words OpenAI's says it in, which name the place
-of the first thing wrong (ADR 0043).
+with the same status and headers, its `detail` as its `message`, and the request's id
+beside them, `request_id`. Its code, its param and its extra members have no place
+there, and are left out. A body that isn't of the expected form is a 400 there too, in
+the words OpenAI's says it in, which name the place of the first thing wrong (ADR 0043).
 
 The form is chosen here, where the response is made, from the request's path
 (`on_the_messages`, then `on_the_gateway`), never where the error is raised: so code
 raises a `Problem` whatever the route, and a route nobody thought of can't answer a
-program in the wrong form (ADR 0034).
+program in the wrong form (ADR 0034). So is the header every answer on the gateway names
+its request in, by the same path, read once for both (`path_of`, `request_id_header`):
+`request-id` on the messages' paths and `x-request-id` on the rest of `/v1/`, which
+`actio.api.request_ids` says, and none elsewhere (ADR 0050). The request's id is kept in
+its scope (`keep_request_id`), and read here (`request_id_of`), by the routes and by the
+errors that say it.
 
 A mistake of the API's own, an exception nobody caught, is a 500 in the same form, in
 words of its own (`NOT_CAUGHT`), which say nothing of the exception: its text may quote
 what people wrote. The exception goes on out of the app after its response, so the
-server logs it with its trace, once, as before (ADR 0034, revision of 2026-12-03).
+server logs it with its trace, once, as before (ADR 0034, revision of 2026-12-03). That
+answer is sent outside every middleware the app adds: it says `Cache-Control: no-store`
+itself, and on the gateway the header that names its request.
 
 The API's description of itself (OpenAPI) says the same: :func:`install` gives every
 error response the `Problem` schema, or under `/v1/` OpenAI's error, and on the messages'
 paths Anthropic's, where the framework would describe a body this API never sends.
 """
 
+import uuid
 from collections.abc import Callable
 from http import HTTPStatus
 from typing import Any
@@ -49,7 +57,9 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import ConfigDict
 from pydantic.json_schema import models_json_schema
+from starlette.datastructures import URL
 from starlette.exceptions import HTTPException
+from starlette.types import Scope
 
 from actio.api import anthropic_format, openai_format
 from actio.api.described import Described
@@ -79,6 +89,65 @@ def on_the_messages(path: str) -> bool:
     """Whether a request's path is among the gateway's messages' paths, whose errors are
     Anthropic's: asked before `on_the_gateway`, which is true of them too."""
     return path == MESSAGES or path.startswith(f"{MESSAGES}/")
+
+
+def path_of(scope: Scope) -> str:
+    """The path a request's surface is told by: its URL's, as the framework's
+    `Request.url` reads it, which is the path the server hands the app, percent-decoded,
+    with a tab or a line break left out, and `?`, `#` and `\\` escaped. One reading for
+    the form of its errors and for the header that names it (`request_id_header`), so
+    that the two never disagree."""
+    return URL(scope=scope).path
+
+
+def request_id_header(path: str) -> str | None:
+    """The header an answer to a request at `path` names its request in, in the name of
+    its surface's form (ADR 0050): Anthropic's on the messages' paths, asked first, and
+    OpenAI's on the rest of the gateway. `None` elsewhere, where a request is named by no
+    id."""
+    if on_the_messages(path):
+        return anthropic_format.REQUEST_ID
+    if on_the_gateway(path):
+        return openai_format.REQUEST_ID
+    return None
+
+
+_REQUEST_ID = "actio.request_id"
+"""Where a request's id is kept in its scope, once it is made."""
+
+
+def keep_request_id(scope: Scope, request_id: uuid.UUID) -> None:
+    """Keep the id a request was named by when it came in, in its scope: the very scope
+    every middleware inside, the route and the handler of a mistake nobody caught are
+    given (`actio.api.request_ids`)."""
+    scope[_REQUEST_ID] = request_id
+
+
+def request_id_of(scope: Scope) -> uuid.UUID | None:
+    """The id the request of `scope` was named by when it came in, or `None` for a request
+    that has none: one outside the gateway."""
+    kept: uuid.UUID | None = scope.get(_REQUEST_ID)
+    return kept
+
+
+def request_id_said(scope: Scope) -> dict[str, str]:
+    """The header that names the request of `scope`, by its id, in the name of its
+    surface's form, as the id is written in the log: none for a request that has no
+    id."""
+    named_in = request_id_header(path_of(scope))
+    request_id = request_id_of(scope)
+    if named_in is None or request_id is None:
+        return {}
+    return {named_in: str(request_id)}
+
+
+def _named(request: Request) -> uuid.UUID:
+    """The id of a request on the gateway's messages' paths, which every one there has."""
+    request_id = request_id_of(request.scope)
+    # Named before anything of the app ran, in `actio.api.request_ids`: an app without
+    # that middleware has no request's id to say.
+    assert request_id is not None  # noqa: S101 - every request on the gateway is named
+    return request_id
 
 
 class ProblemDocument(Described):
@@ -158,12 +227,14 @@ def error_response(
     **extra: Any,
 ) -> JSONResponse:
     """The error, in the form of the request's surface: Anthropic's on the messages'
-    paths, with its words alone; OpenAI's under the rest of `/v1/`, without the extra
-    members; and a problem document, without the code and the param, everywhere
-    else."""
-    path = request.url.path
+    paths, with its words alone and the request's id; OpenAI's under the rest of `/v1/`,
+    without the extra members; and a problem document, without the code and the param,
+    everywhere else."""
+    path = path_of(request.scope)
     if on_the_messages(path):
-        return anthropic_format.error_response(status, detail, headers=headers)
+        return anthropic_format.error_response(
+            status, detail, request_id=_named(request), headers=headers
+        )
     if on_the_gateway(path):
         return openai_format.error_response(status, detail, code=code, param=param, headers=headers)
     return problem_response(status, detail, headers=headers, **extra)
@@ -273,10 +344,11 @@ def install(app: FastAPI, *, also: Callable[[dict[str, Any]], None] | None = Non
         # `param`, which its SDKs read (ADR 0035); on the messages' paths the same 400 and
         # the same words in Anthropic's form, which has no place for `param`: the words
         # name the place (ADR 0043); a problem document everywhere else.
-        if on_the_messages(request.url.path):
+        path = path_of(request.scope)
+        if on_the_messages(path):
             said, _ = openai_format.what_is_wrong(error.errors(), error.body)
-            return anthropic_format.error_response(400, said)
-        if on_the_gateway(request.url.path):
+            return anthropic_format.error_response(400, said, request_id=_named(request))
+        if on_the_gateway(path):
             said, param = openai_format.what_is_wrong(error.errors(), error.body)
             return openai_format.error_response(400, said, param=param)
         errors = [
@@ -294,6 +366,8 @@ def install(app: FastAPI, *, also: Callable[[dict[str, Any]], None] | None = Non
         # its trace, once, as it always did: no line of the log here, which would say it
         # twice. Nothing of the exception is said, its text or its kind: its text may
         # quote what people wrote. Never a cancellation, which is no `Exception`. It says
-        # `no-store` itself: it is sent outside every middleware the app adds, the one
-        # that says it of every other response among them (`actio.api.no_store`).
-        return error_response(request, 500, NOT_CAUGHT, headers={"Cache-Control": NO_STORE})
+        # `no-store` itself, and on the gateway the header that names its request: it is
+        # sent outside every middleware the app adds, the two that say those of every
+        # other response among them (`actio.api.no_store`, `actio.api.request_ids`).
+        headers = {"Cache-Control": NO_STORE, **request_id_said(request.scope)}
+        return error_response(request, 500, NOT_CAUGHT, headers=headers)

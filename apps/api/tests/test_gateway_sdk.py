@@ -9,8 +9,11 @@ each at a transport that hands it a file's bytes.
 
 The SDK chooses its exception's class by the status alone, and reads `message`, `type`,
 `param` and `code` from the body's `error` member: so a refusal is one of its own kind,
-with what it says. A stream's error has no status: it is the SDK's `APIError`. What the
-gateway answers, member by member, is `test_gateway_api.py`'s.
+with what it says. A stream's error has no status: it is the SDK's `APIError`. It reads a
+request's id from `x-request-id`, which every answer under `/v1/` but the messages'
+says (ADR 0050): the app makes its ids from 1 (`server_ids`), so a test knows a
+request's beforehand. What the gateway answers, member by member, is
+`test_gateway_api.py`'s.
 
 No key is written in this file: each is made when the test runs, through the routes,
 or drawn as a key is, for one that no row has."""
@@ -47,6 +50,7 @@ from openai.types.chat import ChatCompletion, ChatCompletionChunk
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from actio.api import gateway as gateway_routes
+from actio.api.dependencies import get_new_id
 from actio.api.openai_format import reset_after
 from actio.api.rate_limits import in_words
 from actio.app import create_app
@@ -110,6 +114,13 @@ class Gateway:
     models: dict[str, Any]
     sent: list[str]
     """The path of each request any of the SDK's clients sent, in order."""
+    ids: Any
+    """The ids the app makes, from 1 (`server_ids`): a request on the gateway is named by
+    the next as it comes in, and a key made by one."""
+
+    def coming(self) -> str:
+        """The id the next request on the gateway is named by, as its answer says it."""
+        return str(self.ids.number(len(self.ids.made) + 1))
 
     def sdk(self, key: str, *, retries: int = 0, as_served: bool = False) -> AsyncOpenAI:
         """The SDK's async client, with `key`, sending its requests straight to the app,
@@ -145,6 +156,7 @@ async def gateway(
     plans_with: Any,
     lineup: Any,
     db: AsyncSession,
+    server_ids: Any,
 ) -> AsyncIterator[Gateway]:
     assert migrated == settings.database_url.get_secret_value()
     standard = lineup.add("standard", thinking=True)
@@ -157,6 +169,8 @@ async def gateway(
         catalog=lineup.catalog(),
         plans=plans_with(plans=DEV | PACED | ONE_AT_A_TIME, models=lineup.names),
     )
+    # So that a test knows a request's id beforehand.
+    app.dependency_overrides[get_new_id] = lambda: server_ids
     async with (
         app.router.lifespan_context(app),
         httpx2.AsyncClient(
@@ -172,7 +186,7 @@ async def gateway(
         )
         assert made.status_code == 201, made.text
         models = {"standard": standard, "rationed": rationed}
-        yield Gateway(app, settings, made.json()["key"], db, models, [])
+        yield Gateway(app, settings, made.json()["key"], db, models, [], server_ids)
 
 
 async def test_the_sdk_lists_the_models_and_reads_one(gateway: Gateway) -> None:
@@ -275,6 +289,30 @@ async def test_the_sdk_reads_a_whole_answer_as_its_chat_completion(gateway: Gate
     ) == (12, 5, 17)
     assert answered.usage.prompt_tokens_details is not None
     assert answered.usage.prompt_tokens_details.cached_tokens == 0
+
+
+async def test_the_sdk_reads_each_requests_id_as_the_test_knew_it(gateway: Gateway) -> None:
+    """A chat completion's `_request_id`, and an error's `request_id`, a model nobody
+    offers and a key no row has, which the SDK reads from `x-request-id`: each the id its
+    request was named by as it came in, the next of the app's, which a chat completion's
+    own `id` ends with (ADR 0050)."""
+    gateway.models["standard"].script = [TextDelta("Four."), DONE]
+
+    async with gateway.sdk(gateway.key) as sdk:
+        asked_as = gateway.coming()
+        answered = await sdk.chat.completions.create(model="standard", messages=question())
+        missing_as = gateway.coming()
+        with pytest.raises(NotFoundError) as missing:
+            await sdk.chat.completions.create(model="zeppelin", messages=question())
+    unknown_as = gateway.coming()
+    async with gateway.sdk(never_made()) as sdk:
+        with pytest.raises(AuthenticationError) as unknown:
+            await sdk.models.list()
+
+    assert answered._request_id == asked_as
+    assert answered.id == f"chatcmpl-{asked_as}"
+    assert (missing.value.request_id, unknown.value.request_id) == (missing_as, unknown_as)
+    assert len({asked_as, missing_as, unknown_as}) == 3
 
 
 @pytest.mark.parametrize(

@@ -4,7 +4,8 @@
 // nothing twice, which costs the account nothing, and is given a message by the fake
 // model, whole and streamed through the proxy as it is written, which the account's
 // usage counts, and so does the key itself, and which says the key's pace in Anthropic's
-// headers (ADR 0048), and the account's usage in Actio's own (ADR 0049); a program's loop
+// headers (ADR 0048), and the account's usage in Actio's own (ADR 0049), and names its
+// request by the id the SDK reads (ADR 0050); a program's loop
 // of tools runs through it,
 // streamed; a stream that breaks off is the SDK's error; and the refusals there are
 // Anthropic's errors, which the SDK reads, and the proxy's refusal of a body too large,
@@ -50,6 +51,11 @@ function neverMade(): string {
     );
   return `act_${run(8)}_${run(43)}`;
 }
+
+/** A request's id, as every answer under `/v1/` names its request (ADR 0050): a UUID, in
+ * lower case, with its hyphens, as the API's log writes it. */
+const REQUEST_ID =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /** What `asked` was refused with: the test fails if it was answered. */
 async function refusal(asked: Promise<unknown>): Promise<unknown> {
@@ -102,6 +108,11 @@ test("a key made in the page counts a request's tokens with Anthropic's SDK, thr
   expect(Object.keys(count)).toEqual(["input_tokens"]);
   expect(Number.isInteger(count.input_tokens)).toBe(true);
   expect(count.input_tokens).toBeGreaterThan(0);
+  // Each count names its request, which the SDK reads from `request-id` as the
+  // answer's `_request_id`, not enumerated with its members (ADR 0050).
+  expect(count._request_id).toMatch(REQUEST_ID);
+  expect(again._request_id).toMatch(REQUEST_ID);
+  expect(again._request_id).not.toBe(count._request_id);
   // A guess, the same each time, and the instructions are counted too.
   expect(again.input_tokens).toBe(count.input_tokens);
   expect(withInstructions.input_tokens).toBeGreaterThan(count.input_tokens);
@@ -126,7 +137,11 @@ test("a key made in the page is given a whole message with Anthropic's SDK, whic
   const sdk = messagesAt(await make(keys, "SDK"), baseURL);
 
   const sent = Date.now();
-  const { data: answered, response } = await sdk.messages
+  const {
+    data: answered,
+    response,
+    request_id: requestId,
+  } = await sdk.messages
     .create({
       model: "standard",
       max_tokens: 64,
@@ -134,6 +149,12 @@ test("a key made in the page is given a whole message with Anthropic's SDK, whic
     })
     .withResponse();
   const received = Date.now();
+
+  // The SDK reads the request's id from `request-id`, through the proxy: the one the
+  // message's own id ends with, and the API's log names the request by (ADR 0050).
+  expect(requestId).toMatch(REQUEST_ID);
+  expect(answered.id).toBe(`msg_${requestId ?? ""}`);
+  expect(response.headers.get("x-request-id")).toBeNull();
 
   // Through the proxy, what the message's take left of the key's pace, in Anthropic's
   // names alone: the stack's 20 a minute, this key's first, so 19 left, and the bucket
@@ -400,7 +421,9 @@ test("a streamed message that breaks off after its first words is the SDK's erro
     type: "api_error",
     apiMessage:
       "The answer broke off: nothing more of it came from the model's server. Try again in a moment.",
-    requestID: null,
+    // The stream's `error` event says no id: the SDK reads the stream's `request-id`
+    // header for it (ADR 0050).
+    requestID: expect.stringMatching(REQUEST_ID),
   });
 });
 
@@ -419,12 +442,15 @@ test("a key no row has is the SDK's authentication error, and a body too large f
     status: 401,
     type: "authentication_error",
     apiMessage: "This API key isn't known: it may be mistyped, or revoked.",
-    requestID: null,
+    // Named as it came in, before its key was looked at (ADR 0050).
+    requestID: expect.stringMatching(REQUEST_ID),
   });
 
+  // The proxy refuses it before any of it reaches the API: it names no request.
   const tooLarge = await request.post("/v1/messages/count_tokens", TOO_LARGE);
   expect(tooLarge.status()).toBe(413);
   expect(tooLarge.headers()["content-type"]).toBe("application/json");
+  expect(tooLarge.headers()["request-id"]).toBeUndefined();
   expect(await tooLarge.json()).toEqual({
     type: "error",
     error: { type: "request_too_large", message: TOO_MUCH },
@@ -470,9 +496,13 @@ test("the proxy refuses a body too large in the form the API answers the same pa
   const missing = await request.get(nowhere);
   expect(missing.status()).toBe(404);
   expect(missing.headers()["content-type"]).toBe("application/json");
+  // The API's own answer names its request, in its header and its body (ADR 0050).
+  const named = missing.headers()["request-id"];
+  expect(named).toMatch(REQUEST_ID);
   expect(await missing.json()).toEqual({
     type: "error",
     error: { type: "not_found_error", message: "Not Found" },
+    request_id: named,
   });
   const refused = await request.post(nowhere, TOO_LARGE);
   expect(refused.status()).toBe(413);

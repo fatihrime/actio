@@ -7,7 +7,8 @@
 // the fake's calls of the program's own tools, with the thought's signature a call comes
 // with, which goes back with it to the server of a model that is sent it, as often as
 // its pace allows, which each answer says in OpenAI's headers (ADR 0048), beside the
-// account's usage in Actio's own (ADR 0049), and as many at
+// account's usage in Actio's own (ADR 0049) and its request's id, which the SDK reads
+// (ADR 0050), and as many at
 // once as it may have under way; and the gateway's
 // refusals are OpenAI's errors, which the SDK reads, the proxy's refusal of a body too
 // large among them, and so is a model's server's refusal of an answer for its use of
@@ -51,6 +52,11 @@ function neverMade(): string {
     );
   return `act_${run(8)}_${run(43)}`;
 }
+
+/** A request's id, as every answer under `/v1/` names its request (ADR 0050): a UUID, in
+ * lower case, with its hyphens, as the API's log writes it. */
+const REQUEST_ID =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /** What `asked` was refused with: the test fails if it was answered. */
 async function refusal(asked: Promise<unknown>): Promise<unknown> {
@@ -126,10 +132,20 @@ test("a key made in the page is given a whole answer with OpenAI's SDK, which th
   const sdk = gateway(await make(keys, "SDK"), baseURL);
 
   const sent = Date.now();
-  const { data: answered, response } = await sdk.chat.completions
+  const {
+    data: answered,
+    response,
+    request_id: requestId,
+  } = await sdk.chat.completions
     .create({ model: "standard", messages: question("Name a bike part.") })
     .withResponse();
   const received = Date.now();
+
+  // The SDK reads the request's id from `x-request-id`, through the proxy: the one the
+  // answer's own id ends with, and the API's log names the request by (ADR 0050).
+  expect(requestId).toMatch(REQUEST_ID);
+  expect(answered.id).toBe(`chatcmpl-${requestId ?? ""}`);
+  expect(response.headers.get("request-id")).toBeNull();
 
   // Through the proxy, the account's usage once the answer is counted, in headers of
   // Actio's own (ADR 0049): the stack's 500 credits a session and 5,000 a week, a credit
@@ -216,6 +232,10 @@ test("a model asked in another's place names itself, and the gateway refuses wha
   });
   expect(answered.model).toBe("standard");
   expect(answered.choices[0]?.message.content).toBe("Echo: Who answers?");
+  // The answer's `_request_id`, which the SDK reads from `x-request-id`: the id its own
+  // id ends with (ADR 0050).
+  expect(answered._request_id).toMatch(REQUEST_ID);
+  expect(answered.id).toBe(`chatcmpl-${answered._request_id ?? ""}`);
 
   const nobodyOffers = await refusal(
     sdk.chat.completions.create({
@@ -224,7 +244,14 @@ test("a model asked in another's place names itself, and the gateway refuses wha
     }),
   );
   expect(nobodyOffers).toBeInstanceOf(NotFoundError);
-  expect(nobodyOffers).toMatchObject({ status: 404, code: "model_not_found" });
+  expect(nobodyOffers).toMatchObject({
+    status: 404,
+    code: "model_not_found",
+    requestID: expect.stringMatching(REQUEST_ID),
+  });
+  expect((nobodyOffers as NotFoundError).requestID).not.toBe(
+    answered._request_id,
+  );
 });
 
 /** What the account has used of its session, and has held, as the page's own read of
@@ -1115,16 +1142,19 @@ test("a key no row has is the SDK's authentication error, and a body too large f
     code: "invalid_api_key",
     param: null,
     message: "401 This API key isn't known: it may be mistyped, or revoked.",
+    // Named as it came in, before its key was looked at (ADR 0050).
+    requestID: expect.stringMatching(REQUEST_ID),
   });
 
   // Two and a half million bytes: more than the proxy lets through in one request, which
-  // it refuses before any of it reaches the API.
+  // it refuses before any of it reaches the API, and so names no request.
   const tooLarge = await request.post("/v1/models", {
     data: "a".repeat(2_500_000),
     headers: { "Content-Type": "application/json" },
   });
   expect(tooLarge.status()).toBe(413);
   expect(tooLarge.headers()["content-type"]).toBe("application/json");
+  expect(tooLarge.headers()["x-request-id"]).toBeUndefined();
   expect(await tooLarge.json()).toEqual({
     error: {
       message:

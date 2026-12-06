@@ -11,7 +11,7 @@ from fastapi import Depends, Request, Response
 from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from actio.api.problems import Problem
+from actio.api.problems import Problem, request_id_of
 from actio.catalog import Catalog
 from actio.chat.events import TurnEvents
 from actio.chat.readers import TurnReaders
@@ -67,6 +67,15 @@ def get_new_id() -> Callable[[], uuid.UUID]:
     return new_id
 
 
+def get_request_id(request: Request) -> uuid.UUID:
+    """The id a request on the gateway was named by as it came in, by the maker `NewId`
+    gives, before any route (`actio.api.request_ids`)."""
+    request_id = request_id_of(request.scope)
+    # Every request on the gateway is named before anything of the app runs.
+    assert request_id is not None  # noqa: S101 - a route on the gateway's paths has one
+    return request_id
+
+
 def get_passwords(request: Request) -> Passwords:
     passwords: Passwords = request.app.state.passwords
     return passwords
@@ -112,6 +121,9 @@ Now = Annotated[datetime, Depends(get_now)]
 Clock = Annotated[Callable[[], datetime], Depends(get_clock)]
 """For a route that lasts: a streamed answer ends later than it began."""
 NewId = Annotated[Callable[[], uuid.UUID], Depends(get_new_id)]
+RequestId = Annotated[uuid.UUID, Depends(get_request_id)]
+"""For a route on the gateway: the id its request was named by as it came in, which its
+answer's header, the log's lines, its row of the ledger and its place under way say."""
 AppSettings = Annotated[Settings, Depends(get_settings)]
 AppResources = Annotated[Resources, Depends(get_resources)]
 PasswordHashing = Annotated[Passwords, Depends(get_passwords)]

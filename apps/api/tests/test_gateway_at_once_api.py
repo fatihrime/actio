@@ -1313,9 +1313,9 @@ async def test_a_refusal_for_what_is_under_way_leaves_nothing_behind_and_says_no
 ) -> None:
     """No model asked, nothing held of the credits, no row of the ledger, nothing taken
     of the model's budget, no task of a request's, and no line in the log: all as the
-    request under way left them. It has used an id, and taken a token of its key's pace,
-    as every request past its model's name does: three a minute, and two taken, as
-    Valkey holds the pace."""
+    request under way left them. It has used an id, as every request under `/v1/` does
+    (ADR 0050), and taken a token of its key's pace, as every request past its model's
+    name does: three a minute, and two taken, as Valkey holds the pace."""
     hold = asyncio.Event()
     model = lineup.add("standard", hold, TextDelta("Fine."), DONE, budget={"requests_a_minute": 10})
     catalog = lineup.catalog()

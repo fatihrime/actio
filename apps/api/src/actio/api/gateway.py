@@ -23,7 +23,10 @@ one that anyone can call (ADR 0033). The count costs nothing, and takes nothing 
 a key may ask. A chat completion and a message count against their key's own pace, when
 the plan of the key's account says one (ADR 0039), and against what their key has under
 way at once, when the plan says how many it may (ADR 0040): one bucket and one set for
-both, so that a key has its plan's numbers once, whichever form it speaks.
+both, so that a key has its plan's numbers once, whichever form it speaks. Each request
+here is named by one id before any route (`RequestId`, ADR 0050): the one its answer's
+header says, every line of the log about it, its row of the ledger and its place under
+way, and its answer's `id`, after `chatcmpl-` or `msg_`.
 
 A chat completion and a message are asked by one body (`_ask`), each from what its form
 read of the request, in neutral terms (`_Wanted`), and with the few words of its form
@@ -137,8 +140,8 @@ from actio.api.dependencies import (
     Database,
     KeyUse,
     Models,
-    NewId,
     Now,
+    RequestId,
     Runner,
     Usage,
 )
@@ -558,7 +561,7 @@ async def create_chat_completion(
     resources: AppResources,
     clock: Clock,
     now: Now,
-    new_id: NewId,
+    request_id: RequestId,
 ) -> ChatCompletion | Response:
     """An answer to the request's messages, in the form OpenAI's API gives a chat
     completion: whole, or with `stream: true` as it is written, as OpenAI's API streams
@@ -632,7 +635,7 @@ async def create_chat_completion(
         resources=resources,
         clock=clock,
         now=now,
-        new_id=new_id,
+        request_id=request_id,
     )
     # As its stream, from its first piece on, or as the 499 of a program that hung up;
     # otherwise whole, here, with the headers `response` is given.
@@ -743,7 +746,7 @@ async def create_message(
     resources: AppResources,
     clock: Clock,
     now: Now,
-    new_id: NewId,
+    request_id: RequestId,
 ) -> AnthropicMessageResponse | Response:
     """An answer to the request's messages, in the form Anthropic's Messages API gives a
     message: a block for each part of what the model wrote, in its order, what it
@@ -830,7 +833,7 @@ async def create_message(
         resources=resources,
         clock=clock,
         now=now,
-        new_id=new_id,
+        request_id=request_id,
     )
     # As its stream, from its first piece on, or as the 499 of a program that hung up, as
     # for a chat completion; otherwise whole, here, with the headers `response` is given.
@@ -1008,7 +1011,7 @@ async def _ask(
     resources: Resources,
     clock: Callable[[], datetime],
     now: datetime,
-    new_id: Callable[[], uuid.UUID],
+    request_id: uuid.UUID,
 ) -> _Asked:
     """Ask the models for what a request of the gateway's `wanted`, as a turn is asked,
     in `start_turn`'s order, whichever form it was asked in, and wait for the first of
@@ -1025,9 +1028,10 @@ async def _ask(
     a program that hung up.
 
     The model by its name as it is, never the default model's; the key's own pace; the
-    request's id and its place among what its key has under way; the line that says which
-    key asked; the model's chain by what is known of it, and none ready; reasoning, and
-    tools, asked of models that can't; Actio's guess at the prompt; the look at the
+    request's place among what its key has under way, by `request_id`, the id the request
+    was named by as it came in; the line that says which key asked; the model's chain by
+    what is known of it, and none ready; reasoning, and tools, asked of models that
+    can't; Actio's guess at the prompt; the look at the
     budgets, a provider's own wait, the breakers and the one rule, and the refusal for
     now; the credits held; the request's session committed; the models' requests; and the
     request handed to the runner, which runs it in `_asked`."""
@@ -1044,11 +1048,10 @@ async def _ask(
     # What the take left of the bucket goes on every answer from here: a refusal below,
     # and the request's answer (`_Asked`).
     paced = await _take_a_token(limits, key, said)
-    # Made here, since the request takes its place among what its key has under way by
-    # its id: one refused for that has used an id, and nothing else.
-    request_id = new_id()
     # Right after the pace, so that a request refused for its pace asks nothing of the
-    # count, and before anything that costs more than the refusal.
+    # count, and before anything that costs more than the refusal. By the request's id,
+    # made as it came in, before any route (`actio.api.request_ids`): the one its answer's
+    # header says, whichever way it ends, and every line of the log below.
     with _saying(paced):
         under_way = await _take_a_place(resources.at_once, key, request_id, now, said.called)
     # Which key asked, once it is past its key's own limits, whose refusals say nothing:

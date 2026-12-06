@@ -77,6 +77,11 @@ LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
 """How the worker writes a record in its log: one line, with the time, the level, the
 logger and the message."""
 
+ACCESS_LINE_NAMED_BY = "actio.api.request_ids.InAccessLine"
+"""The filter of uvicorn's access handler in the API's log, by its dotted path: it gives
+each access line's record the field `request`, ` request <id>` or nothing. Named and not
+imported, so that the roles that serve no HTTP don't load the web framework."""
+
 
 def main(argv: Sequence[str] | None = None) -> None:
     given = sys.argv[1:] if argv is None else argv
@@ -318,12 +323,23 @@ def _log_config(settings: Settings) -> dict[str, Any]:
     writes a line for each request to a model's server, the reloader one for each change,
     and Alembic two each time the database's migration is read.
 
+    And uvicorn's access line of a request under `/v1/` ends with the request's id, the
+    one its answer's header says and Actio's own lines about it say, ` request <id>`: a
+    filter on the access handler (`ACCESS_LINE_NAMED_BY`) gives each record that field,
+    empty for a request that has no id, and the access formatter's `fmt` is uvicorn's own
+    with the field at its end (ADR 0050). The access line of a request that has no id,
+    and every other line of uvicorn's, are as uvicorn writes them.
+
     A copy of uvicorn's, which uvicorn writes into, and given to uvicorn rather than set
     up here: with --reload, the server runs in a process of its own, which sets up its
-    log from uvicorn's config alone.
+    log from uvicorn's config alone. So the filter is named by its dotted path, and
+    imported there.
     """
     level = logging.getLevelNamesMapping()[settings.log_level.upper()]
     config = copy.deepcopy(LOGGING_CONFIG)
+    config["filters"] = {"request": {"()": ACCESS_LINE_NAMED_BY}}
+    config["handlers"]["access"]["filters"] = ["request"]
+    config["formatters"]["access"]["fmt"] += "%(request)s"
     config["formatters"]["actio"] = {"format": LOG_FORMAT}
     config["handlers"]["actio"] = {
         "class": "logging.StreamHandler",

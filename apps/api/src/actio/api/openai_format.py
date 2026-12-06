@@ -1151,6 +1151,12 @@ def error_response(
     return JSONResponse(body.model_dump(), status_code=status, headers=headers)
 
 
+REQUEST_ID = "x-request-id"
+"""The header every answer on the gateway's paths but its messages' names its request in,
+by the id the server's log names it by: the one both of OpenAI's SDKs read a request's id
+from (ADR 0050). Its error has no member for it."""
+
+
 # --- A key's pace, in an answer's headers ---------------------------------------------
 
 

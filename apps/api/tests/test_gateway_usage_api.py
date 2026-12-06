@@ -546,11 +546,18 @@ its last answers are still being made."""
 
 @pytest.mark.parametrize("case", PAST_THE_HOLD)
 async def test_every_answer_past_the_hold_says_the_windows_and_its_cost_where_it_had_ended(
-    gateway: Gateway, lineup: Any, clock: Any, monkeypatch: pytest.MonkeyPatch, case: str
+    gateway: Gateway,
+    lineup: Any,
+    clock: Any,
+    server_ids: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
 ) -> None:
     """Each says the windows, as the account's browser reads them right after, but for a
     stream that has begun, whose headers leave before it ends, and which says the same
-    windows; and each says what it cost where its request had ended with its record."""
+    windows; and each says what it cost where its request had ended with its record.
+    And each names its request in one line of `x-request-id`, by the id the app made
+    next as it came in, and says no `request-id` (ADR 0050)."""
     script: list[Any] = [TextDelta("Fine."), DONE]
     body = asked()
     more: dict[str, Any] = {}
@@ -573,11 +580,14 @@ async def test_every_answer_past_the_hold_says_the_windows_and_its_cost_where_it
     lineup.add("standard", *script)
     catalog = lineup.catalog()
     opened = await opened_past_a_second(gateway, catalog, clock, metered(gateway, catalog, **more))
+    request_id = server_ids.number(len(server_ids.made) + 1)
 
     response = await opened.ask(body)
 
     status, counted = PAST_THE_HOLD[case]
     assert response.status_code == status, response.text
+    assert response.headers.get_list("x-request-id") == [str(request_id)]
+    assert "request-id" not in response.headers
     browser = await as_the_browser_reads(opened)
     said = usage_said(response)
     if case == "a streamed answer":
@@ -608,10 +618,18 @@ have been, by its status: none of them says anything of the account's usage."""
 
 @pytest.mark.parametrize("case", BEFORE_THE_HOLD)
 async def test_nothing_refused_before_the_hold_says_anything_of_the_usage(
-    gateway: Gateway, lineup: Any, clock: Any, monkeypatch: pytest.MonkeyPatch, case: str
+    gateway: Gateway,
+    lineup: Any,
+    clock: Any,
+    server_ids: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
 ) -> None:
     """With both windows in the plan, and a pace where the case needs one: the refusal
-    says no `x-usage-` header, and no read of the windows is made for it."""
+    says no `x-usage-` header, and no read of the windows is made for it. It names its
+    request all the same, a refusal before its key is looked at too: in one line of
+    `x-request-id`, by the id the app made next as it came in, and no `request-id`
+    (ADR 0050)."""
     hold = asyncio.Event()
     script: list[Any] = [TextDelta("Fine."), DONE]
     kind: dict[str, Any] = {}
@@ -666,6 +684,7 @@ async def test_nothing_refused_before_the_hold_says_anything_of_the_usage(
     elif case == "its pace":
         assert (await opened.ask()).status_code == 200
     reads = Reads(monkeypatch)
+    request_id = server_ids.number(len(server_ids.made) + 1)
 
     try:
         response = await asyncio.wait_for(
@@ -683,6 +702,8 @@ async def test_nothing_refused_before_the_hold_says_anything_of_the_usage(
 
     assert response.status_code == BEFORE_THE_HOLD[case], response.text
     assert usage_said(response) == {}
+    assert response.headers.get_list("x-request-id") == [str(request_id)]
+    assert "request-id" not in response.headers
     if under_way is None:
         assert reads.made == 0
 

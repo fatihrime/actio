@@ -1,4 +1,5 @@
 import asyncio
+import contextvars
 import copy
 import functools
 import logging
@@ -19,6 +20,7 @@ import uvicorn
 import uvicorn.config
 
 from actio import cli, worker
+from actio.api.request_ids import InAccessLine
 from actio.core import jobs, schema
 from actio.core.database import create_engine, create_session_factory
 from actio.core.settings import Settings
@@ -218,7 +220,9 @@ def test_the_api_logs_actio_and_the_queue_from_the_settings_level_and_the_rest_f
     migration.
 
     The log is set up as uvicorn sets it up, from what it was given, and records are
-    sent through it. uvicorn's own lines are written as uvicorn writes them, once."""
+    sent through it. uvicorn's own lines are written as uvicorn writes them, once; and
+    its config is uvicorn's own but for its access line, which ends with a request's id
+    (ADR 0050): the access handler's filter, and the access formatter's one more field."""
     calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
     monkeypatch.setattr(uvicorn, "run", lambda *args, **kwargs: calls.append((args, kwargs)))
     monkeypatch.setenv("ACTIO_LOG_LEVEL", level)
@@ -242,9 +246,47 @@ def test_the_api_logs_actio_and_the_queue_from_the_settings_level_and_the_rest_f
         *(f"<time> {logging.getLevelName(at)} {name}: a record of {name}" for name, at in written),
         "ERROR:    a record of uvicorn's",
     ]
+    but_for_the_access_line = copy.deepcopy(uvicorns_own)
+    but_for_the_access_line["handlers"]["access"]["filters"] = ["request"]
+    but_for_the_access_line["formatters"]["access"]["fmt"] += "%(request)s"
     for part in ("formatters", "handlers", "loggers"):
-        assert {name: given[part][name] for name in uvicorns_own[part]} == uvicorns_own[part]
+        assert {name: given[part][name] for name in uvicorns_own[part]} == (
+            but_for_the_access_line[part]
+        )
+    assert given["filters"] == {"request": {"()": cli.ACCESS_LINE_NAMED_BY}}
+    assert f"{InAccessLine.__module__}.{InAccessLine.__qualname__}" == cli.ACCESS_LINE_NAMED_BY
     assert uvicorns_own == uvicorn.config.LOGGING_CONFIG  # given a copy, not its own
+
+
+@pytest.mark.parametrize("role", ["api", "all"])
+def test_an_access_line_made_outside_any_request_is_written_as_uvicorn_writes_it(
+    role: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """In either role, with the log set up as uvicorn sets it up from what it was given: a
+    record of uvicorn's access logger made where no request was ever named, in a context
+    of its own, is uvicorn's own line, to the byte, on stdout as uvicorn writes it there.
+    A request without an id, as one under `/api/`, is written so (ADR 0050)."""
+    calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    monkeypatch.setattr(uvicorn, "run", lambda *args, **kwargs: calls.append((args, kwargs)))
+
+    cli.main(["--role", role])
+
+    [(args, kwargs)] = calls
+    with logging_put_back():
+        uvicorn.Config(*args, **kwargs)  # sets the log up, as `uvicorn.run` does
+        contextvars.Context().run(
+            logging.getLogger("uvicorn.access").info,
+            '%s - "%s %s HTTP/%s" %d',
+            "127.0.0.1:50000",
+            "GET",
+            "/api/healthz",
+            "1.1",
+            200,
+        )
+
+    assert capsys.readouterr().out == (
+        'INFO:     127.0.0.1:50000 - "GET /api/healthz HTTP/1.1" 200 OK\n'
+    )
 
 
 def test_the_worker_role_runs_the_worker_without_the_plans_file(

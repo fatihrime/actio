@@ -2830,15 +2830,24 @@ export interface components {
          * AnthropicErrorResponse
          * @description An error on `/v1/messages` and every path below it, in the form Anthropic's API
          *     answers one, which its SDKs read. It carries the status and the headers of the error,
-         *     such as `WWW-Authenticate` on a 401 and `Allow` on a 405.
+         *     such as `WWW-Authenticate` on a 401 and `Allow` on a 405, and `request-id`, which
+         *     names the request, as every answer on these paths does.
          */
         AnthropicErrorResponse: {
             /**
-             * @description Always `error`. (enum property replaced by openapi-typescript)
-             * @enum {string}
+             * Type
+             * @description Always `error`.
+             * @constant
              */
             type: "error";
             error: components["schemas"]["AnthropicError"];
+            /**
+             * Request Id
+             * @description The id of the request this answers, as its `request-id` header says it: the one
+             *     the server's log names the request by, to give to whoever looks into what
+             *     happened.
+             */
+            request_id: string;
         };
         /**
          * OpenAIError
@@ -2951,6 +2960,20 @@ export interface components {
              * @description The place of the block that stopped.
              */
             index: number;
+        };
+        /**
+         * AnthropicErrorEvent
+         * @description What went wrong once a stream had begun, as its last event: the error the answer
+         *     would have been given whole, with the status it would have had, but for the
+         *     request's id, which the stream's `request-id` header says.
+         */
+        AnthropicErrorEvent: {
+            /**
+             * @description Always `error`. (enum property replaced by openapi-typescript)
+             * @enum {string}
+             */
+            type: "error";
+            error: components["schemas"]["AnthropicError"];
         };
         /**
          * AnthropicInputJsonDelta
@@ -3115,7 +3138,7 @@ export interface components {
             cache_read_input_tokens: number;
         };
         /** @description One event of a streamed message, as Anthropic's API streams one: the JSON of its `data:` line, whose `type` names the event, as the `event:` line before it does. `message_start` comes with the model's first piece; then, for each block of the answer, `content_block_start`, a `content_block_delta` for each piece, or of a call of a tool one with all of its input, and `content_block_stop`; then `message_delta` and `message_stop`, once the answer is whole and counted. What goes wrong once the stream has begun is its last event, `error`, and nothing comes after it. */
-        AnthropicStreamEvent: components["schemas"]["AnthropicMessageStartEvent"] | components["schemas"]["AnthropicContentBlockStartEvent"] | components["schemas"]["AnthropicContentBlockDeltaEvent"] | components["schemas"]["AnthropicContentBlockStopEvent"] | components["schemas"]["AnthropicMessageDeltaEvent"] | components["schemas"]["AnthropicMessageStopEvent"] | components["schemas"]["AnthropicErrorResponse"];
+        AnthropicStreamEvent: components["schemas"]["AnthropicMessageStartEvent"] | components["schemas"]["AnthropicContentBlockStartEvent"] | components["schemas"]["AnthropicContentBlockDeltaEvent"] | components["schemas"]["AnthropicContentBlockStopEvent"] | components["schemas"]["AnthropicMessageDeltaEvent"] | components["schemas"]["AnthropicMessageStopEvent"] | components["schemas"]["AnthropicErrorEvent"];
         /**
          * AnthropicTextDelta
          * @description The next piece of the model's words, in a block of type `text`.

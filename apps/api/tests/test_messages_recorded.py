@@ -33,6 +33,7 @@ without a test saying so:
 
 import json
 import re
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -270,7 +271,8 @@ def test_every_member_of_a_streamed_message_is_one_anthropics_stream_has() -> No
     events of that kind, with a value of a JSON type found there; but the one member of
     the gateway's own, on a signed call's block, and no other. An `error` event, which
     no real stream recorded here ends with, is held to the body of the real refusal, the
-    same error as a status."""
+    same error as a status, which has the request's id beside it, where the event
+    doesn't (below)."""
     refusal = members(body_of(REAL / "not_found.json"))
     found: dict[str, Members] = {}
 
@@ -402,13 +404,33 @@ def test_what_anthropics_whole_message_has_and_the_gateways_do_not() -> None:
     ]
 
 
-def test_an_error_is_anthropics_error_without_the_requests_id() -> None:
-    """The gateway's error for a model nobody offers, a 404, is the real one's but for
-    its words and the request's id, which nothing here gives (ADR 0043): the same
-    members, and the same `type` for the status."""
+def test_an_error_as_a_status_answers_it_is_anthropics_error_with_the_requests_id() -> None:
+    """The gateway's error for a model nobody offers, a 404, as a status answers it, is
+    the real one's but for its words: every member the real one has, each of the same
+    JSON type, the request's id among them (ADR 0050), and none beside; and the same
+    `type` for the status."""
     real = body_of(REAL / "not_found.json")
-    ours = anthropic_format.error_body(404, "No model is called that.").model_dump(mode="json")
+    ours = anthropic_format.error_body(
+        404, "No model is called that.", request_id=uuid.uuid4()
+    ).model_dump(mode="json")
 
     assert foreign(members(ours), members(real)) == {}
-    assert alone(members(real), members(ours)) == [".request_id"]
+    assert alone(members(real), members(ours)) == []
     assert (ours["type"], ours["error"]["type"]) == (real["type"], real["error"]["type"])
+
+
+def test_a_streamed_messages_error_event_says_no_requests_id() -> None:
+    """As Anthropic's documentation shows a stream's `error` event: its `type` and its
+    `error` alone, the request's id being the stream's header's to say (ADR 0050). Every
+    such event of the gateway's recorded streams, by the folder's listing."""
+    errors = [
+        (path.name, data)
+        for path in OUR_STREAMS
+        for name, data in events_of(path)
+        if name == "error"
+    ]
+
+    assert {name for name, _ in errors} >= {"message_broke_off.sse", "message_stopping.sse"}
+    for name, data in errors:
+        assert set(data) == {"type", "error"}, name
+        assert set(data["error"]) == {"type", "message"}, name

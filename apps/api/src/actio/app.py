@@ -12,6 +12,7 @@ from actio import __version__, worker
 from actio.api import catalog as catalog_routes
 from actio.api import conversations, gateway, health, identity, keys, problems, turns, usage
 from actio.api.no_store import NoStore
+from actio.api.request_ids import NamedRequests
 from actio.api.same_origin import SameOriginOnly
 from actio.catalog import Catalog, open_catalog
 from actio.chat.events import TurnEvents
@@ -45,8 +46,12 @@ Actio's HTTP API, which its web app is built on.
 - **Errors.** Every error is an RFC 9457 problem document (`application/problem+json`):
   see the `Problem` schema. Under `/v1/` it is OpenAI's error instead, which OpenAI's
   SDKs read: see `OpenAIErrorResponse`; and on `/v1/messages` and every path below it,
-  Anthropic's, which Anthropic's SDKs read: see `AnthropicErrorResponse`. A request that
-  changes something, sent by a page on another site, is answered 403.
+  Anthropic's, which Anthropic's SDKs read: see `AnthropicErrorResponse`. Every answer
+  under `/v1/`, an error or not, names its request by an id, which the server's log
+  names it by too: in `request-id` on `/v1/messages` and every path below it, and in
+  `x-request-id` on the rest of `/v1/`, as each family of SDKs reads it. An error on the
+  messages' paths says it in its body too, as `request_id`. A request that changes
+  something, sent by a page on another site, is answered 403.
 - **Answers from a model** are streamed: see `POST /api/conversations/{id}/turns`. An
   answer is written whether or not anyone reads along. It can be joined again, and
   stopped, by the turn's id. A program with an API key is given an answer at
@@ -164,9 +169,14 @@ def create_app(
     # The description says what the gateway streams too, which isn't an error.
     problems.install(app, also=gateway.describe_streams)
     app.add_middleware(SameOriginOnly, origin=settings.public_url)
-    # Added last, so it is the outer of the two: the refusal of a request from another
-    # site's page says that nothing may keep it too.
+    # After it, so it is outside it: the refusal of a request from another site's page
+    # says that nothing may keep it too.
     app.add_middleware(NoStore)
+    # Added last, so it is the outermost of the app's own: a request on the gateway is
+    # named before anything else of the app runs, and no answer made inside the app
+    # leaves without its id. The 500 of a mistake nobody caught is sent outside it, and
+    # says the id itself (`problems.install`).
+    app.add_middleware(NamedRequests)
     app.include_router(health.router)
     app.include_router(identity.router)
     app.include_router(keys.router)

@@ -7,7 +7,8 @@ An error, with the status and the headers the error had:
 
     {"type": "error",
      "error": {"type": "not_found_error",
-               "message": "No model is called that. GET /v1/models lists them."}}
+               "message": "No model is called that. GET /v1/models lists them."},
+     "request_id": "01900000-0000-7000-8000-000000000002"}
 
 - **its `type` goes by its status alone** (`error_type`). Anthropic's documentation names
   `invalid_request_error` for a 400, `authentication_error` for a 401, `permission_error`
@@ -21,9 +22,10 @@ An error, with the status and the headers the error had:
   Anthropic's error has no place for a code, the member to blame, or anything more. A
   body that isn't of the expected form, and a member refused by name, say where in their
   words, as the request wrote it, such as `messages[0].content`;
-- **no `request_id`,** which Anthropic's own servers say beside the error, and no
-  `request-id` header: nothing here names a refused request by an id, and a made-up one
-  would read as a fact.
+- **its `request_id` is the request's id,** as Anthropic's own servers say it beside the
+  error: the one every answer on these paths says in its `request-id` header
+  (`REQUEST_ID`), and the server's log names the request by (ADR 0050). A stream's
+  `error` event says none, as Anthropic's API streams one: the stream's header says it.
 
 A request's model, its messages, its instructions, `system` and the messages of the role
 `system` among the others (ADR 0047), and the program's tools with its `tool_choice`, as
@@ -201,26 +203,60 @@ class AnthropicError(Described):
 class AnthropicErrorResponse(Described):
     """An error on `/v1/messages` and every path below it, in the form Anthropic's API
     answers one, which its SDKs read. It carries the status and the headers of the error,
-    such as `WWW-Authenticate` on a 401 and `Allow` on a 405."""
+    such as `WWW-Authenticate` on a 401 and `Allow` on a 405, and `request-id`, which
+    names the request, as every answer on these paths does."""
+
+    type: Literal["error"]
+    """Always `error`."""
+    error: AnthropicError
+    request_id: str
+    """The id of the request this answers, as its `request-id` header says it: the one
+    the server's log names the request by, to give to whoever looks into what
+    happened."""
+
+
+class AnthropicErrorEvent(Described):
+    """What went wrong once a stream had begun, as its last event: the error the answer
+    would have been given whole, with the status it would have had, but for the
+    request's id, which the stream's `request-id` header says."""
 
     type: Literal["error"]
     """Always `error`."""
     error: AnthropicError
 
 
-def error_body(status: int, message: str) -> AnthropicErrorResponse:
-    """An error of this status, in Anthropic's form."""
+REQUEST_ID = "request-id"
+"""The header every answer on the messages' paths names its request in, by the id the
+server's log names it by, as Anthropic's API names its own, and both of its SDKs read
+(ADR 0050)."""
+
+
+def _error(status: int, message: str) -> AnthropicError:
+    """What went wrong, with this status."""
+    return AnthropicError(type=error_type(status), message=message)
+
+
+def error_body(status: int, message: str, *, request_id: uuid.UUID) -> AnthropicErrorResponse:
+    """An error of this status, in Anthropic's form, as a status answers it: with the id
+    of the request it answers."""
     return AnthropicErrorResponse(
-        type="error", error=AnthropicError(type=error_type(status), message=message)
+        type="error", error=_error(status, message), request_id=str(request_id)
     )
 
 
 def error_response(
-    status: int, message: str, *, headers: Mapping[str, str] | None = None
+    status: int,
+    message: str,
+    *,
+    request_id: uuid.UUID,
+    headers: Mapping[str, str] | None = None,
 ) -> JSONResponse:
-    """An error of this status, in Anthropic's form, with these headers (`error_body`)."""
+    """An error of this status, in Anthropic's form, with the request's id and these
+    headers (`error_body`)."""
     return JSONResponse(
-        error_body(status, message).model_dump(), status_code=status, headers=headers
+        error_body(status, message, request_id=request_id).model_dump(),
+        status_code=status,
+        headers=headers,
     )
 
 
@@ -1289,10 +1325,11 @@ AnthropicEvent = (
     | AnthropicContentBlockStopEvent
     | AnthropicMessageDeltaEvent
     | AnthropicMessageStopEvent
-    | AnthropicErrorResponse
+    | AnthropicErrorEvent
 )
 """The events of a streamed message: the six of an answer, and the error that ends one
-that went wrong once it had begun, whose body is the error's of a whole answer."""
+that went wrong once it had begun, the error's of a whole answer without the request's
+id."""
 
 type AnthropicStreamEvent = Annotated[
     AnthropicEvent,
@@ -1469,6 +1506,7 @@ def event(made: AnthropicEvent) -> bytes:
 
 def error_event(status: int, message: str) -> bytes:
     """What went wrong once a stream had begun, as its last event: the error the answer
-    would have been given whole, with this status (`error_body`), which the event itself
-    has no place for."""
-    return event(error_body(status, message))
+    would have been given whole, with this status, which the event itself has no place
+    for, and without the request's id, as Anthropic's API streams one: the stream's
+    `request-id` header says it."""
+    return event(AnthropicErrorEvent(type="error", error=_error(status, message)))

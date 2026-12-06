@@ -186,7 +186,10 @@ async def test_the_count_of_a_requests_tokens_is_described_in_anthropics_form(
     assert "says where" in count["responses"]["400"]["description"]
     assert schemas["AnthropicTokensCount"]["required"] == ["input_tokens"]
     assert "guess" in schemas["AnthropicTokensCount"]["properties"]["input_tokens"]["description"]
-    assert set(schemas["AnthropicErrorResponse"]["required"]) == {"type", "error"}
+    # The request's id, which every error with a status says beside its kind and words
+    # (ADR 0050).
+    assert set(schemas["AnthropicErrorResponse"]["required"]) == {"type", "error", "request_id"}
+    assert schemas["AnthropicErrorResponse"]["properties"]["request_id"]["type"] == "string"
     assert set(schemas["AnthropicError"]["required"]) == {"type", "message"}
     for name in (
         "AnthropicTokensCount",
@@ -286,9 +289,10 @@ STREAM_EVENTS = {
     "content_block_stop": "AnthropicContentBlockStopEvent",
     "message_delta": "AnthropicMessageDeltaEvent",
     "message_stop": "AnthropicMessageStopEvent",
-    "error": "AnthropicErrorResponse",
+    "error": "AnthropicErrorEvent",
 }
-"""A streamed message's events, by their `type`, each with its schema's name."""
+"""A streamed message's events, by their `type`, each with its schema's name: the error a
+model of its own, without the request's id that a status's error has (ADR 0050)."""
 
 
 async def test_a_message_is_described_whole_and_streamed(description: dict[str, Any]) -> None:
@@ -311,8 +315,10 @@ async def test_a_message_is_described_whole_and_streamed(description: dict[str, 
         "mapping": {kind: f"#/components/schemas/{name}" for kind, name in STREAM_EVENTS.items()},
         "propertyName": "type",
     }
+    assert set(schemas["AnthropicErrorEvent"]["properties"]) == {"type", "error"}
+    assert schemas["AnthropicErrorEvent"]["description"]
     for name in (
-        *(name for name in STREAM_EVENTS.values() if name != "AnthropicErrorResponse"),
+        *(name for name in STREAM_EVENTS.values() if name != "AnthropicErrorEvent"),
         "AnthropicMessageBegun",
         "AnthropicStartUsage",
         "AnthropicMessageDelta",

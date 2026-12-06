@@ -20,6 +20,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import signal
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -31,10 +32,13 @@ from urllib.parse import urlsplit
 
 import httpx2
 import pytest
+from apps.api.tests.test_cli import logging_put_back
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from uvicorn.protocols.http.flow_control import HIGH_WATER_LIMIT
 from valkey.asyncio import Valkey
 
+from actio import cli
 from actio.catalog import Gate
 from actio.chat import readers, running
 from actio.chat.models import Conversation, Message, Turn
@@ -1053,3 +1057,108 @@ async def test_a_mistake_of_actios_own_is_answered_in_openais_form_and_logged_on
     # Nothing else is said of it, at a warning or above: not by the handler, nor by the
     # relay, which hands a mistake of Actio's own on without a word of its own.
     assert [record for record in caplog.records if record.levelno >= logging.WARNING] == traced
+
+
+# --- The access line ------------------------------------------------------------------
+
+ACCESS_LINE = re.compile(r'^INFO:     (127\.0\.0\.1:\d+) - "([A-Z]+ \S+ HTTP/1\.1)" (.+)$')
+"""uvicorn's access line, as its own config writes it: who asked, the request's line, and
+what follows its status."""
+
+
+async def test_uvicorns_access_line_of_a_request_under_v1_ends_with_its_id(
+    serve: Any,
+    browser: httpx2.AsyncClient,
+    db: AsyncSession,
+    lineup: Any,
+    plans_with: Any,
+    settings: Settings,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Under uvicorn, with the API's own log config (`cli._log_config`), as the `api` role
+    sets it up (ADR 0050): a request under `/v1/` writes uvicorn's access line with
+    ` request <id>` at its end, the id its answer's header says; a request under `/api/`
+    right after, on the same kept connection, uvicorn's own line, exactly; and the 500 of
+    a mistake nobody caught, which is sent outside every middleware the app adds, its id
+    too. The process's log is put back afterwards."""
+    lineup.add("standard", RuntimeError("something of Actio's own"))
+    plans = plans_with(plans=DEV, models=lineup.names)
+    with logging_put_back():
+        address = await serve(lineup.catalog(), plans=plans, log_config=cli._log_config(settings))
+        key = await a_key_at(browser, address, db)
+        capsys.readouterr()  # the lines of signing up and of the key's making
+        with_the_key = {"Authorization": f"Bearer {key}"}
+        listed = await browser.get(f"{address}/v1/models", headers=with_the_key)
+        healthy = await browser.get(f"{address}/api/healthz")
+        mistaken = await browser.post(
+            f"{address}/v1/chat/completions",
+            json={"model": "standard", "messages": [{"role": "user", "content": QUESTION}]},
+            headers=with_the_key,
+        )
+        written = capsys.readouterr().out
+
+    assert [listed.status_code, healthy.status_code, mistaken.status_code] == [200, 200, 500]
+    assert "x-request-id" not in healthy.headers
+    lines = [ACCESS_LINE.match(line) for line in written.splitlines()]
+    assert all(lines), written
+    [(asked_by, *the_list), (kept, *the_health), (_, *the_mistake)] = [
+        line.groups() for line in lines if line is not None
+    ]
+    assert the_list == [
+        "GET /v1/models HTTP/1.1",
+        f"200 OK request {listed.headers['x-request-id']}",
+    ]
+    assert (kept, the_health) == (asked_by, ["GET /api/healthz HTTP/1.1", "200 OK"])
+    assert the_mistake == [
+        "POST /v1/chat/completions HTTP/1.1",
+        f"500 Internal Server Error request {mistaken.headers['x-request-id']}",
+    ]
+
+
+async def test_a_request_without_an_id_isnt_named_by_the_large_one_before_it_on_its_connection(
+    serve: Any,
+    browser: httpx2.AsyncClient,
+    db: AsyncSession,
+    lineup: Any,
+    plans_with: Any,
+    settings: Settings,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A request's task doesn't always start with nothing set (ADR 0050, "Measured"). On
+    asyncio's own loop, which this test's server runs on, once a request's body is over
+    uvicorn's 64 kB the server pauses reading and resumes it from inside that request's
+    task, and every later request on the kept connection starts with the context that
+    task had, the variable the access line's id is read from among it. So the middleware
+    sets the variable for every request, to none for one that has no id: the access line
+    of a request under `/api/` right after a large one under `/v1/` is uvicorn's own,
+    exactly, and not named by the request before it."""
+    lineup.add("standard", TextDelta("Fine."), DONE)
+    plans = plans_with(plans=DEV, models=lineup.names)
+    large = {"model": "standard", "messages": [{"role": "user", "content": "chain " * 30_000}]}
+    # What makes the server pause reading, and the loop that then leaks the context: if
+    # either stops being so, this test holds nothing, and should say so.
+    assert len(json.dumps(large)) > 2 * HIGH_WATER_LIMIT
+    assert type(asyncio.get_running_loop()).__module__.startswith("asyncio.")
+    with logging_put_back():
+        address = await serve(lineup.catalog(), plans=plans, log_config=cli._log_config(settings))
+        key = await a_key_at(browser, address, db)
+        capsys.readouterr()  # the lines of signing up and of the key's making
+        counted = await browser.post(
+            f"{address}/v1/messages/count_tokens",
+            json=large,
+            headers={"Authorization": f"Bearer {key}"},
+        )
+        healthy = await browser.get(f"{address}/api/healthz")
+        written = capsys.readouterr().out
+
+    assert [counted.status_code, healthy.status_code] == [200, 200], counted.text[:300]
+    lines = [ACCESS_LINE.match(line) for line in written.splitlines()]
+    assert all(lines), written
+    [(asked_by, *the_count), (kept, *the_health)] = [
+        line.groups() for line in lines if line is not None
+    ]
+    assert the_count == [
+        "POST /v1/messages/count_tokens HTTP/1.1",
+        f"200 OK request {counted.headers['request-id']}",
+    ]
+    assert (kept, the_health) == (asked_by, ["GET /api/healthz HTTP/1.1", "200 OK"])

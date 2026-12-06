@@ -45,6 +45,7 @@ from valkey.asyncio import Valkey
 from actio.api import anthropic_format, problems
 from actio.api.anthropic_format import AnthropicCountTokensRequest
 from actio.api.problems import Problem
+from actio.api.request_ids import NamedRequests
 from actio.catalog import Catalog
 from actio.core.at_once import AtOnce, AtOnceUnavailableError
 from actio.core.budget import Budgets
@@ -152,10 +153,15 @@ TYPES = {
 """An error's `type` by its status, as Anthropic's form says it here."""
 
 
-def anthropics(message: str, kind: str) -> Any:
+def anthropics(message: str, kind: str, *, of: httpx.Response | None = None) -> Any:
     """Anthropic's error, as a program reads it: its kind and its words, and nothing
-    else."""
-    return {"type": "error", "error": {"type": kind, "message": message}}
+    else; and, as the status of the response `of` answers it, the request's id beside
+    them, the very one its `request-id` header says (ADR 0050). A stream's `error` event,
+    given no response, says no id."""
+    said: dict[str, Any] = {"type": "error", "error": {"type": kind, "message": message}}
+    if of is not None:
+        said["request_id"] = of.headers["request-id"]
+    return said
 
 
 def openais(message: str, *, kind: str, code: str | None, param: str | None = None) -> Any:
@@ -970,7 +976,7 @@ async def test_what_is_refused_by_name_is_a_400_that_says_where_and_what_is_take
 
     assert response.status_code == 400
     assert response.headers["content-type"] == JSON
-    assert response.json() == anthropics(said, "invalid_request_error")
+    assert response.json() == anthropics(said, "invalid_request_error", of=response)
     assert "MARKER" not in response.text
 
 
@@ -1021,7 +1027,9 @@ async def test_a_body_of_the_wrong_form_is_a_400_that_names_the_place_and_never_
 
     assert response.status_code == 400
     assert response.headers["content-type"] == JSON
-    assert response.json() == anthropics(f"{WRONG_FORM}: {said}", "invalid_request_error")
+    assert response.json() == anthropics(
+        f"{WRONG_FORM}: {said}", "invalid_request_error", of=response
+    )
     assert "MARKER" not in response.text
     assert "98765" not in response.text
 
@@ -1040,7 +1048,7 @@ async def test_a_body_that_is_no_json_is_a_400_that_never_repeats_it(
 
     assert response.status_code == 400
     assert response.json() == anthropics(
-        f"{WRONG_FORM}: its body: JSON decode error.", "invalid_request_error"
+        f"{WRONG_FORM}: its body: JSON decode error.", "invalid_request_error", of=response
     )
     assert "MARKER" not in response.text
 
@@ -1052,7 +1060,7 @@ async def test_the_key_is_looked_at_before_the_bodys_form(gateway: Gateway, line
     response = await opened.program.post(COUNT, json=counting(user(98765)))
 
     assert response.status_code == 401
-    assert response.json() == anthropics(NO_KEY, "authentication_error")
+    assert response.json() == anthropics(NO_KEY, "authentication_error", of=response)
 
 
 @pytest.mark.parametrize("asked", ["", "zeppelin", "scripted-standard", "openai/gpt-oss-20b"])
@@ -1070,7 +1078,7 @@ async def test_a_model_nobody_offers_is_a_404_that_doesnt_repeat_its_name(
 
     assert response.status_code == 404
     assert response.headers["content-type"] == JSON
-    assert response.json() == anthropics(NO_SUCH_MODEL, "not_found_error")
+    assert response.json() == anthropics(NO_SUCH_MODEL, "not_found_error", of=response)
     if asked:
         assert asked not in response.text
     assert another.status_code == 200
@@ -1670,7 +1678,7 @@ async def test_what_isnt_done_here_is_refused_by_name_and_reaches_no_model(
 
     assert response.status_code == 400
     assert response.headers["content-type"] == JSON
-    assert response.json() == anthropics(said, "invalid_request_error")
+    assert response.json() == anthropics(said, "invalid_request_error", of=response)
     assert "MARKER" not in response.text
     assert model.requests == []
     assert await ledger(db) == []
@@ -1752,7 +1760,9 @@ async def test_a_member_of_the_wrong_form_is_a_400_that_names_its_place(
     response = await opened.message(asked_for(QUESTION, **more))
 
     assert response.status_code == 400
-    assert response.json() == anthropics(f"{WRONG_FORM}: {said}", "invalid_request_error")
+    assert response.json() == anthropics(
+        f"{WRONG_FORM}: {said}", "invalid_request_error", of=response
+    )
     assert "MARKER" not in response.text
     assert model.requests == []
 
@@ -1767,7 +1777,7 @@ async def test_the_key_is_looked_at_before_the_messages_body(gateway: Gateway, l
     response = await opened.program.post(MESSAGES, json=asked_for(user(98765), stream=True))
 
     assert response.status_code == 401
-    assert response.json() == anthropics(NO_KEY, "authentication_error")
+    assert response.json() == anthropics(NO_KEY, "authentication_error", of=response)
 
 
 @pytest.mark.parametrize("asked", ["", "zeppelin", "scripted-standard"])
@@ -1780,7 +1790,7 @@ async def test_a_message_of_a_model_nobody_offers_is_the_404_that_doesnt_repeat_
     response = await opened.message(asked_for(QUESTION, model=asked))
 
     assert response.status_code == 404
-    assert response.json() == anthropics(NO_SUCH_MODEL, "not_found_error")
+    assert response.json() == anthropics(NO_SUCH_MODEL, "not_found_error", of=response)
     if asked:
         assert asked not in response.text
     assert model.requests == []
@@ -1825,7 +1835,9 @@ async def test_a_message_and_a_chat_completion_take_from_one_pace_each_refused_i
     assert completion_after.json() == openais(
         too_fast("chat completion"), kind="rate_limit_error", code="rate_limit_exceeded"
     )
-    assert message_after.json() == anthropics(too_fast("message"), "rate_limit_error")
+    assert message_after.json() == anthropics(
+        too_fast("message"), "rate_limit_error", of=message_after
+    )
 
 
 async def test_a_message_and_a_chat_completion_take_from_one_number_under_way(
@@ -1863,7 +1875,9 @@ async def test_a_message_and_a_chat_completion_take_from_one_number_under_way(
     assert completion_refused.json() == openais(
         too_many("chat completions"), kind="rate_limit_error", code="rate_limit_exceeded"
     )
-    assert message_refused.json() == anthropics(too_many("messages"), "rate_limit_error")
+    assert message_refused.json() == anthropics(
+        too_many("messages"), "rate_limit_error", of=message_refused
+    )
     assert len(model.requests) == 2
 
 
@@ -1918,6 +1932,7 @@ async def test_a_message_says_what_its_take_left_of_the_pace_in_anthropics_names
         'This key asks faster than the plan of its account, "Developer", allows: 3 messages a'
         " minute. Try again in 20 seconds.",
         "rate_limit_error",
+        of=refused,
     )
 
 
@@ -2214,7 +2229,7 @@ async def test_a_message_of_a_model_that_isnt_ready_nor_any_in_its_place_is_a_50
 
     assert response.status_code == 503
     assert response.json() == anthropics(
-        "This model's server can't be reached.", "overloaded_error"
+        "This model's server can't be reached.", "overloaded_error", of=response
     )
 
 
@@ -2230,7 +2245,7 @@ async def test_reasoning_asked_of_a_model_that_cant_is_refused_in_the_words_of_t
     disabled = await opened.message(asked_for(QUESTION, thinking={"type": "disabled"}))
 
     assert refused.status_code == 400
-    assert refused.json() == anthropics(CANT_THINK, "invalid_request_error")
+    assert refused.json() == anthropics(CANT_THINK, "invalid_request_error", of=refused)
     assert "reasoning_effort" not in refused.text
     assert disabled.status_code == 200
     assert [request.thinking for request in model.requests] == [None]
@@ -2270,6 +2285,7 @@ async def test_a_message_refused_for_now_says_how_long_and_past_two_minutes_not_
             "This model can't take this request right now: this installation has reached a"
             " limit of its models' providers. Try again in 49 seconds.",
             "rate_limit_error",
+            of=response,
         )
     assert model.requests == []
     assert await ledger(db) == []
@@ -2293,6 +2309,7 @@ async def test_a_message_over_the_usage_limit_is_refused_and_not_to_be_tried_aga
     assert response.json() == anthropics(
         "This request alone needs more than the plan of this key's account allows in a session.",
         "rate_limit_error",
+        of=response,
     )
     assert model.requests == []
 
@@ -2350,6 +2367,7 @@ async def test_a_refused_message_leaves_nothing_behind_but_its_token_of_the_pace
         'This key asks faster than the plan of its account, "Developer", allows: 2 messages a'
         " minute. Try again in 30 seconds.",
         "rate_limit_error",
+        of=paced,
     )
 
 
@@ -2421,7 +2439,7 @@ async def test_a_model_that_failed_is_answered_in_anthropics_form_and_costs_noth
     assert response.status_code == status
     assert response.headers["content-type"] == JSON
     assert "x-should-retry" not in response.headers
-    assert response.json() == anthropics(said, kind)
+    assert response.json() == anthropics(said, kind, of=response)
     assert await ledger(db) == []
     assert await opened.session() == (0, 0)
 
@@ -2445,6 +2463,7 @@ async def test_a_call_by_the_model_offered_no_tools_is_the_502_that_says_it_was_
     assert response.json() == anthropics(
         "The model's server failed. What the model wrote was counted against this key's account.",
         "api_error",
+        of=response,
     )
     [entry] = await ledger(db)
     assert (entry.reservation_id, entry.key_id, entry.credits, entry.estimated) == (
@@ -2484,6 +2503,7 @@ async def test_a_message_a_shutdown_ended_is_the_503_that_costs_nothing(
     assert response.json() == anthropics(
         "This server is stopping, and the answer wasn't finished. Try again in a moment.",
         "overloaded_error",
+        of=response,
     )
     assert model.closed.is_set()
     assert await ledger(db) == []
@@ -2505,7 +2525,7 @@ async def test_a_message_whose_row_cant_be_written_is_not_given(
 
     assert response.status_code == 503
     assert response.json() == anthropics(
-        "Usage can't be counted right now. Try again in a moment.", "overloaded_error"
+        "Usage can't be counted right now. Try again in a moment.", "overloaded_error", of=response
     )
     assert "Fine." not in response.text
     assert await ledger(db) == []
@@ -2536,7 +2556,7 @@ async def test_a_mistake_of_actios_own_is_raised_once_and_answered_500_in_anthro
     assert "it ended with an error" not in caplog.text
     assert await ledger(db) == []
     assert response.status_code == 500
-    assert response.json() == anthropics(NOT_CAUGHT, "api_error")
+    assert response.json() == anthropics(NOT_CAUGHT, "api_error", of=response)
     for kept_out in ("something of Actio's own", "RuntimeError"):
         assert kept_out not in response.text
 
@@ -2940,13 +2960,15 @@ async def test_a_stand_in_is_named_at_message_start_with_what_it_reads(
     opened = await gateway.opened(catalog, plans=plans)
 
     response = await opened.message(streamed_for(*LOOPED, model="deep"))
+    # The message's: each count after it is named by an id of its own too.
+    request_id = server_ids.made[-1]
     deep = (await opened.count(counting(*LOOPED, model="deep"))).json()["input_tokens"]
     plain = (await opened.count(counting(*LOOPED, model="plain"))).json()["input_tokens"]
 
     assert deep == prompt_tokens(LOOPED_AS_SENT)
     assert plain == deep + signature_tokens(LOOPED_AS_SENT) > deep
     assert events_of(response) == [
-        started(server_ids.made[-1], plain, model="plain"),
+        started(request_id, plain, model="plain"),
         begins(0, "text"),
         piece(0, "text", "From the "),
         piece(0, "text", "stand-in."),
@@ -3107,18 +3129,17 @@ async def test_a_shutdown_ends_a_streamed_message_with_its_error_or_before_a_pie
         # Leaving the block is the shutdown.
     response = await asyncio.wait_for(asking, PATIENCE_S)
 
-    stopping = anthropics(STOPPING, "overloaded_error")
     if written:
         assert response.status_code == 200
         assert events_of(response) == [
             started(server_ids.made[-1], prompt_tokens([User("Name a bike part.")])),
             begins(0, "text"),
             piece(0, "text", "Half an "),
-            stopping,
+            anthropics(STOPPING, "overloaded_error"),
         ]
     else:
         assert (response.status_code, response.headers["content-type"]) == (503, JSON)
-        assert response.json() == stopping
+        assert response.json() == anthropics(STOPPING, "overloaded_error", of=response)
     assert model.closed.is_set()
     assert await ledger(db) == []
 
@@ -3149,17 +3170,16 @@ async def test_a_streamed_message_whose_row_cant_be_written_ends_with_its_error_
 
     response = await opened.message(streamed_for(QUESTION))
 
-    unavailable = anthropics(UNAVAILABLE, "overloaded_error")
     if script:
         assert events_of(response) == [
             started(server_ids.made[-1], prompt_tokens([User("Name a bike part.")])),
             begins(0, "text"),
             piece(0, "text", "Fine."),
-            unavailable,
+            anthropics(UNAVAILABLE, "overloaded_error"),
         ]
     else:
         assert (response.status_code, response.headers["content-type"]) == (503, JSON)
-        assert response.json() == unavailable
+        assert response.json() == anthropics(UNAVAILABLE, "overloaded_error", of=response)
     assert await ledger(db) == []
     assert await opened.session() == (0, 0)
 
@@ -3290,7 +3310,7 @@ async def test_before_the_first_piece_a_streamed_message_is_its_status_and_its_j
     }
     status, kind, said, headers = expected[why]
     assert (response.status_code, response.headers["content-type"]) == (status, JSON)
-    assert response.json() == anthropics(said, kind)
+    assert response.json() == anthropics(said, kind, of=response)
     for header in ("retry-after", "x-should-retry"):
         assert response.headers.get(header) == headers.get(header), header
 
@@ -3762,7 +3782,7 @@ async def test_what_of_the_tools_isnt_taken_is_refused_by_name_on_both_routes(
 
     assert response.status_code == 400
     assert response.headers["content-type"] == JSON
-    assert response.json() == anthropics(said, "invalid_request_error")
+    assert response.json() == anthropics(said, "invalid_request_error", of=response)
     assert "MARKER" not in response.text
     assert model.requests == []
     assert await ledger(db) == []
@@ -3839,7 +3859,7 @@ async def test_what_a_system_message_doesnt_hold_is_refused_by_name_on_both_rout
 
     assert response.status_code == 400
     assert response.headers["content-type"] == JSON
-    assert response.json() == anthropics(said, "invalid_request_error")
+    assert response.json() == anthropics(said, "invalid_request_error", of=response)
     assert "MARKER" not in response.text
     assert model.requests == []
     assert await ledger(db) == []
@@ -3875,7 +3895,9 @@ async def test_messages_that_are_blank_instructions_alone_are_refused_by_name_on
 
     assert response.status_code == 400
     assert response.headers["content-type"] == JSON
-    assert response.json() == anthropics(f"`messages`: {NOTHING_SAID}", "invalid_request_error")
+    assert response.json() == anthropics(
+        f"`messages`: {NOTHING_SAID}", "invalid_request_error", of=response
+    )
     assert model.requests == []
     assert await ledger(db) == []
 
@@ -4121,7 +4143,7 @@ async def test_json_passed_on_that_its_text_cant_write_or_nested_too_deep_is_the
 
     assert response.status_code == 400
     assert response.json() == anthropics(
-        f"{WRONG_FORM}: `{place}`: {words[said]}.", "invalid_request_error"
+        f"{WRONG_FORM}: `{place}`: {words[said]}.", "invalid_request_error", of=response
     )
     assert model.requests == []
     assert await ledger(db) == []
@@ -4208,7 +4230,7 @@ async def test_a_choice_of_none_shows_the_model_no_tools_counts_none_and_asks_no
         True,
     )
     assert refused.status_code == 400
-    assert refused.json() == anthropics(CANT_CALL, "invalid_request_error")
+    assert refused.json() == anthropics(CANT_CALL, "invalid_request_error", of=refused)
 
 
 @pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
@@ -4226,7 +4248,7 @@ async def test_tools_offered_to_a_model_that_cant_call_any_are_refused_in_the_wo
     response = await opened.message(with_tools(stream=stream))
 
     assert (response.status_code, response.headers["content-type"]) == (400, JSON)
-    assert response.json() == anthropics(CANT_CALL, "invalid_request_error")
+    assert response.json() == anthropics(CANT_CALL, "invalid_request_error", of=response)
     assert model.requests == []
     assert await ledger(db) == []
     assert await opened.session() == (0, 0)
@@ -4264,7 +4286,7 @@ async def test_a_call_required_and_not_made_is_the_502_in_a_messages_words_count
     assert request.must_call == required
     assert (response.status_code, response.headers["content-type"]) == (502, JSON)
     assert response.headers["x-should-retry"] == "false"
-    assert response.json() == anthropics(f"{NOT_CALLED} {COUNTED}", "api_error")
+    assert response.json() == anthropics(f"{NOT_CALLED} {COUNTED}", "api_error", of=response)
     assert "Hello" not in response.text
     [entry] = await ledger(db)
     assert (entry.reservation_id, entry.key_id, entry.credits) == (server_ids.made[-1], key_id, 17)
@@ -4650,10 +4672,11 @@ async def test_the_log_says_nothing_of_a_messages_tools(
 
 
 async def test_a_request_without_a_key_that_works_is_refused_in_anthropics_form(
-    gateway: Gateway, lineup: Any
+    gateway: Gateway, lineup: Any, server_ids: Any
 ) -> None:
     """In the words `GET /api/key` says, with `WWW-Authenticate`, and never the key sent;
-    and no id of the request, made up or not."""
+    and the request's id, made for it as it came in, before its key was looked at, in its
+    header and its body (ADR 0050)."""
     lineup.add("standard")
     opened = await gateway.opened(lineup.catalog())
     unknown = never_made()
@@ -4664,13 +4687,14 @@ async def test_a_request_without_a_key_that_works_is_refused_in_anthropics_form(
     }
 
     for why, (headers, said) in sent.items():
+        coming = server_ids.number(len(server_ids.made) + 1)
         response = await opened.program.post(COUNT, json=counting(QUESTION), headers=headers)
 
         assert response.status_code == 401, why
         assert response.headers["content-type"] == JSON, why
         assert response.headers["www-authenticate"] == "Bearer", why
-        assert "request-id" not in response.headers, why
-        assert response.json() == anthropics(said, "authentication_error"), why
+        assert response.headers.get_list("request-id") == [str(coming)], why
+        assert response.json() == anthropics(said, "authentication_error", of=response), why
         for key in (unknown, opened.key):
             assert key[12:] not in response.text, why
 
@@ -4702,7 +4726,7 @@ async def test_a_key_whose_accounts_plan_allows_none_is_refused_in_anthropics_fo
     assert response.headers["content-type"] == JSON
     assert "www-authenticate" not in response.headers
     assert response.json() == anthropics(
-        'Your plan, "Member", allows no API keys.', "permission_error"
+        'Your plan, "Member", allows no API keys.', "permission_error", of=response
     )
 
 
@@ -4719,11 +4743,11 @@ async def test_the_frameworks_own_404_and_405_below_the_messages_are_anthropics(
 
     assert nowhere.status_code == 404
     assert nowhere.headers["content-type"] == JSON
-    assert nowhere.json() == anthropics("Not Found", "not_found_error")
+    assert nowhere.json() == anthropics("Not Found", "not_found_error", of=nowhere)
     assert read.status_code == 405
     assert read.headers["allow"] == "POST"
     assert read.headers["content-type"] == JSON
-    assert read.json() == anthropics("Method Not Allowed", "invalid_request_error")
+    assert read.json() == anthropics("Method Not Allowed", "invalid_request_error", of=read)
 
 
 class ToysOwnMistakeError(Exception):
@@ -4737,10 +4761,12 @@ wrote."""
 
 @pytest.fixture
 def toy_app() -> FastAPI:
-    """A tiny app with the error formats installed, to raise each kind of error on
-    demand, on the messages' paths, on the rest of the gateway and beside it."""
+    """A tiny app with the error formats installed, and its requests on the gateway named
+    as the app's are, to raise each kind of error on demand, on the messages' paths, on
+    the rest of the gateway and beside it."""
     app = FastAPI()
     problems.install(app)
+    app.add_middleware(NamedRequests)
 
     @app.get("/v1/messages/raised/{status}")
     async def raised(status: int) -> None:
@@ -4800,7 +4826,7 @@ async def test_an_errors_type_goes_by_its_status_and_its_code_param_and_extras_n
 
     assert response.status_code == status
     assert response.headers["content-type"] == JSON
-    assert response.json() == anthropics("Something happened.", TYPES[status])
+    assert response.json() == anthropics("Something happened.", TYPES[status], of=response)
 
 
 async def test_a_problems_headers_go_out_in_anthropics_form_too(toy: httpx.AsyncClient) -> None:
@@ -4809,7 +4835,7 @@ async def test_a_problems_headers_go_out_in_anthropics_form_too(toy: httpx.Async
     assert response.status_code == 429
     assert response.headers["retry-after"] == "7"
     assert response.headers["x-should-retry"] == "false"
-    assert response.json() == anthropics("Too fast.", "rate_limit_error")
+    assert response.json() == anthropics("Too fast.", "rate_limit_error", of=response)
 
 
 async def test_a_mistake_nobody_caught_is_a_500_in_anthropics_form_that_says_nothing_of_it(
@@ -4823,7 +4849,7 @@ async def test_a_mistake_nobody_caught_is_a_500_in_anthropics_form_that_says_not
     assert response.status_code == 500
     assert response.headers["content-type"] == JSON
     assert response.headers.get_list("cache-control") == ["no-store"]
-    assert response.json() == anthropics(NOT_CAUGHT, "api_error")
+    assert response.json() == anthropics(NOT_CAUGHT, "api_error", of=response)
     for kept_out in (MISTAKE, ToysOwnMistakeError.__name__):
         assert kept_out not in response.text
         assert [value for value in response.headers.values() if kept_out in value] == []
@@ -4843,7 +4869,7 @@ async def test_the_same_problem_leaves_in_the_form_of_each_paths_surface(
 
     assert [r.status_code for r in (messages, gateway, beside)] == [409, 409, 409]
     assert messages.headers["content-type"] == JSON
-    assert messages.json() == anthropics("In the way.", "invalid_request_error")
+    assert messages.json() == anthropics("In the way.", "invalid_request_error", of=messages)
     assert gateway.headers["content-type"] == JSON
     assert gateway.json() == openais(
         "In the way.", kind="invalid_request_error", code="its_own", param="its_param"

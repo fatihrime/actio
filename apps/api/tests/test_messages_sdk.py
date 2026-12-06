@@ -10,8 +10,9 @@ reads the recorded messages of `fixtures/gateway/`, whole and streamed
 
 The SDK chooses its exception's class by the status alone, and reads the error's `type`
 and `message` from the body's `error` member, and a request's id from the `request-id`
-header, which Actio doesn't send. What the gateway answers, member by member, is
-`test_messages_api.py`'s.
+header, which every answer here says (ADR 0050): the app makes its ids from 1
+(`server_ids`), so a test knows a request's beforehand. What the gateway answers, member
+by member, is `test_messages_api.py`'s.
 
 No key is written in this file: each is made when the test runs, through the routes,
 or drawn as a key is, for one that no row has."""
@@ -56,6 +57,7 @@ from anthropic.types.beta import BetaMessageParam
 from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from actio.api.dependencies import get_new_id
 from actio.api.rate_limits import in_words
 from actio.app import create_app
 from actio.catalog import Catalog
@@ -137,6 +139,13 @@ class Gateway:
     models: dict[str, Any]
     sent: list[str]
     """The path of each request any of the SDK's clients sent, in order."""
+    ids: Any
+    """The ids the app makes, from 1 (`server_ids`): a request on the gateway is named by
+    the next as it comes in, and a key made by one."""
+
+    def coming(self) -> str:
+        """The id the next request on the gateway is named by, as its answer says it."""
+        return str(self.ids.number(len(self.ids.made) + 1))
 
     def sdk(self, key: str | None, *, retries: int = 0) -> AsyncAnthropic:
         """The SDK's async client, with `key`, or none at all, sending its requests
@@ -173,6 +182,7 @@ async def gateway(
     plans_with: Any,
     lineup: Any,
     db: AsyncSession,
+    server_ids: Any,
 ) -> AsyncIterator[Gateway]:
     assert migrated == settings.database_url.get_secret_value()
     standard = lineup.add("standard", thinking=True)
@@ -186,6 +196,8 @@ async def gateway(
         catalog=catalog,
         plans=plans_with(plans=DEV | PACED | METERED, models=lineup.names),
     )
+    # So that a test knows a request's id beforehand.
+    app.dependency_overrides[get_new_id] = lambda: server_ids
     async with (
         app.router.lifespan_context(app),
         httpx2.AsyncClient(
@@ -200,7 +212,9 @@ async def gateway(
             "/api/keys", json={"name": "The SDK", "password": DENIZ["password"]}
         )
         assert made.status_code == 201, made.text
-        yield Gateway(app, settings, made.json()["key"], db, catalog, {"standard": standard}, [])
+        yield Gateway(
+            app, settings, made.json()["key"], db, catalog, {"standard": standard}, [], server_ids
+        )
 
 
 QUESTION: list[MessageParam] = [{"role": "user", "content": "Name a bike part."}]
@@ -251,17 +265,19 @@ async def test_the_sdk_reads_a_count_as_its_tokens_count(gateway: Gateway) -> No
 async def test_a_request_without_a_key_that_works_is_the_sdks_authentication_error(
     gateway: Gateway, key: str | None, said: str
 ) -> None:
+    named = gateway.coming()
     async with gateway.sdk(never_made() if key else None) as sdk:
         with pytest.raises(AuthenticationError) as raised:
             await sdk.messages.count_tokens(model="standard", messages=QUESTION)
 
-    assert read(raised.value) == (401, "authentication_error", said, None)
+    assert read(raised.value) == (401, "authentication_error", said, named)
 
 
 async def test_a_key_whose_plan_allows_none_is_the_sdks_permission_error(
     gateway: Gateway,
 ) -> None:
     await gateway.take_the_plan_away()
+    named = gateway.coming()
 
     async with gateway.sdk(gateway.key) as sdk:
         with pytest.raises(PermissionDeniedError) as raised:
@@ -271,11 +287,12 @@ async def test_a_key_whose_plan_allows_none_is_the_sdks_permission_error(
         403,
         "permission_error",
         'Your plan, "Member", allows no API keys.',
-        None,
+        named,
     )
 
 
 async def test_a_model_nobody_offers_is_the_sdks_not_found_error(gateway: Gateway) -> None:
+    named = gateway.coming()
     async with gateway.sdk(gateway.key) as sdk:
         with pytest.raises(NotFoundError) as raised:
             await sdk.messages.count_tokens(model="zeppelin", messages=QUESTION)
@@ -284,7 +301,7 @@ async def test_a_model_nobody_offers_is_the_sdks_not_found_error(gateway: Gatewa
         404,
         "not_found_error",
         "No model is called that. GET /v1/models lists them.",
-        None,
+        named,
     )
 
 
@@ -324,11 +341,12 @@ async def test_a_model_nobody_offers_is_the_sdks_not_found_error(gateway: Gatewa
 async def test_a_body_that_isnt_taken_is_the_sdks_bad_request_error(
     gateway: Gateway, sent: dict[str, Any], said: str
 ) -> None:
+    named = gateway.coming()
     async with gateway.sdk(gateway.key) as sdk:
         with pytest.raises(BadRequestError) as raised:
             await sdk.messages.count_tokens(model="standard", **sent)
 
-    assert read(raised.value) == (400, "invalid_request_error", said, None)
+    assert read(raised.value) == (400, "invalid_request_error", said, named)
 
 
 # --- A message ------------------------------------------------------------------------
@@ -365,6 +383,25 @@ async def test_the_sdk_reads_a_whole_message_as_its_message(gateway: Gateway) ->
         answered.usage.cache_creation_input_tokens,
         answered.usage.cache_read_input_tokens,
     ) == (12, 5, 0, 0)
+
+
+async def test_the_sdk_reads_each_answers_request_id_as_the_test_knew_it(
+    gateway: Gateway,
+) -> None:
+    """A count's and a whole message's `_request_id`, which the SDK reads from the
+    `request-id` header, each the id its request was named by as it came in, the next of
+    the app's, which a message's own `id` ends with (ADR 0050)."""
+    gateway.models["standard"].script = [TextDelta("Four."), DONE]
+
+    async with gateway.sdk(gateway.key) as sdk:
+        counted_as = gateway.coming()
+        count = await sdk.messages.count_tokens(model="standard", messages=QUESTION)
+        asked_as = gateway.coming()
+        answered = await sdk.messages.create(model="standard", max_tokens=64, messages=QUESTION)
+
+    assert (count._request_id, answered._request_id) == (counted_as, asked_as)
+    assert counted_as != asked_as
+    assert answered.id == f"msg_{asked_as}"
 
 
 async def test_the_sdk_sends_instructions_among_the_messages_and_the_model_has_them_there(
@@ -450,8 +487,9 @@ async def test_a_message_refused_is_the_sdks_error_of_its_status(
     said: str,
     stream: bool,
 ) -> None:
-    """Each its class, with its type and its words, and no request's id; and asked to be
+    """Each its class, with its type and its words, and its request's id; and asked to be
     streamed, the same, since nothing of a stream had begun."""
+    named = gateway.coming()
     async with gateway.sdk(gateway.key) as sdk:
         with pytest.raises(raised_as) as raised:
             await sdk.messages.create(
@@ -461,7 +499,7 @@ async def test_a_message_refused_is_the_sdks_error_of_its_status(
             )
 
     assert type(raised.value) is raised_as
-    assert read(raised.value) == (status, kind, said, None)
+    assert read(raised.value) == (status, kind, said, named)
     assert gateway.models["standard"].requests == []
 
 
@@ -494,13 +532,14 @@ async def test_a_model_that_failed_is_the_sdks_error_of_its_status(
     said: str,
 ) -> None:
     gateway.models["standard"].script = [error]
+    named = gateway.coming()
 
     async with gateway.sdk(gateway.key) as sdk:
         with pytest.raises(raised_as) as raised:
             await sdk.messages.create(model="standard", max_tokens=64, messages=QUESTION)
 
     assert type(raised.value) is raised_as
-    assert read(raised.value) == (status, kind, said, None)
+    assert read(raised.value) == (status, kind, said, named)
 
 
 async def test_a_key_that_asks_faster_than_its_pace_is_the_sdks_rate_limit_error(
@@ -515,6 +554,7 @@ async def test_a_key_that_asks_faster_than_its_pace_is_the_sdks_rate_limit_error
 
     async with gateway.sdk(gateway.key) as sdk:
         await sdk.messages.create(model="standard", max_tokens=64, messages=QUESTION)
+        named = gateway.coming()
         with pytest.raises(RateLimitError) as raised:
             await sdk.messages.create(model="standard", max_tokens=64, messages=QUESTION)
 
@@ -525,7 +565,7 @@ async def test_a_key_that_asks_faster_than_its_pace_is_the_sdks_rate_limit_error
         "rate_limit_error",
         'This key asks faster than the plan of its account, "Paced", allows: 1 message a'
         f" minute. Try again in {in_words(wait)}.",
-        None,
+        named,
     )
     assert len(gateway.models["standard"].requests) == 1
 
@@ -763,9 +803,12 @@ async def test_a_streamed_message_that_breaks_off_is_the_sdks_status_error_with_
     gateway: Gateway,
 ) -> None:
     """After the words that came, the stream's last event: raised as the SDK's
-    `APIStatusError`, with the status the stream had, the error's type and its words."""
+    `APIStatusError`, with the status the stream had, the error's type and its words, and
+    the request's id, which the SDK reads from the stream's header, the event saying
+    none."""
     gateway.models["standard"].script = [TextDelta("Half an "), StreamInterruptedError("cut")]
     words = ""
+    named = gateway.coming()
 
     async def streamed() -> None:
         nonlocal words
@@ -781,7 +824,7 @@ async def test_a_streamed_message_that_breaks_off_is_the_sdks_status_error_with_
 
     assert words == "Half an "
     assert type(raised.value) is APIStatusError
-    assert read(raised.value) == (200, "api_error", BROKE_OFF, None)
+    assert read(raised.value) == (200, "api_error", BROKE_OFF, named)
 
 
 # --- A program's own tools ------------------------------------------------------------
@@ -891,6 +934,7 @@ async def test_the_sdks_tool_runner_is_refused_for_its_thread_before_it_runs_a_t
 
     standard = gateway.models["standard"]
     standard.script = [ToolCall("call_1", "get_weather", {"city": "Izmir"}), CALLS_DONE]
+    named = gateway.coming()
 
     async with gateway.sdk(gateway.key) as sdk:
         runner = sdk.beta.messages.tool_runner(
@@ -900,7 +944,7 @@ async def test_the_sdks_tool_runner_is_refused_for_its_thread_before_it_runs_a_t
             async for _ in runner:
                 pass
 
-    assert read(raised.value) == (400, "invalid_request_error", NO_THREAD, None)
+    assert read(raised.value) == (400, "invalid_request_error", NO_THREAD, named)
     assert ran == []
     assert standard.requests == []
 
@@ -954,6 +998,7 @@ async def test_a_call_required_and_not_made_is_the_sdks_internal_server_error_as
     `InternalServerError`, which it would try twice more by itself, but for
     `x-should-retry: false`."""
     gateway.models["standard"].script = [TextDelta("Hello."), DONE]
+    named = gateway.coming()
 
     async with gateway.sdk(gateway.key, retries=2) as sdk:
         with pytest.raises(InternalServerError) as raised:
@@ -971,7 +1016,7 @@ async def test_a_call_required_and_not_made_is_the_sdks_internal_server_error_as
         "The model didn't call a tool, as the request's `tool_choice` requires. Try again, or"
         ' send `tool_choice` as {"type": "auto"}. What the model wrote was counted against'
         " this key's account.",
-        None,
+        named,
     )
     assert gateway.sent == ["/v1/messages"]
 

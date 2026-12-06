@@ -1109,7 +1109,13 @@ they have ended by then."""
 
 
 class Serve(Protocol):
-    def __call__(self, catalog: Catalog, *, plans: Plans | None = None) -> Awaitable[str]: ...
+    def __call__(
+        self,
+        catalog: Catalog,
+        *,
+        plans: Plans | None = None,
+        log_config: dict[str, Any] | None = None,
+    ) -> Awaitable[str]: ...
 
 
 @pytest.fixture
@@ -1122,11 +1128,17 @@ async def serve(
     `start_app` hands a test the whole response once the app has finished with it.
     That can't show a response arriving piece by piece, or a reader leaving half-way:
     for those, the app has to be served over a real connection, as uvicorn serves it.
+
+    The server sets up the process's log as uvicorn's own config says, from warnings up;
+    or, given a `log_config`, as that says, from `info` up, its access lines among it:
+    a test that gives one puts the process's log back afterwards.
     """
     assert migrated
     running: list[tuple[uvicorn.Server, asyncio.Task[None]]] = []
 
-    async def start(catalog: Catalog, *, plans: Plans | None = None) -> str:
+    async def start(
+        catalog: Catalog, *, plans: Plans | None = None, log_config: dict[str, Any] | None = None
+    ) -> str:
         app = create_app(
             settings,
             passwords=cheap_passwords(),
@@ -1135,13 +1147,16 @@ async def serve(
         )
         app.dependency_overrides[get_clock] = lambda: lambda: clock.now
         app.dependency_overrides[get_new_id] = lambda: server_ids
+        logged: dict[str, Any] = {"log_level": "warning"}
+        if log_config is not None:
+            logged = {"log_level": "info", "log_config": log_config}
         server = uvicorn.Server(
             uvicorn.Config(
                 app,
                 host="127.0.0.1",
                 port=0,
-                log_level="warning",
                 lifespan="on",
+                **logged,
                 # A request that a broken app never ends would keep the server from
                 # stopping, and a test that had failed from ending: the run would hang
                 # where it should say which test failed. So the server gives its requests
