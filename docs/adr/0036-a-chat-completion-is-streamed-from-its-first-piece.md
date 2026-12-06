@@ -214,3 +214,7 @@ A message of the gateway's is streamed too, in Anthropic's form ([ADR 0045](0045
 - **"How to reverse it"** is overtaken where it names the chunk's schema in `actio.api.problems.describe`, and `_stream` and `_streamed` as a chat completion's own: the schema is `gateway.describe_streams`'s to put there, and the order is both forms'. To take out a chat completion's stream alone now: `_as_chunks` and the route's use of it, `openai_format.Stream` and the chunk's models, and the chunk in `describe_streams`; the order stays for a message's stream.
 
 **Tests:** every test of a chat completion's stream passes unchanged; `apps/api/tests/test_gateway_fixtures.py` holds each `.sse` file of the folder to its form's lines, a chat completion's to `data:` lines as before (`test_every_recorded_stream_is_its_forms_lines_alone`, where it was `…_is_data_lines_alone`).
+
+### 2026-12-06: a stream's response says its key's pace
+
+Decision 1's "A first piece" lists the response's headers. Where the plan of the key's account states a pace, the response carries three more, at its start: what the request's take left of the key's bucket, in OpenAI's `x-ratelimit-limit-requests`, `x-ratelimit-remaining-requests` and `x-ratelimit-reset-requests` ([ADR 0048](0048-a-keys-pace-is-said-in-the-headers-of-its-answers.md)). The statuses a request is answered with until a piece is handed on carry them too, from the take on. An error that ends a stream comes after its headers have left, and says nothing of the pace. **Tests:** those named in ADR 0048.

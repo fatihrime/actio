@@ -236,3 +236,13 @@ That is all of it while a request's stamp is less than one interval older than t
 ### 2026-12-03: making an API key is a password attempt
 
 The table's row of `ACTIO_LIMIT_LOGINS_PER_EMAIL` counts makings of an API key too: `POST /api/keys` asks for the account's password, and takes a token of the address's `logins-email` bucket before it checks it, as a login and a change of the password do (`limits.make_key`). No bucket and no setting of its own: making is paced at the same ten an hour by default ([ADR 0033](0033-api-keys-kept-as-their-hashes.md), revision "making a key asks for the account's password, and the password's attempts pace it").
+
+### 2026-12-06: the script says what a call left of each bucket
+
+The script replied one number, the wait, 0 for a call that took a token of each bucket. It replies a list now: the wait, then for each bucket of the call, in the order of its keys, the moment it judged the request at and the moment the bucket is full again as the call left it, after the take, or, when nothing was taken, as it stands, after the corrections above. What it takes, refuses and writes is as it was, and so is every value Valkey holds ([ADR 0048](0048-a-keys-pace-is-said-in-the-headers-of-its-answers.md)).
+
+- **`RateLimiter.charge`** returns the wait and a `Left` for each bucket: its size, its whole tokens left and when it is full again, worked out in Python from the two moments and the rate. **`RateLimiter.spend`** returns the wait alone, as before, from it. Every limit is charged through `charge` now, by `RateLimits._charged`: every limit but a key's pace reads its wait alone, and is answered as it was, and `spend` is asked by the limiter's own tests alone.
+- **The plain buckets** (`TokenBuckets` in `apps/api/tests/test_rate_limit.py`) say the same of each bucket after each request, by their own count of the refill a bucket holds, and the property test compares it at every step, beside the wait.
+- **A key's pace** hands what its take left on to the gateway, which says it in the headers of its answers.
+
+**Tests:** in `apps/api/tests/test_rate_limit.py`, the examples of what a call says it left, named in ADR 0048, and the property test.

@@ -476,3 +476,7 @@ On 2026-12-03, by the supervisor, on the tree as built:
 ### 2026-12-03: the counted requests hold a third failure
 
 "…two failures are counted for what their model wrote", in the revision "the requests a key's row says are the counted ones": they are three since this day, a call of a tool by a model that was offered none among them ([ADR 0037](0037-a-chat-completions-model-may-call-its-programs-tools.md), revision "at the gateway too, a call by a model that was offered no tools is counted"). The row's word, "counted", is as it was.
+
+### 2026-12-06: `GET /api/key` says what the key's plan lets it ask
+
+The routes' table says that `GET /api/key` answers "what the key is (its id, name, prefix, `created_at` and `last_used_at`), whose (the account's id and address), and on which plan (its id and title)"; the revision "a key says what it has spent" added `spent`. It says one thing more now, `limits`: the plan's two numbers for a key, `requests_a_minute`, its pace ([ADR 0039](0039-a-key-asks-the-gateway-only-so-often-as-its-plan-says.md)), and `answers_at_once`, how many it may have under way ([ADR 0040](0040-a-key-has-only-so-many-chat-completions-under-way-at-once.md)), each `null` where the plan states none, read with the plan at every use ([ADR 0048](0048-a-keys-pace-is-said-in-the-headers-of-its-answers.md)). The route still takes nothing of the pace, and asks nothing of Valkey. **Tests:** in `apps/api/tests/test_keys_api.py`, both numbers, the new plan's after a change of plan, both `null` on a plan that states neither, and the description.

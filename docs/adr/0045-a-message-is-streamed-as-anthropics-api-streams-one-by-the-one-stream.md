@@ -198,3 +198,7 @@ A message's model may call its program's tools now ([ADR 0046](0046-a-messages-m
 - **Decision 8:** a seventh answer of Anthropic's own API, recorded the same day and kept outside the repository until then, a call of a tool after some words (`tool_call.sse`), joins the six; the gateway's stream of words and a call is held to its order, and every member of a call's events to the real one's but `extra_content`, a member of the gateway's own on a call its model's server signed, which is listed exactly. What the real ones have beside gains `caller`.
 
 **Tests:** those named in ADR 0046.
+
+### 2026-12-06: a streamed message's response says its key's pace, in Anthropic's names
+
+Decision 2's "The response" says its headers are "the chat completion's stream's values, from the same constants", which holds for the media type and the two it names. Where the plan of the key's account states a pace, the response carries three more, at its start, and these are the form's own: what the request's take left of the key's bucket, in Anthropic's `anthropic-ratelimit-requests-limit`, `anthropic-ratelimit-requests-remaining` and `anthropic-ratelimit-requests-reset`, where a chat completion's stream says OpenAI's ([ADR 0048](0048-a-keys-pace-is-said-in-the-headers-of-its-answers.md)). The response's class is still the one for both, and is given the headers of its request's form. **Tests:** those named in ADR 0048.

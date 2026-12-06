@@ -71,6 +71,7 @@ nav = [
     { "0045. A message is streamed as Anthropic's API streams one" = "adr/0045-a-message-is-streamed-as-anthropics-api-streams-one-by-the-one-stream.md" },
     { "0046. A message's model may call its program's tools" = "adr/0046-a-messages-model-may-call-its-programs-tools.md" },
     { "0047. A request's instructions reach its model as one" = "adr/0047-a-requests-instructions-reach-its-model-as-one-before-the-conversation.md" },
+    { "0048. A key's pace is said in the headers of its answers" = "adr/0048-a-keys-pace-is-said-in-the-headers-of-its-answers.md" },
     { "Template" = "adr/0000-template.md" },
   ] },
 ]
