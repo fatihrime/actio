@@ -1,0 +1,267 @@
+{
+  "what": "The first request of the recipe's task, `cn -p … --allow Edit --allow Write`: eleven tools, streamed, its usage asked for.",
+  "agent": "Continue CLI",
+  "version": "1.5.47",
+  "method": "POST",
+  "path": "/v1/chat/completions",
+  "query": "",
+  "headers": {
+    "accept": "application/json",
+    "user-agent": "ls/JS 5.23.2"
+  },
+  "body": {
+    "model": "standard",
+    "messages": [
+      {
+        "role": "system",
+        "content": "<1331 characters>"
+      },
+      {
+        "role": "user",
+        "content": "<145 characters>"
+      }
+    ],
+    "stream": true,
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "Read",
+          "description": "<49 characters>",
+          "parameters": {
+            "type": "object",
+            "required": [
+              "filepath"
+            ],
+            "properties": {
+              "filepath": {
+                "type": "string",
+                "description": "<28 characters>"
+              }
+            }
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "Write",
+          "description": "<45 characters>",
+          "parameters": {
+            "type": "object",
+            "required": [
+              "filepath",
+              "content"
+            ],
+            "properties": {
+              "filepath": {
+                "type": "string",
+                "description": "<29 characters>"
+              },
+              "content": {
+                "type": "string",
+                "description": "<32 characters>"
+              }
+            }
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "List",
+          "description": "<25 characters>",
+          "parameters": {
+            "type": "object",
+            "required": [
+              "dirpath"
+            ],
+            "properties": {
+              "dirpath": {
+                "type": "string",
+                "description": "<33 characters>"
+              }
+            }
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "Bash",
+          "description": "<359 characters>",
+          "parameters": {
+            "type": "object",
+            "required": [
+              "command"
+            ],
+            "properties": {
+              "command": {
+                "type": "string",
+                "description": "<39 characters>"
+              },
+              "timeout": {
+                "type": "number",
+                "description": "<124 characters>"
+              }
+            }
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "Fetch",
+          "description": "<90 characters>",
+          "parameters": {
+            "type": "object",
+            "required": [
+              "url"
+            ],
+            "properties": {
+              "url": {
+                "type": "string",
+                "description": "<29 characters>"
+              }
+            }
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "Checklist",
+          "description": "<163 characters>",
+          "parameters": {
+            "type": "object",
+            "required": [
+              "checklist"
+            ],
+            "properties": {
+              "checklist": {
+                "type": "string",
+                "description": "<266 characters>"
+              }
+            }
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "CheckBackgroundJob",
+          "description": "<202 characters>",
+          "parameters": {
+            "type": "object",
+            "required": [
+              "job_id"
+            ],
+            "properties": {
+              "job_id": {
+                "type": "string",
+                "description": "<61 characters>"
+              }
+            }
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "AskQuestion",
+          "description": "<369 characters>",
+          "parameters": {
+            "type": "object",
+            "required": [
+              "question",
+              "options"
+            ],
+            "properties": {
+              "question": {
+                "type": "string",
+                "description": "<28 characters>"
+              },
+              "options": {
+                "type": "array",
+                "description": "<84 characters>",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "defaultAnswer": {
+                "type": "string",
+                "description": "<60 characters>"
+              }
+            }
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "Edit",
+          "description": "<956 characters>",
+          "parameters": {
+            "type": "object",
+            "required": [
+              "file_path",
+              "old_string",
+              "new_string"
+            ],
+            "properties": {
+              "file_path": {
+                "type": "string",
+                "description": "<67 characters>"
+              },
+              "old_string": {
+                "type": "string",
+                "description": "<68 characters>"
+              },
+              "new_string": {
+                "type": "string",
+                "description": "<63 characters>"
+              },
+              "replace_all": {
+                "type": "boolean",
+                "description": "<53 characters>"
+              }
+            }
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "Exit",
+          "description": "<74 characters>",
+          "parameters": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "Skills",
+          "description": "<185 characters>",
+          "parameters": {
+            "type": "object",
+            "required": [
+              "skill_name"
+            ],
+            "properties": {
+              "skill_name": {
+                "type": "string",
+                "description": "<84 characters>"
+              }
+            }
+          }
+        }
+      }
+    ],
+    "stream_options": {
+      "include_usage": true
+    }
+  }
+}

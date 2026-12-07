@@ -1,0 +1,26 @@
+{
+  "what": "The request for the commit's message, after the edit: asked whole, not streamed.",
+  "agent": "Aider",
+  "version": "0.86.2",
+  "method": "POST",
+  "path": "/v1/chat/completions",
+  "query": "",
+  "headers": {
+    "accept": "application/json",
+    "user-agent": "OpenAI/Python 2.20.0"
+  },
+  "body": {
+    "messages": [
+      {
+        "role": "system",
+        "content": "<739 characters>"
+      },
+      {
+        "role": "user",
+        "content": "<298 characters>"
+      }
+    ],
+    "model": "standard",
+    "temperature": 0
+  }
+}

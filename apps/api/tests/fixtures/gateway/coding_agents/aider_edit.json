@@ -1,0 +1,59 @@
+{
+  "what": "The request of the recipe's task, `aider --message … calc.py`: streamed, with `temperature` 0 and no tool; Aider's instructions and its examples are messages.",
+  "agent": "Aider",
+  "version": "0.86.2",
+  "method": "POST",
+  "path": "/v1/chat/completions",
+  "query": "",
+  "headers": {
+    "accept": "application/json",
+    "user-agent": "OpenAI/Python 2.20.0"
+  },
+  "body": {
+    "messages": [
+      {
+        "role": "system",
+        "content": "<1155 characters>"
+      },
+      {
+        "role": "user",
+        "content": "<37 characters>"
+      },
+      {
+        "role": "assistant",
+        "content": "<201 characters>"
+      },
+      {
+        "role": "user",
+        "content": "<100 characters>"
+      },
+      {
+        "role": "assistant",
+        "content": "<3 characters>"
+      },
+      {
+        "role": "user",
+        "content": "<237 characters>"
+      },
+      {
+        "role": "assistant",
+        "content": "<58 characters>"
+      },
+      {
+        "role": "user",
+        "content": "<267 characters>"
+      },
+      {
+        "role": "assistant",
+        "content": "<49 characters>"
+      },
+      {
+        "role": "user",
+        "content": "<893 characters>"
+      }
+    ],
+    "model": "standard",
+    "stream": true,
+    "temperature": 0
+  }
+}

@@ -1,0 +1,330 @@
+{
+  "what": "The last request of the same task answered by a model that signs its calls: each earlier call comes back with what the answer gave beside it, a thought's signature.",
+  "agent": "Continue CLI",
+  "version": "1.5.47",
+  "method": "POST",
+  "path": "/v1/chat/completions",
+  "query": "",
+  "headers": {
+    "accept": "application/json",
+    "user-agent": "ls/JS 5.23.2"
+  },
+  "body": {
+    "model": "gemini-lite",
+    "messages": [
+      {
+        "role": "system",
+        "content": "<1333 characters>"
+      },
+      {
+        "role": "user",
+        "content": "<145 characters>"
+      },
+      {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+          {
+            "id": "call_3570403771484568111",
+            "type": "function",
+            "function": {
+              "name": "List",
+              "arguments": "{\"dirpath\":\".\"}"
+            },
+            "extra_content": {
+              "google": {
+                "thought_signature": "a-signature-as-it-came-1"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "Files in /work:\ncalc.py (file, 32 bytes)",
+        "tool_call_id": "call_3570403771484568111"
+      },
+      {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+          {
+            "id": "call_266376551468519309",
+            "type": "function",
+            "function": {
+              "name": "Read",
+              "arguments": "{\"filepath\":\"calc.py\"}"
+            },
+            "extra_content": {
+              "google": {
+                "thought_signature": "a-signature-as-it-came-2"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "Content of calc.py:\ndef add(a, b):\n    return a - b\n",
+        "tool_call_id": "call_266376551468519309"
+      },
+      {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+          {
+            "id": "call_2019437511281089671",
+            "type": "function",
+            "function": {
+              "name": "Write",
+              "arguments": "{\"filepath\":\"calc.py\",\"content\":\"def add(a, b):\\n    return a + b\\n\"}"
+            },
+            "extra_content": {
+              "google": {
+                "thought_signature": "a-signature-as-it-came-3"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "<217 characters>",
+        "tool_call_id": "call_2019437511281089671"
+      },
+      {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+          {
+            "id": "call_7475779289430122485",
+            "type": "function",
+            "function": {
+              "name": "Bash",
+              "arguments": "{\"command\":\"python3 -c 'import calc; print(calc.add(2, 3))'\"}"
+            },
+            "extra_content": {
+              "google": {
+                "thought_signature": "a-signature-as-it-came-4"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "5\n",
+        "tool_call_id": "call_7475779289430122485"
+      }
+    ],
+    "stream": true,
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "Read",
+          "description": "<49 characters>",
+          "parameters": {
+            "type": "object",
+            "required": [
+              "filepath"
+            ],
+            "properties": {
+              "filepath": {
+                "type": "string",
+                "description": "<28 characters>"
+              }
+            }
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "Write",
+          "description": "<45 characters>",
+          "parameters": {
+            "type": "object",
+            "required": [
+              "filepath",
+              "content"
+            ],
+            "properties": {
+              "filepath": {
+                "type": "string",
+                "description": "<29 characters>"
+              },
+              "content": {
+                "type": "string",
+                "description": "<32 characters>"
+              }
+            }
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "List",
+          "description": "<25 characters>",
+          "parameters": {
+            "type": "object",
+            "required": [
+              "dirpath"
+            ],
+            "properties": {
+              "dirpath": {
+                "type": "string",
+                "description": "<33 characters>"
+              }
+            }
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "Bash",
+          "description": "<361 characters>",
+          "parameters": {
+            "type": "object",
+            "required": [
+              "command"
+            ],
+            "properties": {
+              "command": {
+                "type": "string",
+                "description": "<39 characters>"
+              },
+              "timeout": {
+                "type": "number",
+                "description": "<124 characters>"
+              }
+            }
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "Fetch",
+          "description": "<90 characters>",
+          "parameters": {
+            "type": "object",
+            "required": [
+              "url"
+            ],
+            "properties": {
+              "url": {
+                "type": "string",
+                "description": "<29 characters>"
+              }
+            }
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "Checklist",
+          "description": "<163 characters>",
+          "parameters": {
+            "type": "object",
+            "required": [
+              "checklist"
+            ],
+            "properties": {
+              "checklist": {
+                "type": "string",
+                "description": "<266 characters>"
+              }
+            }
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "CheckBackgroundJob",
+          "description": "<202 characters>",
+          "parameters": {
+            "type": "object",
+            "required": [
+              "job_id"
+            ],
+            "properties": {
+              "job_id": {
+                "type": "string",
+                "description": "<61 characters>"
+              }
+            }
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "AskQuestion",
+          "description": "<369 characters>",
+          "parameters": {
+            "type": "object",
+            "required": [
+              "question",
+              "options"
+            ],
+            "properties": {
+              "question": {
+                "type": "string",
+                "description": "<28 characters>"
+              },
+              "options": {
+                "type": "array",
+                "description": "<84 characters>",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "defaultAnswer": {
+                "type": "string",
+                "description": "<60 characters>"
+              }
+            }
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "Exit",
+          "description": "<74 characters>",
+          "parameters": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "Skills",
+          "description": "<185 characters>",
+          "parameters": {
+            "type": "object",
+            "required": [
+              "skill_name"
+            ],
+            "properties": {
+              "skill_name": {
+                "type": "string",
+                "description": "<84 characters>"
+              }
+            }
+          }
+        }
+      }
+    ],
+    "stream_options": {
+      "include_usage": true
+    }
+  }
+}

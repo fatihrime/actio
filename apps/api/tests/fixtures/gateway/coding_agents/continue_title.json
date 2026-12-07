@@ -1,0 +1,23 @@
+{
+  "what": "The request for a typed session's title: asked whole, of 16 tokens at the most.",
+  "agent": "Continue CLI",
+  "version": "1.5.47",
+  "method": "POST",
+  "path": "/v1/chat/completions",
+  "query": "",
+  "headers": {
+    "accept": "application/json",
+    "user-agent": "ls/JS 5.23.2"
+  },
+  "body": {
+    "model": "standard",
+    "messages": [
+      {
+        "role": "user",
+        "content": "<316 characters>"
+      }
+    ],
+    "max_tokens": 16,
+    "stream": false
+  }
+}

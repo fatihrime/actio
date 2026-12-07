@@ -1,0 +1,191 @@
+{
+  "what": "The first request of the recipe's task, `cline \"…\"`: four tools, `tool_choice` auto, streamed, its usage asked for, and a second `user` message of Cline's own.",
+  "agent": "Cline CLI",
+  "version": "3.0.76",
+  "method": "POST",
+  "path": "/v1/chat/completions",
+  "query": "",
+  "headers": {
+    "user-agent": "ai-sdk-openai-compatible/3.0.67 ai-sdk-provider-utils/5.0.58 bun/1.4.2",
+    "accept": "*/*"
+  },
+  "body": {
+    "model": "standard",
+    "messages": [
+      {
+        "role": "system",
+        "content": "<4573 characters>"
+      },
+      {
+        "role": "user",
+        "content": "<145 characters>"
+      },
+      {
+        "role": "user",
+        "content": "<227 characters>"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "read_files",
+          "description": "<634 characters>",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "files": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string",
+                      "description": "<53 characters>"
+                    },
+                    "start_line": {
+                      "description": "<96 characters>",
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "exclusiveMinimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "end_line": {
+                      "description": "<141 characters>",
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "exclusiveMinimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "path"
+                  ],
+                  "additionalProperties": false,
+                  "description": "<195 characters>"
+                },
+                "description": "<469 characters>"
+              }
+            },
+            "required": [
+              "files"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "run_commands",
+          "description": "<993 characters>",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "commands": {
+                "minItems": 1,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "description": "<125 characters>"
+                },
+                "description": "<51 characters>"
+              }
+            },
+            "required": [
+              "commands"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "editor",
+          "description": "<551 characters>",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "description": "<51 characters>"
+              },
+              "old_text": {
+                "description": "<248 characters>",
+                "type": "string"
+              },
+              "new_text": {
+                "type": "string",
+                "description": "<299 characters>"
+              },
+              "insert_line": {
+                "description": "<179 characters>",
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "path",
+              "new_text"
+            ],
+            "additionalProperties": false,
+            "description": "<319 characters>"
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "submit_and_exit",
+          "description": "<786 characters>",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "summary": {
+                "type": "string",
+                "minLength": 10,
+                "description": "<347 characters>"
+              },
+              "verified": {
+                "type": "boolean",
+                "description": "<1189 characters>"
+              }
+            },
+            "required": [
+              "summary",
+              "verified"
+            ],
+            "additionalProperties": false
+          }
+        }
+      }
+    ],
+    "tool_choice": "auto",
+    "stream": true,
+    "stream_options": {
+      "include_usage": true
+    }
+  }
+}
