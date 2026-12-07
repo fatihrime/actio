@@ -758,3 +758,87 @@ The `detail` of the turn's 429 in the revision of 2026-11-26, "No model can take
 - **2026-12-01, 19:33, before this revision:** `make preflight` on the example. `gemini-3.6-flash` said nothing for 30 s; the run printed "FAILED: Gemini didn't answer within 30 s" under the model and "Gemini (providers.gemini) failed.", and ended with status 1.
 - **2026-12-03, on a real connection that is never answered:** the script's own run on the example, its requests sent over TCP to a server on the same machine that answers as the tests' fake of both providers does and says nothing to one call, the read's time limit shortened to 2 s. On the tree of the commit before this revision, the script and the example as they were, with the question to `gemini-3.6-flash` left unanswered: "FAILED: Gemini didn't answer within 2 s", "Gemini (providers.gemini) failed.", status 1. With it: "didn't answer within 2 s, which is no failure of the key or the models file: Gemini took the key and offers the model. Nothing is asked twice: run this again later", the model's window and longest answer held, "Gemini (providers.gemini-patient) passed, with 1 model that didn't answer in time and 3 figures of the models file not checked", status 0; the same of a question to Groq's `openai/gpt-oss-20b`, with its requests a day and tokens a minute named as not checked for that reason; and with the Gemini API's list of models, or its description of the model, left unanswered, the check failed as before, status 1.
 - **2026-12-03, 20:32, the two providers themselves:** `make preflight args="--models-file config/examples/free-cloud/models.toml"`, once, 36 s. Status 0: "Groq (providers.groq) passed, with 4 figures of the models file not checked; Gemini (providers.gemini) passed, with 3 figures of the models file not checked; Gemini (providers.gemini-patient) passed, with 1 model too busy to answer and 3 figures of the models file not checked." `gemini-3.6-flash` answered the question with 503 that time, so a question the provider itself said nothing to was not seen after this revision.
+
+### 2026-12-07: a request no model has room for isn't sent to a provider that said to wait
+
+The revision "a turn is refused for now when no model has budget left, …" decided, in its rule, that "when none has, and no ready model has room, every ready model is asked, in the chain's order, and none is named, as before": a request too large by the guess is asked all the same, and its model's own answer about its size is truer than a wait. The revision "a provider's own wait is kept, …" made a provider's own wait one more spent budget, by that rule unchanged ("`Chain.asked_with` is unchanged"), and its tests held "no model with room, each asked". So a request that no ready model had room for, by Actio's guess, was sent to every ready model, also while its provider had said to wait, where a short request in the same moment was refused for now with that wait.
+
+What was seen on 2026-12-07, with Codex through the gateway (`POST /v1/responses`, [ADR 0052](0052-a-response-is-asked-and-streamed-as-a-chat-completion-is.md)), on the cloud example (`config/examples/free-cloud/models.toml`). There `groq-small` stands alone, with `tokens_a_minute = 8000`, so its room is 8,000; Codex's request with its own instructions is 36.7 kB, over 8,000 tokens by Actio's guess, and 7,135 by Groq's count:
+
+- the first request was answered, 200;
+- the second met Groq's own 429, which named a wait of 49 s, and the gateway answered it 503;
+- Codex asks a 503 again at once: 29 more tries in 43 s. None had room at the only model, so each was sent to Groq, each was Groq's 429, and each the gateway's 503;
+- each try's guess stayed in the model's budget, as a refused request's does (`counted`), so the gateway's count of the model's day, 200,000 tokens, was spent by requests Groq never answered;
+- a probe of four requests showed the two answers side by side, in the same second: the large one 503 after 0.11 s, sent to Groq, and a short one 429 after 0.01 s with `Retry-After: 47`, refused for now and sent nowhere.
+
+Why it shows only now: the case was decided on purpose, with a test. A person's turn fails once, and the person waits. It took a program that asks a 503 again at once to show the price.
+
+And a fact of the code, read, which the decision has to fit: of a model that the look and its provider both name, `Chain.with_own_waits` handed on the longer wait alone. For an amount larger than a bucket's size, the look says the time until the bucket is full (`budget.lua`): after Groq's answer of 7,135 + 33 tokens, the minute's bucket, 7,200 kept of 8,000, was all but empty, full again in about 59 s (worked out from that count: the bucket wasn't read), where Groq's own wait was 47 to 49 s (seen). So what reached the rule was "59 s, tokens a minute", and nothing said that the provider's wait ran: a rule that read the limit, `PROVIDERS_WAIT`, would have missed the very case it is for.
+
+**What such a request meets:**
+
+1. **Asked as ever.**
+    - Con: 30 requests in 43 s to a provider that had said to wait, their guesses counted against the model's day (seen, above).
+2. **A model told to wait never asked for a request without room,** also beside models that weren't told.
+    - Con: a second rule for a model told to wait, where the first, asked last, is there for a wait that is wrong, or one request's alone: when the models that weren't told fail, the request fails where the told one might have answered.
+3. **The budget's rule by the providers' own waits alone:** asked last, and refused for now when every ready model was told. Chosen.
+
+**Which wait the refusal says:**
+
+1. **The longer of the count's and the provider's,** as with room.
+    - Con: the count's is a guess about a request the guess calls too large, which refuses nothing here; in the case seen it is a bucket's whole minute, longer than the provider asked.
+2. **The provider's.** Chosen.
+
+**How the rule learns of the wait:**
+
+1. **A mapping of its own, given to `asked_with`,** as the breakers' `failing` is.
+    - Con: each of its four callers changes, the list of models among them, which asks with one token and never meets the case.
+2. **One more member of `Spent`, what is left of the provider's own wait, which `with_own_waits` sets.** Chosen: no caller changes, and a `Spent` of the look's, which has none, reads as before.
+
+**Decision: when no ready model has room for a request and none has budget left for it, Actio's own count still refuses nothing, and a provider's own word does. A model whose provider said to wait is asked after those whose provider didn't, and when every ready model's provider said to wait, nobody is asked: the request is refused for now, for the shortest of those waits.**
+
+**The rule** (`Chain.asked_with`, pure as it was; its last branch alone changes):
+
+- **the room first, unchanged.** While a ready model has room, everything is as before, to the letter: who is passed over, who is asked last, and the refusal with the longer of the count's wait and the provider's, with its limit;
+- **no ready model with room, and at least one with budget** (`spent` doesn't name it): unchanged. Those are asked first, then those `spent` names, each named with what `spent` says of it;
+- **no ready model with room, and none with budget:**
+    - a model whose provider's own wait runs is told to wait, whichever of its two waits is the longer: by `Spent.providers_wait`, never by the limit, which is the count's bucket where the count's wait is the longer;
+    - those not told are asked first, in the chain's order, and none of them is named: their count is a guess's, and refuses nothing;
+    - those told are asked after them, in the chain's order, and `Asked.spent` names each with what is left of its provider's wait, its limit `PROVIDERS_WAIT`: never the count's wait or bucket, also where the count's is the longer;
+    - when every ready model was told, nobody is asked: `Asked.refused` is the shortest of those waits, its limit `PROVIDERS_WAIT`, of two as short the first in the chain's order, and `Asked.spent` names each told model as above;
+    - the breakers order within each of the two groups, those not told and those told, as they do within the budget's: the failing ones after the others, and `Asked.failing` names those moved. A breaker never brings a refusal about, and never keeps one away;
+- **unchanged:** a model that isn't ready counts for nothing, told or not, and a chain with no ready model is no refusal.
+
+**How the wait reaches it:** `Spent.providers_wait`, what is left of the model's provider's own wait when one runs, `None` by default. `Chain.with_own_waits` sets it for every ready model whose wait runs: with the provider's wait as `wait` and `PROVIDERS_WAIT` as the limit, as before, when that is the longer, and beside the count's longer wait and its bucket, which stay as they were, otherwise. A `Spent` of the look's has none.
+
+**Who reads it:** the one rule, which a turn's start, the gateway's three forms (`_ask`) and the title job call as before, none of them changed: a refusal is read from `Asked.refused` and `Asked.waits()`, and a model asked last from `Asked.spent`, in the 429s and the lines they had, such as "request …: no model has budget left for the request, which is refused for about 49 s: groq-small for about 49 s (its provider's own wait)", and "turn …: model … has no budget left for the request for about 49 s (its provider's own wait): it is asked after those that have". The list of models asks with one token, which every model has room for, and says what it said.
+
+**Unchanged:** the room's rule and the look, the counted clients and the buckets, `OwnWait`, `believed` and what notes or ends a provider's wait, the walk, the routes, their words and the API's description, the log's lines, the page, the tables. No migration.
+
+**Tests:**
+
+- **the rule** (`test_catalog.py`): with no room nor budget, a model told to wait asked after one whose count alone says it has none, which stands second in the chain and isn't named; every ready model told, refused for the shortest wait, each named in the chain's order, and a model alone; the case seen, the count's wait the longer: refused for the provider's, in whole seconds rounded up, where with room the count's and its bucket are the refusal's, as before, and beside a model with budget it is named with the count's, as before; refused a second before the provider's wait's very moment, and asked at it, the count's still running; a model told to wait that isn't ready, never named nor refused for; the breakers within the two groups, a failing model not told asked before a told one that isn't failing, a failing told one that stands first asked last for its wait and not said to be moved by its breaker, and a refusal whoever is failing; `with_own_waits` saying the provider's wait beside a count's longer one; and the property test of the breakers, its chains drawn with providers' waits too;
+- **a turn** (`test_turns_own_wait_api.py`): two models without room, both told to wait, refused for the shorter wait, the 429 whole and its line, and at that wait's moment by the test's clock the other asked first, at the longer's the asked model, as ever, which is the test that held the old rule, changed on purpose; the case seen through the budgets in Valkey, a lone model whose bucket of tokens a minute is short of full, refused for its provider's 49 s and sent nothing, its bucket left as it was; one told and one not, the second in the chain asked first and the told one sent nothing; nothing left behind by the refusal; and two questions at once, both refused and neither sent;
+- **the gateway** (`test_gateway_api.py`, `test_messages_api.py`, `test_responses_api.py`): the refusal in a chat completion's and a message's errors, with `Retry-After`, nothing held or counted and the model asked nothing; and the case seen at `POST /v1/responses`: a first request answered, the second meeting the model's 429 of 49 s, answered 503 as before, and the third, 10 s later, refused in OpenAI's error for the 39 s left, though the count's wait, which the test reads from the bucket, is the longer, and never sent;
+- **a title** (`test_titles.py`): its only model without room and told to wait, nothing asked, `NotWrittenError` with the line's text, and the job put back.
+
+The tests of a request no model has room nor budget for by the count alone are as they were, and pass unchanged (`test_catalog.py`, `test_turns_budgets_api.py`, `test_titles.py`).
+
+**Known, and left** (each worked out, not seen):
+
+- **the request that meets the provider's 429 is still answered 503,** and only those after it are refused for now, as before: a program that asks again at once is then refused, and Codex ends its task at a 429;
+- **a provider's wait that is wrong keeps a lone model from a request without room too,** for a day at the most, as it keeps it from a short one;
+- **Groq's wait is one request's, at its size:** a request the size of its whole minute may be refused by Groq again once the wait is over, which is then the 503 and a new wait: one request a wait;
+- **in a chain where a model that wasn't told to wait fails,** the told one is asked last, refuses again, and its guess is counted, as with room: a program that asks again at once sends the provider a request at each try there, where a lone model's is refused for now;
+- **with no room and a model with budget beside them,** those without budget are asked after it in the chain's order, told to wait or spent by the count alike, as before: there a told model may be asked before one that only its count calls spent.
+
+**How to reverse it:** `Spent.providers_wait` and where `with_own_waits` sets it, and the last branch of `Chain.asked_with` back to asking every ready model in the chain's order, naming none; with the tests above.
+
+**Measured,** on 2026-12-07, on the machine of the decision. Each fact says how it was got.
+
+- **On the real stack,** built from the tree as it was handed over, with the cloud example's models (`config/examples/free-cloud`) and one account's free keys, from 13:18 UTC:
+    - **four requests at `POST /v1/responses`, by a probe,** for `groq-small`. Codex's recorded request, 36.7 kB: answered after 0.86 s, 7,135 tokens by Groq's count. The same at once: Groq's own 429, a wait of 49 s by the gateway's log, answered 503 after 0.19 s. A short one: refused for now, 429 after 0.01 s, `Retry-After: 49`. The first again: refused for now, 429 after 0.02 s, `Retry-After: 49`, and the log's line "no model has budget left for the request, which is refused for about 49 s: groq-small for about 49 s (its provider's own wait)". Before the build that fourth request was the 503 after 0.11 s, sent to Groq (above);
+    - **Codex 0.144.5 by its recipe on `groq-small`,** a minute and a half later, through a server between that records each request: three requests, where there had been 31. The first, 36.1 kB, was answered within 0.8 s, 7,159 tokens by Groq's count. The second met Groq's own 429, a wait of 50 s by the log, and was the gateway's 503 after 0.11 s. The third, the same request again, was the gateway's own 429 after 0.03 s, `Retry-After: 50`. Codex ended after 1.8 s with "exceeded retry limit, last status: 429 Too Many Requests", the file as it was;
+    - of the look's seven requests four reached Groq, which answered two;
+- **the end-to-end tests,** on their own stack: 137 passed, none of them new;
+- **43 mistakes planted in a scratch copy,** one at a time, in the rule's last branch and in how the provider's wait reaches it, each with the tests that should notice, and the refusal's with each caller's test by itself. On the first build 42 failed a test. The one that failed none said that a failing model told to wait had been moved by its breaker, by the chain's order: no test had a failing model told to wait stand before one that wasn't told, and the property test of the breakers drew no such chain in that run. A test was written for it, and on the tree as it was handed over all 43 fail a test. The fix that reads the limit in the way is among them: each of the three tests of the case seen fails for it by itself.
