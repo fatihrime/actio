@@ -1,6 +1,6 @@
 # Coding agents
 
-A coding agent is a program that asks a model what to do next, runs the tools the model calls, such as reading a file, editing it or running a command, and sends the results back, until the task is done. The developer gateway, under `/v1`, answers in the form of OpenAI's API and in the form of Anthropic's, which such agents speak. This page has a recipe for each agent that was run on this installation's models through it.
+A coding agent is a program that asks a model what to do next, runs the tools the model calls, such as reading a file, editing it or running a command, and sends the results back, until the task is done. The developer gateway, under `/v1`, answers in the form of OpenAI's API and in the form of Anthropic's, which such agents speak. This page has a recipe for each agent that was run on this installation's models through it. [The coding-agent eval](coding-agent-eval.md) runs each of them by its recipe on tasks of its own, and scores each task by the files the agent left.
 
 Every recipe needs:
 
@@ -149,7 +149,7 @@ aider --model openai/standard --no-show-model-warnings --yes-always --message "c
 
 - **In print mode:** the task above, run three times as it is written here, was done each time, in 10.0 s, 6.3 s and 6.1 s: the file fixed, and committed with a message the model wrote, "fix: correct the add function to return the sum instead of the difference". At its start Aider said "Model: openai/standard with whole edit format", and the model's answer was the file's name and the whole file again; Aider said "Tokens: 745 sent, 19 received." Run once more through a server that wrote its requests down, it took two requests, each answered: the edit, 3,475 bytes, streamed, with `temperature` 0 and ten messages, Aider's instructions of 1,155 characters, then its own examples, a question and an answer in turn, the last question with the file; and the commit's message, 1,182 bytes, asked whole, with `temperature` 0.
 - **Typed:** at its first start in a folder Aider asked "Add .aider* to .gitignore (recommended)?", and at a version's first run "Would you like to see what's new in this version?". After those, the fix typed in was made and committed, in two requests answered within 0.9 s and 0.5 s.
-- **`--yes-always`** has Aider answer its own questions with yes: it added `.aider*` to `.gitignore`, and opened the address of its release notes. The look had a stand-in in the browser's place, which printed each address Aider opened.
+- **`--yes-always`** has Aider answer its own questions with yes: it added `.aider*` to `.gitignore`, and opened the address of its release notes. The look had a stand-in in the browser's place, which printed each address Aider opened. Read in Aider 0.86.2's source, and not seen in a run: one new installation in ten, chosen at random, is asked whether anonymous analytics may be collected, `--yes-always` answers that question yes too, and `--no-analytics` keeps Aider from asking it.
 - **With the file `.aider.model.metadata.json`** above, and without `--no-show-model-warnings`: no warning, and the task as written in 6.0 s, in the same two requests.
 
 **With the cloud example,** `config/examples/free-cloud` (see [Models](../getting-started.md#models) for how to use it), the task's command asks another model:

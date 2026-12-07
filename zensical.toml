@@ -13,7 +13,10 @@ copyright = "Actio is MIT-licensed."
 nav = [
   { "Home" = "index.md" },
   { "Getting started" = "getting-started.md" },
-  { "Guides" = [ { "Coding agents" = "guides/coding-agents.md" } ] },
+  { "Guides" = [
+    { "Coding agents" = "guides/coding-agents.md" },
+    { "The coding-agent eval" = "guides/coding-agent-eval.md" },
+  ] },
   { "Architecture" = "architecture.md" },
   { "Development" = "development.md" },
   { "Performance" = "performance.md" },
@@ -77,6 +80,7 @@ nav = [
     { "0050. A request under /v1 is named by one id" = "adr/0050-a-request-under-v1-is-named-by-one-id-in-its-answers-and-in-the-log.md" },
     { "0051. The API counts what it answers, at /metrics" = "adr/0051-the-api-counts-what-it-answers-and-says-it-at-metrics.md" },
     { "0052. A response is asked and streamed as a chat completion is" = "adr/0052-a-response-is-asked-and-streamed-as-a-chat-completion-is.md" },
+    { "0053. Coding agents are scored by the files they leave" = "adr/0053-coding-agents-are-scored-by-the-files-they-leave.md" },
     { "Template" = "adr/0000-template.md" },
   ] },
 ]
