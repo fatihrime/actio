@@ -461,7 +461,7 @@ print(message.content[0].text)
 
 ### A question, as OpenAI's Responses API answers one
 
-With the same key, `POST /v1/responses` answers a conversation with one response, whole or streamed, in the form OpenAI's Responses API has, which OpenAI's SDKs offer beside chat completions. A response is asked exactly as a chat completion is: of the model named, or of one that stands in for it, at the named model's price, out of the usage limits of the key's account, with the same refusals and failures, in OpenAI's form, and the same headers of the key's pace and the account's usage ([ADR 0052](adr/0052-a-response-is-asked-and-streamed-as-a-chat-completion-is.md)):
+With the same key, `POST /v1/responses` answers a conversation with one response, whole or streamed, in the form OpenAI's Responses API has, which OpenAI's SDKs offer beside chat completions. Codex, OpenAI's coding agent, which speaks this API alone, can be run on it: see [Coding agents](guides/coding-agents.md#codex). A response is asked exactly as a chat completion is: of the model named, or of one that stands in for it, at the named model's price, out of the usage limits of the key's account, with the same refusals and failures, in OpenAI's form, and the same headers of the key's pace and the account's usage ([ADR 0052](adr/0052-a-response-is-asked-and-streamed-as-a-chat-completion-is.md)):
 
 ```sh
 curl --silent --write-out '\n' --header 'Authorization: Bearer act_…' --header 'Content-Type: application/json' \

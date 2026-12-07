@@ -257,22 +257,108 @@ cline -m gemini-lite "calc.py has a bug: add should add its two numbers. Fix it,
 
 ## Codex
 
-Codex 0.144.5 speaks another API of OpenAI's alone, the Responses API. The gateway answers it, at `POST /v1/responses` (see [A question, as OpenAI's Responses API answers one](../getting-started.md#a-question-as-openais-responses-api-answers-one)), but there is no recipe for Codex here yet: as it ships, it offers tools that the gateway refuses, and its own instructions fill the shipped model's window. What was seen, on macOS, on 2026-12-07, with Codex pointed at the gateway by this configuration of a provider:
+Codex, OpenAI's coding agent, speaks another API of OpenAI's alone, the Responses API: it asks the gateway `POST /v1/responses` (see [A question, as OpenAI's Responses API answers one](../getting-started.md#a-question-as-openais-responses-api-answers-one)), streamed, with the model's tools as functions once the profile below has taken away the two that aren't. What follows is what was seen with Codex 0.144.5 (`codex-cli 0.144.5`), on macOS, on 2026-12-07, with the files below, which a later version may do differently: the figures are 0.144.5's, and what was seen of 0.174.0, the newest version on that day, is under "With a newer Codex", below.
+
+**What to set:** a profile, the file `~/.codex/actio.config.toml`, which `codex --profile actio` lays over Codex's own configuration. Codex's help says of `--profile`: "Layer $CODEX_HOME/<name>.config.toml on top of the base user config". So the recipe changes nothing of Codex's own configuration, `config.toml`, which stays set up as it was, and nothing of a login Codex has.
 
 ```toml
 model = "standard"
 model_provider = "actio"
+web_search = "disabled"
+model_instructions_file = "actio-instructions.md"
+model_context_window = 8192
 
 [model_providers.actio]
 name = "Actio"
 base_url = "http://localhost:8080/v1"
 env_key = "ACTIO_API_KEY"
 wire_api = "responses"
+
+[features]
+multi_agent = false
+goals = false
 ```
 
-- **With `wire_api = "chat"`** in its place, Codex ended at once: "Error loading config.toml: `wire_api = "chat"` is no longer supported. How to fix: set `wire_api = "responses"` in your provider config."
-- **With the configuration above,** `codex exec` sent `POST /v1/responses`, 47 kB, streamed: instructions of 20,751 characters, an `input` of three messages, and ten tools, eight of them functions named at their top level, one of type `namespace`, a group of tools, and one `web_search`. The gateway offers a model functions alone, and refused the request by name at the first tool that isn't one, 400, `{"error":{"message":"Only functions the program runs itself are offered to a model here, never a tool of OpenAI's own or a group of tools: send each tool of type \"function\", with its `name`.","type":"invalid_request_error","param":"tools[5].type","code":null}}`. Codex printed that whole, and ended, in under a second.
-- **With its tools functions alone,** `codex exec --disable multi_agent -c 'web_search="disabled"'`, and the shipped model, whose window is 8,192 tokens, its request, 20,751 characters of them its own instructions, is at the edge of the window. In one run Codex said "Reconnecting... 1/5" to "4/5", twice after a few words of an answer, and after 25 s ended with the gateway's 400, `"This `input` is too long for the model. Send a shorter one."`, `"code":"context_length_exceeded"`; in the next that 400 was its first answer.
-- **With a file of five sentences as its instructions beside that,** `--disable goals -c 'model_instructions_file="…"'`, a setting that Codex's own description of it strongly discourages, it fixed a file whose `add` subtracts and ran it, on the shipped model, in two runs of three, 20 and 24 s; in the third the model's `sed` failed and the model said the file was fixed, which it wasn't.
+What each line is for:
 
-**How this was looked at:** that first request, written down by a server between Codex and the gateway and with Codex's texts taken out, is the tests' fixture `codex_first.json`, in `apps/api/tests/fixtures/gateway/coding_agents/`, which `apps/api/tests/test_gateway_coding_agents.py` holds to that 400. The later ones were run straight at the stack, and are not recorded yet ([ADR 0052](../adr/0052-a-response-is-asked-and-streamed-as-a-chat-completion-is.md), "The looks").
+- **`model`** is the model's name, as `GET /v1/models` lists it, and **`model_provider`** names the table `[model_providers.actio]`, which says where Codex sends its requests: `base_url`, to which it adds `/responses`, with the key from the environment variable that `env_key` names, in the API `wire_api` names. At its start Codex printed `model: standard` and `provider: actio`. Without the variable it printed "ERROR: Missing environment variable: `ACTIO_API_KEY`." and asked nothing. With `wire_api = "chat"` in the place of `"responses"`, Codex ended at once: "Error loading config.toml: `wire_api = "chat"` is no longer supported. How to fix: set `wire_api = "responses"` in your provider config."
+- **`web_search = "disabled"` and `multi_agent = false`** take away the two tools that aren't functions. As it ships, Codex offers ten tools, one of type `namespace`, a group of tools, and one `web_search`. The gateway offers a model functions alone, and refuses the request by name at the first tool that isn't one, 400, `` {"error":{"message":"Only functions the program runs itself are offered to a model here, never a tool of OpenAI's own or a group of tools: send each tool of type \"function\", with its `name`.","type":"invalid_request_error","param":"tools[5].type","code":null}} ``. Codex printed that whole, and ended, in under a second.
+- **`model_instructions_file`, `model_context_window` and `goals = false`** are for the shipped model's window of 8,192 tokens, and the cloud example's profile leaves them out (below). `goals = false` takes away three functions, `get_goal`, `create_goal` and `update_goal`, so that Codex offers the model five, each a function. `model_context_window = 8192` tells Codex the window: its first request was then 10.3 kB, 2,650 tokens read by the model's server, the second part of Codex's own `developer` message 1,121 characters, where without the line it was 12.3 kB and 3,132 tokens, that part 3,173 characters; and told the window, Codex asks for a summary of its conversation before the window is full, and goes on (see "Seen", below).
+- **`model_instructions_file`** names a file whose text Codex sends as its instructions, in the place of its own: a name with no folder is read from beside the profile. Codex's own description of the setting, in the schema of its configuration, says: "Optional path to a file containing model instructions that will override the built-in instructions for the selected model. Users are STRONGLY DISCOURAGED from using this field, as deviating from the instructions sanctioned by Codex will likely degrade model performance." The recipe uses it all the same for the shipped model, because Codex's own instructions, 20,751 characters, don't fit its window beside Codex's tools (see "What doesn't work", below). For a model with room, the cloud example's profile leaves Codex its own.
+
+The instructions for the shipped model, `~/.codex/actio-instructions.md`, beside the profile, six sentences written for this recipe:
+
+```text
+You are a coding agent in a terminal. Use exec_command to run shell commands in the working folder. Read a file before you change it. Change a file with a short python3 command that rewrites it, never with sed -i, which differs between systems. After a change, run what the task asks and check what it prints. When the task is done, say what you did in one sentence.
+```
+
+The sentence on `sed -i` is there because, without it, the model's first edit in each of three runs was a `sed -i` written as another system's `sed` takes it, which failed on macOS.
+
+Then, with the key in the variable the profile names, `codex --profile actio` starts a session to type into, in a folder that is a git repository:
+
+```sh
+export ACTIO_API_KEY=act_…
+codex --profile actio
+```
+
+A name the gateway doesn't offer, given as `-m nosuchmodel`: Codex printed "ERROR: Reconnecting... 1/5" to "5/5", then "ERROR: unexpected status 404 Not Found: No model is called that. GET /v1/models lists them., url: http://localhost:8080/v1/responses, request id: …", after 6.5 s.
+
+**With the shipped local model,** the task of the look, in print mode, in a git repository whose `calc.py` has an `add` that subtracts:
+
+```sh
+codex exec --profile actio --sandbox workspace-write "calc.py has a bug: add should add its two numbers. Fix it, then run: python3 -c 'import calc; print(calc.add(2, 3))' and tell me what it printed."
+```
+
+At its start `codex exec` printed `approval: never` and `sandbox: workspace-write [workdir, /tmp, $TMPDIR]`. Without `--sandbox workspace-write` it says `sandbox: read-only`, and what a write of the model's meets there was not looked at. Outside a git repository it printed "Not inside a trusted directory and --skip-git-repo-check was not specified." and asked nothing; with `--skip-git-repo-check` it ran there. At each start it printed "warning: Model metadata for `standard` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.", and with `model_context_window` also "warning: Skill descriptions were shortened to fit the 2% skills context budget. Codex can still see every skill, but some descriptions are shorter. Disable unused skills or plugins to leave more room for the rest."
+
+**Seen,** on an M1 Pro with 16 GB, the model on Ollama 0.40, the machine busy with other work throughout:
+
+- **In print mode, twelve runs:** ten as written, straight at the stack, the last of them with the lines cut out of this page, and two through a server that wrote its requests down. Three of the ten, timed one after another, the task's line alone, at a load of 10 to 13: 17.3 s, 13.8 s and 18.7 s, in two to four commands, 3,019 to 3,439 tokens by Codex's own count ("tokens used"). In nine of the twelve the file was fixed, the command run, and "5" told. Six other runs as written came after a quarter of an hour of answers back to back, or right after the stack's images were built, and took 32.5 to 52.0 s; in one recorded then the model wrote 12 to 15 tokens a second, where in one recorded just before the three timed ones it wrote 37. The run of this page's own lines took 24.8 s.
+- **In three of the twelve the model said it had fixed the file, and hadn't:** in the second of those three timed runs and in one through the server between, the model read the file, ran the command, which printed "-1", and answered that it had fixed the file and that the command now printed 5. In the run of this page's own lines it tried `sed -i` all the same, which failed, ran the command four times, which printed "-1" each time, and answered the same. Each time the file was as it had been. So look at the change, as `git diff` shows it, before you take the answer's word for it.
+- **Request by request,** through the server between, the run that fixed the file took four requests of 10.3 to 11.5 kB, each answered, in 28.0 s: the model called `exec_command` three times, `cat calc.py`, a here-document that writes the file, and the check, and then answered in words. The model's server counted 2,650 tokens read at the first request, and 2,744, 2,876 and 2,974 at the next, all but about a hundred of each from its cache. Codex sent each earlier call back as an item of type `function_call`, with `name`, `arguments` and `call_id`, each result as `function_call_output` with its `call_id` and text, and an answer's words as a `message` of the role `assistant`.
+- **Typed,** `codex --profile actio` in a git repository: Codex first asked "Do you trust the contents of this directory? Working with untrusted contents comes with higher risk of prompt injection. Trusting the directory allows project-local config, hooks, and exec policies to load.", with "1. Yes, continue" and "2. No, quit". After Enter its screen said `model: standard`, and that day a box "Update available! 0.144.5 -> 0.174.0". The fix typed in ("calc.py has a bug: add should add its two numbers. Fix it.") was made and run without a question, in five requests of 14.8 to 16.4 kB, the first 3,566 tokens read. No sign-in was asked for.
+- **A task that outgrows the window,** through the server between: ten files of 2.2 kB each, read one a command, then the ten functions' names asked for. After its seventh answer, 7,392 tokens read, Codex asked for a summary of its conversation, one more request, 23.7 kB, which offers the model no tool. The first such request failed in its stream: the model called a tool all the same, which the gateway ends as `response.failed`, `server_error`, "The model's server failed. What the model wrote was counted against this key's account.", after 25.2 s; Codex printed "ERROR: Reconnecting... 1/5" and sent it again, which was answered with a summary of 294 tokens. Codex printed "context compacted" and "warning: Heads up: Long threads and multiple compactions can cause the model to be less accurate. Start a new thread when possible to keep threads small and targeted.", and went on with a conversation of four messages, 11.8 kB, 3,016 tokens read: it read the four files left and named the ten functions, all right, in fourteen requests, 88.4 s. Without `model_context_window`, its eighth request, 30.5 kB, was the 400 of an `input` too long for the model, which Codex printed twice, and the task was over, after 31.4 s.
+- **A file larger than the window,** `big.py`, 1,200 lines, 19.4 kB, and "Read big.py with cat and tell me what function_7 returns.": Codex cut the command's output itself before it sent it, to 10,209 characters, beginning "Warning: truncated output (original token count: 4845)" and "Total output lines: 1200", the file's beginning and end kept. The second request was 21.2 kB, 6,246 tokens read, and the model answered right, "`function_7(value)` returns `value + 7`.", in 17.7 s; without the window's line it was 23.4 kB, 6,808 tokens read, and the answer right too, in 23.1 s. Continue and Cline met the 400 at such a file.
+- **With reasoning,** two more lines of the profile, above `[model_providers.actio]`:
+
+    ```toml
+    model_reasoning_effort = "medium"
+    model_supports_reasoning_summaries = true
+    ```
+
+    Each request then had `reasoning` `{"effort": "medium", "summary": "auto"}` and `include` `["reasoning.encrypted_content"]`, where without the two lines it has `reasoning` `null`, and with `model_reasoning_effort` alone `null` too. The gateway's stream held the model's thoughts, each an item of type `reasoning` before its call, and Codex sent each back as an item of type `reasoning`, its text as `content` and `encrypted_content` `null`: the gateway passes a thought sent back over. Two runs through the server between, both fixing the file: eight requests in 31.7 s, and four in 59.6 s, the machine at a load of 30. Reasoning is not part of the recipe: Codex asks a model it doesn't know for none, and the two lines are a choice.
+
+- **With a newer Codex:** 0.174.0, the newest on that day, installed with `npm install @openai/codex` into a folder of its own, was run once with the same profile and the same command, on the shipped model, through the server between. The task was done, in six requests of 13.4 to 15.8 kB, each answered, in 18.0 s, the model's server counting 3,089 tokens read at the first: the model wrote the file again by a here-document, with a line of its own before the function, and the check printed 5. Its requests have another form, which the gateway takes as it stands: no member `instructions`, the recipe's file the first message of `input`, of the role `developer`, and Codex's own `developer` message after it; four tools, each a function, `exec_command`, `write_stdin`, `request_user_input` and `view_image`; `reasoning` `{"summary": "auto"}` with no `effort`, which asks for no reasoning; `parallel_tool_calls` `true`; each message with an `id`; and each earlier call sent back with the `id` and the `status` the gateway's answer gave it, which the gateway passes over. It printed two warnings more: before its header, "WARNING: This thread is configured to ask a human for approval. `codex exec` runs non-interactively and immediately rejects approval requests it receives.", its header then saying `approval: on-request` where 0.144.5 said `never`; and twice a warning that began "warning: `[features].multi_agent` is deprecated. It still controls the V1 fallback."
+
+**With the cloud example,** `config/examples/free-cloud` (see [Models](../getting-started.md#models) for how to use it): the same profile with `gemini-lite` in the place of `standard`, and without the three lines `model_instructions_file`, `model_context_window` and `goals = false`, which are the shipped model's, so that Codex keeps its own instructions and offers eight functions; and the same command. The profile whole:
+
+```toml
+model = "gemini-lite"
+model_provider = "actio"
+web_search = "disabled"
+
+[model_providers.actio]
+name = "Actio"
+base_url = "http://localhost:8080/v1"
+env_key = "ACTIO_API_KEY"
+wire_api = "responses"
+
+[features]
+multi_agent = false
+```
+
+**Seen,** on a free account of each provider:
+
+- **As written,** three runs, each begun in a minute of its own: 20.6 s, 11.7 s and 12.0 s, the file fixed and "5" told each time, 31,222, 25,350 and 23,644 tokens by Codex's own count. In the first, a stream broke off, and Codex printed "ERROR: Reconnecting... 1/5" once and sent the request again. In that run the model also called `apply_patch`, which is none of the eight functions: Codex printed "ERROR codex_core::tools::router: error=unsupported call: apply_patch", and the model then wrote the file with a here-document.
+- **Request by request,** through the server between: nine requests of 36.1 to 39.6 kB, the task done in 25.4 s, each answer within 3.3 s, the model calling `exec_command` and `update_plan` in turn. The Gemini API counted 8,083 tokens read at the first, and 8,232 to 8,822 at the next, some 6,080 of each from its cache. One stream ended early, its last event `response.failed`, `server_error`, "The answer broke off: nothing more of it came from the model's server. Try again in a moment.", and Codex sent the same request again, which was answered.
+- **The signature:** each of the gateway's answers carried the thought's signature beside its call, as `extra_content`, and Codex sent each call back with `name`, `arguments` and `call_id` alone. The gateway's client then sends the first call of each earlier answer with the stand-in Google documents in its place ([ADR 0038](../adr/0038-a-thoughts-signature-travels-with-its-call.md)), and the task ran so.
+- **With reasoning,** the two lines above added, through the server between: three requests, the task done in 6.9 s. No answer held an item of type `reasoning`, and the answers' `output_tokens` were 211, 212 and 174.
+
+**What doesn't work:**
+
+- **A model whose provider's budget of a minute is small.** Codex ends its task at any HTTP 429, whatever `Retry-After` says ("exceeded retry limit, last status: 429 Too Many Requests"), where Aider, Continue and Cline wait it out and send the request again. The example's `groq-small` has 8,000 tokens a minute, and one of Codex's requests with its own instructions, 36.1 kB, was 7,135 tokens by Groq's count. Run on it, `-m groq-small` added to the command, through the server between: the first request was answered; the second met Groq's own refusal, with a wait of 49 s by the gateway's log, which the gateway answered 503, "The model's server can't be reached, or is too busy. Try again in a moment."; Codex asked again, 29 more times in 43 s, each try sent to Groq and each the 503, and ended after 44.3 s with "ERROR: unexpected status 503 Service Unavailable: The model's server can't be reached, or is too busy. Try again in a moment., url: …, request id: …", the file as it was. Afterwards short requests to that model were refused for now for a while, 429 with `Retry-After` of 6 to 19 s, at its tokens a day by the gateway's log: the tries' guesses had stayed in the gateway's count of the model's day, 200,000 tokens. `groq-large` has the same 8,000 tokens a minute in the example; Codex was not run on it.
+- **Codex's own instructions on the shipped model.** Without `model_instructions_file` and `goals = false`, eight functions, Codex's first request was 36.1 kB, its instructions 20,751 characters, and the gateway's first answer was the 400, twice of twice, in 0.8 s and 0.3 s: Codex printed twice `` ERROR: {"error":{"message":"This `input` is too long for the model. Send a shorter one.","type":"invalid_request_error","param":"input","code":"context_length_exceeded"}} ``.
+- **Reasoning with a model that can't reason:** the gateway refuses, for such a model, a request whose `reasoning` has an `effort` other than `none`, 400, "This model can't reason before it answers: …".
+- **Not looked at:** a typed session on the cloud example; Codex on Linux or Windows; its desktop app and its extension for an editor; an image; `codex review`; and of 0.174.0, its typed sessions, its summary of a conversation and a cloud model.
+
+**How this was looked at:** every run was in an environment of its own whose home folder was a scratch one, so that `~/.codex` held the recipe's files and nothing else, and no login. In the runs through the server between, that server's address was the profile's `base_url`, and it wrote down each request and its answer. Seven of those requests, with Codex's texts taken out, are the tests' fixtures: the task's first and last on the shipped model, `codex_recipe_first.json` and `codex_loop.json`; a later one with reasoning, `codex_loop_thought.json`; a later one on `gemini-lite`, `codex_loop_unsigned.json`; the request for a summary, `codex_summary.json`; and 0.174.0's first and last, `codex174_first.json` and `codex174_loop.json`. Beside them, `codex_first.json` is Codex's first request as it ships, refused by name. They are in `apps/api/tests/fixtures/gateway/coding_agents/`, which `apps/api/tests/test_gateway_coding_agents.py` holds to what the gateway does with each: a change to the gateway that would refuse what Codex sends with this recipe fails a test.
