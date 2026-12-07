@@ -19,12 +19,14 @@ what to call it at its provider, its limits, and the client to stream an answer 
   A model whose provider said to wait, longer than the walk waits out itself, counts as
   one with no budget left until that wait is over (`OfferedModel.own_wait`,
   `Chain.with_own_waits`). When none of those with room has any, the request is
-  refused for now. Within each of those two groups, a model that keeps failing, by what
-  `Chain.failing` read of its breaker, is asked after those that don't
-  (`OfferedModel.breaker`, ADR 0031): that never refuses anything. `look_at_chains` is
-  `Chain.look` for many chains at once, with one question to Valkey: what the list of
-  models reads to say of each model what the shortest question to it would meet (ADR
-  0032).
+  refused for now. When no model has room, and none has budget, Actio's count refuses
+  nothing, and a provider's own wait does: a model told to wait is asked after the
+  others, and when every one was, the request is refused for now. Within each of those
+  two groups, a model that keeps failing, by what `Chain.failing` read of its breaker,
+  is asked after those that don't (`OfferedModel.breaker`, ADR 0031): that never
+  refuses anything. `look_at_chains` is `Chain.look` for many chains at once, with one
+  question to Valkey: what the list of models reads to say of each model what the
+  shortest question to it would meet (ADR 0032).
 - What a model's provider said of it is reused for `STATUS_LIFETIME`, and asked again
   and waited for after that: `Catalog.chain_status` for a chain, `Catalog.status` for a
   model alone, and `Catalog.chains` for every model's chain at once, as the list of
@@ -914,11 +916,19 @@ class Spent:
     """What is known of a model that has no budget left for a request now: how long
     until it has, and the limit in the way. By a look at its budget (`Chain.look`), the
     one of its buckets that takes the longest to have room for it; or by its provider's
-    own wait (`PROVIDERS_WAIT`, `Chain.with_own_waits`). Either limit reads as words:
-    `tokens a minute`, `its provider's own wait`."""
+    own wait (`PROVIDERS_WAIT`, `Chain.with_own_waits`), when that is the longer, or when
+    the rule goes by it alone (`Chain.asked_with`, no ready model with room nor budget).
+    Either limit reads as words: `tokens a minute`, `its provider's own wait`."""
 
     wait: timedelta
     limit: Bucket | ProvidersWait
+    providers_wait: timedelta | None = None
+    """What is left of its provider's own wait, when one runs (`Chain.with_own_waits`),
+    whichever of the two waits is the longer: `wait` itself when the limit is
+    `PROVIDERS_WAIT`, and beside the count's longer wait otherwise. `None` when its
+    provider didn't say to wait. A request no ready model has room for goes by it alone
+    (`Chain.asked_with`): the count of a request too large by the guess refuses nothing
+    there, and the provider's word does."""
 
     @property
     def seconds(self) -> int:
@@ -939,9 +949,11 @@ class Asked:
 
     models: tuple[tuple[OfferedModel, ModelStatus], ...]
     """Those to ask, in this order, each with its status: ready, all of them. Those
-    with budget first, then those without; in each of the two, those that aren't
-    failing first and then those that are, each in the chain's order. Empty when the
-    request is refused (`refused`), and when no model of the chain is ready."""
+    with budget first, then those without, or, when no ready model has room nor budget,
+    those whose provider didn't say to wait first, then those whose did; in each of the
+    two, those that aren't failing first and then those that are, each in the chain's
+    order. Empty when the request is refused (`refused`), and when no model of the
+    chain is ready."""
     too_small: tuple[OfferedModel, ...]
     """Those that are ready and are passed over, their room smaller than the request,
     in the chain's order."""
@@ -949,14 +961,17 @@ class Asked:
     """Those that are ready, are not passed over for their room, and whose budget has
     nothing left for the request now, in the chain's order, each with what was said of
     it, by the look or by its provider: asked after those that have budget, or, when
-    the request is refused, the reason it is. Empty when no ready model has room and
-    none has budget: every one is asked then, and none is named."""
+    the request is refused, the reason it is. When no ready model has room and none has
+    budget, those whose provider said to wait alone, each with what is left of that
+    wait, its limit `PROVIDERS_WAIT`: the others are asked first then, and none of them
+    is named."""
     refused: Spent | None = None
     """When the request is refused for now: some ready models have room for it, and
-    none of those has budget left for it. The shortest wait among them, with its limit:
-    of two as short, the first in the chain's order. `None` when it is asked, which it
-    is too when no ready model has room for it, and also when no model of the chain is
-    ready, which refuses nothing here."""
+    none of those has budget left for it; or none has room for it, and every ready
+    one's provider said to wait. The shortest wait among them, with its limit, in the
+    second case its provider's own: of two as short, the first in the chain's order.
+    `None` when it is asked, and also when no model of the chain is ready, which refuses
+    nothing here."""
     failing: tuple[tuple[OfferedModel, Failing], ...] = ()
     """The models that are asked later than they would be if no model were failing, in
     the order they are asked, each with what its breaker said: each failing model asked
@@ -1025,8 +1040,9 @@ class Chain:
         provider's own wait isn't over at `now` (`OfferedModel.own_wait`): that model
         has no budget left until then, whether or not it has a budget, the limit in the
         way being `PROVIDERS_WAIT`. Of a model that both name, the longer wait; of two as
-        long, the provider's own. A model that isn't ready is never added. Asks nobody
-        anything."""
+        long, the provider's own. Either way, what is left of the provider's wait is
+        said beside it (`Spent.providers_wait`), which a request no ready model has room
+        for goes by. A model that isn't ready is never added. Asks nobody anything."""
         found = dict(spent)
         for offered, _ in self.ready:
             left = offered.own_wait.left(now)
@@ -1034,7 +1050,9 @@ class Chain:
                 continue
             counted = found.get(offered.name)
             if counted is None or left >= counted.wait:
-                found[offered.name] = Spent(left, PROVIDERS_WAIT)
+                found[offered.name] = Spent(left, PROVIDERS_WAIT, left)
+            else:
+                found[offered.name] = replace(counted, providers_wait=left)
         return found
 
     def failing(self, now: datetime) -> dict[str, Failing]:
@@ -1059,10 +1077,11 @@ class Chain:
         """Which of the ready models are asked for a request of about `tokens`, a guess
         at its prompt, in which order, and which are passed over for their room (ADR
         0029); or that the request is refused for now, when no model with room for it
-        has budget left for it, which `spent` says (`look`, ADR 0030). `failing` says
-        which models keep failing (`failing`, ADR 0031), and changes only the order.
-        `signatures`, the guess at the thoughts' signatures of the request's earlier
-        calls, is read by a model that is sent them alone (`OfferedModel.reads`).
+        has budget left for it, which `spent` says (`look`, ADR 0030), or when none has
+        room and every ready one's provider said to wait. `failing` says which models
+        keep failing (`failing`, ADR 0031), and changes only the order. `signatures`, the
+        guess at the thoughts' signatures of the request's earlier calls, is read by a
+        model that is sent them alone (`OfferedModel.reads`).
 
         The room first. A model has room when the request as it is sent it, `tokens`
         and, if it is sent them, `signatures`, is no larger than its `room`. While at
@@ -1078,18 +1097,25 @@ class Chain:
           figure back, and a model its count calls spent may answer all the same.
         - When none has, and at least one ready model has room, nobody is asked: the
           request is refused for now, with the shortest wait among those left.
-        - When none has, and no ready model has room, every ready model is asked, in
-          the chain's order, and none is said to be without budget: a request too large
-          by the guess is asked all the same, and its model's own answer about its size
-          is truer than a wait. A guess never refuses a request.
+        - When none has, and no ready model has room, Actio's count refuses nothing: a
+          request too large by the guess is asked all the same, and its model's own
+          answer about its size is truer than the count's wait. A provider's own word
+          does (`Spent.providers_wait`), whichever of a model's two waits is the
+          longer: those whose provider didn't say to wait are asked first, in the
+          chain's order, and none of them is said to be without budget; those whose
+          provider did after them, in the chain's order, each named with what is left
+          of that wait, its limit `PROVIDERS_WAIT`. When every ready model's provider
+          said to wait, nobody is asked: the request is refused for now, with the
+          shortest of those waits. A guess never refuses a request.
 
         Then the breakers, within each group the budget's rule made: those with budget,
-        those without, or every ready model when none has room nor budget. Of each, the
-        models that `failing` doesn't name are asked first, and those it names after
-        them, each in the chain's order. A failing model with budget is asked before a
-        model without, whatever that one's breaker says. It never refuses a request,
-        and never keeps one from being refused: a failing model counts for the budget's
-        rule as any other does. `Asked.failing` names those it moved.
+        those without, or, when none has room nor budget, those whose provider didn't
+        say to wait and those whose did. Of each, the models that `failing` doesn't name
+        are asked first, and those it names after them, each in the chain's order. A
+        failing model with budget is asked before a model without, whatever that one's
+        breaker says. It never refuses a request, and never keeps one from being
+        refused: a failing model counts for the budget's rule as any other does.
+        `Asked.failing` names those it moved.
 
         A model passed over for its room is not also said to be without budget, and its
         wait is never the refusal's. A model that isn't ready is passed over whatever its
@@ -1115,8 +1141,21 @@ class Chain:
             # Of two as short, the first in the chain's order: `min` keeps the first.
             shortest = min((short for _, short in over), key=lambda short: short.wait)
             return Asked((), too_small, over, refused=shortest)
-        asked = _failing_last(left, failing)
-        return Asked(asked, too_small, failing=_moved(tuple(left), asked, failing))
+        # No room, and no budget: the count of a request too large by the guess refuses
+        # nothing, and a provider's own wait does, whichever of the two was the longer.
+        waits = {
+            offered.name: Spent(wait, PROVIDERS_WAIT, wait)
+            for offered, _ in left
+            if (wait := spent[offered.name].providers_wait) is not None
+        }
+        untold = tuple(each for each in left if each[0].name not in waits)
+        told = tuple(each for each in left if each[0].name in waits)
+        named = tuple((offered, waits[offered.name]) for offered, _ in told)
+        if told and not untold:
+            shortest = min((short for _, short in named), key=lambda short: short.wait)
+            return Asked((), too_small, named, refused=shortest)
+        asked = (*_failing_last(untold, failing), *_failing_last(told, failing))
+        return Asked(asked, too_small, named, failing=_moved((*untold, *told), asked, failing))
 
 
 async def look_at_chains(

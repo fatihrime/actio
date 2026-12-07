@@ -42,7 +42,8 @@ a question to each model would meet now is said of a request this size, the smal
 there is. Every model has room for it. A longer one may meet something else: it may
 wait longer, be given to another model, or be refused where this one isn't; and one
 longer than every model's room is asked all the same, where this one may be refused,
-since a guess at a request's size never refuses it (ADR 0029)."""
+since a guess at a request's size never refuses it (ADR 0029), unless every ready
+model's provider said to wait (ADR 0030, revision of 2026-12-07)."""
 
 NOT_READY = {
     "missing": "This model isn't on its server yet.",

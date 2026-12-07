@@ -1941,8 +1941,9 @@ def _too_many_at_once(title: str, at_most: int, called: Noun) -> Problem:
 
 def _no_budget(refused: Spent) -> Problem:
     """The 429 for a request that is refused for now (`Asked.refused`): some ready models
-    have room for it, and none of those has budget left for it. `Retry-After` says how
-    long until one has, and an SDK waits it out by itself, up to `SDKS_WAIT_AT_MOST_S`;
+    have room for it, and none of those has budget left for it; or none has room for
+    it, and every ready one's provider said to wait. `Retry-After` says how long until
+    one has, and an SDK waits it out by itself, up to `SDKS_WAIT_AT_MOST_S`;
     a longer wait carries `x-should-retry: false` too, which the SDKs heed. `code` is
     the status's, `rate_limit_exceeded`."""
     seconds = refused.seconds

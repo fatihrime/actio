@@ -247,11 +247,11 @@ then = ["standard"]
 # model until it is over: a question to it meanwhile is refused for now, its row in the
 # menu says so, and the page counts the wait down (apps/web/e2e/own-wait.spec.ts). No
 # other test asks it: its question would be refused for now while a wait runs. Nothing
-# stands in for it: a question is refused for now only where no ready model of its chain
-# that has room for it has budget left, and a stand-in would have. The test of a stand-in
-# answering while a wait runs asks "limited" below. After "narrow", for the menu's rows
-# as above, and priced like "standard" (plans.toml), so that it isn't offered at a limit
-# either.
+# stands in for it: a question its model has room for is refused for now only where no
+# ready model of its chain with room for it has budget left, and a stand-in would have.
+# The test of a stand-in answering while a wait runs asks "limited" below. After
+# "narrow", for the menu's rows as above, and priced like "standard" (plans.toml), so
+# that it isn't offered at a limit either.
 [models.throttled]
 title = "Throttled"
 provider = "fake-throttled"

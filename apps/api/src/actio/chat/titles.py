@@ -400,14 +400,16 @@ async def _ask(
     (`Chain.with_own_waits`), is asked after those that have some: the log says it,
     with the wait and the limit in the way. When none of those with room has any, none
     is asked, the log names each with its wait, and the title is asked for again later,
-    by the job's own waits. A look that can't be had refuses nothing by itself, and has
-    nobody asked last for a budget's count, and the log says that too. A 429 a title's
-    model answers with is noted for the turns of the same catalog, as a turn's is, and
-    so is an answer that ends such a wait. What each request takes of a model's budget
-    is counted there, as a turn's is. Within each of those groups, a model whose breaker
-    says it keeps failing is asked after those that don't, and the log says each that
-    this moved, as a turn's does; it refuses nothing. Each try of a model is recorded in
-    its breaker, as a turn's is (`actio.catalog.asked_through`, ADR 0031)."""
+    by the job's own waits. When none has room nor budget, only a provider's own wait
+    has a model asked last, and none asked when every one's provider said to wait. A
+    look that can't be had refuses nothing by itself, and has nobody asked last for a
+    budget's count, and the log says that too. A 429 a title's model answers with is
+    noted for the turns of the same catalog, as a turn's is, and so is an answer that
+    ends such a wait. What each request takes of a model's budget is counted there, as a
+    turn's is. Within each of those groups, a model whose breaker says it keeps failing
+    is asked after those that don't, and the log says each that this moved, as a turn's
+    does; it refuses nothing. Each try of a model is recorded in its breaker, as a
+    turn's is (`actio.catalog.asked_through`, ADR 0031)."""
     try:
         async with asyncio.timeout(WRITTEN_WITHIN_S):
             chain = await catalog.chain_status(offered.name, now=now)
@@ -434,7 +436,9 @@ async def _ask(
             # request is passed over while another has room, and one that has no budget
             # left for it, by the look or by its provider's word, is asked after those
             # that have some. When no model with room has budget, none is asked, and the
-            # title is asked for again later; when none has room, every one is asked.
+            # title is asked for again later; when none has room nor budget, only a
+            # provider's word has a model asked last, or none asked when every one's
+            # provider said to wait.
             tokens = prompt_tokens(messages)
             try:
                 spent = await chain.look(budgets, tokens, now=now)

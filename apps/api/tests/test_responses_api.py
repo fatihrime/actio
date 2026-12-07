@@ -20,7 +20,8 @@ No key is written in this file: each is made when the test runs, through the rou
 import asyncio
 import json
 import uuid
-from datetime import UTC, datetime
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -40,17 +41,20 @@ from apps.api.tests.test_messages_api import (
     openais,
     pace_headers,
     sums,
+    told,
     too_fast,
     too_many,
 )
 from apps.api.tests.test_metrics_api import counted
 from sqlalchemy.ext.asyncio import AsyncSession
+from valkey.asyncio import Valkey
 
 from actio.api import gateway as the_gateway
 from actio.api import openai_format, responses_format
 from actio.api.responses_format import OpenAIResponseCreateRequest
 from actio.chat.parts import ReasoningPart, TextPart
 from actio.chat.relay import Piece
+from actio.core.budget import Budgets
 from actio.core.settings import Settings
 from actio_llm import (
     Assistant,
@@ -60,6 +64,7 @@ from actio_llm import (
     Message,
     MustCall,
     ProviderUnavailableError,
+    RateLimitedError,
     ReasoningDelta,
     StreamInterruptedError,
     System,
@@ -88,6 +93,13 @@ def gateway(
     its clock, its ids and its plans."""
     assert migrated == settings.database_url.get_secret_value()
     return Gateway(start_app, settings, plans_with, db)
+
+
+@pytest.fixture
+async def budgets(settings: Settings) -> AsyncIterator[Budgets]:
+    """The budgets of the apps under test, under the keys they count under."""
+    async with Valkey.from_url(settings.valkey_url.get_secret_value()) as valkey:
+        yield Budgets(valkey, prefix=f"{settings.valkey_prefix}:b")
 
 
 def asked_for(said: Any = "Name a bike part.", /, **more: Any) -> dict[str, Any]:
@@ -1584,6 +1596,55 @@ async def test_its_errors_are_openais_its_id_said_and_its_route_counted(
     assert {
         status: said.requests.get(("POST", RESPONSES, status)) for status in ("401", "404", "200")
     } == {"401": 1, "404": 1, "200": 1}
+
+
+async def test_a_request_no_model_has_room_for_meets_its_providers_429_once_and_is_then_refused(
+    gateway: Gateway,
+    lineup: Any,
+    clock: Any,
+    budgets: Budgets,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The case seen with Codex at Groq: a lone model whose minute takes fewer tokens
+    than the request by Actio's guess. The first request is answered, and its count
+    takes the whole minute. The second meets the provider's 429, which names 49 s, and is
+    answered 503, as before. The third, the same request 10 s later, is refused for now,
+    in this form's error, for what is left of the provider's wait, though the count's,
+    read from the bucket, is the longer; the model is never sent it, and the line says
+    the provider's wait by the request's id."""
+    model = lineup.add(
+        "standard", TextDelta("Fine."), DONE, tokens_a_minute=5, budget={"tokens_a_minute": 5}
+    )
+    catalog = lineup.catalog()
+    [bucket] = catalog.get("standard").budget.buckets
+    opened = await gateway.opened(catalog)
+
+    answered = await respond(opened)
+    model.script = [RateLimitedError("429: slow down", retry_after_s=49)]
+    met = await respond(opened)
+    clock.advance(seconds=10)
+    [by_count] = await budgets.look((bucket, bucket.size), now=clock.now)
+    refused = await respond(opened)
+
+    # What the test rests on: no room, and the count's wait longer than the provider's.
+    assert prompt_tokens([User("Name a bike part.")]) > 5
+    assert by_count > timedelta(seconds=39)
+    assert (answered.status_code, met.status_code) == (200, 503)
+    assert refused.status_code == 429
+    assert refused.headers["retry-after"] == "39"
+    assert "x-should-retry" not in refused.headers
+    assert refused.json() == openais(
+        "This model can't take this request right now: this installation has reached a"
+        " limit of its models' providers. Try again in 39 seconds.",
+        kind="rate_limit_error",
+        code="rate_limit_exceeded",
+    )
+    assert len(model.requests) == 2
+    request_id = uuid.UUID(refused.headers["x-request-id"])
+    assert told(caplog, request_id) == [
+        f"request {request_id}: no model has budget left for the request, which is refused"
+        " for about 39 s: standard for about 39 s (its provider's own wait)"
+    ]
 
 
 # --- The recorded streams' grammar ----------------------------------------------------

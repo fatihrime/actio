@@ -2292,6 +2292,38 @@ async def test_a_message_refused_for_now_says_how_long_and_past_two_minutes_not_
     assert await opened.session() == (0, 0)
 
 
+async def test_a_message_no_model_has_room_for_is_refused_for_now_when_its_provider_said_to_wait(
+    gateway: Gateway, lineup: Any, clock: Any, db: AsyncSession
+) -> None:
+    """The lone model's room is smaller than the request by Actio's guess, the number
+    the count says, which refuses nothing; its provider said to wait 49 s, which does:
+    Anthropic's error with `Retry-After`, and nothing held, counted or sent to the
+    model's server."""
+    model = lineup.add("standard", TextDelta("Never."), DONE, tokens_a_minute=5)
+    catalog = lineup.catalog()
+    catalog.get("standard").own_wait.told(clock.now + timedelta(seconds=49))
+    opened = await gateway.opened(
+        catalog, plans=gateway.plans(catalog, session_credits=100_000, week_credits=10**6)
+    )
+
+    guessed = await opened.count(counting(QUESTION))
+    response = await opened.message()
+
+    assert guessed.json()["input_tokens"] > 5  # what the test rests on
+    assert response.status_code == 429
+    assert response.headers["retry-after"] == "49"
+    assert "x-should-retry" not in response.headers
+    assert response.json() == anthropics(
+        "This model can't take this request right now: this installation has reached a"
+        " limit of its models' providers. Try again in 49 seconds.",
+        "rate_limit_error",
+        of=response,
+    )
+    assert model.requests == []
+    assert await ledger(db) == []
+    assert await opened.session() == (0, 0)
+
+
 async def test_a_message_over_the_usage_limit_is_refused_and_not_to_be_tried_again(
     gateway: Gateway, lineup: Any
 ) -> None:

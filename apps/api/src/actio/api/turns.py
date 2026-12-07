@@ -35,7 +35,8 @@ The models' providers, too, take only so much from the installation in a minute 
 day, which Actio counts (`actio.catalog`, ADR 0030). When some ready models
 have room for a turn's request and none of those has budget left for it, the turn is
 answered 429 with how long to wait, before anything is kept or held: the question was
-never asked. When no model has room for it, every one is asked all the same.
+never asked. When no model has room for it, Actio's count refuses nothing, and it is
+answered so only when every ready model's provider said to wait.
 
 The conversation's and the question's ids are chosen by whoever sends them, as a
 browser does before it has heard from the server. The question's id also makes a
@@ -263,8 +264,10 @@ async def start_turn(
     # passed over while another has room, and one that has no budget left for the
     # request, by the look or by its provider's word, is asked after those that have
     # some. When no model with room has budget, the turn is refused for now; when none
-    # has room, every one is asked: a guess never refuses a turn. Within each of those,
-    # one that keeps failing is asked after those that don't, which refuses nothing.
+    # has room, a guess never refuses a turn: when none has budget either, only a
+    # provider's word has a model asked last, or the turn refused when every one's
+    # provider said to wait. Within each of those, one that keeps failing is asked after
+    # those that don't, which refuses nothing.
     asked = chain.asked_with(tokens, spent, failing)
     if asked.refused is not None:
         # Before anything is committed or held: nothing of the turn is left behind, and
@@ -557,11 +560,12 @@ def _too_many_answers(running: int, at_once: int) -> Problem:
 def _no_budget(offered: OfferedModel, refused: Spent) -> Problem:
     """The 429 for a turn that is refused for now (`Asked.refused`): some ready models
     of the chain of `offered`, the model asked, have room for it, and none of those has
-    budget left for it, by the look or by its provider's own wait. It says how long until
-    one has, by what refused it, and the model asked, as the 503 names it: in its words
-    by its title, and as `model` by its name. Another model on offer may answer at once.
-    No `window`: it is no usage limit of the account's, and the provider's limit stays
-    in the log."""
+    budget left for it, by the look or by its provider's own wait; or none has room for
+    it, and every ready one's provider said to wait. It says how long until one has, by
+    what refused it, and the model asked, as the 503 names it: in its words by its
+    title, and as `model` by its name. Another model on offer may answer at once. No
+    `window`: it is no usage limit of the account's, and the provider's limit stays in
+    the log."""
     seconds = refused.seconds
     return Problem(
         429,

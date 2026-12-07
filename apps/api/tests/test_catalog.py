@@ -1519,6 +1519,10 @@ SOONER = Spent(timedelta(seconds=5), Bucket("requests", "minute", "cloud", "mode
 """The same, of a model whose budget has room for the request sooner."""
 LATER = Spent(timedelta(hours=2), Bucket("requests", "day", "cloud", "model-z", 900))
 """The same, of a model whose budget has room for the request later."""
+TOLD = Spent(timedelta(seconds=49), PROVIDERS_WAIT, timedelta(seconds=49))
+"""What is said of a model whose provider said to wait, the longer of its two waits."""
+TOLD_BESIDE = Spent(LATER.wait, LATER.limit, timedelta(seconds=49))
+"""The same, of one whose count says the longer wait, its provider's said beside it."""
 
 
 def test_a_model_with_no_budget_left_is_asked_after_those_that_have_some() -> None:
@@ -1754,14 +1758,14 @@ MADE_UP = st.lists(
     st.tuples(
         st.sampled_from(ROOMS),
         st.sampled_from([READY, READY, REASONS, AWAY, GONE]),
-        st.sampled_from([None, SPENT, SOONER, LATER]),
+        st.sampled_from([None, SPENT, SOONER, LATER, TOLD, TOLD_BESIDE]),
         st.sampled_from([None, None, FAILING, TRIED]),
     ),
     min_size=1,
     max_size=6,
 )
-"""Chains of models, each with its room, its status, what a look said of its budget, and
-what its breaker said."""
+"""Chains of models, each with its room, its status, what a look and its provider said
+of its budget, and what its breaker said."""
 
 
 @given(made_up=MADE_UP, tokens=st.integers(1, 4_500))
@@ -1769,9 +1773,10 @@ def test_the_breakers_change_who_is_asked_only_in_order(
     made_up: list[tuple[int, ModelStatus, Spent | None, Failing | None]], tokens: int
 ) -> None:
     """Whatever the chain: the same models asked as with no model failing, the same
-    passed over, said without budget and refused; within each of the budget's groups the
-    models that aren't failing first; and each failing model named that a model which
-    isn't failing, of its group, followed in the chain's order."""
+    passed over, said without budget and refused; within each of the rule's two groups,
+    those it names in `spent` and the others, the models that aren't failing first; and
+    each failing model named that a model which isn't failing, of its group, followed in
+    the chain's order."""
     models = [
         offered(f"m{number}", context_window=room) for number, (room, *_) in enumerate(made_up)
     ]
@@ -1789,11 +1794,16 @@ def test_the_breakers_change_who_is_asked_only_in_order(
         plain.refused,
     )
     assert plain.failing == ()
-    # Stable: the chain's order, and the budget's, kept within each kind.
+    # Stable: the chain's order, and the budget's, kept within each kind. The group asked
+    # last, read from what the rule was given and not from what it answered: those
+    # without budget, or, with no room nor budget, those of them told to wait.
+    ready = [model for model, (_, status, _, _) in each if status.state == "ready"]
+    cornered = all(tokens > model.room and model.name in spent for model in ready)
+    last = {name for name, said in spent.items() if not cornered or said.providers_wait is not None}
     assert broken.models == tuple(
-        sorted(plain.models, key=lambda each: (each[0].name in spent, each[0].name in failing))
+        sorted(plain.models, key=lambda each: (each[0].name in last, each[0].name in failing))
     )
-    groups = [model.name in spent for model, _ in plain.models]
+    groups = [model.name in last for model, _ in plain.models]
     moved = {
         model.name
         for number, (model, _) in enumerate(plain.models)
@@ -3145,8 +3155,9 @@ def told_at_noon(model: OfferedModel, seconds: float) -> OfferedModel:
 
 
 def own(seconds: float) -> Spent:
-    """What is said of a model whose provider's wait has `seconds` left."""
-    return Spent(timedelta(seconds=seconds), PROVIDERS_WAIT)
+    """What is said of a model whose provider's wait has `seconds` left, and is the
+    longer of its two: the limit in the way, and the provider's wait said beside it."""
+    return Spent(timedelta(seconds=seconds), PROVIDERS_WAIT, timedelta(seconds=seconds))
 
 
 def test_a_wait_is_said_in_whole_seconds_rounded_up_and_one_at_the_least() -> None:
@@ -3188,12 +3199,16 @@ def test_a_ready_model_whose_provider_said_to_wait_has_no_budget_until_its_momen
 def test_of_a_wait_by_the_count_and_the_providers_own_the_longer_is_said(
     counted_for: int, said: str
 ) -> None:
+    """And what is left of the provider's wait beside it either way: a request no ready
+    model has room for goes by that alone."""
     model = told_at_noon(offered("both", budget={"requests_a_minute": 1}), 49)
     by_count = Spent(timedelta(seconds=counted_for), model_budget(model).buckets[0])
 
     found = Chain(((model, READY),)).with_own_waits({"both": by_count}, NOON)
 
-    assert found == {"both": by_count if said == "the count's" else own(49)}
+    beside = Spent(by_count.wait, by_count.limit, timedelta(seconds=49))
+    assert found == {"both": beside if said == "the count's" else own(49)}
+    assert found["both"].providers_wait == timedelta(seconds=49)
 
 
 async def test_two_models_that_are_one_model_on_one_provider_are_told_to_wait_together() -> None:
@@ -3235,7 +3250,7 @@ max_output_tokens = 4096
 
 
 def test_by_the_rule_a_model_told_to_wait_is_asked_last_and_alone_is_refused() -> None:
-    """As a model whose budget the look found spent: `asked_with` is as it was."""
+    """With room for the request, as a model whose budget the look found spent."""
     told, other = told_at_noon(offered("told"), 49), offered("other")
     both, alone = Chain(((told, READY), (other, READY))), Chain(((told, READY),))
 
@@ -3245,6 +3260,162 @@ def test_by_the_rule_a_model_told_to_wait_is_asked_last_and_alone_is_refused() -
     assert alone.asked_with(1000, alone.with_own_waits(NONE_SPENT, NOON), NONE_FAILING) == Asked(
         (), (), ((told, own(49)),), refused=own(49)
     )
+
+
+# --- A request no model has room for, and a provider's own wait ------------------------
+
+
+def test_with_no_room_nor_budget_one_told_to_wait_is_asked_after_one_that_wasnt() -> None:
+    """The one its count alone calls spent is asked first, though it stands second in
+    the chain, and isn't named: a count of a request too large by the guess refuses
+    nothing. The told one after it, named with its provider's wait."""
+    told = told_at_noon(offered("told", context_window=500), 49)
+    counted_only = offered("counted", tokens_a_minute=500)
+    chain = Chain(((told, READY), (counted_only, READY)))
+
+    spent = chain.with_own_waits({"counted": SPENT}, NOON)
+
+    assert chain.asked_with(1000, spent, NONE_FAILING) == Asked(
+        ((counted_only, READY), (told, READY)), (), ((told, own(49)),)
+    )
+
+
+def test_with_no_room_nor_budget_every_ready_model_told_to_wait_refuses_for_the_shortest() -> None:
+    """Nobody is asked. Each is named in the chain's order, with its provider's wait,
+    and the refusal is the shortest of them. A model alone is refused by its own."""
+    first = told_at_noon(offered("first", context_window=500), 49)
+    second = told_at_noon(offered("second", tokens_a_minute=500), 30)
+    later = told_at_noon(offered("later", context_window=500), 300)
+    chain = Chain(((first, READY), (second, REASONS), (later, READY)))
+    alone = Chain(((first, READY),))
+
+    asked = chain.asked_with(1000, chain.with_own_waits(NONE_SPENT, NOON), NONE_FAILING)
+
+    assert asked == Asked(
+        (), (), ((first, own(49)), (second, own(30)), (later, own(300))), refused=own(30)
+    )
+    assert alone.asked_with(1000, alone.with_own_waits(NONE_SPENT, NOON), NONE_FAILING) == Asked(
+        (), (), ((first, own(49)),), refused=own(49)
+    )
+
+
+def test_with_no_room_the_providers_wait_refuses_also_where_the_counts_is_the_longer() -> None:
+    """The case its provider's 429 was seen in: a request larger than its bucket waits
+    for the whole bucket by the count, longer than the provider's wait. With no room, the
+    provider's alone is the refusal's and the name's, whole seconds rounded up; with
+    room, the longer, the count's, with its bucket, as before. Beside a model with
+    budget, it is named with the count's, as before too."""
+    limited = offered("both", tokens_a_minute=500, budget={"tokens_a_minute": 500})
+    model = told_at_noon(limited, 48.2)
+    with_budget = offered("other", context_window=500)
+    by_count = Spent(timedelta(seconds=60), model_budget(model).buckets[0])
+    alone = Chain(((model, READY),))
+    spent = alone.with_own_waits({"both": by_count}, NOON)
+    longer = Spent(by_count.wait, by_count.limit, timedelta(seconds=48.2))
+
+    without_room = alone.asked_with(1000, spent, NONE_FAILING)
+    with_room = alone.asked_with(100, spent, NONE_FAILING)
+    beside_budget = Chain(((model, READY), (with_budget, READY))).asked_with(
+        1000, spent, NONE_FAILING
+    )
+
+    assert spent == {"both": longer}
+    assert without_room == Asked((), (), ((model, own(48.2)),), refused=own(48.2))
+    assert without_room.refused is not None
+    assert (without_room.refused.seconds, str(without_room.refused.limit)) == (
+        49,
+        "its provider's own wait",
+    )
+    assert without_room.waits() == "both for about 49 s (its provider's own wait)"
+    assert with_room == Asked((), (), ((model, longer),), refused=longer)
+    assert with_room.refused is not None
+    assert (with_room.refused.seconds, str(with_room.refused.limit)) == (60, "tokens a minute")
+    assert beside_budget == Asked(((with_budget, READY), (model, READY)), (), ((model, longer),))
+
+
+def test_with_no_room_a_model_is_asked_again_at_its_providers_waits_very_moment() -> None:
+    """A second before it, refused for that second. At it, the provider's wait is over
+    and the count's still runs, which refuses nothing: asked as ever, and named nowhere."""
+    limited = offered("both", tokens_a_minute=500, budget={"tokens_a_minute": 500})
+    model = told_at_noon(limited, 49)
+    by_count = Spent(timedelta(seconds=11), model_budget(model).buckets[0])
+    chain = Chain(((model, READY),))
+
+    before = chain.with_own_waits({"both": by_count}, NOON + timedelta(seconds=48))
+    at_it = chain.with_own_waits({"both": by_count}, NOON + timedelta(seconds=49))
+
+    assert chain.asked_with(1000, before, NONE_FAILING) == Asked(
+        (), (), ((model, own(1)),), refused=own(1)
+    )
+    assert at_it == {"both": by_count}
+    assert chain.asked_with(1000, at_it, NONE_FAILING) == Asked(((model, READY),), ())
+
+
+def test_with_no_room_a_model_told_to_wait_that_isnt_ready_is_never_named_nor_refused_for() -> None:
+    """Beside a ready one its count alone calls spent, that one is asked, and nobody is
+    named. Alone, it is nobody's to refuse here: a chain with none ready is answered 503
+    before the rule. Beside a ready one told to wait longer, its shorter wait isn't the
+    refusal's."""
+    away = offered("away", context_window=500)
+    counted_only = offered("counted", context_window=500)
+    told = offered("told", context_window=500)
+
+    beside_one = Chain(((away, AWAY), (counted_only, READY))).asked_with(
+        1000, {"away": own(5), "counted": SPENT}, NONE_FAILING
+    )
+    alone = Chain(((away, AWAY),)).asked_with(1000, {"away": own(5)}, NONE_FAILING)
+    beside_told = Chain(((away, AWAY), (told, READY))).asked_with(
+        1000, {"away": own(5), "told": own(49)}, NONE_FAILING
+    )
+
+    assert beside_one == Asked(((counted_only, READY),), ())
+    assert alone == Asked((), ())
+    assert beside_told == Asked((), (), ((told, own(49)),), refused=own(49))
+
+
+def test_with_no_room_the_breakers_order_those_told_to_wait_and_the_others_apart() -> None:
+    """Those not told first, then those told, the failing ones after the others in each,
+    and each moved named: a failing model that wasn't told is still asked before a told
+    one that isn't failing."""
+    a, b = offered("a", context_window=500), offered("b", context_window=500)
+    c, d = offered("c", context_window=500), offered("d", context_window=500)
+    chain = Chain(((a, READY), (b, READY), (c, READY), (d, READY)))
+    spent = {"a": SPENT, "b": SOONER, "c": own(49), "d": own(30)}
+
+    asked = chain.asked_with(1000, spent, {"a": FAILING, "c": FAILING})
+    failing_untold_first = Chain(((d, READY), (a, READY))).asked_with(1000, spent, {"a": FAILING})
+
+    assert asked == Asked(
+        ((b, READY), (a, READY), (d, READY), (c, READY)),
+        (),
+        ((c, own(49)), (d, own(30))),
+        failing=((a, FAILING), (c, FAILING)),
+    )
+    assert failing_untold_first == Asked(((a, READY), (d, READY)), (), ((d, own(30)),))
+
+
+def test_with_no_room_a_failing_model_told_to_wait_isnt_said_to_be_moved_by_its_breaker() -> None:
+    """It stands first in the chain and is asked last for its provider's wait, which
+    `spent` says: its breaker moved nothing, and nobody is named for it."""
+    told, other = offered("told", context_window=500), offered("other", context_window=500)
+    chain = Chain(((told, READY), (other, READY)))
+
+    asked = chain.asked_with(1000, {"told": own(49), "other": SPENT}, {"told": FAILING})
+
+    assert asked == Asked(((other, READY), (told, READY)), (), ((told, own(49)),))
+
+
+def test_with_no_room_a_breaker_never_keeps_a_refusal_for_a_providers_wait_away() -> None:
+    """Every ready model told to wait, one of them failing: the refusal is the
+    shortest wait, whoever is failing, and nobody is said to be moved."""
+    a, b = offered("a", context_window=500), offered("b", context_window=500)
+    chain = Chain(((a, READY), (b, READY)))
+
+    shorter_failing = chain.asked_with(1000, {"a": own(30), "b": own(49)}, {"a": FAILING})
+    longer_failing = chain.asked_with(1000, {"a": own(30), "b": own(49)}, {"b": FAILING})
+
+    expected = Asked((), (), ((a, own(30)), (b, own(49))), refused=own(30))
+    assert shorter_failing == longer_failing == expected
 
 
 # --- How many answers a server writes at once -----------------------------------------

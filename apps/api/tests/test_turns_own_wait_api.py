@@ -3,7 +3,10 @@ wait is kept, and until it is over its model has no budget"): a 429 that names a
 longer than the walk waits out itself is kept, for each model on a provider, until it is
 over, and meanwhile the model counts as one with no budget left. It is asked after the
 models of its chain that have budget, and a turn that no model with room for it has
-budget for is refused for now.
+budget for is refused for now. When no model has room for a turn and none has budget,
+Actio's count refuses nothing and the provider's word does (revision "a request no model
+has room for isn't sent to a provider that said to wait"): a model told to wait is asked
+after the others, and when every ready one was, the turn is refused for now.
 
 The models are scripted (`lineup`), and each keeps the wait its provider named for as
 long as the lineup lives. The app reads the time from the test's `clock`, which only the
@@ -732,7 +735,7 @@ async def test_a_model_told_to_wait_and_passed_over_for_its_room_is_named_for_it
     assert refusals(caplog, chat.id) == [refused_for(chat.id, 49, ("second", 49, OWN))]
 
 
-async def test_when_no_model_has_room_each_is_asked_told_to_wait_or_not_and_none_is_named(
+async def test_when_no_model_has_room_and_each_was_told_to_wait_the_turn_is_refused_for_now(
     start_app: Any,
     settings: Settings,
     migrated: str,
@@ -740,21 +743,200 @@ async def test_when_no_model_has_room_each_is_asked_told_to_wait_or_not_and_none
     clock: Any,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A guess never refuses: the asked model is asked first, and answers, which ends
-    its wait."""
+    """A guess refuses nothing, and the providers' word does: the 429 whole, for the
+    shorter of their two waits, rounded up, each model named in the chain's order with
+    its own, and nobody asked. At the shorter wait's very moment by the test's clock, the
+    model whose wait is over is asked first, though it stands second, and answers; at
+    the longer's, the asked model is asked first again, as ever, and nothing is said."""
     assert migrated
-    lineup.add("standard", TextDelta("Mine."), DONE, then=["second"], tokens_a_minute=40)
-    stand_in = lineup.add("second", TextDelta("Never."), DONE, tokens_a_minute=40)
+    model = lineup.add("standard", TextDelta("Mine."), DONE, then=["second"], tokens_a_minute=40)
+    stand_in = lineup.add("second", TextDelta("From the stand-in."), DONE, tokens_a_minute=40)
+    told_now(lineup, "standard", clock, 49)
+    told_now(lineup, "second", clock, 29.5)
+    browser = await guest_on(start_app, settings, lineup)
+    chat = Chat(browser)
+
+    refused = await chat.ask()
+    clock.advance(seconds=29.5)
+    stand_in_first = await Chat(browser).ask()
+    clock.advance(seconds=19.5)
+    as_ever = await Chat(browser).ask()
+
+    assert refused.status_code == 429
+    assert refused.headers["content-type"] == "application/problem+json"
+    assert refused.headers["retry-after"] == "30"
+    assert refused.json() == {
+        "type": "about:blank",
+        "title": "Too Many Requests",
+        "status": 429,
+        "detail": refusal("30 seconds"),
+        "retry_after": 30,
+        "model": "standard",
+    }
+    assert refusals(caplog, chat.id) == [
+        refused_for(chat.id, 30, ("standard", 49, OWN), ("second", 30, OWN))
+    ]
+    assert (said(stand_in_first), said(as_ever)) == ("From the stand-in.", "Mine.")
+    assert (len(model.requests), len(stand_in.requests)) == (1, 1)
+    stand_in_first_id = turn_of(stand_in_first)["id"]
+    assert told(caplog, stand_in_first_id) == [
+        asked_last(stand_in_first_id, "standard", 20),
+        answered_for(stand_in_first_id, "second"),
+    ]
+    assert told(caplog, turn_of(as_ever)["id"]) == []
+    assert of_model(caplog, "standard") == []
+    assert SECRET not in caplog.text
+
+
+async def test_with_no_room_a_providers_wait_refuses_a_turn_also_where_the_counts_is_longer(
+    start_app: Any,
+    settings: Settings,
+    migrated: str,
+    lineup: Any,
+    clock: Any,
+    budgets: Budgets,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The case its provider's 429 was seen in: a lone model whose minute takes fewer
+    tokens than the question by Actio's guess, and whose bucket is short of full, so that
+    its count says a longer wait than its provider's 49 s. The question is refused for the
+    provider's wait, and its line names that one; the model is sent nothing, and nothing
+    more is taken from its bucket."""
+    assert migrated
+    model = lineup.add(
+        "standard", TextDelta("Never."), DONE, tokens_a_minute=40, budget={"tokens_a_minute": 40}
+    )
+    [bucket] = lineup.catalog().get("standard").budget.buckets
+    await budgets.add((bucket, bucket.size), now=clock.now)
+    [counted_wait] = await budgets.look((bucket, bucket.size), now=clock.now)
     told_now(lineup, "standard", clock)
-    told_now(lineup, "second", clock)
+    browser = await guest_on(start_app, settings, lineup)
+    chat = Chat(browser)
+
+    refused = await chat.ask()
+
+    assert counted_wait > timedelta(seconds=49)  # what the test rests on
+    assert refused.status_code == 429
+    assert refused.headers["retry-after"] == "49"
+    assert refused.json() == {
+        "type": "about:blank",
+        "title": "Too Many Requests",
+        "status": 429,
+        "detail": refusal("49 seconds"),
+        "retry_after": 49,
+        "model": "standard",
+    }
+    assert model.requests == []
+    assert await budgets.look((bucket, bucket.size), now=clock.now) == [counted_wait]
+    assert refusals(caplog, chat.id) == [refused_for(chat.id, 49, ("standard", 49, OWN))]
+
+
+async def test_with_no_room_nor_budget_a_model_told_to_wait_is_asked_after_one_that_wasnt(
+    start_app: Any,
+    settings: Settings,
+    migrated: str,
+    lineup: Any,
+    clock: Any,
+    budgets: Budgets,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The stand-in's count alone says it has no budget, and refuses nothing: it is asked
+    first, and isn't named. The asked model, told to wait, is asked after it, and named;
+    the stand-in answers, and the told model's server is sent nothing."""
+    assert migrated
+    model = lineup.add("standard", TextDelta("Never."), DONE, then=["second"], tokens_a_minute=40)
+    stand_in = lineup.add(
+        "second",
+        TextDelta("From the stand-in."),
+        DONE,
+        tokens_a_minute=40,
+        budget={"requests_a_day": 1},
+    )
+    [bucket] = lineup.catalog().get("second").budget.buckets
+    await budgets.add((bucket, bucket.size), now=clock.now)
+    [by_count] = await budgets.look((bucket, 1), now=clock.now)
+    told_now(lineup, "standard", clock)
     browser = await guest_on(start_app, settings, lineup)
 
     response = await Chat(browser).ask()
 
-    assert said(response) == "Mine."
-    assert stand_in.requests == []
-    assert told(caplog, turn_of(response)["id"]) == []
-    assert of_model(caplog, "standard") == [ended_early("standard")]
+    assert by_count > timedelta(0)  # what the test rests on: no budget, by the count alone
+    assert said(response) == "From the stand-in."
+    assert (model.requests, len(stand_in.requests)) == ([], 1)
+    turn_id = turn_of(response)["id"]
+    assert told(caplog, turn_id) == [
+        asked_last(turn_id, "standard", 49),
+        answered_for(turn_id, "second"),
+    ]
+
+
+async def test_a_question_no_model_has_room_for_refused_for_now_leaves_nothing_behind(
+    start_app: Any,
+    settings: Settings,
+    migrated: str,
+    lineup: Any,
+    clock: Any,
+    budgets: Budgets,
+    db: AsyncSession,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A question without room is answered while the model wasn't told to wait. Once it
+    was, a later question in that conversation and a first one in a new conversation are
+    refused: the first's conversation doesn't exist afterwards, the later's reads back as
+    it was, the usage reads as before, nothing more is taken from the model's budget, the
+    model is sent nothing more, and each refusal is one warning by its conversation's id,
+    names and numbers alone."""
+    assert migrated
+    model = lineup.add(
+        "standard", TextDelta("Mine."), DONE, tokens_a_minute=40, budget={"requests_a_day": 100}
+    )
+    [bucket] = lineup.catalog().get("standard").budget.buckets
+    browser = await guest_on(start_app, settings, lineup)
+    chat = Chat(browser)
+    assert said(await chat.ask(QUESTION)) == "Mine."
+    told_now(lineup, "standard", clock)
+    before = await chat.read()
+    usage = (await browser.get("/api/usage")).json()
+    taken_before = await budgets.look((bucket, bucket.size), now=clock.now)
+
+    later = await chat.ask(QUESTION, parent_id=before["messages"][-1]["id"])
+    first = Chat(browser)
+    refused_first = await first.ask(QUESTION)
+
+    assert (later.status_code, refused_first.status_code) == (429, 429)
+    assert await chat.read() == before
+    assert (await browser.get(first.path)).status_code == 404
+    assert await db.scalar(select(func.count()).select_from(Conversation)) == 1
+    assert (await browser.get("/api/usage")).json() == usage
+    assert await budgets.look((bucket, bucket.size), now=clock.now) == taken_before
+    assert len(model.requests) == 1
+    assert refusals(caplog, chat.id) == [refused_for(chat.id, 49, ("standard", 49, OWN))]
+    assert refusals(caplog, first.id) == [refused_for(first.id, 49, ("standard", 49, OWN))]
+    for word in ("tyre", "pressure", "gravel"):
+        assert word not in caplog.text
+
+
+async def test_two_questions_no_model_has_room_for_at_once_are_both_refused_and_neither_sent(
+    start_app: Any,
+    settings: Settings,
+    migrated: str,
+    lineup: Any,
+    clock: Any,
+) -> None:
+    """The model told to wait: each is refused for what is left of the wait, and its
+    server is sent nothing."""
+    assert migrated
+    model = lineup.add("standard", TextDelta("Never."), DONE, tokens_a_minute=40)
+    told_now(lineup, "standard", clock)
+    browser = await guest_on(start_app, settings, lineup)
+
+    both = await asyncio.gather(Chat(browser).ask(), Chat(browser).ask())
+
+    assert [(response.status_code, response.json()["retry_after"]) for response in both] == [
+        (429, 49),
+        (429, 49),
+    ]
+    assert model.requests == []
 
 
 async def test_a_model_told_to_wait_that_isnt_ready_is_never_named_nor_refused_for_it(

@@ -128,9 +128,13 @@ kind = "ollama"
 #                    room is the smaller of this and its context_window. A
 #                    request larger than its room, by Actio's guess at its tokens, isn't
 #                    sent to it while another model of the same chain (`then`) is ready
-#                    and has room for it. When none has, each is asked all the same. A
-#                    whole number of 1 or more. Left out, the server has no such limit,
-#                    as a local server has none, and the room is the window.
+#                    and has room for it. When none has, each is asked all the same: one
+#                    whose provider said to wait (below) after those that have budget,
+#                    or, when none has, after those whose provider didn't. When every
+#                    one's provider said to wait, none is asked, and the request is
+#                    refused for now. A whole number of 1 or more. Left out, the server
+#                    has no such limit, as a local server has none, and the room is the
+#                    window.
 #                    See docs/adr/0029-a-model-is-passed-over-for-a-request-too-large.md:
 #
 #   tokens_a_minute = 8000

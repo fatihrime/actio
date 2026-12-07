@@ -2181,6 +2181,42 @@ async def test_a_title_whose_only_model_was_told_to_wait_asks_nothing_and_is_ask
     assert said(caplog) == [(logging.WARNING, line)] * 2
 
 
+async def test_a_title_its_only_model_has_no_room_for_and_was_told_to_wait_asks_nothing(
+    db: AsyncSession,
+    settings: Settings,
+    clock: Any,
+    lineup: Any,
+    work_through: Any,
+    queue_books: Any,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A guess refuses nothing, and its provider's word does: no model is asked,
+    `NotWrittenError` carries the line's text, and the job is put back, by its own
+    wait."""
+    named_one = lineup.add("standard", TextDelta("Never"), DONE, tokens_a_minute=40)
+    catalog = lineup.catalog(titles="standard")
+    catalog.get("standard").own_wait.told(clock.now + timedelta(seconds=49))
+    begun = await started(db)
+    await ended(db, begun)
+
+    async with open_resources(settings) as resources:
+        with pytest.raises(titles.NotWrittenError) as raised:
+            await writes(resources, catalog, begun, clock)
+    await run_the_job(settings, catalog, clock, work_through)
+
+    line = (
+        f"conversation {begun.conversation.id}: no title, no model has budget left for the"
+        " request: standard for about 49 s (its provider's own wait)"
+    )
+    # What the test rests on: the request, the instructions and the question, has no room.
+    assert prompt_tokens([User(titles.INSTRUCTIONS)]) > 40
+    assert str(raised.value) == line
+    assert named_one.requests == []
+    assert await named(db, begun.conversation.id) == (QUESTION, "question", ANSWERED, ANSWERED)
+    assert await queue_books.due() == put_back(1, 30)
+    assert said(caplog) == [(logging.WARNING, line)] * 2
+
+
 async def test_a_titles_own_429_is_kept_for_the_turns_of_the_same_catalog(
     db: AsyncSession,
     settings: Settings,

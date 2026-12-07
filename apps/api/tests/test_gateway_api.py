@@ -1842,6 +1842,45 @@ async def test_a_request_no_model_has_budget_for_is_refused_for_now_before_its_c
     ]
 
 
+async def test_a_request_no_model_has_room_for_is_refused_for_now_when_its_provider_said_to_wait(
+    gateway: Gateway,
+    lineup: Any,
+    clock: Any,
+    server_ids: Any,
+    db: AsyncSession,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The lone model's room is smaller than the request by Actio's guess, which refuses
+    nothing, and its provider said to wait 49 s, which does: OpenAI's error with
+    `Retry-After`, the line by the request's id, and nothing held, counted, or sent to
+    the model's server."""
+    model = lineup.add("standard", TextDelta("Never."), DONE, tokens_a_minute=5)
+    catalog = lineup.catalog()
+    catalog.get("standard").own_wait.told(clock.now + timedelta(seconds=49))
+    opened = await gateway.opened(catalog, plans=gateway.limited(catalog))
+
+    response = await opened.ask(asked())
+
+    request_id = server_ids.made[-1]
+    assert prompt_tokens([User("Name a bike part.")]) > 5  # what the test rests on
+    assert response.status_code == 429
+    assert response.headers["retry-after"] == "49"
+    assert "x-should-retry" not in response.headers
+    assert response.json() == openais(
+        "This model can't take this request right now: this installation has reached a limit"
+        " of its models' providers. Try again in 49 seconds.",
+        kind="rate_limit_error",
+        code="rate_limit_exceeded",
+    )
+    assert model.requests == []
+    assert await ledger(db) == []
+    assert await opened.session() == (0, 0)
+    assert told(caplog, request_id) == [
+        f"request {request_id}: no model has budget left for the request, which is refused for"
+        " about 49 s: standard for about 49 s (its provider's own wait)"
+    ]
+
+
 @pytest.mark.parametrize(
     ("seconds", "should_retry"),
     [(120, None), (121, "false")],
