@@ -227,7 +227,7 @@ A refusal is the SDK's own exception for its status, `AuthenticationError`, `Per
 
 ### A question, as OpenAI's API answers one
 
-With the same key, `POST /v1/chat/completions` answers a conversation's messages with one answer, a chat completion, whole or streamed, as OpenAI's API gives one. It is asked as a question in the chat is: of the model named, or of one that stands in for it, at the named model's price, out of the usage limits of the key's account, which an answer says in its headers once the request's credits are held, and `GET /api/usage` with the account's session ([ADR 0035](adr/0035-a-chat-completion-is-asked-as-a-turn-is.md)):
+With the same key, `POST /v1/chat/completions` answers a conversation's messages with one answer, a chat completion, whole or streamed, as OpenAI's API gives one. Aider, and the command-line tools of Continue and of Cline, three coding agents that speak that API, can be run on it: see [Coding agents](guides/coding-agents.md#aider). It is asked as a question in the chat is: of the model named, or of one that stands in for it, at the named model's price, out of the usage limits of the key's account, which an answer says in its headers once the request's credits are held, and `GET /api/usage` with the account's session ([ADR 0035](adr/0035-a-chat-completion-is-asked-as-a-turn-is.md)):
 
 ```sh
 curl --silent --write-out '\n' --header "Authorization: Bearer $key" --header 'Content-Type: application/json' \
