@@ -1,0 +1,5 @@
+about = "A function to write from its docstring: a page's title made into its slug."
+prompt = """\
+slug in text.py is not written yet: it raises NotImplementedError. Write it so that it \
+does what its docstring says."""
+files = ["text.py"]

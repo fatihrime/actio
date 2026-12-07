@@ -52,6 +52,7 @@ testpaths = [
     "packages/quota/tests",
     "deploy/tests",
     "scripts/tests",
+    "evals/agents/tests",
 ]
 # importlib mode lets test files in different packages share names.
 addopts = ["--import-mode=importlib", "-ra"]
@@ -103,6 +104,9 @@ select = [
     "RUF",     # Ruff's own rules
 ]
 ignore = ["E501"]  # the formatter owns line length
+# The coding-agent eval's tasks are data, a small project of their own each, some of
+# them wrong on purpose: the formatter formats them, and no rule judges them.
+exclude = ["evals/agents/tasks/**"]
 # Turkish's dotless i is a letter of its own here, not a mistyped `i`: Actio is tested
 # with Turkish text.
 allowed-confusables = ["ı"]
@@ -138,8 +142,12 @@ files = [
     "packages/quota/tests",
     "deploy/tests",
     "scripts",
+    "evals",
     "conftest.py",
 ]
+# The coding-agent eval's tasks are data, not this repository's code (see ruff's
+# `exclude`), and their modules share names.
+exclude = ["^evals/agents/tasks/"]
 # Name modules by their path, so each test folder's conftest.py is a distinct module.
 # The src folders are roots, so `actio` and `actio_fakellm` keep their import names.
 explicit_package_bases = true

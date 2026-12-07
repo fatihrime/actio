@@ -6,7 +6,7 @@ export NEXT_TELEMETRY_DISABLED := 1
 # `make dev` layers the development overlay on top of compose.yaml.
 DEV_COMPOSE := docker compose --file compose.yaml --file compose.dev.yaml
 
-.PHONY: help doctor bootstrap install up dev down smoke migration plan openapi docs check lint fmt test test-live test-cloud e2e build demo-record preflight
+.PHONY: help doctor bootstrap install up dev down smoke migration plan openapi docs check lint fmt test test-live test-cloud e2e build demo-record preflight eval-agents
 
 help: ## List available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | \
@@ -148,6 +148,19 @@ demo-record: ## Record the README's hero GIF from the running stack, into docs/a
 # args="groq=openai/gpt-oss-20b": args=--help lists them. See docs/development.md.
 preflight: ## Check the cloud providers' keys and models, and hold the models file against the limits they state
 	@if [ -f .env ]; then mine="$$(export -p)"; set -a; . ./.env; set +a; eval "$$mine"; fi; uv run python scripts/preflight.py $(args)
+
+# Not part of `make check`: it needs the stack running (`make up` or `make dev`), an API
+# key of an account on the plan dev in ACTIO_API_KEY, from the shell, and the coding
+# agents installed, as docs/guides/coding-agents.md says. It runs each agent on PATH by
+# its recipe there, through the stack's gateway, on the tasks in evals/agents/tasks, and
+# every answer counts against the key's account. The agents run without a question, so
+# commands a model writes run on this machine, in a temporary folder, with the
+# permissions each recipe gives its agent. It reads no .env: under `make dev` with
+# ACTIO_MODELS_FILE there, name that file with args="--models-file PATH". Arguments go
+# in `args`, such as args="--agent aider --task slug": args=--help lists them. See
+# evals/agents/README.md.
+eval-agents: ## Run the coding agents by their recipes on the eval's tasks, through the running stack's gateway, with the key in ACTIO_API_KEY
+	uv run python -m evals.agents $(args)
 
 # Created once and never overwritten: Postgres keeps the password it started with.
 .env:

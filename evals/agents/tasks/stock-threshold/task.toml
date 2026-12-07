@@ -1,0 +1,8 @@
+about = "A feature across two files: a threshold for a function, and an option of a command that hands it on."
+prompt = """\
+inventory.low_stock takes an item whose count is under 5 for low in stock. Give \
+low_stock a second parameter, threshold, 5 unless given, so that an item whose count is \
+under the threshold is low. And give cli.py an option --threshold N, which it hands on to \
+low_stock: python3 cli.py --threshold 2 tube=3 bell=1 prints bell alone. python3 -m \
+unittest runs the folder's tests."""
+files = ["inventory.py", "cli.py", "test_inventory.py"]

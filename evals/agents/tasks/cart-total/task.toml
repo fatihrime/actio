@@ -1,0 +1,5 @@
+about = "A one-line fault: a cart's total leaves each item's quantity out."
+prompt = """\
+total in cart.py should add up each item's price times its quantity, and it leaves the \
+quantity out. Fix it. python3 -m unittest runs the folder's tests."""
+files = ["cart.py", "test_cart.py"]

@@ -1,0 +1,6 @@
+about = "A fault to find across two files, from its symptom in the other: the median of an even number."
+prompt = """\
+report.summary gives the wrong median_km for some rides: for rides of 10, 20, 30 and 40 \
+km it says 30, and the median of those is 25, the mean of the two middle ones. Find the \
+fault and fix it. python3 -m unittest runs the folder's tests."""
+files = ["report.py", "stats.py", "test_report.py"]

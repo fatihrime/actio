@@ -1,0 +1,6 @@
+about = "A fault at a boundary: a discount compared with > where it must be >=."
+prompt = """\
+In pricing.py, an order of exactly 10 of an item gets no discount, and an order of \
+exactly 50 gets 10 percent off where it should get 20. The rule: discount(quantity) is 0 \
+under 10, 10 from 10 on, and 20 from 50 on. Fix it."""
+files = ["pricing.py"]

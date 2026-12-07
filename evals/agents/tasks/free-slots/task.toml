@@ -1,0 +1,7 @@
+about = "A fault in a small algorithm: the free time between bookings that overlap or touch."
+prompt = """\
+free_slots in book.py sometimes gives a slot with no time in it, or a slot that ends \
+before it begins: when two bookings overlap, when one ends as the next begins, or when \
+one lies inside another. Fix it, so that it does what its docstring says. python3 -m \
+unittest runs the folder's tests."""
+files = ["book.py", "test_book.py"]

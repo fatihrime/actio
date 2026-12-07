@@ -1,0 +1,5 @@
+about = "A function to write from its docstring: a duration such as 1h30m, and its errors."
+prompt = """\
+parse_duration in durations.py is not written yet: it raises NotImplementedError. Write \
+it so that it does what its docstring says."""
+files = ["durations.py"]

@@ -1,0 +1,8 @@
+about = "A small parser: a row's fields, where a quoted field may hold a comma."
+prompt = """\
+split_row in rows.py splits a row at every comma. A field may be written in double \
+quotes, and a comma inside the quotes belongs to the field: '"Chain, 11-speed",chain,2' \
+is the three fields Chain, 11-speed and chain and 2, the quotes taken off. A quoted field \
+holds no quote of its own. Change split_row so, and keep what it does for rows without \
+quotes. python3 -m unittest runs the folder's tests."""
+files = ["rows.py", "test_rows.py"]
