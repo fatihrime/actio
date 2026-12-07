@@ -2,7 +2,9 @@
 
 A results file holds the model, as the models file described it at the last run that
 wrote the file, and a block for each agent run on it, by the agent's name: its version,
-which recipe, when and on what it was run, and a run for each task. A run of the eval
+which recipe, when and on what it was run, with what time and memory each task had, and
+a run for each task. A block written before the memory was kept has none, and reads all
+the same: the table doesn't show it. A run of the eval
 replaces the blocks of the agents it ran, and keeps the others, so that one agent can be
 run again alone. Files are written with their keys sorted and a final newline, so that
 the difference of two runs reads line by line.
@@ -158,13 +160,14 @@ def when_and_on_what(
 
 
 def verdict(runs: Sequence[Block], task: str) -> str:
-    """A cell of the tasks' table: `pass`, `fail` or `timeout`, a timeout whose files
-    passed `pass (timeout)`, and `not run` for a task the agent's block has no run of."""
+    """A cell of the tasks' table: `pass`, `fail`, `timeout` or `memory`, an agent the
+    runner ended at its time limit or for its memory, whose files passed `pass (timeout)`
+    or `pass (memory)`, and `not run` for a task the agent's block has no run of."""
     run = next((run for run in runs if run["task"] == task), None)
     if run is None:
         return "not run"
-    if run["ended"] == "timeout":
-        return "pass (timeout)" if run["passed"] else "timeout"
+    if run["ended"] in {"timeout", "memory"}:
+        return f"pass ({run['ended']})" if run["passed"] else str(run["ended"])
     return "pass" if run["passed"] else "fail"
 
 

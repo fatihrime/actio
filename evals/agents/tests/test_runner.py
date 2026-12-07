@@ -7,19 +7,30 @@ by the name it is run under: copies the task's solution, changes nothing, says i
 everything and changes nothing, exits with status 3 after a right fix, never ends,
 starts a process that never ends and ends itself, is told the key by a command its
 recipe runs first, as Cline is, or writes down what it sees: the task's folder, its
-environment, its arguments, and which Python `python3` and `python` run. Its version,
-asked with `--version`, it says after writing a note of the test's, so that a test sees
-whether an agent was started and how often its version was asked, and a file into its
-home, as it does at each task, so that a test sees no file come into the person's home.
-The gateway answers `GET /v1/models`, `POST /v1/chat/completions` and `GET /api/key`, and
-counts each chat completion, at once or a moment after its answer, as the real gateway
-writes a key's row once an answer is counted.
+environment, its arguments, which Python `python3` and `python` run, and which `python3`
+a login shell finds. Others start what a model's command can be: a process in a session
+of its own that never ends, as Codex runs one, a grandchild whose parent ends at once,
+a process that takes some 300 MB, code for the hidden tests that does, or a process that
+says its CPU time. Its version, asked with `--version`, a stand-in says after writing a
+note of the test's, so that a test sees whether an agent was started and how often its
+version was asked, and a file into its home, as it does at each task, so that a test
+sees no file come into the person's home. One test writes a stand-in of its own, whose
+interpreter isn't there. The gateway answers `GET /v1/models`, `POST
+/v1/chat/completions` and `GET /api/key`, and counts each chat completion, at once or a
+moment after its answer, as the real gateway writes a key's row once an answer is
+counted.
+
+Some tests make the listing of the system's processes fail for a while, and some run a
+command of their own with `bounded`: the system's `env`, a shell's pipe, an interpreter
+in a folder whose name holds `=`.
 
 Each run is made with two of the tasks, copied from `tasks/` into the test's own folder,
 the waits shortened but where a test is about them, and its temporary folders in a
 scratch folder of the test's, which must be empty again after each run. Every process
-the runner starts has its time limit; a test that waits for a process to be gone polls
-with a deadline.
+the runner starts has its time limit, and every one a stand-in starts too, in its own
+code: a stand-in that takes memory takes 300 MB and no more. A test that waits for a
+process to be gone polls with a deadline, and the processes a test's stand-ins noted are
+ended after it, whether it passed or not.
 """
 
 import http.server
@@ -36,12 +47,12 @@ import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 import pytest
-from evals.agents import recipes, results, runner
+from evals.agents import processes, recipes, results, runner
 from evals.agents.recipes import Agent, Run, Setting
 
 KEY = "eval-tests-made-up-key"
@@ -54,6 +65,7 @@ FAST = runner.Timing(
     settle_every_s=0.05,
     settle_within_s=2.0,
     grace_s=0.3,
+    follow_every_s=0.1,
     version_s=20.0,
     setup_s=20.0,
     hidden_s=30.0,
@@ -88,6 +100,29 @@ NAME = Path(sys.argv[0]).name
 SOLUTIONS = json.loads(SOLVED)
 HOME = Path(os.environ["HOME"])
 HANG = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(600)"
+# Lives a second, then starts a grandchild in its own group and ends at once. The
+# grandchild, deaf to SIGTERM, says its pid once its parent is gone, and never ends.
+ORPHANING = '''
+import os, signal, sys, time
+time.sleep(1)
+parent = os.getpid()
+if os.fork():
+    os._exit(0)
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+deadline = time.monotonic() + 30
+while os.getppid() == parent and time.monotonic() < deadline:
+    time.sleep(0.01)
+new = os.path.join(os.path.dirname(sys.argv[1]), "new-" + os.path.basename(sys.argv[1]))
+open(new, "w").write(str(os.getpid()))
+os.replace(new, sys.argv[1])
+time.sleep(600)
+'''
+# Takes some 300 MB, every page of it written, and no more; holds it two seconds.
+HOARD = '''
+import time
+held = [b"x" * (10 << 20) for _ in range(30)]
+time.sleep(2)
+'''
 
 
 def blocked():
@@ -104,10 +139,13 @@ if sys.argv[1:] == ["--version"]:
 
 if NAME == "aider":
     # Run by the real recipe of Aider, which hands it nothing of the test's: it starts a
-    # process that never ends, and never ends itself, deaf to SIGTERM, both.
+    # process that never ends, and another in a session of its own, as Codex runs a
+    # model's command, and never ends itself, deaf to SIGTERM, all three.
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     hung = subprocess.Popen([sys.executable, "-c", HANG])
+    escaped = subprocess.Popen([sys.executable, "-c", HANG], start_new_session=True)
     (Path(NOTED) / "child-aider-run").write_text(str(hung.pid))
+    (Path(NOTED) / "child-aider-escaped").write_text(str(escaped.pid))
     (Path(NOTED) / "pid-aider-run").write_text(str(os.getpid()))
     time.sleep(600)
 
@@ -157,6 +195,18 @@ def python(name):
     return said.stdout.strip()
 
 
+def login(shell):
+    # The `python3` a login shell finds, as Codex and Continue run a model's command.
+    found = shutil.which(shell)
+    if found is None:
+        return None
+    said = subprocess.run(
+        [found, "-l", "-c", "command -v python3"], capture_output=True, text=True, timeout=30
+    )
+    lines = said.stdout.splitlines()
+    return lines[-1] if lines else ""
+
+
 if NAME == "fixer":
     solve()
     ask()
@@ -191,6 +241,47 @@ elif NAME == "linker":
         os.symlink(OUTSIDE, "test_hidden_cart.py")
 elif NAME == "leaver":
     child()
+elif NAME == "escaper":
+    # As Codex runs a model's command: in a session of its own, where it never ends, deaf
+    # to SIGTERM. The stand-in ends itself on the one task, a second later, so that the
+    # runner's looks see what it started first, and never on the other.
+    escaped = subprocess.Popen([sys.executable, "-c", HANG], start_new_session=True)
+    (NOTES / f"child-{NAME}-{TASK}").write_text(str(escaped.pid))
+    time.sleep(1 if TASK == "cart-total" else 600)
+elif NAME == "orphaner":
+    # Its child, in a session of its own, starts the grandchild that is found by its group
+    # alone: the stand-in ends once the grandchild has said its pid.
+    noted = NOTES / f"child-{NAME}-{TASK}"
+    subprocess.Popen([sys.executable, "-c", ORPHANING, str(noted)], start_new_session=True)
+    deadline = time.monotonic() + 30
+    while not noted.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+elif NAME == "hoarder":
+    # Fixes the one task, then waits for its child, in a session of its own, which takes
+    # some 300 MB for two seconds.
+    if TASK == "cart-total":
+        solve()
+    hoard = subprocess.Popen([sys.executable, "-c", HOARD], start_new_session=True)
+    (NOTES / f"child-{NAME}-{TASK}").write_text(str(hoard.pid))
+    hoard.wait(timeout=60)
+elif NAME == "gobbler":
+    # Leaves a `cart.py` that takes some 300 MB once imported, and holds it a minute.
+    if TASK == "cart-total":
+        note = repr(str(NOTES / "pid-check-gobbler"))
+        Path("cart.py").write_text(
+            f"import os, time\\nopen({note}, 'w').write(str(os.getpid()))\\n"
+            "held = [b'x' * (10 << 20) for _ in range(30)]\\ntime.sleep(60)\\n"
+        )
+elif NAME == "limited":
+    # What CPU time a process it starts in a session of its own has, soft and hard.
+    said = subprocess.run(
+        [sys.executable, "-c", "import resource; print(*resource.getrlimit(resource.RLIMIT_CPU))"],
+        start_new_session=True,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    (NOTES / f"cpu-{TASK}").write_text(said.stdout)
 elif NAME == "authed":
     if (HOME / ".authed").read_text() == os.environ["STANDIN_KEY"]:
         solve()
@@ -211,6 +302,7 @@ elif NAME == "lister":
         "python3": python("python3"),
         "python": python("python"),
         "wrappers": {name: Path(shutil.which(name)).read_text() for name in ("python3", "python")},
+        "login": {shell: login(shell) for shell in ("bash", "zsh")},
         "blocked": json.loads(blocked()),
     }
     (NOTES / f"seen-{TASK}.json").write_text(json.dumps(seen))
@@ -448,7 +540,8 @@ def bench(tmp_path: Path) -> Iterator[Bench]:
         f"OUTSIDE = {json.dumps(str(tmp_path / 'outside.py'))}\n{STANDIN}"
     )
     names = ("fixer", "idler", "boaster", "quitter", "sleeper", "leaver", "lister", "authed")
-    for name in (*names, "refused", "linker", "looper", "aider"):
+    takers = ("escaper", "orphaner", "hoarder", "gobbler", "limited")
+    for name in (*names, *takers, "refused", "linker", "looper", "aider"):
         (bin_folder / name).write_text(script)
         (bin_folder / name).chmod(0o755)
     for name in ("notes", "home", "scratch"):
@@ -616,7 +709,28 @@ def test_python3_and_python_are_the_runners_interpreter_itself(bench: Bench) -> 
 # --- Processes ------------------------------------------------------------------------
 
 
-def test_the_time_limit_ends_the_agent_and_what_it_started(bench: Bench) -> None:
+def unlisted(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Makes every listing of the system's processes fail but the run's first, so that a
+    command's family is its own process alone, and the ending signals its group alone.
+    Returns the looks that were tried."""
+    tried: list[str] = []
+    real = processes.listed
+
+    def failing() -> dict[int, processes.Process]:
+        tried.append("a look")
+        if len(tried) == 1:
+            return real()
+        raise processes.ListingError("a listing that failed, made up")
+
+    monkeypatch.setattr(processes, "listed", failing)
+    return tried
+
+
+@pytest.mark.parametrize("listed", [True, False], ids=["listed", "unlisted"])
+def test_the_time_limit_ends_the_agent_and_what_it_started(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch, listed: bool
+) -> None:
+    tried = [] if listed else unlisted(monkeypatch)
     # Long enough for the stand-in to start and fix the one task on a busy machine.
     status, said = bench.run("--limit", "3", agents=[bench.agent("sleeper")])
     assert status == 0, said
@@ -635,9 +749,14 @@ def test_the_time_limit_ends_the_agent_and_what_it_started(bench: Bench) -> None
     table = bench.table.read_text()
     assert "| `cart-total` | pass (timeout) |" in table
     assert "| `slug` | timeout |" in table
+    assert listed or len(tried) > 1
 
 
-def test_a_process_an_agent_left_behind_is_ended(bench: Bench) -> None:
+@pytest.mark.parametrize("listed", [True, False], ids=["listed", "unlisted"])
+def test_a_process_an_agent_left_behind_is_ended(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch, listed: bool
+) -> None:
+    tried = [] if listed else unlisted(monkeypatch)
     status, said = bench.run(agents=[bench.agent("leaver")])
     assert status == 0, said
     children = bench.pids("child-leaver")
@@ -645,6 +764,358 @@ def test_a_process_an_agent_left_behind_is_ended(bench: Bench) -> None:
     assert all(ended(pid) for pid in children)
     for task in TASKS:
         assert bench.runs("leaver")[task]["ended"] == "exit 0"
+    assert listed or len(tried) > 1
+
+
+def failed() -> dict[int, processes.Process]:
+    """A listing of the system's processes that fails."""
+    raise processes.ListingError("a listing that failed, made up")
+
+
+def test_a_process_in_the_commands_group_is_ended_when_its_first_look_failed(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each command's first look fails, and no other is made while it runs: the agent
+    has ended, and the runner has reaped it, by the ending's look, which works. Its
+    child, in its group, is found by that group, which the family knew from the start."""
+    real = processes.Family.look
+    looked: set[int] = set()
+
+    def first_fails(family: processes.Family) -> bool:
+        if family.process.pid in looked:
+            return real(family)
+        looked.add(family.process.pid)
+        with monkeypatch.context() as patched:
+            patched.setattr(processes, "listed", failed)
+            return real(family)
+
+    monkeypatch.setattr(processes.Family, "look", first_fails)
+    timing = replace(FAST, follow_every_s=60.0)
+    status, said = bench.run(agents=[bench.agent("leaver")], timing=timing)
+    assert status == 0, said
+    children = bench.pids("child-leaver")
+    assert len(children) == 2
+    assert all(ended(pid) for pid in children)
+    for task in TASKS:
+        assert bench.runs("leaver")[task]["ended"] == "exit 0"
+
+
+def test_what_the_look_before_found_is_ended_when_the_endings_listing_fails(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The looks work while a command runs, and fail from its ending on: the process in a
+    session of its own is ended all the same, by the groups the look before found."""
+    ending: list[str] = []
+    real_listed, real_end = processes.listed, processes.Family.end
+
+    def listed() -> dict[int, processes.Process]:
+        return failed() if ending else real_listed()
+
+    def end(family: processes.Family, grace_s: float) -> None:
+        ending.append("an ending")
+        try:
+            real_end(family, grace_s)
+        finally:
+            ending.clear()
+
+    monkeypatch.setattr(processes, "listed", listed)
+    monkeypatch.setattr(processes.Family, "end", end)
+    status, said = bench.run("--limit", "3", agents=[bench.agent("escaper")])
+    assert status == 0, said
+    escaped = bench.pids("child-escaper")
+    assert len(escaped) == 2
+    assert all(ended(pid) for pid in escaped)
+
+
+def test_what_a_look_older_than_the_one_before_found_is_never_signalled(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The looks work until one has seen the process the stand-in starts in a session of
+    its own, and fail from then on, the look before the ending and the ending's own among
+    them. Being left is right here: the runner may not signal a group on the evidence of
+    a listing older than the look before the ending, since a group's number is given to
+    another process in time. Only the command's own group is signalled."""
+    noted = bench.notes / "child-escaper-cart-total"
+    seen: list[str] = []
+    real = processes.listed
+
+    def listed() -> dict[int, processes.Process]:
+        if seen:
+            return failed()
+        # Noted once the process is started: a listing begun after holds it.
+        started_before = noted.exists()
+        found = real()
+        if started_before:
+            seen.append("the process in a session of its own")
+        return found
+
+    monkeypatch.setattr(processes, "listed", listed)
+    try:
+        status, said = bench.run("--task", "cart-total", agents=[bench.agent("escaper")])
+        assert status == 0, said
+        assert seen
+        [escaped] = bench.pids("child-escaper")
+        assert not gone(escaped)
+    finally:
+        for pid in bench.pids("child-escaper"):
+            if not gone(pid):
+                os.kill(pid, signal.SIGKILL)
+
+
+def test_a_command_in_a_session_of_its_own_is_ended_with_its_task(bench: Bench) -> None:
+    """As the crash of 2026-12-07 was made: a process outside the agent's group, deaf to
+    SIGTERM, that never ends. On the one task the agent ends itself, on the other it
+    meets the time limit."""
+    status, said = bench.run("--limit", "5", agents=[bench.agent("escaper")])
+    assert status == 0, said
+    runs = bench.runs("escaper")
+    assert runs["cart-total"]["ended"] == "exit 0"
+    assert runs["slug"]["ended"] == "timeout"
+    escaped = bench.pids("child-escaper")
+    assert len(escaped) == 2
+    assert all(ended(pid) for pid in escaped)
+
+
+def test_a_process_whose_parent_is_gone_is_found_by_its_group(bench: Bench) -> None:
+    status, said = bench.run(agents=[bench.agent("orphaner")])
+    assert status == 0, said
+    grandchildren = bench.pids("child-orphaner")
+    assert len(grandchildren) == 2
+    assert all(ended(pid) for pid in grandchildren)
+    for task in TASKS:
+        assert bench.runs("orphaner")[task]["ended"] == "exit 0"
+
+
+# Forks a process that leaves the session and has no parent once its own has ended, as a
+# model's command can, says its pid, and sleeps two minutes.
+BYSTANDER = """\
+import os, sys, time
+if os.fork():
+    os._exit(0)
+os.setsid()
+new = sys.argv[1] + ".new"
+open(new, "w").write(str(os.getpid()))
+os.replace(new, sys.argv[1])
+time.sleep(120)
+"""
+
+
+def test_a_process_the_task_didnt_start_is_never_touched(bench: Bench) -> None:
+    noted = bench.root / "bystander"
+    subprocess.run(  # noqa: S603 - the test's own interpreter and code
+        [sys.executable, "-c", BYSTANDER, str(noted)],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=30,
+        check=True,
+    )
+    deadline = time.monotonic() + 30
+    while not noted.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    bystander = int(noted.read_text())
+    try:
+        # A run whose agent's family is ended at its end, and at its time limit.
+        status, said = bench.run("--limit", "3", agents=[bench.agent("escaper")])
+        assert status == 0, said
+        assert all(ended(pid) for pid in bench.pids("child-escaper"))
+        assert not gone(bystander)
+    finally:
+        if not gone(bystander):
+            os.kill(bystander, signal.SIGKILL)
+
+
+def test_a_task_whose_processes_hold_too_much_is_ended(bench: Bench) -> None:
+    status, said = bench.run("--memory", "100", "--limit", "60", agents=[bench.agent("hoarder")])
+    assert status == 0, said
+    runs = bench.runs("hoarder")
+    for task in TASKS:
+        assert runs[task]["ended"] == "memory"
+    hoards = bench.pids("child-hoarder")
+    assert len(hoards) == 2
+    assert all(ended(pid) for pid in hoards)
+    # Scored by the files all the same: it fixed the one task first.
+    assert runs["cart-total"]["passed"] is True
+    assert runs["slug"]["passed"] is False
+    lines = said.splitlines()
+    assert [line.split()[:3] for line in lines if line.lstrip().startswith("cart-total ")] == [
+        ["cart-total", "pass", "(memory)"]
+    ]
+    assert [line.split()[:3] for line in lines if line.lstrip().startswith("slug ")] == [
+        ["slug", "memory", "memory"]
+    ]
+    table = bench.table.read_text()
+    assert "| `cart-total` | pass (memory) |" in table
+    assert "| `slug` | memory |" in table
+    assert bench.block("hoarder")["memory_mb"] == 100
+
+
+def test_a_task_whose_processes_hold_less_runs_to_its_end(bench: Bench) -> None:
+    status, said = bench.run("--memory", "1024", agents=[bench.agent("hoarder")])
+    assert status == 0, said
+    for task in TASKS:
+        assert bench.runs("hoarder")[task]["ended"] == "exit 0"
+    assert bench.block("hoarder")["memory_mb"] == 1024
+
+
+@pytest.mark.parametrize("given", ["0", "-5", "1.5"])
+def test_memory_is_a_whole_number_of_megabytes(
+    given: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as refused:
+        runner.run(["--memory", given], {}, io.StringIO())
+    assert refused.value.code == 2
+    assert "argument --memory" in capsys.readouterr().err
+    tasks = runner.read_tasks(runner.TASKS)
+    assert runner.chosen([], recipes.AGENTS, tasks).memory_mb == 2048
+    assert runner.chosen(["--memory", "5"], recipes.AGENTS, tasks).memory_mb == 5
+
+
+def test_every_process_a_task_starts_has_its_time_limit_of_cpu(bench: Bench) -> None:
+    status, said = bench.run("--limit", "4.2", agents=[bench.agent("limited")])
+    assert status == 0, said
+    for task in TASKS:
+        # Soft and hard, in a session of its own: the limit rounded up.
+        assert (bench.notes / f"cpu-{task}").read_text().split() == ["5", "5"]
+
+
+def ran(
+    tmp_path: Path, command: list[str], env: dict[str, str], **more: Any
+) -> tuple[runner.Ended, bytes]:
+    """How a command `bounded` ran ended, and what it wrote."""
+    out = tmp_path / "out"
+    with out.open("wb") as written:
+        ended = runner.bounded(
+            command, cwd=tmp_path, env=env, out=written, limit_s=30, grace_s=0.3, **more
+        )
+    return ended, out.read_bytes()
+
+
+def test_a_command_has_the_environment_it_is_given_and_nothing_more(tmp_path: Path) -> None:
+    # A witness that isn't Python, which sets LC_CTYPE for itself.
+    for env, said in [
+        ({"ONLY": "this"}, b"ONLY=this\n"),
+        ({}, b""),
+        # As it was given, though Python, under it, takes another for itself.
+        ({"LC_CTYPE": "C"}, b"LC_CTYPE=C\n"),
+    ]:
+        ended, written = ran(tmp_path, ["/usr/bin/env"], env)
+        assert (ended.status, written) == (0, said)
+
+
+def test_a_command_hears_sigpipe_though_python_ignores_it(tmp_path: Path) -> None:
+    # A signal ignored stays ignored across `execve`: with SIGPIPE ignored, `yes` says
+    # "Broken pipe" once `head` has its line and is gone.
+    ended, said = ran(tmp_path, ["/bin/sh", "-c", "yes | head -n 1"], {"PATH": os.defpath})
+    assert (ended.status, said) == (0, b"y\n")
+
+
+def test_a_command_whose_path_holds_an_equals_sign_runs(tmp_path: Path) -> None:
+    folder = tmp_path / "a=b"
+    folder.mkdir()
+    (folder / "python3").symlink_to(runner.INTERPRETER)
+    ended, said = ran(tmp_path, [str(folder / "python3"), "-c", "print('ran')"], {})
+    assert (ended.status, said) == (0, b"ran\n")
+
+
+def test_a_commands_time_limit_is_met_while_it_runs(tmp_path: Path) -> None:
+    # The launcher's pipe is read to its end before the wait begins, and ends once the
+    # command runs: were its writing end still open in the command, the runner would
+    # read for as long as the command runs, and meet no limit.
+    with (tmp_path / "out").open("wb") as out:
+        slept = runner.bounded(
+            [sys.executable, "-c", "import time; time.sleep(20)"],
+            cwd=tmp_path,
+            env={},
+            out=out,
+            limit_s=0.5,
+            grace_s=0.3,
+        )
+    assert slept.status is None, slept
+    assert slept.seconds < 10
+
+
+def test_the_failure_pipes_writing_end_is_never_a_standard_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Under a runner started with its standard input and errors closed, a pipe's ends are
+    # given their numbers. Made here by calling the number the pipe's writing end got a
+    # standard one: the end is given another, above it, and the first is closed.
+    first_reading, first_writing = os.pipe()
+    monkeypatch.setattr(os, "pipe", lambda: (first_reading, first_writing))
+    monkeypatch.setattr(runner, "STANDARD_BELOW", first_writing + 1)
+    reading, writing = runner.failure_pipe()
+    try:
+        assert reading == first_reading
+        assert writing > first_writing
+        with pytest.raises(OSError, match="Bad file descriptor"):
+            os.fstat(first_writing)
+        # Still the one pipe: what is written to the new end is read at the other.
+        os.write(writing, b"said")
+    finally:
+        os.close(writing)
+    try:
+        assert os.read(reading, 16) == b"said"
+        assert os.read(reading, 16) == b""
+    finally:
+        os.close(reading)
+
+
+def test_a_command_that_spins_is_ended_at_its_cpu_time(tmp_path: Path) -> None:
+    with (tmp_path / "out").open("ab") as out:
+        spun = runner.bounded(
+            [sys.executable, "-c", "while True: pass"],
+            cwd=tmp_path,
+            env={},
+            out=out,
+            limit_s=60,
+            grace_s=0.3,
+            cpu_s=1,
+        )
+    # SIGXCPU at the soft limit on macOS; Linux sends SIGKILL at a hard limit as low.
+    assert spun.status in {-signal.SIGXCPU, -signal.SIGKILL}, spun
+    assert spun.seconds < 30
+
+
+@pytest.mark.parametrize("shell", ["bash", "zsh"])
+def test_a_login_shell_in_a_tasks_home_finds_the_wrappers_first(bench: Bench, shell: str) -> None:
+    if shutil.which(shell) is None:
+        pytest.skip(f"no {shell} on this machine")
+    status, said = bench.run(agents=[bench.agent("lister")])
+    assert status == 0, said
+    for task in TASKS:
+        seen = bench.seen(task)
+        assert {"home/.profile", "home/.zprofile"} <= set(seen["listing"])
+        wrappers = Path(seen["env"]["PATH"].partition(os.pathsep)[0])
+        assert seen["login"][shell] == str(wrappers / "python3")
+
+
+def test_a_command_that_isnt_on_path_is_one_line(bench: Bench) -> None:
+    def recipe(setting: Setting) -> Run:
+        return Run(command=("fixer", setting.prompt), before=(("absent-command", "now"),))
+
+    status, said = bench.run(agents=[Agent("fixer", "Fixer", recipe)])
+    assert status == 1
+    assert said.splitlines()[-1] == "absent-command can't be started: No such file or directory"
+    assert not list(bench.notes.glob("pid-*"))
+    assert not bench.results.exists()
+
+
+def test_a_command_that_cant_be_executed_is_one_line(bench: Bench) -> None:
+    # On PATH, and its first line names an interpreter that isn't there, as an agent's
+    # script does once its interpreter is gone.
+    (bench.bin / "broken").write_text("#!/no/such/interpreter\n")
+    (bench.bin / "broken").chmod(0o755)
+    status, said = bench.run(agents=[bench.agent("broken")])
+    assert status == 1
+    assert said.splitlines()[-1] == "broken can't be started: No such file or directory"
+    # It ended at the agent's version: the gateway was asked what comes before it and no
+    # more, and no agent started.
+    assert bench.gateway.asked[:2] == ["GET /v1/models", "POST /v1/chat/completions"]
+    assert set(bench.gateway.asked[2:]) <= {"GET /api/key"}
+    assert list(bench.notes.iterdir()) == []
+    assert bench.settings == []
+    assert not bench.results.exists()
 
 
 # Starts the runner with SIGHUP ignored, as `nohup` does: an ignored signal stays so
@@ -659,9 +1130,10 @@ IGNORING_HUP = (
 class Runner:
     """The runner run as `make eval-agents` runs it, a process of its own, on a stand-in
     named as Aider, which the real recipe runs: it starts a process that never ends, and
-    never ends itself, both deaf to SIGTERM, so that only the group's SIGKILL ends them.
-    The runner makes its temporary folders in `scratch`, its TMPDIR, as the system's
-    tempfile does."""
+    another in a session of its own, and never ends itself, all three deaf to SIGTERM,
+    so that only SIGKILL to the agent's group and to the other session's ends them. The
+    runner makes its temporary folders in `scratch`, its TMPDIR, as the system's tempfile
+    does."""
 
     process: subprocess.Popen[bytes]
     said: Path
@@ -682,8 +1154,8 @@ class Runner:
 def runner_started(
     bench: Bench, *, hup_ignored: bool = False, piped: bool = False
 ) -> Iterator[Runner]:
-    """The runner, once its agent has written its pid and its child's. Its output goes to
-    a file, or with `piped` to a pipe, its errors to the file then."""
+    """The runner, once its agent has written its pid and its children's. Its output goes
+    to a file, or with `piped` to a pipe, its errors to the file then."""
     scratch = bench.root / "tmp"
     scratch.mkdir()
     environ = bench.environ(TMPDIR=str(scratch))
@@ -708,7 +1180,7 @@ def runner_started(
             assert process.poll() is None, said.read_text()
             time.sleep(0.05)
         pids = bench.pids("pid-aider") + bench.pids("child-aider")
-        assert len(pids) == 2, said.read_text()
+        assert len(pids) == 3, said.read_text()
         yield Runner(process, said, scratch, pids)
     finally:
         if process.poll() is None:
@@ -720,13 +1192,17 @@ def runner_started(
 
 @pytest.mark.parametrize(
     ("name", "times"),
-    [("SIGTERM", 1), ("SIGHUP", 1), ("SIGTERM", 2)],
-    ids=["sigterm", "sighup", "sigterm-twice"],
+    [("SIGTERM", 1), ("SIGHUP", 1), ("SIGINT", 1), ("SIGTERM", 2)],
+    ids=["sigterm", "sighup", "sigint", "sigterm-twice"],
 )
 def test_a_signal_to_the_runner_ends_its_agent(bench: Bench, name: str, times: int) -> None:
-    """A signal ends the run, its agent's group and its folder, and a second one sent
-    while the group is being ended doesn't cut that short."""
+    """A signal ends the run, its agent's family and its folder, and a second one sent
+    while the family is being ended doesn't cut that short."""
     number = signal.Signals[name]
+    if signal.getsignal(number) is signal.SIG_IGN:
+        # As in a shell's job in the background: the runner would start with it ignored,
+        # and keep it so.
+        pytest.skip(f"{name} is ignored in the tests' own process")
     with runner_started(bench) as started:
         for _ in range(times):
             started.process.send_signal(number)
@@ -898,6 +1374,22 @@ def test_hidden_tests_that_ran_none_fail_the_task(bench: Bench) -> None:
     assert ended(check)
 
 
+def test_hidden_tests_that_take_too_much_memory_ran_none(bench: Bench) -> None:
+    # The stand-in leaves a `cart.py` that takes some 300 MB once imported, and holds it
+    # for longer than the check's time limit: ended for its memory, it ends well before.
+    began = time.monotonic()
+    status, said = bench.run("--memory", "100", agents=[bench.agent("gobbler")])
+    took = time.monotonic() - began
+    assert status == 0, said
+    run = bench.runs("gobbler")["cart-total"]
+    assert run["ended"] == "exit 0"
+    assert run["passed"] is False
+    assert run["hidden"] == {"ran": 0, "failed": 0}
+    [check] = bench.pids("pid-check")
+    assert ended(check)
+    assert took < FAST.hidden_s
+
+
 # --- Keeping a task's folder -------------------------------------------------------------
 
 
@@ -985,6 +1477,20 @@ def test_no_task_is_run_when_the_first_question_isnt_answered_in_time(bench: Ben
     nothing_started(bench, said)
 
 
+def test_nothing_is_asked_when_the_processes_cant_be_listed(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def failing() -> dict[int, processes.Process]:
+        raise processes.ListingError("a listing that failed, made up")
+
+    monkeypatch.setattr(processes, "listed", failing)
+    status, said = bench.run(agents=[bench.agent("fixer")])
+    assert status == 1
+    assert "processes can't be listed (a listing that failed, made up)" in said
+    assert bench.gateway.asked == []
+    nothing_started(bench, said)
+
+
 def test_an_agent_named_and_not_on_path_runs_nothing(bench: Bench) -> None:
     agents = [bench.agent("ghost"), bench.agent("fixer")]
     status, said = bench.run("--agent", "ghost", "--agent", "fixer", agents=agents)
@@ -1043,6 +1549,7 @@ def test_a_run_of_every_task_writes_the_results_and_the_table(bench: Bench) -> N
     assert block["recipe"] == "small"
     assert block["note"] == "a test's own machine"
     assert block["limit_s"] == 300
+    assert block["memory_mb"] == 2048
     assert block["pause_s"] == 0
     assert [run["task"] for run in block["runs"]] == list(TASKS)
     assert bench.table.read_text() == results.table(bench.results, [bench.agent("fixer")])

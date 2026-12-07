@@ -108,6 +108,29 @@ def test_a_models_table(tmp_path: Path) -> None:
     )
 
 
+def test_a_task_ended_for_its_memory_says_so(tmp_path: Path) -> None:
+    # One block says the memory its tasks had, and the other, written before it was kept,
+    # doesn't: both read, and the table says the memory of neither.
+    cline = a_block(
+        [
+            a_run("cart-total", passed=True, ended="memory", seconds=40.0, requests=3, credits=900),
+            a_run("slug", passed=False, ended="memory", seconds=12.0, requests=1, credits=300),
+        ],
+        memory_mb=512,
+    )
+    aider = a_block([a_run("slug", passed=True, seconds=8.0, requests=1, credits=200)])
+    path = tmp_path / "standard.json"
+    path.write_text(json.dumps({"model": MODEL, "agents": {"cline": cline, "aider": aider}}))
+    table = results.table(tmp_path, recipes.AGENTS)
+    assert table.endswith(
+        "| Task | Aider | Cline |\n"
+        "|---|---|---|\n"
+        "| `cart-total` | not run | pass (memory) |\n"
+        "| `slug` | pass | memory |\n"
+    )
+    assert "512" not in table
+
+
 def test_a_second_runs_blocks_take_their_agents_place(tmp_path: Path) -> None:
     first = a_block([a_run("slug", passed=False, seconds=1.0, requests=1, credits=1)])
     second = a_block([a_run("slug", passed=True, seconds=2.0, requests=2, credits=2)])
