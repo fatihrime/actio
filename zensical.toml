@@ -76,6 +76,7 @@ nav = [
     { "0049. An account's usage is said in the gateway's answers" = "adr/0049-an-accounts-usage-is-said-in-the-headers-of-the-gateways-answers.md" },
     { "0050. A request under /v1 is named by one id" = "adr/0050-a-request-under-v1-is-named-by-one-id-in-its-answers-and-in-the-log.md" },
     { "0051. The API counts what it answers, at /metrics" = "adr/0051-the-api-counts-what-it-answers-and-says-it-at-metrics.md" },
+    { "0052. A response is asked and streamed as a chat completion is" = "adr/0052-a-response-is-asked-and-streamed-as-a-chat-completion-is.md" },
     { "Template" = "adr/0000-template.md" },
   ] },
 ]
