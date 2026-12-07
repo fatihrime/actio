@@ -1,0 +1,878 @@
+{
+  "what": "The last request of that task, answered by a model that signs its calls: with the experimental betas off, each earlier call comes back by its own members alone, without what the answer gave beside it.",
+  "claude_code": "2.1.337",
+  "method": "POST",
+  "path": "/v1/messages",
+  "query": "beta=true",
+  "headers": {
+    "user-agent": "claude-cli/2.1.337 (external, sdk-cli)",
+    "anthropic-beta": "claude-code-20250219,interleaved-thinking-2025-05-14,effort-2025-11-24",
+    "anthropic-version": "2023-06-01",
+    "x-app": "cli"
+  },
+  "body": {
+    "model": "gemini-lite",
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "<576 characters>"
+          },
+          {
+            "type": "text",
+            "text": "<145 characters>"
+          }
+        ]
+      },
+      {
+        "role": "system",
+        "content": "<8816 characters>"
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "thinking",
+            "thinking": "<681 characters>",
+            "signature": ""
+          },
+          {
+            "type": "tool_use",
+            "id": "call_10929899351252269292",
+            "name": "Read",
+            "input": {
+              "file_path": "/work/calc.py"
+            }
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "tool_use_id": "call_10929899351252269292",
+            "type": "tool_result",
+            "content": "1\tdef add(a, b):\n2\t    return a - b\n3\t"
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "thinking",
+            "thinking": "<330 characters>",
+            "signature": ""
+          },
+          {
+            "type": "tool_use",
+            "id": "call_5519131739344195604",
+            "name": "Edit",
+            "input": {
+              "replace_all": false,
+              "file_path": "/work/calc.py",
+              "old_string": "def add(a, b):\n    return a - b",
+              "new_string": "def add(a, b):\n    return a + b"
+            }
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "tool_use_id": "call_5519131739344195604",
+            "type": "tool_result",
+            "content": "<196 characters>"
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "call_15931734516519280601",
+            "name": "Bash",
+            "input": {
+              "command": "python3 -c 'import calc; print(calc.add(2, 3))'",
+              "description": "<35 characters>"
+            }
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "tool_use_id": "call_15931734516519280601",
+            "type": "tool_result",
+            "content": "5",
+            "is_error": false,
+            "cache_control": {
+              "type": "ephemeral"
+            }
+          }
+        ]
+      }
+    ],
+    "system": [
+      {
+        "type": "text",
+        "text": "<74 characters>"
+      },
+      {
+        "type": "text",
+        "text": "<62 characters>",
+        "cache_control": {
+          "type": "ephemeral"
+        }
+      },
+      {
+        "type": "text",
+        "text": "<6886 characters>",
+        "cache_control": {
+          "type": "ephemeral"
+        }
+      }
+    ],
+    "tools": [
+      {
+        "name": "Agent",
+        "description": "<3225 characters>",
+        "input_schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "description": {
+              "description": "<42 characters>",
+              "type": "string"
+            },
+            "prompt": {
+              "description": "<33 characters>",
+              "type": "string"
+            },
+            "subagent_type": {
+              "description": "<50 characters>",
+              "type": "string"
+            },
+            "model": {
+              "description": "<358 characters>",
+              "type": "string",
+              "enum": [
+                "sonnet",
+                "opus",
+                "haiku",
+                "fable"
+              ]
+            },
+            "effort": {
+              "description": "<341 characters>",
+              "type": "string",
+              "enum": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            },
+            "run_in_background": {
+              "description": "<286 characters>",
+              "type": "boolean"
+            },
+            "isolation": {
+              "description": "<221 characters>",
+              "type": "string",
+              "enum": [
+                "worktree",
+                "remote"
+              ]
+            }
+          },
+          "required": [
+            "description",
+            "prompt"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "Bash",
+        "description": "<2406 characters>",
+        "input_schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "command": {
+              "description": "<22 characters>",
+              "type": "string"
+            },
+            "timeout": {
+              "description": "<70 characters>",
+              "type": "number"
+            },
+            "description": {
+              "description": "<926 characters>",
+              "type": "string"
+            },
+            "run_in_background": {
+              "description": "<181 characters>",
+              "type": "boolean"
+            },
+            "dangerouslyDisableSandbox": {
+              "description": "<90 characters>",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "command"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "CronCreate",
+        "description": "<3716 characters>",
+        "input_schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "cron": {
+              "description": "<151 characters>",
+              "type": "string"
+            },
+            "prompt": {
+              "description": "<40 characters>",
+              "type": "string"
+            },
+            "recurring": {
+              "description": "<225 characters>",
+              "type": "boolean"
+            },
+            "durable": {
+              "description": "<269 characters>",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "cron",
+            "prompt"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "CronDelete",
+        "description": "<167 characters>",
+        "input_schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "id": {
+              "description": "<30 characters>",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "CronList",
+        "description": "<106 characters>",
+        "input_schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "Edit",
+        "description": "<360 characters>",
+        "input_schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "file_path": {
+              "description": "<39 characters>",
+              "type": "string"
+            },
+            "old_string": {
+              "description": "<19 characters>",
+              "type": "string"
+            },
+            "new_string": {
+              "description": "<63 characters>",
+              "type": "string"
+            },
+            "replace_all": {
+              "description": "<53 characters>",
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "file_path",
+            "old_string",
+            "new_string"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "EnterWorktree",
+        "description": "<3220 characters>",
+        "input_schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "name": {
+              "description": "<221 characters>",
+              "type": "string"
+            },
+            "path": {
+              "description": "<262 characters>",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "ExitWorktree",
+        "description": "<2149 characters>",
+        "input_schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "action": {
+              "description": "<131 characters>",
+              "type": "string",
+              "enum": [
+                "keep",
+                "remove"
+              ]
+            },
+            "discard_changes": {
+              "description": "<253 characters>",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "action"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "ListAgents",
+        "description": "<1433 characters>",
+        "input_schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "channel": {
+              "description": "<41 characters>",
+              "type": "string",
+              "maxLength": 256
+            },
+            "q": {
+              "description": "<41 characters>",
+              "type": "string",
+              "maxLength": 256
+            },
+            "cursor": {
+              "description": "<96 characters>",
+              "type": "string",
+              "maxLength": 256
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "Monitor",
+        "description": "<6357 characters>",
+        "input_schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "description": {
+              "description": "<85 characters>",
+              "type": "string"
+            },
+            "timeout_ms": {
+              "description": "<147 characters>",
+              "default": 300000,
+              "type": "number",
+              "minimum": 1000,
+              "maximum": 3600000
+            },
+            "command": {
+              "description": "<75 characters>",
+              "type": "string"
+            },
+            "ws": {
+              "description": "<159 characters>",
+              "type": "object",
+              "properties": {
+                "url": {
+                  "type": "string"
+                },
+                "protocols": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$"
+                  }
+                }
+              },
+              "required": [
+                "url"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "description",
+            "timeout_ms"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "NotebookEdit",
+        "description": "<619 characters>",
+        "input_schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "notebook_path": {
+              "description": "<87 characters>",
+              "type": "string"
+            },
+            "cell_id": {
+              "description": "<151 characters>",
+              "type": "string"
+            },
+            "new_source": {
+              "description": "<27 characters>",
+              "type": "string"
+            },
+            "cell_type": {
+              "description": "<141 characters>",
+              "type": "string",
+              "enum": [
+                "code",
+                "markdown"
+              ]
+            },
+            "edit_mode": {
+              "description": "<72 characters>",
+              "type": "string",
+              "enum": [
+                "replace",
+                "insert",
+                "delete"
+              ]
+            }
+          },
+          "required": [
+            "notebook_path",
+            "new_source"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "Read",
+        "description": "<790 characters>",
+        "input_schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "file_path": {
+              "description": "<37 characters>",
+              "type": "string"
+            },
+            "offset": {
+              "description": "<92 characters>",
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "limit": {
+              "description": "<83 characters>",
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991
+            },
+            "pages": {
+              "description": "<113 characters>",
+              "type": "string"
+            },
+            "allow_large": {
+              "description": "<281 characters>",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "file_path"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "ReportFindings",
+        "description": "<574 characters>",
+        "input_schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "level": {
+              "description": "<30 characters>",
+              "type": "string",
+              "enum": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            },
+            "findings": {
+              "description": "<60 characters>",
+              "maxItems": 32,
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "file": {
+                    "description": "<48 characters>",
+                    "type": "string"
+                  },
+                  "line": {
+                    "description": "<37 characters>",
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  },
+                  "summary": {
+                    "description": "<23 characters>",
+                    "type": "string"
+                  },
+                  "short_summary": {
+                    "description": "<96 characters>",
+                    "type": "string",
+                    "maxLength": 60
+                  },
+                  "failure_scenario": {
+                    "description": "<42 characters>",
+                    "type": "string"
+                  },
+                  "category": {
+                    "description": "<110 characters>",
+                    "type": "string",
+                    "maxLength": 40
+                  },
+                  "severity": {
+                    "description": "<166 characters>",
+                    "type": "string",
+                    "enum": [
+                      "important",
+                      "pre_existing",
+                      "nit"
+                    ]
+                  },
+                  "verdict": {
+                    "description": "<57 characters>",
+                    "type": "string",
+                    "enum": [
+                      "CONFIRMED",
+                      "PLAUSIBLE"
+                    ]
+                  },
+                  "outcome": {
+                    "description": "<78 characters>",
+                    "type": "string",
+                    "enum": [
+                      "fixed",
+                      "skipped",
+                      "no_change_needed"
+                    ]
+                  }
+                },
+                "required": [
+                  "file",
+                  "summary",
+                  "failure_scenario"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "findings"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "ScheduleWakeup",
+        "description": "<3396 characters>",
+        "input_schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "delaySeconds": {
+              "description": "<98 characters>",
+              "type": "number"
+            },
+            "reason": {
+              "description": "<136 characters>",
+              "type": "string"
+            },
+            "prompt": {
+              "description": "<355 characters>",
+              "type": "string"
+            },
+            "stop": {
+              "description": "<154 characters>",
+              "type": "boolean"
+            },
+            "noop": {
+              "description": "<307 characters>",
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "SendMessage",
+        "description": "<4761 characters>",
+        "input_schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "to": {
+              "description": "<155 characters>",
+              "type": "string",
+              "allOf": [
+                {
+                  "pattern": "^[^\\n\\r]*$"
+                },
+                {
+                  "pattern": "^[\\s\\S]{0,300}$"
+                }
+              ]
+            },
+            "summary": {
+              "description": "<167 characters>",
+              "type": "string",
+              "maxLength": 200
+            },
+            "message": {
+              "default": "",
+              "description": "<247 characters>",
+              "type": "string"
+            },
+            "notify_when_idle": {
+              "description": "<289 characters>",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "to",
+            "message"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "Skill",
+        "description": "<1417 characters>",
+        "input_schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "skill": {
+              "description": "<71 characters>",
+              "type": "string"
+            },
+            "args": {
+              "description": "<32 characters>",
+              "type": "string"
+            }
+          },
+          "required": [
+            "skill"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "TaskStop",
+        "description": "<364 characters>",
+        "input_schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "task_id": {
+              "description": "<126 characters>",
+              "type": "string"
+            },
+            "shell_id": {
+              "description": "<31 characters>",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "WebFetch",
+        "description": "<469 characters>",
+        "input_schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "url": {
+              "description": "<29 characters>",
+              "type": "string",
+              "format": "uri"
+            },
+            "prompt": {
+              "description": "<40 characters>",
+              "type": "string"
+            },
+            "offset": {
+              "description": "<155 characters>",
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "url",
+            "prompt"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "WebSearch",
+        "description": "<334 characters>",
+        "input_schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "query": {
+              "description": "<23 characters>",
+              "type": "string",
+              "minLength": 2
+            },
+            "allowed_domains": {
+              "description": "<46 characters>",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "blocked_domains": {
+              "description": "<47 characters>",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "query"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "Workflow",
+        "description": "<3496 characters>",
+        "input_schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "script": {
+              "description": "<207 characters>",
+              "type": "string",
+              "maxLength": 524288
+            },
+            "name": {
+              "description": "<105 characters>",
+              "type": "string"
+            },
+            "description": {
+              "description": "<68 characters>",
+              "type": "string"
+            },
+            "title": {
+              "description": "<62 characters>",
+              "type": "string"
+            },
+            "args": {
+              "description": "<280 characters>"
+            },
+            "scriptPath": {
+              "description": "<329 characters>",
+              "type": "string"
+            },
+            "resumeFromRunId": {
+              "description": "<568 characters>",
+              "type": "string",
+              "pattern": "^wf_[a-z0-9-]{6,}$"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "Write",
+        "description": "<240 characters>",
+        "input_schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "file_path": {
+              "description": "<71 characters>",
+              "type": "string"
+            },
+            "content": {
+              "description": "<32 characters>",
+              "type": "string"
+            }
+          },
+          "required": [
+            "file_path",
+            "content"
+          ],
+          "additionalProperties": false
+        }
+      }
+    ],
+    "metadata": {
+      "user_id": "{\"device_id\": \"0000000000000000000000000000000000000000000000000000000000000000\", \"account_uuid\": \"\", \"session_id\": \"00000000-0000-4000-8000-000000000000\"}"
+    },
+    "max_tokens": 32000,
+    "thinking": {
+      "type": "adaptive"
+    },
+    "output_config": {
+      "effort": "high"
+    },
+    "stream": true
+  }
+}
