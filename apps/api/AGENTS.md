@@ -12,7 +12,7 @@ The files, and what the rules in each are about:
 - `turns.md`: turns and conversations: a conversation's branch, and how a new read inside the database is timed, the recorded streams of a turn, what a turn says of its model's window and of its first word, the API told to stop, and what a conversation's read says of the models.
 - `models.md`: the models' chain: a provider's gate, the models that stand in, a model's status, its budget, its breaker, how long an answer may take, the connection kept to a model's server, a model loaded ahead, and what `GET /api/models` says of each.
 - `keys.md`: API keys: the route that takes one (`CurrentKey`), a key made, kept and revoked, how many answers it has under way at once, and what it spent.
-- `gateway.md`: the developer gateway under `/v1`: its recorded answers, its list of models, `count_tokens`, and a message and a chat completion, whole and streamed.
+- `gateway.md`: the developer gateway under `/v1`: its recorded answers, its list of models, `count_tokens`, a message and a chat completion, whole and streamed, and the requests Claude Code sends it, recorded.
 - `gateway-tools.md`: the tools a program offers its model, at a chat completion, and at a message in Anthropic's form.
 - `plans-and-limits.md`: the files in `config/`, the limit on how often something is tried (`Limits`), and how a script that counts in Valkey is tested, the hourly comparison of the usage counters with the ledger, and which plan an account has.
 - `proxy.md`: what the proxy does on the API's routes: a body too large, its own 502, what it compresses, a connection nothing is asked on, and the paths it never sends the API, `/metrics` among them.
@@ -101,4 +101,5 @@ The files, and what the rules in each are about:
   - the proxy closes a connection that nothing is asked on before the server it leads to would (ADR 0004, revision of 2026-12-02). **More in `proxy.md`**;
   - every answer under `/v1/` names its request by one id, made as the request comes in (ADR 0050), so that whoever has an answer finds its request in the log. **More in `routes.md`**;
   - every request the app answers is counted, once, when its response starts, and every refusal, a 429, once more, by the limit that refused it, in the API's process, and `GET /metrics` says the counts in Prometheus's text format (ADR 0051), to whoever runs the installation. **More in `routes.md`**;
-  - the proxy sends the API `/api/*` and `/v1/*` alone, and every other path to the web app (ADR 0051): so `/metrics`, where the API says its counts, is the web app's 404 through the stack's one entry point … **More in `proxy.md`**.
+  - the proxy sends the API `/api/*` and `/v1/*` alone, and every other path to the web app (ADR 0051): so `/metrics`, where the API says its counts, is the web app's 404 through the stack's one entry point … **More in `proxy.md`**;
+  - what Claude Code sends the gateway's messages' paths is recorded, in `apps/api/tests/fixtures/gateway/claude_code/` (ADR 0044, revision "Claude Code was run through the gateway"): **More in `gateway.md`**.

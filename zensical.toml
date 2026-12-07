@@ -13,6 +13,7 @@ copyright = "Actio is MIT-licensed."
 nav = [
   { "Home" = "index.md" },
   { "Getting started" = "getting-started.md" },
+  { "Guides" = [ { "Coding agents" = "guides/coding-agents.md" } ] },
   { "Architecture" = "architecture.md" },
   { "Development" = "development.md" },
   { "Performance" = "performance.md" },

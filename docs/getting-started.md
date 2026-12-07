@@ -354,7 +354,7 @@ The answer is `{"input_tokens": …}`, and nothing else:
 
 ### A question, as Anthropic's API answers one
 
-With the same key, `POST /v1/messages` answers a conversation's messages with one message, whole or streamed, in the form Anthropic's Messages API has. It is asked exactly as a chat completion is: of the model named, or of one that stands in for it, at the named model's price, out of the usage limits of the key's account, with the same refusals and failures, each in Anthropic's form ([ADR 0044](adr/0044-a-message-is-asked-as-a-chat-completion-is.md)):
+With the same key, `POST /v1/messages` answers a conversation's messages with one message, whole or streamed, in the form Anthropic's Messages API has. Claude Code, Anthropic's coding agent, can be run on it: see [Coding agents](guides/coding-agents.md#claude-code). A message is asked exactly as a chat completion is: of the model named, or of one that stands in for it, at the named model's price, out of the usage limits of the key's account, with the same refusals and failures, each in Anthropic's form ([ADR 0044](adr/0044-a-message-is-asked-as-a-chat-completion-is.md)):
 
 ```sh
 curl --silent --write-out '\n' --header 'Authorization: Bearer act_…' --header 'Content-Type: application/json' \
