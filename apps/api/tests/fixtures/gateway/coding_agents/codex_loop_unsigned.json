@@ -1,0 +1,419 @@
+{
+  "what": "A later request of the task answered by a model that signs its calls, with Codex's own instructions and eight functions: each earlier call comes back by its own members alone, without what the answer gave beside it.",
+  "agent": "Codex CLI",
+  "version": "0.144.5",
+  "method": "POST",
+  "path": "/v1/responses",
+  "query": "",
+  "headers": {
+    "accept": "text/event-stream",
+    "originator": "codex_exec",
+    "user-agent": "codex_exec/0.144.5 (Mac OS 27.2.1; arm64) xterm-256color (codex_exec; 0.144.5)"
+  },
+  "body": {
+    "model": "gemini-lite",
+    "instructions": "<20751 characters>",
+    "input": [
+      {
+        "type": "message",
+        "role": "developer",
+        "content": [
+          {
+            "type": "input_text",
+            "text": "<564 characters>"
+          },
+          {
+            "type": "input_text",
+            "text": "<3173 characters>"
+          }
+        ]
+      },
+      {
+        "type": "message",
+        "role": "user",
+        "content": [
+          {
+            "type": "input_text",
+            "text": "<1144 characters>"
+          }
+        ]
+      },
+      {
+        "type": "message",
+        "role": "user",
+        "content": [
+          {
+            "type": "input_text",
+            "text": "<145 characters>"
+          }
+        ]
+      },
+      {
+        "type": "function_call",
+        "name": "exec_command",
+        "arguments": "{\"cmd\":\"git status\"}",
+        "call_id": "call_8931236799623604765"
+      },
+      {
+        "type": "function_call_output",
+        "call_id": "call_8931236799623604765",
+        "output": "<368 characters>"
+      },
+      {
+        "type": "function_call",
+        "name": "update_plan",
+        "arguments": "{\"plan\":[{\"status\":\"in_progress\",\"step\":\"Inspect calc.py and fix add function\"},{\"status\":\"pending\",\"step\":\"Run verification command and report output\"}]}",
+        "call_id": "call_10194124277637468873"
+      },
+      {
+        "type": "function_call_output",
+        "call_id": "call_10194124277637468873",
+        "output": "Plan updated"
+      },
+      {
+        "type": "message",
+        "role": "assistant",
+        "content": [
+          {
+            "type": "output_text",
+            "text": "I am inspecting `calc.py` to locate the bug in `add`."
+          }
+        ]
+      },
+      {
+        "type": "function_call",
+        "name": "exec_command",
+        "arguments": "{\"cmd\":\"cat calc.py\"}",
+        "call_id": "call_15572175338897927744"
+      },
+      {
+        "type": "function_call_output",
+        "call_id": "call_15572175338897927744",
+        "output": "<134 characters>"
+      },
+      {
+        "type": "message",
+        "role": "assistant",
+        "content": [
+          {
+            "type": "output_text",
+            "text": "I am updating `calc.py` to fix the `add` function."
+          }
+        ]
+      },
+      {
+        "type": "function_call",
+        "name": "exec_command",
+        "arguments": "{\"cmd\":\"<188 characters>\"}",
+        "call_id": "call_11641996245375800561"
+      },
+      {
+        "type": "function_call_output",
+        "call_id": "call_11641996245375800561",
+        "output": "<102 characters>"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "name": "exec_command",
+        "description": "<82 characters>",
+        "strict": false,
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "cmd": {
+              "type": "string",
+              "description": "<25 characters>"
+            },
+            "justification": {
+              "type": "string",
+              "description": "<70 characters>"
+            },
+            "login": {
+              "type": "boolean",
+              "description": "<80 characters>"
+            },
+            "max_output_tokens": {
+              "type": "number",
+              "description": "<87 characters>"
+            },
+            "prefix_rule": {
+              "type": "array",
+              "description": "<118 characters>",
+              "items": {
+                "type": "string"
+              }
+            },
+            "sandbox_permissions": {
+              "type": "string",
+              "description": "<107 characters>",
+              "enum": [
+                "use_default",
+                "require_escalated"
+              ]
+            },
+            "shell": {
+              "type": "string",
+              "description": "<61 characters>"
+            },
+            "tty": {
+              "type": "boolean",
+              "description": "<72 characters>"
+            },
+            "workdir": {
+              "type": "string",
+              "description": "<60 characters>"
+            },
+            "yield_time_ms": {
+              "type": "number",
+              "description": "<83 characters>"
+            }
+          },
+          "required": [
+            "cmd"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "type": "function",
+        "name": "write_stdin",
+        "description": "<80 characters>",
+        "strict": false,
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "chars": {
+              "type": "string",
+              "description": "<72 characters>"
+            },
+            "max_output_tokens": {
+              "type": "number",
+              "description": "<87 characters>"
+            },
+            "session_id": {
+              "type": "number",
+              "description": "<47 characters>"
+            },
+            "yield_time_ms": {
+              "type": "number",
+              "description": "<128 characters>"
+            }
+          },
+          "required": [
+            "session_id"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "type": "function",
+        "name": "update_plan",
+        "description": "<157 characters>",
+        "strict": false,
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "explanation": {
+              "type": "string",
+              "description": "<42 characters>"
+            },
+            "plan": {
+              "type": "array",
+              "description": "<17 characters>",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "status": {
+                    "type": "string",
+                    "description": "<12 characters>",
+                    "enum": [
+                      "pending",
+                      "in_progress",
+                      "completed"
+                    ]
+                  },
+                  "step": {
+                    "type": "string",
+                    "description": "<15 characters>"
+                  }
+                },
+                "required": [
+                  "step",
+                  "status"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "plan"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "type": "function",
+        "name": "request_user_input",
+        "description": "<350 characters>",
+        "strict": false,
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "autoResolutionMs": {
+              "type": "number",
+              "description": "<383 characters>"
+            },
+            "questions": {
+              "type": "array",
+              "description": "<56 characters>",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "header": {
+                    "type": "string",
+                    "description": "<55 characters>"
+                  },
+                  "id": {
+                    "type": "string",
+                    "description": "<51 characters>"
+                  },
+                  "options": {
+                    "type": "array",
+                    "description": "<224 characters>",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "description": {
+                          "type": "string",
+                          "description": "<58 characters>"
+                        },
+                        "label": {
+                          "type": "string",
+                          "description": "<30 characters>"
+                        }
+                      },
+                      "required": [
+                        "label",
+                        "description"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "question": {
+                    "type": "string",
+                    "description": "<41 characters>"
+                  }
+                },
+                "required": [
+                  "id",
+                  "header",
+                  "question",
+                  "options"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "questions"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "type": "function",
+        "name": "view_image",
+        "description": "<124 characters>",
+        "strict": false,
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "description": "<39 characters>"
+            }
+          },
+          "required": [
+            "path"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "type": "function",
+        "name": "get_goal",
+        "description": "<122 characters>",
+        "strict": false,
+        "parameters": {
+          "type": "object",
+          "properties": {},
+          "required": [],
+          "additionalProperties": false
+        }
+      },
+      {
+        "type": "function",
+        "name": "create_goal",
+        "description": "<265 characters>",
+        "strict": false,
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "objective": {
+              "type": "string",
+              "description": "<151 characters>"
+            },
+            "token_budget": {
+              "type": "integer",
+              "description": "<73 characters>"
+            }
+          },
+          "required": [
+            "objective"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "type": "function",
+        "name": "update_goal",
+        "description": "<1362 characters>",
+        "strict": false,
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "status": {
+              "type": "string",
+              "description": "<326 characters>",
+              "enum": [
+                "complete",
+                "blocked"
+              ]
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "additionalProperties": false
+        }
+      }
+    ],
+    "tool_choice": "auto",
+    "parallel_tool_calls": false,
+    "reasoning": null,
+    "store": false,
+    "stream": true,
+    "include": [],
+    "prompt_cache_key": "00000000-0000-4000-8000-000000000000",
+    "client_metadata": {
+      "x-codex-window-id": "00000000-0000-4000-8000-000000000000:0",
+      "x-codex-installation-id": "00000000-0000-4000-8000-000000000000",
+      "session_id": "00000000-0000-4000-8000-000000000000",
+      "turn_id": "00000000-0000-4000-8000-000000000000",
+      "x-codex-turn-metadata": "<552 characters>",
+      "thread_id": "00000000-0000-4000-8000-000000000000"
+    }
+  }
+}

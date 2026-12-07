@@ -1,17 +1,20 @@
 """What the coding agents that speak OpenAI's API send the gateway, held to what it does
 with it (ADR 0035, revision "Aider, Continue and Cline were run through the gateway, and
-Codex speaks another API"): the recipes in `docs/guides/coding-agents.md` rest on these.
+Codex speaks another API", and ADR 0052, revision "Codex was run through the gateway by
+a recipe, and the form was asked of the cloud models"): the recipes in
+`docs/guides/coding-agents.md` rest on these.
 
 The files in `fixtures/gateway/coding_agents/` are requests that Aider 0.86.2, Continue's
-command-line tool 1.5.47, Cline's command-line tool 3.0.76 and Codex 0.144.5 sent on
-2026-12-07, each as it was recorded between the agent and the gateway, and tidied by a
-script kept outside the repository: a sentence that says what it is, the agent and its
-version, its method, its path and its query, those of the headers `accept`, `user-agent`
-and `originator` it sent, no credential, and its body, in which every message of the role
-`system`, and of the role `developer` among Codex's `input`, every message of Aider's,
-every `instructions`, every `description` and every thought sent back
-(`reasoning_content`) is `<N characters>`, whatever its length, and so is every other
-string over 60 characters;
+command-line tool 1.5.47, Cline's command-line tool 3.0.76, and Codex 0.144.5 and 0.174.0
+sent on 2026-12-07, each as it was recorded between the agent and the gateway, and tidied
+by a script kept outside the repository: a sentence that says what it is, the agent and
+its version, its method, its path and its query, those of the headers `accept`,
+`user-agent` and `originator` it sent, no credential, and its body, in which every message
+of the role `system`, and of the role `developer` among Codex's `input`, every message of
+Aider's, every `instructions`, every `description` and every thought sent back, a chat
+completion's `reasoning_content` and every text of an item of type `reasoning` among
+Codex's `input`, is `<N characters>`, whatever its length, and so is every other string
+over 60 characters;
 this machine's paths are `/work` and `/home/someone`, the ids of an installation and of a
 session a stand-in UUID, and a thought's signature a stand-in of its own, numbered in its
 request's order; a call's `arguments` were tidied inside, and written as compact JSON
@@ -22,10 +25,12 @@ again.
 Each is sent to the app in process as it was recorded, its method, its path with its
 query, its headers and its body, with the test's key as `Authorization: Bearer`. Nine are
 chat completions, each answered by the model it names, streamed or whole as it asks, and
-the scripted model is held to what it was asked with. One, Codex's, asks OpenAI's
-Responses API, which the gateway answers (ADR 0052), and offers tools that aren't
-functions: refused by name at the first. The words of each refusal are the code's own,
-never a copy of them.
+the scripted model is held to what it was asked with. Eight are Codex's, of OpenAI's
+Responses API, which the gateway answers (ADR 0052): the first of Codex as it ships,
+which offers tools that aren't functions, refused by name at the first; and seven with
+the recipe's settings, five of Codex 0.144.5's and two of 0.174.0's, each answered as a
+response, streamed, by the model it names, and the scripted model held to what it was
+asked with. The words of each refusal are the code's own, never a copy of them.
 
 The models are scripted (`lineup`): `standard` as the shipped local model is sized, and
 `gemini-lite` as the cloud example's, which is sent the thoughts' signatures. The app
@@ -44,7 +49,9 @@ from typing import Any
 
 import httpx
 import pytest
+from apps.api.tests import test_messages_api
 from apps.api.tests.test_gateway_api import (
+    CALLS_DONE,
     COMPLETIONS,
     DEV,
     DONE,
@@ -62,6 +69,7 @@ from apps.api.tests.test_gateway_api import (
 )
 from apps.api.tests.test_gateway_pace_api import openais_pace, pace_headers
 from apps.api.tests.test_messages_claude_code import members_named, strings_in
+from apps.api.tests.test_responses_api import RESPONSES, a_response, call_item, shape, words_item
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from actio.api import gateway as the_gateway
@@ -79,6 +87,7 @@ AGENTS = {
     "continue": ("Continue CLI", "1.5.47"),
     "cline": ("Cline CLI", "3.0.76"),
     "codex": ("Codex CLI", "0.144.5"),
+    "codex174": ("Codex CLI", "0.174.0"),
 }
 """The agent and the version each file was recorded from, by the first word of its
 name."""
@@ -102,7 +111,20 @@ WHOLE = {"aider_commit": "standard", "continue_title": "standard"}
 """The chat completions asked whole, each with the model it names."""
 
 ELSEWHERE = "codex_first"
-"""Codex's request, of OpenAI's Responses API, which offers tools that aren't functions."""
+"""Codex's request as it ships, of OpenAI's Responses API, which offers tools that aren't
+functions."""
+
+RESPONDED = {
+    "codex_recipe_first": "standard",
+    "codex_loop": "standard",
+    "codex_loop_thought": "standard",
+    "codex_loop_unsigned": "gemini-lite",
+    "codex_summary": "standard",
+    "codex174_first": "standard",
+    "codex174_loop": "standard",
+}
+"""Codex's requests with the recipe's settings, of OpenAI's Responses API, each asked with
+`stream: true`, with the model it names."""
 
 ANSWER = "Hi."
 """What each model of the lineup answers, in one piece of words."""
@@ -219,6 +241,39 @@ def signatures_asked(asked_with: Any) -> list[str]:
         if isinstance(message, Assistant)
         for call in message.tool_calls
     ]
+
+
+def signatures_sent_in_input(name: str) -> list[str]:
+    """The thought's signature each earlier call of the response's request in the file
+    `name` came back with, an item of its `input`, in their order, empty for none: read
+    from the file as it is, apart from the gateway's own reading, as `signatures_sent`
+    reads a chat completion's."""
+    return [
+        ((item.get("extra_content") or {}).get("google") or {}).get("thought_signature") or ""
+        for item in recorded(name)["body"]["input"]
+        if item.get("type") == "function_call"
+    ]
+
+
+def items_of(name: str, kind: str) -> list[dict[str, Any]]:
+    """The items of type `kind` of the response's request in the file `name`, in their
+    order."""
+    return [item for item in recorded(name)["body"]["input"] if item.get("type") == kind]
+
+
+def ran(call_id: str, command: str) -> ToolCall:
+    """A call of Codex's function `exec_command`, which runs `command`: as an earlier
+    answer made it, or as a scripted model makes one."""
+    return ToolCall(call_id, "exec_command", {"cmd": command})
+
+
+def words_of(response: httpx.Response) -> str:
+    """What the deltas of words of a streamed response add up to."""
+    return "".join(
+        event["delta"]
+        for event in test_messages_api.events_of(response)
+        if event["type"] == "response.output_text.delta"
+    )
 
 
 # --- What is answered -----------------------------------------------------------------
@@ -621,6 +676,389 @@ async def test_reasoning_cline_asks_of_a_model_that_cant_is_refused_and_taken_le
     assert [asked_with.thinking for asked_with in named["standard"].requests] == [None]
 
 
+# --- Codex, by the recipe -------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", RESPONDED)
+async def test_what_codex_asks_by_the_recipe_is_a_response_streamed_by_the_model_it_names(
+    gateway: Gateway, lineup: Any, clock: Any, server_ids: Any, name: str
+) -> None:
+    """In the Responses API's events, in their order: the response begun, twice; the one
+    item of words, its part, its delta, and their ends; and `response.completed`, with the
+    response whole, named by the model the request names, and saying the request's
+    `parallel_tool_calls`, `tool_choice` and functions as it said them. Nothing is asked
+    of the other model."""
+    named = models(lineup)
+    opened = await gateway.opened(lineup.catalog())
+    request = recorded(name)
+    body = request["body"]
+    assert (request["method"], request["path"]) == ("POST", RESPONSES)
+    assert body["stream"] is True
+
+    response = await sent(opened, request)
+
+    assert response.status_code == 200, response.text
+    model = RESPONDED[name]
+    request_id = server_ids.made[-1]
+    events = test_messages_api.events_of(response)
+    assert shape(events) == [
+        "created",
+        "in_progress",
+        "output_item.added 0 message",
+        "content_part.added",
+        "output_text.delta",
+        "output_text.done",
+        "content_part.done",
+        "output_item.done 0 message",
+        "completed",
+    ]
+    assert events[-1]["response"] == a_response(
+        request_id,
+        [words_item(request_id, 0, ANSWER)],
+        created_at=int(clock.now.timestamp()),
+        model=model,
+        parallel_tool_calls=body["parallel_tool_calls"],
+        tool_choice=body["tool_choice"],
+        tools=body["tools"],
+    )
+    assert len(named[model].requests) == 1
+    [other] = set(named) - {model}
+    assert named[other].requests == []
+
+
+async def test_codexs_first_request_offers_the_recipes_five_functions_and_asks_no_reasoning(
+    gateway: Gateway, lineup: Any
+) -> None:
+    """`codex exec --profile actio …` on the shipped local model: the five functions the
+    recipe leaves Codex, each by its name, its description and its parameters, in the
+    file's order; the recipe's instructions first, then Codex's own `developer` message,
+    a `System` at its place, its two parts joined by a line break, then its two `user`
+    messages; no reasoning asked, as `reasoning` `null` asks none, and no call required,
+    as `tool_choice` `"auto"` requires none."""
+    body = recorded("codex_recipe_first")["body"]
+    tools = body["tools"]
+    assert [(tool["type"], tool["name"]) for tool in tools] == [
+        ("function", "exec_command"),
+        ("function", "write_stdin"),
+        ("function", "update_plan"),
+        ("function", "request_user_input"),
+        ("function", "view_image"),
+    ]
+    assert (body["reasoning"], body["tool_choice"]) == (None, "auto")
+
+    response, model = await asked(gateway, lineup, "codex_recipe_first")
+
+    assert response.status_code == 200, response.text
+    [request] = model.requests
+    assert [(tool.name, tool.description, tool.parameters) for tool in request.tools] == [
+        (tool["name"], tool["description"], tool["parameters"]) for tool in tools
+    ]
+    assert request.messages == [
+        System("<366 characters>"),
+        System("<571 characters>\n<1121 characters>"),
+        User("<1186 characters>"),
+        User("<145 characters>"),
+    ]
+    assert request.thinking is False
+    assert request.must_call is None
+
+
+async def test_codexs_last_request_of_the_task_sends_its_calls_back_with_their_results(
+    gateway: Gateway, lineup: Any
+) -> None:
+    """On the shipped local model: each earlier call an item of its own, by its
+    `call_id`, its name and its arguments, then its result, named by its call; a call with
+    nothing before it an answer of no words; and an answer's words, an assistant's
+    `message`, on the `Assistant` of the call after them, which is that answer's."""
+    response, model = await asked(gateway, lineup, "codex_loop")
+
+    assert response.status_code == 200, response.text
+    [request] = model.requests
+    assert request.messages == [
+        System("<366 characters>"),
+        System("<571 characters>\n<1121 characters>"),
+        User("<1186 characters>"),
+        User("<145 characters>"),
+        Assistant(tool_calls=(ran("call_zlhe5sdy", "cat calc.py"),)),
+        ToolResult("call_zlhe5sdy", "exec_command", "<134 characters>"),
+        Assistant(
+            "<121 characters>",
+            tool_calls=(
+                ran(
+                    "call_zt1phx8m",
+                    "cat > calc.py << 'EOF'\ndef add(a, b):\n    return a + b\nEOF",
+                ),
+            ),
+        ),
+        ToolResult("call_zt1phx8m", "exec_command", "<102 characters>"),
+        Assistant(
+            tool_calls=(ran("call_n9z302pe", "python3 -c 'import calc; print(calc.add(2, 3))'"),)
+        ),
+        ToolResult("call_n9z302pe", "exec_command", "<104 characters>"),
+    ]
+
+
+async def test_codex_asks_a_model_to_reason_and_its_thoughts_sent_back_are_passed_over(
+    gateway: Gateway, lineup: Any
+) -> None:
+    """With `model_reasoning_effort = "medium"` and `model_supports_reasoning_summaries =
+    true` added to the profile: `reasoning` asks the model to reason, and each earlier
+    thought comes back as an item of type `reasoning` before its call, its
+    `encrypted_content` `null`. The model is sent the calls and their results, and nothing
+    of a thought."""
+    assert recorded("codex_loop_thought")["body"]["reasoning"] == {
+        "effort": "medium",
+        "summary": "auto",
+    }
+    thoughts = items_of("codex_loop_thought", "reasoning")
+    assert len(thoughts) == 2
+    assert all(thought["encrypted_content"] is None for thought in thoughts)
+
+    response, model = await asked(gateway, lineup, "codex_loop_thought")
+
+    assert response.status_code == 200, response.text
+    [request] = model.requests
+    assert request.thinking is True
+    assert request.messages == [
+        System("<366 characters>"),
+        System("<579 characters>\n<1129 characters>"),
+        User("<1234 characters>"),
+        User("<145 characters>"),
+        Assistant(tool_calls=(ran("call_q8sorr7z", "cat calc.py"),)),
+        ToolResult("call_q8sorr7z", "exec_command", "<134 characters>"),
+        Assistant(
+            tool_calls=(ran("call_sc0tib60", "python3 -c 'import calc; print(calc.add(2, 3))'"),)
+        ),
+        ToolResult("call_sc0tib60", "exec_command", "<105 characters>"),
+    ]
+
+
+async def test_reasoning_codex_asks_of_a_model_that_cant_is_refused_and_taken_left_out(
+    gateway: Gateway, lineup: Any
+) -> None:
+    """With those two lines, Codex asks every request with `reasoning`'s `effort`: refused
+    for a model that can't reason, 400 with `param` `reasoning.effort`; and the same
+    request without `reasoning` is answered, the model told nothing of reasoning."""
+    named = models(lineup, reasons=False)
+    opened = await gateway.opened(lineup.catalog())
+    request = recorded("codex_loop_thought")
+    without = {member: value for member, value in request["body"].items() if member != "reasoning"}
+
+    refused = await sent(opened, request)
+    answered = await sent(opened, request, body=without)
+
+    assert refused.status_code == 400
+    assert refused.headers["content-type"] == JSON
+    assert refused.json() == openais(
+        the_gateway.CANT_REASON_IN_A_RESPONSE, code=None, param="reasoning.effort"
+    )
+    assert answered.status_code == 200, answered.text
+    assert words_of(answered) == ANSWER
+    assert [asked_with.thinking for asked_with in named["standard"].requests] == [None]
+
+
+async def test_codex_sends_each_call_back_unsigned_to_a_model_that_wants_signatures(
+    gateway: Gateway, lineup: Any
+) -> None:
+    """On the cloud example's model, whose server signs its calls, with Codex's own
+    instructions and eight functions: Codex sends each earlier call back by its own
+    members alone, without what the answer gave beside it. The model that is sent the
+    thoughts' signatures is asked with the four calls, by their ids, names and arguments,
+    none with a signature, the words of two answers each on its call, and the results.
+    Its client sends such a call with a stand-in (ADR 0038)."""
+    assert signatures_sent_in_input("codex_loop_unsigned") == ["", "", "", ""]
+
+    response, model = await asked(gateway, lineup, "codex_loop_unsigned")
+
+    assert response.status_code == 200, response.text
+    [request] = model.requests
+    assert request.messages == [
+        System("<20751 characters>"),
+        System("<564 characters>\n<3173 characters>"),
+        User("<1144 characters>"),
+        User("<145 characters>"),
+        Assistant(tool_calls=(ran("call_8931236799623604765", "git status"),)),
+        ToolResult("call_8931236799623604765", "exec_command", "<368 characters>"),
+        Assistant(
+            tool_calls=(
+                ToolCall(
+                    "call_10194124277637468873",
+                    "update_plan",
+                    {
+                        "plan": [
+                            {
+                                "status": "in_progress",
+                                "step": "Inspect calc.py and fix add function",
+                            },
+                            {
+                                "status": "pending",
+                                "step": "Run verification command and report output",
+                            },
+                        ]
+                    },
+                ),
+            )
+        ),
+        ToolResult("call_10194124277637468873", "update_plan", "Plan updated"),
+        Assistant(
+            "I am inspecting `calc.py` to locate the bug in `add`.",
+            tool_calls=(ran("call_15572175338897927744", "cat calc.py"),),
+        ),
+        ToolResult("call_15572175338897927744", "exec_command", "<134 characters>"),
+        Assistant(
+            "I am updating `calc.py` to fix the `add` function.",
+            tool_calls=(ran("call_11641996245375800561", "<188 characters>"),),
+        ),
+        ToolResult("call_11641996245375800561", "exec_command", "<102 characters>"),
+    ]
+    assert signatures_asked(request) == ["", "", "", ""]
+
+
+async def test_codexs_request_for_a_summary_offers_no_tool_and_asks_for_it_last(
+    gateway: Gateway, lineup: Any
+) -> None:
+    """With `model_context_window = 8192`, when the window it was told is nearly full,
+    Codex asks for a summary of its conversation: `tools` `[]`, the conversation's items,
+    and last a `user` message of Codex's own that asks for it. The model is offered no
+    tool, and asked with the conversation in its order, seven calls with their results,
+    the words of six answers each on the call after it, and the request for the summary
+    last."""
+    body = recorded("codex_summary")["body"]
+    assert body["tools"] == []
+    assert body["input"][-1]["role"] == "user"
+
+    response, model = await asked(gateway, lineup, "codex_summary")
+
+    assert response.status_code == 200, response.text
+    [request] = model.requests
+    assert request.tools == ()
+    assert request.messages == [
+        System("<366 characters>"),
+        System("<573 characters>\n<1123 characters>"),
+        User("<1198 characters>"),
+        User("<165 characters>"),
+        Assistant(tool_calls=(ran("call_duu8qyb6", "cat part_0.py"),)),
+        ToolResult("call_duu8qyb6", "exec_command", "<2265 characters>"),
+        Assistant(
+            "The function in part_0.py is: **alder_0**",
+            tool_calls=(ran("call_cl2w7qri", "cat part_1.py"),),
+        ),
+        ToolResult("call_cl2w7qri", "exec_command", "<2265 characters>"),
+        Assistant(
+            "The function in part_1.py is: **birch_1**",
+            tool_calls=(ran("call_nn3b7x8f", "cat part_2.py"),),
+        ),
+        ToolResult("call_nn3b7x8f", "exec_command", "<2265 characters>"),
+        Assistant(
+            "The function in part_2.py is: **cedar_2**",
+            tool_calls=(ran("call_r4xbhmng", "cat part_3.py"),),
+        ),
+        ToolResult("call_r4xbhmng", "exec_command", "<2267 characters>"),
+        Assistant(
+            "The function in part_3.py is: **dogwood_3**",
+            tool_calls=(ran("call_xk7oruid", "cat part_4.py"),),
+        ),
+        ToolResult("call_xk7oruid", "exec_command", "<2263 characters>"),
+        Assistant(
+            "The function in part_4.py is: **elm_4**",
+            tool_calls=(ran("call_7h3lk4zb", "cat part_5.py"),),
+        ),
+        ToolResult("call_7h3lk4zb", "exec_command", "<2263 characters>"),
+        Assistant(
+            "The function in part_5.py is: **fir_5**",
+            tool_calls=(ran("call_9lu0i02q", "cat part_6.py"),),
+        ),
+        ToolResult("call_9lu0i02q", "exec_command", "<2266 characters>"),
+        User("<426 characters>"),
+    ]
+
+
+async def test_a_newer_codexs_first_request_has_no_instructions_and_asks_no_reasoning(
+    gateway: Gateway, lineup: Any, server_ids: Any
+) -> None:
+    """Codex 0.174.0, with the same profile: no `instructions`, the recipe's file a first
+    message of the role `developer`, Codex's own a second, each a `System` at its place,
+    before the two `user` messages, each message with an `id`, which is passed over; four
+    functions; `reasoning` with a `summary` and no `effort`, which asks for no reasoning;
+    and `parallel_tool_calls` `true`, which no model's server is told: the answer holds
+    every call the model makes, here two."""
+    body = recorded("codex174_first")["body"]
+    assert "instructions" not in body
+    assert [item["role"] for item in body["input"]] == ["developer", "developer", "user", "user"]
+    assert all(item["id"] for item in body["input"])
+    assert (body["reasoning"], body["parallel_tool_calls"]) == ({"summary": "auto"}, True)
+    named = models(lineup)
+    first, second = ran("call_1", "cat calc.py"), ran("call_2", "ls")
+    named["standard"].script = [first, second, CALLS_DONE]
+    opened = await gateway.opened(lineup.catalog())
+
+    response = await sent(opened, recorded("codex174_first"))
+
+    assert response.status_code == 200, response.text
+    [request] = named["standard"].requests
+    assert request.messages == [
+        System("<366 characters>"),
+        System("<1115 characters>\n<4108 characters>"),
+        User("<1287 characters>"),
+        User("<145 characters>"),
+    ]
+    assert [tool.name for tool in request.tools] == [
+        "exec_command",
+        "write_stdin",
+        "request_user_input",
+        "view_image",
+    ]
+    assert request.thinking is False
+    request_id = server_ids.made[-1]
+    said = test_messages_api.events_of(response)[-1]["response"]
+    assert said["parallel_tool_calls"] is True
+    assert said["output"] == [call_item(request_id, 0, first), call_item(request_id, 1, second)]
+
+
+async def test_a_newer_codex_sends_each_call_back_with_an_id_and_a_status_passed_over(
+    gateway: Gateway, lineup: Any
+) -> None:
+    """Codex 0.174.0's last request of the task: each earlier call an item with the `id`
+    and the `status` the gateway's answer gave it, each result with an `id` of Codex's
+    own. The model is sent the five calls, each by its `call_id`, never the item's `id`,
+    its name and its arguments, and each result named by its call."""
+    calls = items_of("codex174_loop", "function_call")
+    assert len(calls) == 5
+    assert all(call["id"] and call["status"] == "completed" for call in calls)
+    assert all(result["id"] for result in items_of("codex174_loop", "function_call_output"))
+
+    response, model = await asked(gateway, lineup, "codex174_loop")
+
+    assert response.status_code == 200, response.text
+    [request] = model.requests
+    assert request.messages == [
+        System("<366 characters>"),
+        System("<1115 characters>\n<4108 characters>"),
+        User("<1287 characters>"),
+        User("<145 characters>"),
+        Assistant(tool_calls=(ran("call_klbsumtu", "<105 characters>"),)),
+        ToolResult("call_klbsumtu", "exec_command", "<137 characters>"),
+        Assistant(tool_calls=(ran("call_w64uu2y6", "cat calc.py"),)),
+        ToolResult("call_w64uu2y6", "exec_command", "<134 characters>"),
+        Assistant(
+            tool_calls=(
+                ToolCall(
+                    "call_4jvq6mty",
+                    "write_stdin",
+                    {"chars": '"""Calculator module."""\n\n\ndef add(a, b):\n    return a + b'},
+                ),
+            )
+        ),
+        ToolResult("call_4jvq6mty", "write_stdin", "<82 characters>"),
+        Assistant(tool_calls=(ran("call_ty6i0e0j", "<85 characters>"),)),
+        ToolResult("call_ty6i0e0j", "exec_command", "<102 characters>"),
+        Assistant(
+            tool_calls=(ran("call_2fy92m3r", "python3 -c 'import calc; print(calc.add(2, 3))'"),)
+        ),
+        ToolResult("call_2fy92m3r", "exec_command", "<104 characters>"),
+    ]
+
+
 # --- What is refused here -------------------------------------------------------------
 
 
@@ -674,17 +1112,19 @@ async def test_codexs_request_is_refused_by_name_at_its_first_tool_that_isnt_a_f
 
 
 def test_the_folder_holds_the_files_read_here_and_nothing_of_an_agents_or_of_a_machine() -> None:
-    """Every file is read by a test above, ten, and none is there that no test reads.
-    Each was recorded from the agent and the version the table says, holds no string
-    over 160 characters in its body, no path of the machine it was recorded on, and no
-    header that carries a credential. And every text of an agent's own is a stand-in,
-    whatever its length: every message of the role `system`, and of the role `developer`
-    among Codex's `input`, every message of Aider's, whose examples are messages of all
-    three roles, and every `description`, `instructions` and `reasoning_content` at any
-    level. A recording made again can't bring any of them in unnoticed."""
-    read = {*STREAMED, *WHOLE, ELSEWHERE}
+    """Every file is read by a test above, seventeen, and none is there that no test
+    reads. Each was recorded from the agent and the version the table says, holds no
+    string over 160 characters in its body, no path of the machine it was recorded on,
+    and no header that carries a credential. And every text of an agent's own is a
+    stand-in, whatever its length: every message of the role `system`, and of the role
+    `developer` among Codex's `input`, every message of Aider's, whose examples are
+    messages of all three roles, every `description`, `instructions` and
+    `reasoning_content` at any level, and every text of an item of type `reasoning`
+    among Codex's `input`, a thought sent back. A recording made again can't bring any of
+    them in unnoticed."""
+    read = {*STREAMED, *WHOLE, ELSEWHERE, *RESPONDED}
 
-    assert len(read) == 10
+    assert len(read) == 17
     assert {path.name for path in RECORDED.iterdir()} == {f"{name}.json" for name in read}
     for name in sorted(read):
         text = (RECORDED / f"{name}.json").read_text()
@@ -709,9 +1149,16 @@ def test_the_folder_holds_the_files_read_here_and_nothing_of_an_agents_or_of_a_m
             # A schema may have a property of such a name: that one is an object, no text.
             said = [value for value in members_named(body, member) if isinstance(value, str)]
             assert all(TIDIED.fullmatch(value) for value in said), (name, member)
+        # What a model thought, sent back among Codex's `input`: its text and its summary.
+        for item in body.get("input", []):
+            if item.get("type") == "reasoning":
+                parts = [*(item.get("content") or []), *(item.get("summary") or [])]
+                assert all(TIDIED.fullmatch(part["text"]) for part in parts), name
     # The checks above look at something: the files hold each kind of such a text.
     codex = recorded(ELSEWHERE)["body"]
     assert len(members_named(codex, "instructions")) == 1
     assert [item["role"] for item in codex["input"]] == ["developer", "user", "user"]
     assert len(members_named(recorded("cline_loop_thought")["body"], "reasoning_content")) == 2
     assert members_named(recorded("cline_first")["body"], "description")
+    thoughts = items_of("codex_loop_thought", "reasoning")
+    assert [len(thought["content"]) for thought in thoughts] == [1, 1]

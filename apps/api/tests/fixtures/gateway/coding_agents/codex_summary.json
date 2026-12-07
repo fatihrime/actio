@@ -1,0 +1,216 @@
+{
+  "what": "The request for a summary of the conversation, which Codex sends when the window it was told is nearly full: no tool, the conversation's items, and a last message of Codex's own that asks for the summary.",
+  "agent": "Codex CLI",
+  "version": "0.144.5",
+  "method": "POST",
+  "path": "/v1/responses",
+  "query": "",
+  "headers": {
+    "accept": "text/event-stream",
+    "originator": "codex_exec",
+    "user-agent": "codex_exec/0.144.5 (Mac OS 27.2.1; arm64) xterm-256color (codex_exec; 0.144.5)"
+  },
+  "body": {
+    "model": "standard",
+    "instructions": "<366 characters>",
+    "input": [
+      {
+        "type": "message",
+        "role": "developer",
+        "content": [
+          {
+            "type": "input_text",
+            "text": "<573 characters>"
+          },
+          {
+            "type": "input_text",
+            "text": "<1123 characters>"
+          }
+        ]
+      },
+      {
+        "type": "message",
+        "role": "user",
+        "content": [
+          {
+            "type": "input_text",
+            "text": "<1198 characters>"
+          }
+        ]
+      },
+      {
+        "type": "message",
+        "role": "user",
+        "content": [
+          {
+            "type": "input_text",
+            "text": "<165 characters>"
+          }
+        ]
+      },
+      {
+        "type": "function_call",
+        "name": "exec_command",
+        "arguments": "{\"cmd\":\"cat part_0.py\"}",
+        "call_id": "call_duu8qyb6"
+      },
+      {
+        "type": "function_call_output",
+        "call_id": "call_duu8qyb6",
+        "output": "<2265 characters>"
+      },
+      {
+        "type": "message",
+        "role": "assistant",
+        "content": [
+          {
+            "type": "output_text",
+            "text": "The function in part_0.py is: **alder_0**"
+          }
+        ]
+      },
+      {
+        "type": "function_call",
+        "name": "exec_command",
+        "arguments": "{\"cmd\":\"cat part_1.py\"}",
+        "call_id": "call_cl2w7qri"
+      },
+      {
+        "type": "function_call_output",
+        "call_id": "call_cl2w7qri",
+        "output": "<2265 characters>"
+      },
+      {
+        "type": "message",
+        "role": "assistant",
+        "content": [
+          {
+            "type": "output_text",
+            "text": "The function in part_1.py is: **birch_1**"
+          }
+        ]
+      },
+      {
+        "type": "function_call",
+        "name": "exec_command",
+        "arguments": "{\"cmd\":\"cat part_2.py\"}",
+        "call_id": "call_nn3b7x8f"
+      },
+      {
+        "type": "function_call_output",
+        "call_id": "call_nn3b7x8f",
+        "output": "<2265 characters>"
+      },
+      {
+        "type": "message",
+        "role": "assistant",
+        "content": [
+          {
+            "type": "output_text",
+            "text": "The function in part_2.py is: **cedar_2**"
+          }
+        ]
+      },
+      {
+        "type": "function_call",
+        "name": "exec_command",
+        "arguments": "{\"cmd\":\"cat part_3.py\"}",
+        "call_id": "call_r4xbhmng"
+      },
+      {
+        "type": "function_call_output",
+        "call_id": "call_r4xbhmng",
+        "output": "<2267 characters>"
+      },
+      {
+        "type": "message",
+        "role": "assistant",
+        "content": [
+          {
+            "type": "output_text",
+            "text": "The function in part_3.py is: **dogwood_3**"
+          }
+        ]
+      },
+      {
+        "type": "function_call",
+        "name": "exec_command",
+        "arguments": "{\"cmd\":\"cat part_4.py\"}",
+        "call_id": "call_xk7oruid"
+      },
+      {
+        "type": "function_call_output",
+        "call_id": "call_xk7oruid",
+        "output": "<2263 characters>"
+      },
+      {
+        "type": "message",
+        "role": "assistant",
+        "content": [
+          {
+            "type": "output_text",
+            "text": "The function in part_4.py is: **elm_4**"
+          }
+        ]
+      },
+      {
+        "type": "function_call",
+        "name": "exec_command",
+        "arguments": "{\"cmd\":\"cat part_5.py\"}",
+        "call_id": "call_7h3lk4zb"
+      },
+      {
+        "type": "function_call_output",
+        "call_id": "call_7h3lk4zb",
+        "output": "<2263 characters>"
+      },
+      {
+        "type": "message",
+        "role": "assistant",
+        "content": [
+          {
+            "type": "output_text",
+            "text": "The function in part_5.py is: **fir_5**"
+          }
+        ]
+      },
+      {
+        "type": "function_call",
+        "name": "exec_command",
+        "arguments": "{\"cmd\":\"cat part_6.py\"}",
+        "call_id": "call_9lu0i02q"
+      },
+      {
+        "type": "function_call_output",
+        "call_id": "call_9lu0i02q",
+        "output": "<2266 characters>"
+      },
+      {
+        "type": "message",
+        "role": "user",
+        "content": [
+          {
+            "type": "input_text",
+            "text": "<426 characters>"
+          }
+        ]
+      }
+    ],
+    "tools": [],
+    "tool_choice": "auto",
+    "parallel_tool_calls": false,
+    "reasoning": null,
+    "store": false,
+    "stream": true,
+    "include": [],
+    "prompt_cache_key": "00000000-0000-4000-8000-000000000000",
+    "client_metadata": {
+      "session_id": "00000000-0000-4000-8000-000000000000",
+      "turn_id": "00000000-0000-4000-8000-000000000000",
+      "x-codex-turn-metadata": "<693 characters>",
+      "x-codex-installation-id": "00000000-0000-4000-8000-000000000000",
+      "x-codex-window-id": "00000000-0000-4000-8000-000000000000:0",
+      "thread_id": "00000000-0000-4000-8000-000000000000"
+    }
+  }
+}
