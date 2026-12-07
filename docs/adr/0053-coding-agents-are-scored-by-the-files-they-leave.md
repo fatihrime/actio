@@ -129,3 +129,31 @@ On 2026-12-07, on an M1 Pro with 16 GB, the stack as `make up` runs it, the ship
 - **The person's own folders:** asked its version by hand with the machine's own home, before the build, `cn --version` made `~/.continue/logs/cn.log` there, which is why the runner asks a version in a home of its own. After the runner's real runs, nothing under the machine's own `~/.codex`, `~/.continue` or `~/.cline` was newer than their start.
 - **The eval's own tests:** 93, which need no agent, stack or model. Forty-two mistakes were planted in a copy of the tree, one at a time, in the runner, the recipes, the results and the tasks, and 41 failed a test. The one that failed nothing took the hiding of the key out of an agent's version, where no key can be, since the version is asked without the agent's own variables: the hiding came out. One planted earlier, on the first build, had failed nothing either, a task passing whose hidden tests ran none, which code that never ends reaches: it has its test since.
 - **The window:** an agent that goes on asking outgrows the shipped model's 8,192 tokens, however small the task: in one of Cline's runs of `parse-duration`, of 25 requests, the sixteenth and the twenty-fifth were refused as too long for the model.
+
+## Revisions
+
+### 2026-12-07: the first results, and six processes a task left running
+
+**Why now:** "Measured" left the results to a run of every agent on every task, once the fault the first runs found in the gateway was fixed. It is ([ADR 0028](0028-a-model-names-those-that-stand-in-for-it.md), revision "a request that offers tools to an Ollama server has its answer's time alone"), and the run was made that evening. It also showed what "a process that leaves the agent's process group itself is out of the eval's reach", under "What it leaves", can come to.
+
+**The run,** on 2026-12-07 from 18:10 to 19:13 UTC, on the development machine, an M1 Pro with 16 GB, with Ollama 0.40.16 and the shipped model, against the stack of the changed tree (`make up`): the five agents on the eight tasks each, by the small-window recipes, with 300 s for a task. Its results are `evals/agents/results/standard.json` and the table, `evals/agents/RESULTS.md`.
+
+- **29 of the 40 tasks passed:** Aider 7 of 8, Claude Code and Continue 6, Cline and Codex 5. `cart-total`, `median-report` and `stock-threshold` passed for every agent, and `parse-duration` for none.
+- **Four tasks ended at the time limit:** Claude Code's `free-slots`, and Codex's `free-slots`, `parse-duration` and `split-row`.
+- **No answer broke off:** of the 420 requests the gateway took, none ended as `StreamInterruptedError`, where the first runs had 12 of 170. Eight were refused as too long for the model's window, and are in no figure.
+- **Code that never ends, twice, both on `split-row`:** the hidden tests on the files Continue left, and on those Codex left, ran to their own limit of 60 s and count as none run.
+- **Not looked at: why each task failed.** The run's kept folders were under `/tmp`, which the restart below emptied.
+
+**What the run left running.** Four minutes after the run's end the machine stopped answering, and restarted itself: a panic of its watchdog, at 19:17:36. The panic's report lists six processes named `Python`, started between 19:07:24 and 19:10:38, most of them half a minute after the one before, with no parent left, belonging to the terminal the run was started from, and holding 2.7 to 25.3 GB each by the report's count, 86.6 GB together, on a machine of 16 GB that had 46 swap files by then.
+
+- **They were started inside Codex's run of `split-row`,** which lasted from 19:06:08 to its time limit at 19:11:08, when the runner ended Codex's process group. They ran on for six and a half minutes after that, and for more than four after the run's end.
+- **What they were is worked out, not seen:** their command lines are in no log, and the kept folder is gone. The code Codex's model left for that task never ended (above), so six runs of the folder's tests on it, each started by a command of the model's, would be these.
+- **The runner could not end them:** it ends the agent's process group, with SIGTERM and then SIGKILL (`end_group` in `evals/agents/runner.py`), and they were outside it. A sampler beside the run, which listed every ten seconds the processes whose command line named an agent or one of the eval's folders, never showed them.
+- **They did not run on the eval's own interpreter,** whose processes are named `python3.13`, and which two wrappers put first on an agent's `PATH`. Not looked at: how another Python was reached.
+
+**What changes with this revision:** the results and their table are committed, and the eval's README says, under "What runs on your machine", what was seen and what to watch. The runner is as it was: it ends an agent's process group, and nothing outside it.
+
+**Known, and left:**
+
+- **a command a model started can outlive its task and the run, and take the machine's memory:** seen once, with Codex, on a task whose code as the model wrote it never ended. Whether a command of Claude Code's, Cline's or Continue's leaves its agent's process group was not looked at: nothing of theirs was left at the panic;
+- **nothing bounds what such a process takes:** the runner sets no limit on a process's memory or time, and a task's time limit ends the agent, not what the agent started elsewhere. Until the runner ends what a task started, whatever group it is in, a run of Codex on a model that writes such code can end as this one did.

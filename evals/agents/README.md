@@ -65,6 +65,8 @@ Ctrl-C ends a run, and so do a closed terminal and `kill`, which send it SIGHUP 
 
 A temporary folder keeps none of this out of the rest of the machine. Run it where that is acceptable.
 
+**A command a model started can outlive its task, and the run.** The eval ends an agent's process group when the agent ends or meets the time limit, and a process outside that group is out of its reach. Seen once, on 2026-12-07, in the shipped model's run on a machine of 16 GB: six Python processes started during Codex's `split-row`, whose code as the model wrote it never ended, ran on after the task's time limit and after the run, taking memory, until the machine stopped answering four minutes after the run's end and restarted itself ([ADR 0053](https://fatihrime.github.io/actio/adr/0053-coding-agents-are-scored-by-the-files-they-leave/), revision of that day). Nothing in the eval bounds what such a process takes. So watch the machine's memory during a run, and after a task that ended as `timeout` look for what it left, with `pgrep -fl -i python`, and end it.
+
 The same holds for the hidden tests. Nothing an agent is handed names the repository, but the tests are files on the same disk, and an agent runs as you do: one that searched the machine for them could read them, and only Codex's recipe has a sandbox. The eval doesn't guard against a model that sets out to cheat.
 
 ## What each agent is run with beyond its recipe
