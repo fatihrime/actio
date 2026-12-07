@@ -1,19 +1,22 @@
-"""Recorded chat completions and messages of the developer gateway's: what it answers,
-kept as files, for OpenAI's own SDKs and Anthropic's to read (ADR 0036, ADR 0044, ADR
-0045).
+"""Recorded chat completions, messages and responses of the developer gateway's: what it
+answers, kept as files, for OpenAI's own SDKs and Anthropic's to read (ADR 0036, ADR
+0044, ADR 0045, ADR 0052).
 
-Each scenario asks the gateway for a chat completion of a scripted model, or a message,
-with known ids and a fixed clock, and compares what it answers, byte for byte, with a
-file in `fixtures/gateway/`: the events of a stream, and for `whole.json` the body of the
-same answer asked whole; and for each `.json` file whose name starts with `message` the
-body of a message; and for each `.sse` file whose name starts with `message`, the events
-of a message streamed, in Anthropic's form (`MESSAGE_STREAMS`). OpenAI's SDKs read
-the chat completions, each at a transport that hands it a file's bytes: the Python one in
-`test_gateway_sdk.py`, and the JavaScript one in
-`apps/web/tests/contract/gateway-stream.test.ts`. Anthropic's read the messages the same
-way, whole and streamed: the Python one in `test_messages_sdk.py`, and the JavaScript one
-in `apps/web/tests/contract/messages.test.ts`. So the gateway and what they read can't
-drift apart silently:
+Each scenario asks the gateway for a chat completion of a scripted model, a message or a
+response, with known ids and a fixed clock, and compares what it answers, byte for byte,
+with a file in `fixtures/gateway/`: the events of a stream, and for `whole.json` the body
+of the same answer asked whole; and for each `.json` file whose name starts with `message`
+the body of a message; and for each `.sse` file whose name starts with `message`, the
+events of a message streamed, in Anthropic's form (`MESSAGE_STREAMS`); and for each file
+whose name starts with `response`, a response of OpenAI's Responses API, whole or
+streamed (`RESPONSE_STREAMS`). OpenAI's SDKs read the chat completions, each at a
+transport that hands it a file's bytes: the Python one in `test_gateway_sdk.py`, and the
+JavaScript one in `apps/web/tests/contract/gateway-stream.test.ts`; and the responses, the
+Python one in `test_responses_sdk.py`, and the JavaScript one in
+`apps/web/tests/contract/responses.test.ts`. Anthropic's read the messages the same way,
+whole and streamed: the Python one in `test_messages_sdk.py`, and the JavaScript one in
+`apps/web/tests/contract/messages.test.ts`. So the gateway and what they read can't drift
+apart silently:
 
 - change what the gateway answers, and the comparison here fails;
 - record the files again, and an SDK's test fails if it reads them otherwise.
@@ -21,8 +24,10 @@ drift apart silently:
 To record them again, after a change to what the gateway answers that is meant:
 
     ACTIO_RECORD_GATEWAY=1 uv run pytest apps/api/tests/test_gateway_fixtures.py
-    uv run pytest apps/api/tests/test_gateway_sdk.py apps/api/tests/test_messages_sdk.py
-    pnpm --dir apps/web run test tests/contract/gateway-stream.test.ts tests/contract/messages.test.ts
+    uv run pytest apps/api/tests/test_gateway_sdk.py apps/api/tests/test_messages_sdk.py \
+        apps/api/tests/test_responses_sdk.py
+    pnpm --dir apps/web run test tests/contract/gateway-stream.test.ts \
+        tests/contract/messages.test.ts tests/contract/responses.test.ts
 
 and review the difference in the files.
 """
@@ -58,6 +63,7 @@ RECORD = os.environ.get("ACTIO_RECORD_GATEWAY") == "1"
 PATIENCE_S = 5.0
 COMPLETIONS = "/v1/chat/completions"
 MESSAGES = "/v1/messages"
+RESPONSES = "/v1/responses"
 DONE = Finish(FinishReason.STOP, Usage(input_tokens=12, output_tokens=5))
 DEV = {"dev": {"title": "Developer", "api_keys": 2}}
 """A plan beside the tests' two, `guest` and `member`, which allow no keys."""
@@ -127,6 +133,29 @@ MESSAGE_CALLED_TWICE = (
     Finish(FinishReason.TOOL_CALLS, Usage(input_tokens=12, output_tokens=5)),
 )
 """A thought, then two calls, and no words."""
+RESPONSES_TOOLS = [
+    {
+        "type": "function",
+        "name": "get_weather",
+        "description": "The weather in a city, now.",
+        "parameters": {
+            "type": "object",
+            "properties": {"city": {"type": "string"}},
+            "required": ["city"],
+        },
+        "strict": False,
+    },
+    {"type": "function", "name": "get_time", "description": "The time now."},
+]
+"""The program's tools, as a response's request offers them, flat (ADR 0052)."""
+THOUGHT = (ReasoningDelta("Two "), ReasoningDelta("and two."), TextDelta("Four."), DONE)
+"""A thought in two pieces, then words."""
+CUT_OFF = (
+    TextDelta("One, two, "),
+    TextDelta("three"),
+    Finish(FinishReason.LENGTH, Usage(input_tokens=12, output_tokens=5)),
+)
+"""An answer cut at its longest."""
 
 # The key's id comes from the test's `server_ids`, 01900000-0000-7000-8000-000000000001,
 # and the request's after it, …002: every chunk's `id` says `chatcmpl-` and the second.
@@ -513,9 +542,186 @@ async def test_a_message_stream_a_shutdown_ended_is_what_was_recorded(
     as_recorded("message_stopping.sse", response.text)
 
 
+def asked_for(text: str = "Name three bike parts.", **more: Any) -> Any:
+    """A request for a response to `text`, in the form of OpenAI's Responses API."""
+    return {"model": "standard", "input": text, **more}
+
+
+@pytest.mark.parametrize(
+    ("name", "script", "more"),
+    [
+        ("response.json", WORDS, {}),
+        ("response_thought.json", THOUGHT, {"reasoning": {"effort": "low"}}),
+        ("response_cut_off.json", CUT_OFF, {}),
+        (
+            "response_called.json",
+            CALLED,
+            {"tools": RESPONSES_TOOLS, "reasoning": {"effort": "low"}},
+        ),
+        ("response_called_signed.json", CALLED_SIGNED, {"tools": RESPONSES_TOOLS}),
+    ],
+)
+async def test_a_response_is_what_was_recorded(
+    start_app: Any,
+    settings: Settings,
+    migrated: str,
+    plans_with: Any,
+    db: AsyncSession,
+    lineup: Any,
+    name: str,
+    script: tuple[Any, ...],
+    more: Any,
+) -> None:
+    """The body of a response, in the form of OpenAI's Responses API (ADR 0052): the same
+    answer in three pieces as `whole.json`, one item of words; a thought in two pieces,
+    then words, an item of each; an answer cut at its longest, `incomplete`; and, with the
+    program's functions offered, `called.json`'s answer, a thought, words and a call, and
+    one call with its thought's signature."""
+    assert migrated
+    lineup.add("standard", *script, thinking=True)
+
+    response = await asked(
+        start_app, settings, plans_with, db, lineup.catalog(), asked_for(**more), path=RESPONSES
+    )
+
+    assert response.status_code == 200, response.text
+    as_recorded(name, json.dumps(response.json(), indent=2) + "\n")
+
+
+@pytest.mark.parametrize(
+    ("name", "script", "more"),
+    [
+        ("response.sse", WORDS, {}),
+        ("response_thought.sse", THOUGHT, {"reasoning": {"effort": "low"}}),
+        ("response_cut_off.sse", CUT_OFF, {}),
+        (
+            "response_nothing.sse",
+            (Finish(FinishReason.STOP, Usage(input_tokens=12, output_tokens=0)),),
+            {},
+        ),
+        ("response_broke_off.sse", (TextDelta("Half an "), StreamInterruptedError("cut")), {}),
+        ("response_called.sse", CALLED, {"tools": RESPONSES_TOOLS, "reasoning": {"effort": "low"}}),
+        ("response_called_twice.sse", CALLED_TWICE, {"tools": RESPONSES_TOOLS}),
+        ("response_called_signed.sse", CALLED_SIGNED, {"tools": RESPONSES_TOOLS}),
+    ],
+)
+async def test_a_response_stream_is_what_was_recorded(
+    start_app: Any,
+    settings: Settings,
+    migrated: str,
+    plans_with: Any,
+    db: AsyncSession,
+    lineup: Any,
+    name: str,
+    script: tuple[Any, ...],
+    more: Any,
+) -> None:
+    """A response streamed, in the events of OpenAI's Responses API (ADR 0052):
+    `response.json`'s answer, one item of words in three pieces; `response_thought.json`'s,
+    an item of the thought in two pieces, then one of words; an answer cut at its
+    longest, which ends `response.incomplete`; one of no piece, three events; one whose
+    model's stream broke off after some words, which ends with `response.failed`, and
+    nothing after it; and, with the program's functions offered, `response_called.json`'s
+    answer, a thought, words and a call; two calls and no words; and
+    `response_called_signed.json`'s, one call with its thought's signature."""
+    assert migrated
+    lineup.add("standard", *script, thinking=True)
+
+    response = await asked(
+        start_app,
+        settings,
+        plans_with,
+        db,
+        lineup.catalog(),
+        asked_for(stream=True, **more),
+        path=RESPONSES,
+    )
+
+    assert response.status_code == 200, response.text
+    as_recorded(name, response.text)
+
+
+async def test_a_response_stream_by_a_model_that_stood_in_is_what_was_recorded(
+    start_app: Any,
+    settings: Settings,
+    migrated: str,
+    plans_with: Any,
+    db: AsyncSession,
+    lineup: Any,
+) -> None:
+    """As `stood_in.sse`'s answer: every response the stream says names the model that
+    answers."""
+    assert migrated
+    lineup.add("standard", ProviderUnavailableError("busy"), then=["second"])
+    lineup.add("second", TextDelta("From the model "), TextDelta("that stood in."), DONE)
+
+    response = await asked(
+        start_app,
+        settings,
+        plans_with,
+        db,
+        lineup.catalog(),
+        asked_for("Who answers?", stream=True),
+        path=RESPONSES,
+    )
+
+    assert response.status_code == 200, response.text
+    as_recorded("response_stood_in.sse", response.text)
+
+
+async def test_a_response_stream_a_shutdown_ended_is_what_was_recorded(
+    open_app: Any, settings: Settings, migrated: str, plans_with: Any, db: AsyncSession, lineup: Any
+) -> None:
+    """As `stopping.sse`'s: the stream ends with `response.failed`, and nothing after
+    it."""
+    assert migrated
+    never = asyncio.Event()
+    model = lineup.add("standard", TextDelta("Half an "), never, DONE)
+    plans = plans_with(plans=DEV, models=lineup.names)
+    async with (
+        asyncio.timeout(PATIENCE_S),
+        open_app(settings, catalog=lineup.catalog(), plans=plans) as program,
+    ):
+        headers = await keyed(program, db)
+        asking = asyncio.create_task(
+            program.post(RESPONSES, json=asked_for(stream=True), headers=headers)
+        )
+        await asyncio.wait_for(model.waiting.wait(), PATIENCE_S)
+        # Leaving the block is the shutdown.
+    response = await asyncio.wait_for(asking, PATIENCE_S)
+
+    assert response.status_code == 200, response.text
+    as_recorded("response_stopping.sse", response.text)
+
+
 MESSAGE_STREAMS = "message*.sse"
-"""The recorded streams of messages, in Anthropic's form: each other `.sse` file of the
-folder is a chat completion's, in OpenAI's."""
+"""The recorded streams of messages, in Anthropic's form."""
+
+RESPONSE_STREAMS = "response*.sse"
+"""The recorded streams of responses, in the events of OpenAI's Responses API: each `.sse`
+file of the folder that is neither a message's nor a response's is a chat completion's,
+in OpenAI's chunks."""
+
+RESPONSE_EVENTS = frozenset(
+    {
+        "response.created",
+        "response.in_progress",
+        "response.output_item.added",
+        "response.output_item.done",
+        "response.content_part.added",
+        "response.content_part.done",
+        "response.output_text.delta",
+        "response.output_text.done",
+        "response.reasoning_text.delta",
+        "response.reasoning_text.done",
+        "response.function_call_arguments.delta",
+        "response.function_call_arguments.done",
+        "response.completed",
+        "response.incomplete",
+        "response.failed",
+    }
+)
+"""The kinds of event a response's stream has: never one of type `error`."""
 
 EVENTS = frozenset(
     {
@@ -533,25 +739,30 @@ EVENTS = frozenset(
 
 def test_every_recorded_stream_is_its_forms_lines_alone() -> None:
     """No line keeps a silent connection open, as a turn's stream has one (ADR 0036, ADR
-    0045): each `.sse` file of the folder, by its listing, so that one recorded later is
-    held too. A chat completion's holds `data:` lines and the empty lines between events,
-    and nothing else; a message's, events of two lines each, an `event:` line of one of
-    the seven kinds, never a `ping`, and a `data:` line whose JSON says the same `type`,
-    each followed by an empty line, and nothing else."""
+    0045, ADR 0052): each `.sse` file of the folder, by its listing, so that one recorded
+    later is held too, and by its name's start, which says its form. A chat completion's
+    holds `data:` lines and the empty lines between events, and nothing else; a
+    message's, events of two lines each, an `event:` line of one of the seven kinds, never
+    a `ping`, and a `data:` line whose JSON says the same `type`, each followed by an
+    empty line, and nothing else; and a response's the same, of its fifteen kinds, never
+    an `error`."""
     streams = sorted(FIXTURES.glob("*.sse"))
     messages = sorted(FIXTURES.glob(MESSAGE_STREAMS))
+    responses = sorted(FIXTURES.glob(RESPONSE_STREAMS))
 
-    assert len(messages) == 10
+    assert (len(messages), len(responses)) == (10, 10)
     assert set(messages) < set(streams)
+    assert set(responses) < set(streams)
     for path in streams:
         text = path.read_text()
-        if path in messages:
+        kinds = EVENTS if path in messages else RESPONSE_EVENTS
+        if path in messages or path in responses:
             assert text.endswith("\n\n"), path.name
             for each in text.removesuffix("\n\n").split("\n\n"):
                 named, data = each.split("\n")
                 kind = named.removeprefix("event: ")
                 assert named == f"event: {kind}", path.name
-                assert kind in EVENTS, path.name
+                assert kind in kinds, path.name
                 assert data.startswith("data: "), path.name
                 assert json.loads(data.removeprefix("data: "))["type"] == kind, path.name
         else:

@@ -23,8 +23,9 @@ Each is sent to the app in process as it was recorded, its method, its path with
 query, its headers and its body, with the test's key as `Authorization: Bearer`. Nine are
 chat completions, each answered by the model it names, streamed or whole as it asks, and
 the scripted model is held to what it was asked with. One, Codex's, asks OpenAI's
-Responses API, at a path the gateway doesn't have: the 404 of any such path. The words of
-each refusal are the code's own, never a copy of them.
+Responses API, which the gateway answers (ADR 0052), and offers tools that aren't
+functions: refused by name at the first. The words of each refusal are the code's own,
+never a copy of them.
 
 The models are scripted (`lineup`): `standard` as the shipped local model is sized, and
 `gemini-lite` as the cloud example's, which is sent the thoughts' signatures. The app
@@ -38,7 +39,6 @@ import json
 import re
 from collections.abc import Mapping
 from functools import partial
-from http import HTTPStatus
 from pathlib import Path
 from typing import Any
 
@@ -65,6 +65,7 @@ from apps.api.tests.test_messages_claude_code import members_named, strings_in
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from actio.api import gateway as the_gateway
+from actio.api import responses_format
 from actio.core.settings import Settings
 from actio_llm import Assistant, System, TextDelta, ToolCall, ToolResult, User
 
@@ -101,7 +102,7 @@ WHOLE = {"aider_commit": "standard", "continue_title": "standard"}
 """The chat completions asked whole, each with the model it names."""
 
 ELSEWHERE = "codex_first"
-"""Codex's request, of OpenAI's Responses API, at a path the gateway doesn't have."""
+"""Codex's request, of OpenAI's Responses API, which offers tools that aren't functions."""
 
 ANSWER = "Hi."
 """What each model of the lineup answers, in one piece of words."""
@@ -620,17 +621,18 @@ async def test_reasoning_cline_asks_of_a_model_that_cant_is_refused_and_taken_le
     assert [asked_with.thinking for asked_with in named["standard"].requests] == [None]
 
 
-# --- What isn't answered here ---------------------------------------------------------
+# --- What is refused here -------------------------------------------------------------
 
 
-async def test_codexs_request_to_the_responses_api_is_the_404_of_a_path_no_route_has(
+async def test_codexs_request_is_refused_by_name_at_its_first_tool_that_isnt_a_function(
     gateway: Gateway, lineup: Any, db: AsyncSession
 ) -> None:
     """`codex exec` asks `POST /v1/responses`, OpenAI's Responses API, with `instructions`
-    and `input`, which the gateway doesn't answer: the 404 of any path it doesn't have, in
-    OpenAI's form, in the framework's words, whatever the body holds. No model is asked,
-    nothing is held or counted, and nothing is taken of the key's pace, one a minute: the
-    chat completion after it is answered, with that one token."""
+    and `input`, and offers among its functions a group of tools and one of OpenAI's own:
+    refused by name at the first, the 400 in OpenAI's form with its `param` and the
+    words of `responses_format`, never a copy of them. No model is asked, nothing is held
+    or counted, and nothing is taken of the key's pace, one a minute: the chat completion
+    after it is answered, with that one token (ADR 0052)."""
     named = models(lineup)
     dev = DEV["dev"] | {
         "key_requests_a_minute": 1,
@@ -643,8 +645,10 @@ async def test_codexs_request_to_the_responses_api_is_the_404_of_a_path_no_route
     request = recorded(ELSEWHERE)
     assert (request["method"], request["path"]) == ("POST", "/v1/responses")
     assert {"instructions", "input"} <= set(request["body"])
+    kinds = [tool["type"] for tool in request["body"]["tools"]]
+    first = next(place for place, kind in enumerate(kinds) if kind != "function")
 
-    missing = await sent(opened, request)
+    refused = await sent(opened, request)
     after_it = (
         await ledger(db),
         await opened.session(),
@@ -654,10 +658,13 @@ async def test_codexs_request_to_the_responses_api_is_the_404_of_a_path_no_route
         {"model": "standard", "messages": [{"role": "user", "content": "Say hi."}]}
     )
 
-    assert missing.status_code == 404
-    assert missing.headers["content-type"] == JSON
-    assert missing.json() == openais(HTTPStatus.NOT_FOUND.phrase, code=None)
-    assert pace_headers(missing) == {}
+    assert first > 0
+    assert refused.status_code == 400
+    assert refused.headers["content-type"] == JSON
+    assert refused.json() == openais(
+        responses_format.OTHER_TOOL, code=None, param=f"tools[{first}].type"
+    )
+    assert pace_headers(refused) == {}
     assert after_it == ([], (0, 0), [[], []])
     assert answered.status_code == 200, answered.text
     assert pace_headers(answered) == openais_pace(1, 0, "1m0s")

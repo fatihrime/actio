@@ -1595,7 +1595,7 @@
           "gateway"
         ],
         "summary": "Create Chat Completion",
-        "description": "An answer to the request's messages, in the form OpenAI's API gives a chat\ncompletion: whole, or with `stream: true` as it is written, as OpenAI's API streams\none.\n\nThe model may call the tools the request offers: the answer holds the calls, and the\nprogram runs each tool itself, and sends its result back in its next request, after\nthe answer that called it. Nothing here runs a tool. With a call required by\n`tool_choice`, nothing of the answer is given before the call, streamed or not, and\nan answer without it isn't given at all, and is counted all the same for what the\nmodel wrote, as an answer its model's server refused for its use of tools is, and one\nin which the model called a tool though none was offered to it.\n\nWhen the model can't answer before its first word, a model asked in its place does,\nas `GET /api/models` lists them (`then`): the answer's `model` names the model that\nwrote it. The request costs what a request to the model named costs, whoever\nanswers, and its credits are counted for the key's account, as the usage limits of\nits plan allow: the answer says how much is left of each, in the `x-usage-*` headers,\nand what the request cost, `x-usage-cost`, as a message's does, and so do its\nrefusals and failures once its credits are held; `GET /api/usage` says it to the\naccount's browser. Its messages and its answer are kept nowhere.\n\nOne key may ask for N chat completions a minute and no more, when the plan of its\naccount says N: N at once, and then one more every 60/N seconds. A request past them\nis refused, with `Retry-After`, and asks nothing of a model. And one key may have M\nchat completions under way at once and no more, when the plan says M: one more is\nrefused, without `Retry-After`, since nobody knows when an answer ends, and asks\nnothing of a model. A request's place is given back once it is answered, before its\nanswer, or its stream's last chunk, is sent. A key's messages, `POST /v1/messages`,\nare counted with its chat completions, for both. Where the plan sets a pace, the\nanswer says what the request left of it, in OpenAI's `x-ratelimit-*-requests`\nheaders, and so does a refusal or a failure once the pace is counted; its own refusal\nsays the wait in milliseconds too, `retry-after-ms`.\n\nA stream begins with the model's first piece: until then, a refusal or a model that\nfailed is answered with its status, as for a whole answer. With\n`stream_options.include_usage`, one more chunk after the last says the tokens\ncounted.\n\nA program that closes the connection before the answer is whole stops the model:\nwhat it had written is counted all the same.",
+        "description": "An answer to the request's messages, in the form OpenAI's API gives a chat\ncompletion: whole, or with `stream: true` as it is written, as OpenAI's API streams\none.\n\nThe model may call the tools the request offers: the answer holds the calls, and the\nprogram runs each tool itself, and sends its result back in its next request, after\nthe answer that called it. Nothing here runs a tool. With a call required by\n`tool_choice`, nothing of the answer is given before the call, streamed or not, and\nan answer without it isn't given at all, and is counted all the same for what the\nmodel wrote, as an answer its model's server refused for its use of tools is, and one\nin which the model called a tool though none was offered to it.\n\nWhen the model can't answer before its first word, a model asked in its place does,\nas `GET /api/models` lists them (`then`): the answer's `model` names the model that\nwrote it. The request costs what a request to the model named costs, whoever\nanswers, and its credits are counted for the key's account, as the usage limits of\nits plan allow: the answer says how much is left of each, in the `x-usage-*` headers,\nand what the request cost, `x-usage-cost`, as a message's does, and so do its\nrefusals and failures once its credits are held; `GET /api/usage` says it to the\naccount's browser. Its messages and its answer are kept nowhere.\n\nOne key may ask for N chat completions a minute and no more, when the plan of its\naccount says N: N at once, and then one more every 60/N seconds. A request past them\nis refused, with `Retry-After`, and asks nothing of a model. And one key may have M\nchat completions under way at once and no more, when the plan says M: one more is\nrefused, without `Retry-After`, since nobody knows when an answer ends, and asks\nnothing of a model. A request's place is given back once it is answered, before its\nanswer, or its stream's last chunk, is sent. A key's messages, `POST /v1/messages`,\nand its responses, `POST /v1/responses`, are counted with its chat completions, for\nboth. Where the plan sets a pace, the\nanswer says what the request left of it, in OpenAI's `x-ratelimit-*-requests`\nheaders, and so does a refusal or a failure once the pace is counted; its own refusal\nsays the wait in milliseconds too, `retry-after-ms`.\n\nA stream begins with the model's first piece: until then, a refusal or a model that\nfailed is answered with its status, as for a whole answer. With\n`stream_options.include_usage`, one more chunk after the last says the tokens\ncounted.\n\nA program that closes the connection before the answer is whole stops the model:\nwhat it had written is counted all the same.",
         "operationId": "create_chat_completion",
         "requestBody": {
           "content": {
@@ -1609,7 +1609,7 @@
         },
         "responses": {
           "200": {
-            "description": "The answer: whole, as a chat completion; or, asked with `stream: true`, as it is written, in server-sent events, each a chunk of it on a `data:` line, and `data: [DONE]` once it is whole and counted. A stream begins with the model's first piece. What goes wrong after that is its last event, OpenAI's error, with nothing after it. Where the plan of the key's account sets a pace, three headers say what this request left of it, as OpenAI's API says a pace of requests: `x-ratelimit-limit-requests`, how many a minute; `x-ratelimit-remaining-requests`, how many more may be asked right away; and `x-ratelimit-reset-requests`, how long from this request until that many may again, such as `1s` or `1m0s`. Every refusal and failure after the pace is counted says them too. Headers of Actio's own, the same for a chat completion and a message, say the usage of the key's account, each window of its plan as it stands when the answer's headers are written: `x-usage-session-limit`, the credits a session allows; `x-usage-session-remaining`, how many a new request could still hold; and `x-usage-session-reset`, the moment the session starts over, in RFC 3339, such as `2026-12-06T20:04:05Z`, left out while no session is open; the same for the week, `x-usage-week-limit`, `x-usage-week-remaining` and `x-usage-week-reset`; none for a window the plan doesn't have. And `x-usage-cost`, the credits this request was counted for, once it has ended. A stream says the windows at its start, with what is held for its answer, and no cost: its last events say its tokens, a chat completion's when it is asked with `stream_options.include_usage`. Every refusal and failure after the credits are held says the windows too, and a failure says its cost where what it used was recorded, 0 when it cost nothing.",
+            "description": "The answer: whole, as a chat completion; or, asked with `stream: true`, as it is written, in server-sent events, each a chunk of it on a `data:` line, and `data: [DONE]` once it is whole and counted. A stream begins with the model's first piece. What goes wrong after that is its last event, OpenAI's error, with nothing after it. Where the plan of the key's account sets a pace, three headers say what this request left of it, as OpenAI's API says a pace of requests: `x-ratelimit-limit-requests`, how many a minute; `x-ratelimit-remaining-requests`, how many more may be asked right away; and `x-ratelimit-reset-requests`, how long from this request until that many may again, such as `1s` or `1m0s`. Every refusal and failure after the pace is counted says them too. Headers of Actio's own, the same for a chat completion, a message and a response, say the usage of the key's account, each window of its plan as it stands when the answer's headers are written: `x-usage-session-limit`, the credits a session allows; `x-usage-session-remaining`, how many a new request could still hold; and `x-usage-session-reset`, the moment the session starts over, in RFC 3339, such as `2026-12-06T20:04:05Z`, left out while no session is open; the same for the week, `x-usage-week-limit`, `x-usage-week-remaining` and `x-usage-week-reset`; none for a window the plan doesn't have. And `x-usage-cost`, the credits this request was counted for, once it has ended. A stream says the windows at its start, with what is held for its answer, and no cost: its last events say its tokens, a chat completion's when it is asked with `stream_options.include_usage`. Every refusal and failure after the credits are held says the windows too, and a failure says its cost where what it used was recorded, 0 when it cost nothing.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1664,7 +1664,7 @@
             }
           },
           "429": {
-            "description": "This key asks faster than the plan of its account allows, in chat completions a minute, its messages counted with them: `code` says `rate_limit_exceeded`, `Retry-After` how long to wait, in seconds and a minute at most, `retry-after-ms` the same in milliseconds, and `x-ratelimit-remaining-requests` 0. Or this key has as many chat completions under way as the plan of its account allows at once, its messages counted with them: `code` says `rate_limit_exceeded`, and there is no `Retry-After`, since nobody knows when an answer ends: one more can be asked once one is answered. Or the usage limit of the key's account is reached: `code` says `insufficient_quota`, `x-should-retry` says `false`, and `Retry-After` how long until it starts over, unless the request alone needs more than the plan allows. The windows' headers say where each stands, nothing held for this request: `x-usage-session-limit`, `x-usage-session-remaining` and `x-usage-session-reset`, and `x-usage-week-limit`, `x-usage-week-remaining` and `x-usage-week-reset`. Or no model that could answer can take the request right now, the installation having reached the limits of its models' providers: `code` says `rate_limit_exceeded`, and `Retry-After` how long to wait; when that is longer than two minutes, `x-should-retry` says `false` too, so that an SDK doesn't try it again by itself before then.",
+            "description": "This key asks faster than the plan of its account allows, in chat completions a minute, its messages and responses counted with them: `code` says `rate_limit_exceeded`, `Retry-After` how long to wait, in seconds and a minute at most, `retry-after-ms` the same in milliseconds, and `x-ratelimit-remaining-requests` 0. Or this key has as many chat completions under way as the plan of its account allows at once, its messages and responses counted with them: `code` says `rate_limit_exceeded`, and there is no `Retry-After`, since nobody knows when an answer ends: one more can be asked once one is answered. Or the usage limit of the key's account is reached: `code` says `insufficient_quota`, `x-should-retry` says `false`, and `Retry-After` how long until it starts over, unless the request alone needs more than the plan allows. The windows' headers say where each stands, nothing held for this request: `x-usage-session-limit`, `x-usage-session-remaining` and `x-usage-session-reset`, and `x-usage-week-limit`, `x-usage-week-remaining` and `x-usage-week-reset`. Or no model that could answer can take the request right now, the installation having reached the limits of its models' providers: `code` says `rate_limit_exceeded`, and `Retry-After` how long to wait; when that is longer than two minutes, `x-should-retry` says `false` too, so that an SDK doesn't try it again by itself before then.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1720,7 +1720,7 @@
           "gateway"
         ],
         "summary": "Create Message",
-        "description": "An answer to the request's messages, in the form Anthropic's Messages API gives a\nmessage: a block for each part of what the model wrote, in its order, what it\nthought and its words, and one for each call of a tool it made; whole, or with\n`stream: true` as it is written, as Anthropic's API streams one. It is asked as a\nchat completion is, with the same limits, refusals and failures, which say\nthemselves in Anthropic's form.\n\nThe model may call the tools the request offers: the answer holds the calls, as\nblocks of type `tool_use`, and says `tool_use` as why it stopped; the program runs\neach tool itself, and sends its result back in its next request, after the answer\nthat called it, as a block of type `tool_result`. Nothing here runs a tool. With a\ncall required by `tool_choice`, nothing of the answer is given before the call,\nstreamed or not, and an answer without it isn't given at all, and is counted all the\nsame for what the model wrote, as an answer its model's server refused for its use\nof tools is, and one in which the model called a tool though none was offered to\nit. No conversation is kept between requests: each holds every message, and one\nwith a `thread` is refused, as an SDK's tool runner sends unless it is created with\nits `thread` as false.\n\nWhen the model can't answer before its first word, a model asked in its place does,\nas `GET /api/models` lists them (`then`): the answer's `model` names the model that\nwrote it. The request costs what a request to the model named costs, whoever\nanswers, and its credits are counted for the key's account, as the usage limits of\nits plan allow: the answer says how much is left of each, in the `x-usage-*`\nheaders, and what the request cost, `x-usage-cost`, by the names a chat completion's\nsays them in, and so do its refusals and failures once its credits are held;\n`GET /api/usage` says it to the account's browser. Its messages and its answer are\nkept nowhere.\n\nA key's messages and its chat completions are counted together. One key may ask for\nN of them a minute and no more, when the plan of its account says N: N at once, and\nthen one more every 60/N seconds. A request past them is refused, with\n`Retry-After`, and asks nothing of a model. And one key may have M of them under way\nat once and no more, when the plan says M: one more is refused, without\n`Retry-After`, since nobody knows when an answer ends, and asks nothing of a model. A\nrequest's place is given back once it is answered, before its answer, or its\nstream's `message_delta`, is sent. Where the plan sets a pace, the answer says what\nthe request left of it, in Anthropic's `anthropic-ratelimit-requests-*` headers, and\nso does a refusal or a failure once the pace is counted; its own refusal says the\nwait in milliseconds too, `retry-after-ms`.\n\n`max_tokens` may be left out, which leaves the answer as long as the model and the\nusage limits allow. `thinking` asks the model to reason, or not, and nothing else of\nit is passed on.\n\nA stream begins with the model's first piece, or call: until then, a refusal or a\nmodel that failed is answered with its status, as for a whole answer. Its first\nevent, `message_start`, says what the model that writes the answer reads by Actio's\nguess, the number `POST /v1/messages/count_tokens` answers, since nothing is counted\nyet; `message_delta` says what was counted, once the answer is whole. A call of a\ntool is a block of its own, its input whole in one `input_json_delta`.\n\nA program that closes the connection before the answer is whole stops the model:\nwhat it had written is counted all the same.",
+        "description": "An answer to the request's messages, in the form Anthropic's Messages API gives a\nmessage: a block for each part of what the model wrote, in its order, what it\nthought and its words, and one for each call of a tool it made; whole, or with\n`stream: true` as it is written, as Anthropic's API streams one. It is asked as a\nchat completion is, with the same limits, refusals and failures, which say\nthemselves in Anthropic's form.\n\nThe model may call the tools the request offers: the answer holds the calls, as\nblocks of type `tool_use`, and says `tool_use` as why it stopped; the program runs\neach tool itself, and sends its result back in its next request, after the answer\nthat called it, as a block of type `tool_result`. Nothing here runs a tool. With a\ncall required by `tool_choice`, nothing of the answer is given before the call,\nstreamed or not, and an answer without it isn't given at all, and is counted all the\nsame for what the model wrote, as an answer its model's server refused for its use\nof tools is, and one in which the model called a tool though none was offered to\nit. No conversation is kept between requests: each holds every message, and one\nwith a `thread` is refused, as an SDK's tool runner sends unless it is created with\nits `thread` as false.\n\nWhen the model can't answer before its first word, a model asked in its place does,\nas `GET /api/models` lists them (`then`): the answer's `model` names the model that\nwrote it. The request costs what a request to the model named costs, whoever\nanswers, and its credits are counted for the key's account, as the usage limits of\nits plan allow: the answer says how much is left of each, in the `x-usage-*`\nheaders, and what the request cost, `x-usage-cost`, by the names a chat completion's\nsays them in, and so do its refusals and failures once its credits are held;\n`GET /api/usage` says it to the account's browser. Its messages and its answer are\nkept nowhere.\n\nA key's messages, its chat completions and its responses are counted together. One\nkey may ask for\nN of them a minute and no more, when the plan of its account says N: N at once, and\nthen one more every 60/N seconds. A request past them is refused, with\n`Retry-After`, and asks nothing of a model. And one key may have M of them under way\nat once and no more, when the plan says M: one more is refused, without\n`Retry-After`, since nobody knows when an answer ends, and asks nothing of a model. A\nrequest's place is given back once it is answered, before its answer, or its\nstream's `message_delta`, is sent. Where the plan sets a pace, the answer says what\nthe request left of it, in Anthropic's `anthropic-ratelimit-requests-*` headers, and\nso does a refusal or a failure once the pace is counted; its own refusal says the\nwait in milliseconds too, `retry-after-ms`.\n\n`max_tokens` may be left out, which leaves the answer as long as the model and the\nusage limits allow. `thinking` asks the model to reason, or not, and nothing else of\nit is passed on.\n\nA stream begins with the model's first piece, or call: until then, a refusal or a\nmodel that failed is answered with its status, as for a whole answer. Its first\nevent, `message_start`, says what the model that writes the answer reads by Actio's\nguess, the number `POST /v1/messages/count_tokens` answers, since nothing is counted\nyet; `message_delta` says what was counted, once the answer is whole. A call of a\ntool is a block of its own, its input whole in one `input_json_delta`.\n\nA program that closes the connection before the answer is whole stops the model:\nwhat it had written is counted all the same.",
         "operationId": "create_message",
         "requestBody": {
           "content": {
@@ -1734,7 +1734,7 @@
         },
         "responses": {
           "200": {
-            "description": "The answer: whole, as a message; or, asked with `stream: true`, as it is written, in server-sent events, as Anthropic's API streams a message, each an `event:` line that names its type and a `data:` line: `message_start`, then for each block a `content_block_start`, a `content_block_delta` for each piece, or for a call of a tool one with all of its input, and a `content_block_stop`, then `message_delta` and `message_stop` once the message is whole and counted. A stream begins with the model's first piece, or call. What goes wrong after that is its last event, an `error`, with nothing after it. Where the plan of the key's account sets a pace, three headers say what this request left of it, as Anthropic's API says a pace of requests: `anthropic-ratelimit-requests-limit`, how many a minute; `anthropic-ratelimit-requests-remaining`, how many more may be asked right away; and `anthropic-ratelimit-requests-reset`, the moment that many may again, in RFC 3339, such as `2026-12-06T15:04:05Z`. Every refusal and failure after the pace is counted says them too. Headers of Actio's own, the same for a chat completion and a message, say the usage of the key's account, each window of its plan as it stands when the answer's headers are written: `x-usage-session-limit`, the credits a session allows; `x-usage-session-remaining`, how many a new request could still hold; and `x-usage-session-reset`, the moment the session starts over, in RFC 3339, such as `2026-12-06T20:04:05Z`, left out while no session is open; the same for the week, `x-usage-week-limit`, `x-usage-week-remaining` and `x-usage-week-reset`; none for a window the plan doesn't have. And `x-usage-cost`, the credits this request was counted for, once it has ended. A stream says the windows at its start, with what is held for its answer, and no cost: its last events say its tokens, a chat completion's when it is asked with `stream_options.include_usage`. Every refusal and failure after the credits are held says the windows too, and a failure says its cost where what it used was recorded, 0 when it cost nothing.",
+            "description": "The answer: whole, as a message; or, asked with `stream: true`, as it is written, in server-sent events, as Anthropic's API streams a message, each an `event:` line that names its type and a `data:` line: `message_start`, then for each block a `content_block_start`, a `content_block_delta` for each piece, or for a call of a tool one with all of its input, and a `content_block_stop`, then `message_delta` and `message_stop` once the message is whole and counted. A stream begins with the model's first piece, or call. What goes wrong after that is its last event, an `error`, with nothing after it. Where the plan of the key's account sets a pace, three headers say what this request left of it, as Anthropic's API says a pace of requests: `anthropic-ratelimit-requests-limit`, how many a minute; `anthropic-ratelimit-requests-remaining`, how many more may be asked right away; and `anthropic-ratelimit-requests-reset`, the moment that many may again, in RFC 3339, such as `2026-12-06T15:04:05Z`. Every refusal and failure after the pace is counted says them too. Headers of Actio's own, the same for a chat completion, a message and a response, say the usage of the key's account, each window of its plan as it stands when the answer's headers are written: `x-usage-session-limit`, the credits a session allows; `x-usage-session-remaining`, how many a new request could still hold; and `x-usage-session-reset`, the moment the session starts over, in RFC 3339, such as `2026-12-06T20:04:05Z`, left out while no session is open; the same for the week, `x-usage-week-limit`, `x-usage-week-remaining` and `x-usage-week-reset`; none for a window the plan doesn't have. And `x-usage-cost`, the credits this request was counted for, once it has ended. A stream says the windows at its start, with what is held for its answer, and no cost: its last events say its tokens, a chat completion's when it is asked with `stream_options.include_usage`. Every refusal and failure after the credits are held says the windows too, and a failure says its cost where what it used was recorded, 0 when it cost nothing.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1789,7 +1789,7 @@
             }
           },
           "429": {
-            "description": "This key asks faster than the plan of its account allows, in messages a minute, its chat completions counted with them: `Retry-After` says how long to wait, in seconds and a minute at most, `retry-after-ms` the same in milliseconds, and `anthropic-ratelimit-requests-remaining` 0. Or this key has as many messages and chat completions under way as the plan of its account allows at once: there is no `Retry-After`, since nobody knows when an answer ends, and one more can be asked once one is answered. Or the usage limit of the key's account is reached: `x-should-retry` says `false`, and `Retry-After` how long until it starts over, unless the request alone needs more than the plan allows. The windows' headers say where each stands, nothing held for this request: `x-usage-session-limit`, `x-usage-session-remaining` and `x-usage-session-reset`, and `x-usage-week-limit`, `x-usage-week-remaining` and `x-usage-week-reset`. Or no model that could answer can take the request right now, the installation having reached the limits of its models' providers: `Retry-After` says how long to wait; when that is longer than two minutes, `x-should-retry` says `false` too, so that an SDK doesn't wait it out by itself.",
+            "description": "This key asks faster than the plan of its account allows, in messages a minute, its chat completions and responses counted with them: `Retry-After` says how long to wait, in seconds and a minute at most, `retry-after-ms` the same in milliseconds, and `anthropic-ratelimit-requests-remaining` 0. Or this key has as many messages, chat completions and responses under way as the plan of its account allows at once: there is no `Retry-After`, since nobody knows when an answer ends, and one more can be asked once one is answered. Or the usage limit of the key's account is reached: `x-should-retry` says `false`, and `Retry-After` how long until it starts over, unless the request alone needs more than the plan allows. The windows' headers say where each stands, nothing held for this request: `x-usage-session-limit`, `x-usage-session-remaining` and `x-usage-session-reset`, and `x-usage-week-limit`, `x-usage-week-remaining` and `x-usage-week-reset`. Or no model that could answer can take the request right now, the installation having reached the limits of its models' providers: `Retry-After` says how long to wait; when that is longer than two minutes, `x-should-retry` says `false` too, so that an SDK doesn't wait it out by itself.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1824,6 +1824,131 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AnthropicErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "x-api-key": []
+          }
+        ]
+      }
+    },
+    "/v1/responses": {
+      "post": {
+        "tags": [
+          "gateway"
+        ],
+        "summary": "Create Response",
+        "description": "An answer to the request's `input`, in the form OpenAI's Responses API gives a\nresponse: an item for each part of what the model wrote, in its order, what it\nthought and its words, and one for each call of a function it made; whole, or with\n`stream: true` as it is written, as OpenAI's Responses API streams one. It is asked as\na chat completion is, with the same limits, refusals and failures, in OpenAI's form.\n\nNothing is kept between requests: each holds the whole conversation in its `input`,\nan earlier answer's items among it as the answer gave them, and a request that counts\non something kept, `previous_response_id`, `conversation` or `prompt`, is refused.\n`store` and every member this route doesn't take are passed over, whatever they say.\n\nThe model may call the functions the request offers: the answer holds the calls, as\nitems of type `function_call`, and the program runs each function itself, and sends\nits result back in its next request, after the answer's items, as an item of type\n`function_call_output`. Nothing here runs a tool: a tool that isn't a function is\nrefused. With a call required by `tool_choice`, nothing of the answer is given before\nthe call, streamed or not, and an answer without it isn't given at all, and is counted\nall the same for what the model wrote, as an answer its model's server refused for\nits use of tools is, and one in which the model called a function though none was\noffered to it.\n\nWhen the model can't answer before its first word, a model asked in its place does,\nas `GET /api/models` lists them (`then`): the answer's `model` names the model that\nwrote it. The request costs what a request to the model named costs, whoever\nanswers, and its credits are counted for the key's account, as the usage limits of\nits plan allow: the answer says how much is left of each, in the `x-usage-*` headers,\nand what the request cost, `x-usage-cost`, as a chat completion's does, and so do its\nrefusals and failures once its credits are held; `GET /api/usage` says it to the\naccount's browser. Its `input` and its answer are kept nowhere.\n\nA key's responses, its chat completions and its messages are counted together. One\nkey may ask for N of them a minute and no more, when the plan of its account says N:\nN at once, and then one more every 60/N seconds. A request past them is refused, with\n`Retry-After`, and asks nothing of a model. And one key may have M of them under way\nat once and no more, when the plan says M: one more is refused, without\n`Retry-After`, since nobody knows when an answer ends, and asks nothing of a model. A\nrequest's place is given back once it is answered, before its answer, or its\nstream's last event, is sent. Where the plan sets a pace, the answer says what the\nrequest left of it, in OpenAI's `x-ratelimit-*-requests` headers, and so does a\nrefusal or a failure once the pace is counted; its own refusal says the wait in\nmilliseconds too, `retry-after-ms`.\n\nAn answer cut at its longest, or by its provider's filter, is `incomplete`, and its\n`incomplete_details` says why. A stream begins with the model's first piece, or call:\nuntil then, a refusal or a model that failed is answered with its status, as for a\nwhole answer. Its last event, `response.completed` or `response.incomplete`, has the\nresponse whole, with the tokens counted.\n\nA program that closes the connection before the answer is whole stops the model:\nwhat it had written is counted all the same.",
+        "operationId": "create_response",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OpenAIResponseCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The answer: whole, as a response; or, asked with `stream: true`, as it is written, in server-sent events, as OpenAI's Responses API streams a response, each an `event:` line that names its type and a `data:` line whose `sequence_number` counts the events from 0: `response.created` and `response.in_progress`, then for each item of the answer `response.output_item.added`, a delta for each piece, or for a call of a function one with all of its arguments, and `response.output_item.done`, then `response.completed`, or `response.incomplete` for an answer that was cut, once the response is whole and counted. A stream begins with the model's first piece, or call. What goes wrong after that is its last event, `response.failed`, with nothing after it. Where the plan of the key's account sets a pace, three headers say what this request left of it, as OpenAI's API says a pace of requests: `x-ratelimit-limit-requests`, how many a minute; `x-ratelimit-remaining-requests`, how many more may be asked right away; and `x-ratelimit-reset-requests`, how long from this request until that many may again, such as `1s` or `1m0s`. Every refusal and failure after the pace is counted says them too. Headers of Actio's own, the same for a chat completion, a message and a response, say the usage of the key's account, each window of its plan as it stands when the answer's headers are written: `x-usage-session-limit`, the credits a session allows; `x-usage-session-remaining`, how many a new request could still hold; and `x-usage-session-reset`, the moment the session starts over, in RFC 3339, such as `2026-12-06T20:04:05Z`, left out while no session is open; the same for the week, `x-usage-week-limit`, `x-usage-week-remaining` and `x-usage-week-reset`; none for a window the plan doesn't have. And `x-usage-cost`, the credits this request was counted for, once it has ended. A stream says the windows at its start, with what is held for its answer, and no cost: its last events say its tokens, a chat completion's when it is asked with `stream_options.include_usage`. Every refusal and failure after the credits are held says the windows too, and a failure says its cost where what it used was recorded, 0 when it cost nothing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAIResponse"
+                }
+              },
+              "text/event-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAIResponseStreamEvent"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body isn't of the expected form, or holds what isn't taken here: `previous_response_id`, `conversation` or `prompt`, since nothing is kept between requests, or `background` as `true`; a tool that isn't a function, such as one of OpenAI's own, two tools of one name, or a `tool_choice` of another form, or that requires a call no tool of the request can be; an answer in JSON's form (`text.format`); an item of `input` of another type, a role other than `user`, `assistant`, `system` and `developer`, a part that isn't text, or a function's result of no call before it; or an `input` of thoughts alone. `param` names where, as the request wrote it. Or reasoning is asked of a model that can't reason, or tools are offered to a model that can't call them, or the model's server refused the request, or the conversation is too long for the model, which `code` says as `context_length_exceeded`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAIErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No API key, one that isn't known, mistyped or revoked, or two different keys in `Authorization` and `x-api-key`. `WWW-Authenticate` says `Bearer`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAIErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The plan of the key's account allows no API keys.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAIErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No model is called that. `code` says `model_not_found`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAIErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "This key asks faster than the plan of its account allows, in responses a minute, its chat completions and messages counted with them: `code` says `rate_limit_exceeded`, `Retry-After` how long to wait, in seconds and a minute at most, `retry-after-ms` the same in milliseconds, and `x-ratelimit-remaining-requests` 0. Or this key has as many responses, chat completions and messages under way as the plan of its account allows at once: `code` says `rate_limit_exceeded`, and there is no `Retry-After`, since nobody knows when an answer ends: one more can be asked once one is answered. Or the usage limit of the key's account is reached: `code` says `insufficient_quota`, `x-should-retry` says `false`, and `Retry-After` how long until it starts over, unless the request alone needs more than the plan allows. The windows' headers say where each stands, nothing held for this request: `x-usage-session-limit`, `x-usage-session-remaining` and `x-usage-session-reset`, and `x-usage-week-limit`, `x-usage-week-remaining` and `x-usage-week-reset`. Or no model that could answer can take the request right now, the installation having reached the limits of its models' providers: `code` says `rate_limit_exceeded`, and `Retry-After` how long to wait; when that is longer than two minutes, `x-should-retry` says `false` too, so that an SDK doesn't try it again by itself before then.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAIErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The model's answer broke off, or its server failed, or the model called a function though none was offered to it. Or the model didn't call a function as `tool_choice` requires: `param` says `tool_choice`, and nothing of that answer was given, so a stream never began. What the model wrote for such an answer is counted all the same, as it is for one its server refused for what the model did with the request's tools, and for one in which it called a function though none was offered to it, and the message then says so. For a call not made, and for an answer that was counted, `x-should-retry` says `false`, so that an SDK doesn't try it again by itself: each try would be counted again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAIErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The model can't answer right now, nor can any model asked in its place. Or the key's pace, what it has under way or the account's usage can't be counted right now, or this server is stopping, and the answer wasn't finished.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAIErrorResponse"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The model took too long, and wrote no answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAIErrorResponse"
                 }
               }
             }
@@ -3786,7 +3911,7 @@
               }
             ],
             "title": "Requests A Minute",
-            "description": "How many chat completions and messages the key may ask for in a minute: that many\nat once, and then one more each time that share of the minute passes, one a second\nfor 60. One counts whether it is answered or not, unless it is refused for its form,\nfor something it asks that isn't taken here, or for naming no model on offer. Nothing\nelse the key asks counts. Empty when the plan sets no such limit."
+            "description": "How many chat completions, messages and responses the key may ask for in a minute:\nthat many at once, and then one more each time that share of the minute passes, one a\nsecond for 60. One counts whether it is answered or not, unless it is refused for its\nform, for something it asks that isn't taken here, or for naming no model on offer.\nNothing else the key asks counts. Empty when the plan sets no such limit."
           },
           "answers_at_once": {
             "anyOf": [
@@ -3807,7 +3932,7 @@
           "answers_at_once"
         ],
         "title": "KeyLimits",
-        "description": "How often, and how many requests at once, the plan of the key's account lets one\nkey ask the developer gateway. Each key of the account has the whole of each, and a\nkey's chat completions and its messages are counted together."
+        "description": "How often, and how many requests at once, the plan of the key's account lets one\nkey ask the developer gateway. Each key of the account has the whole of each, and a\nkey's chat completions, its messages and its responses are counted together."
       },
       "KeyList": {
         "properties": {
@@ -4383,6 +4508,1040 @@
         ],
         "title": "OpenAIModelList",
         "description": "Every model on offer, in the form OpenAI's API lists its own."
+      },
+      "OpenAIResponse": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id",
+            "description": "The request's own id, after `resp_`. Its row of the usage ledger is kept under\nit."
+          },
+          "object": {
+            "type": "string",
+            "const": "response",
+            "title": "Object",
+            "description": "Always `response`."
+          },
+          "created_at": {
+            "type": "integer",
+            "title": "Created At",
+            "description": "When the request came, as a Unix time, in seconds."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "completed",
+              "incomplete",
+              "in_progress",
+              "failed"
+            ],
+            "title": "Status",
+            "description": "`completed` when the model finished, by itself or with a call of a function;\n`incomplete` when the answer was cut, which `incomplete_details` says why; and in a\nstream, `in_progress` until it has ended, and `failed` when something went wrong\nafter it had begun."
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OpenAIResponseError"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What went wrong, in a stream's `response.failed`: `null` otherwise."
+          },
+          "incomplete_details": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OpenAIResponseIncompleteDetails"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the answer is incomplete: `null` for any other."
+          },
+          "model": {
+            "type": "string",
+            "title": "Model",
+            "description": "The name of the model that wrote the answer, as `GET /v1/models` lists it: the one\nasked, or one asked in its place."
+          },
+          "output": {
+            "items": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/OpenAIResponseReasoningItem"
+                },
+                {
+                  "$ref": "#/components/schemas/OpenAIResponseOutputMessage"
+                },
+                {
+                  "$ref": "#/components/schemas/OpenAIResponseFunctionToolCall"
+                }
+              ],
+              "discriminator": {
+                "propertyName": "type",
+                "mapping": {
+                  "function_call": "#/components/schemas/OpenAIResponseFunctionToolCall",
+                  "message": "#/components/schemas/OpenAIResponseOutputMessage",
+                  "reasoning": "#/components/schemas/OpenAIResponseReasoningItem"
+                }
+              }
+            },
+            "type": "array",
+            "title": "Output",
+            "description": "What the model wrote, an item for each part of it, in the order written: what it\nthought, of type `reasoning`, and its words, of type `message`; and after them an\nitem of type `function_call` for each call of the request's functions it made, in\nthe order made. Empty when it wrote nothing. In a stream, the items in the order\nthey began."
+          },
+          "parallel_tool_calls": {
+            "type": "boolean",
+            "title": "Parallel Tool Calls",
+            "description": "As the request said it: `false` for one call at most, and otherwise `true`."
+          },
+          "tool_choice": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "auto",
+                  "none",
+                  "required"
+                ]
+              },
+              {
+                "$ref": "#/components/schemas/OpenAIResponseToolChoiceFunction"
+              }
+            ],
+            "title": "Tool Choice",
+            "description": "As the request said it, and `auto` when it said none."
+          },
+          "tools": {
+            "items": {
+              "$ref": "#/components/schemas/OpenAIResponseFunctionTool"
+            },
+            "type": "array",
+            "title": "Tools",
+            "description": "The functions the request offered, as they were taken, also when its `tool_choice`\nshowed the model none."
+          },
+          "usage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OpenAIResponseUsage"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The tokens counted for the request: `null` in a stream's event until the request\nis recorded, and in `response.failed`."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "object",
+          "created_at",
+          "status",
+          "error",
+          "incomplete_details",
+          "model",
+          "output",
+          "parallel_tool_calls",
+          "tool_choice",
+          "tools",
+          "usage"
+        ],
+        "title": "OpenAIResponse",
+        "description": "A whole answer, as OpenAI's Responses API gives a response, or as it stands in a\nstream's event. It is kept nowhere: a later request sends the whole conversation\nagain."
+      },
+      "OpenAIResponseCreateRequest": {
+        "properties": {
+          "model": {
+            "type": "string",
+            "title": "Model",
+            "description": "The name of the model to ask, as `GET /v1/models` lists it, such as `standard`.\nWhen it can't answer before its first word, a model asked in its place does, and the\nanswer's `model` names that one. The request costs what a request to the model named\ncosts, whoever answers."
+          },
+          "input": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "items": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/OpenAIResponseInputMessage"
+                    },
+                    {
+                      "$ref": "#/components/schemas/OpenAIResponseInputFunctionCall"
+                    },
+                    {
+                      "$ref": "#/components/schemas/OpenAIResponseInputFunctionCallOutput"
+                    },
+                    {
+                      "$ref": "#/components/schemas/OpenAIResponseInputReasoning"
+                    },
+                    {
+                      "$ref": "#/components/schemas/OpenAIResponseInputOther"
+                    }
+                  ]
+                },
+                "type": "array",
+                "minItems": 1
+              }
+            ],
+            "title": "Input",
+            "description": "The conversation so far: a string, which is one message of the role `user`; or a\nlist of at least one item, oldest first, taken in this order, and nothing added.\nEach item is a message, of type `message` or with none; an earlier answer's call of a\nfunction, `function_call`; a function's result, `function_call_output`; or what an\nearlier answer's model thought, `reasoning`, which is passed over. Any other item is\nrefused. An earlier answer is its items in a row, its words, then its calls, and\nafter them the result of each call."
+          },
+          "instructions": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Instructions",
+            "description": "Instructions, which the model is sent first, before any message of the role `system`\nor `developer`. Left out, or nothing but blank space: none."
+          },
+          "tools": {
+            "anyOf": [
+              {
+                "items": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/OpenAIResponseFunctionTool"
+                    },
+                    {
+                      "$ref": "#/components/schemas/OpenAIResponseOtherTool"
+                    }
+                  ]
+                },
+                "type": "array",
+                "maxItems": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tools",
+            "description": "The tools the model may call, 128 at the most, each a function the program runs\nitself, of type `function` with its `name`: the answer holds the calls, and the\nprogram sends each result back in its next request, as an item of type\n`function_call_output`. Nothing here runs a tool: any other type of tool is refused.\nEmpty, or left out: none."
+          },
+          "tool_choice": {
+            "anyOf": [
+              {
+                "oneOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "$ref": "#/components/schemas/OpenAIResponseNamedToolChoice"
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tool Choice",
+            "description": "Whether the model calls a function: `auto`, or left out, as it chooses; `none`,\nnever, and the tools aren't shown to it at all; `required`, it has to call one; or\n`{\"type\": \"function\", \"name\": …}`, it has to call that one, and a call of any other is\ndropped. With a call required, nothing of the answer is given before that call comes,\nstreamed or not: what the model thought and wrote before it comes with it. An answer\nwithout it isn't given at all: the request fails, 502, with `param` `tool_choice`,\nstreamed too, and what the model wrote is counted all the same, which the error says.\nA model whose server can't be told this may answer in words all the same."
+          },
+          "parallel_tool_calls": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parallel Tool Calls",
+            "description": "`false`: the answer holds one call at most, the model's first, and those after it\nare dropped. `true`, or left out: as many as the model makes. The model's server\nisn't told."
+          },
+          "reasoning": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OpenAIResponseReasoning"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether the model reasons before it answers, by its `effort`. Left out, or `null`:\nnot at all."
+          },
+          "max_output_tokens": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Output Tokens",
+            "description": "The most tokens the answer may have, its reasoning included: never more than the\nmodel's own longest answer, nor than the usage limits of the key's account leave\nroom for. Left out: as many as those allow."
+          },
+          "temperature": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 2.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Temperature",
+            "description": "How freely the model chooses its words, from 0 to 2. Left out: the model's own\ndefault."
+          },
+          "top_p": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Top P",
+            "description": "Of the words the model may choose next, the most likely that together have this\nshare of the chance, from 0 to 1. Left out: the model's own default."
+          },
+          "stream": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stream",
+            "description": "`true`: the answer comes as it is written, in server-sent events, as OpenAI's API\nstreams a response, from the model's first piece on. `false`, or left out: the answer\ncomes whole."
+          },
+          "text": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OpenAIResponseTextConfig"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the answer's text is to be: its `format` is refused unless it is of type\n`text`, and anything else of it is passed over."
+          },
+          "previous_response_id": {
+            "title": "Previous Response Id",
+            "description": "Refused unless it is `null`, or left out: no response is kept here, so none can be\ngone on from. Send the whole conversation in `input` with each request."
+          },
+          "conversation": {
+            "title": "Conversation",
+            "description": "Refused unless it is `null`, or left out: no conversation is kept here. Send the\nwhole conversation in `input` with each request."
+          },
+          "prompt": {
+            "title": "Prompt",
+            "description": "Refused unless it is `null`, or left out: no prompt is kept here. Send its text as\n`instructions`."
+          },
+          "background": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Background",
+            "description": "Refused when `true`: a response is written while its request waits for it here.\n`false`, or left out: as here."
+          }
+        },
+        "type": "object",
+        "required": [
+          "model",
+          "input"
+        ],
+        "title": "OpenAIResponseCreateRequest",
+        "description": "A request for an answer to a conversation, whole or as it is written, in the form\nOpenAI's Responses API takes one. Any member beside these, known to OpenAI's API or\nnot, such as `store`, `include`, `metadata`, `prompt_cache_key`, `truncation` or\n`service_tier`, is passed over, whatever it says: nothing is kept here."
+      },
+      "OpenAIResponseError": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code",
+            "description": "`context_length_exceeded` for a conversation too long for the model, and\n`server_error` for anything else."
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "description": "What happened, in words a person can act on: those the same failure has as a\nstatus."
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "OpenAIResponseError",
+        "description": "What went wrong once a stream had begun."
+      },
+      "OpenAIResponseFunctionTool": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "function",
+            "title": "Type",
+            "description": "Always `function`."
+          },
+          "name": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "title": "Name",
+            "description": "The name the model calls it by: 1 to 64 letters, digits, `_` and `-`. No two tools\nof a request may have the same."
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description",
+            "description": "What it does, which the model chooses by. Left out: nothing."
+          },
+          "parameters": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parameters",
+            "description": "The JSON Schema of its arguments, passed on to the model's server as it was sent:\nwhat that server makes of a schema it doesn't take is its own refusal. 100 objects and\nlists inside each other at the most, itself included. Left out, or `null`: it takes no\narguments."
+          },
+          "strict": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Strict",
+            "description": "Passed over: nothing here holds the arguments a model calls it with to its\nschema."
+          }
+        },
+        "type": "object",
+        "required": [
+          "type",
+          "name"
+        ],
+        "title": "OpenAIResponseFunctionTool",
+        "description": "A function the program offers the model: the program runs it when the model calls\nit, and sends its result back in its next request. Nothing here runs a function. Any\nmember beside these is passed over."
+      },
+      "OpenAIResponseFunctionToolCall": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id",
+            "description": "The item's id: `fc_`, the request's own id, `_` and the item's place in `output`,\nfrom 0."
+          },
+          "type": {
+            "type": "string",
+            "const": "function_call",
+            "title": "Type",
+            "description": "Always `function_call`."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "in_progress",
+              "completed"
+            ],
+            "title": "Status",
+            "description": "`completed`; and `in_progress` in a stream's event that begins it."
+          },
+          "call_id": {
+            "type": "string",
+            "title": "Call Id",
+            "description": "The call's id, as the model's server gave it, or `call_1` and on when it gave\nnone."
+          },
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "The name of the function called, as the request's `tools` named it."
+          },
+          "arguments": {
+            "type": "string",
+            "title": "Arguments",
+            "description": "What the model called it with: JSON's text of an object, compact, written here\nfrom what the model gave, never in the model's own spacing. Nothing here holds it to\nthe function's `parameters`: the program checks it before it runs the function. Empty\nin a stream's event that begins it."
+          },
+          "extra_content": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChatCompletionToolCallExtraContent"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the model's server gave with the call, such as the signature of the model's\nthought that the Gemini API gives: send it back with the call, as it came, in the\nnext request. Left out when it gave nothing."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "type",
+          "status",
+          "call_id",
+          "name",
+          "arguments"
+        ],
+        "title": "OpenAIResponseFunctionToolCall",
+        "description": "A call of one of the request's functions. The program runs the function, and sends\nits result back in its next request, as an item of type `function_call_output` whose\n`call_id` is this call's `call_id`, after this answer's items, which it sends back\nwith this one among them."
+      },
+      "OpenAIResponseIncompleteDetails": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "enum": [
+              "max_output_tokens",
+              "content_filter"
+            ],
+            "title": "Reason",
+            "description": "`max_output_tokens` when it was cut, at its longest, at the end of the model's\nwindow or at its server's time for a whole answer; `content_filter` when its\nprovider's filter cut it."
+          }
+        },
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "title": "OpenAIResponseIncompleteDetails",
+        "description": "Why an answer is incomplete."
+      },
+      "OpenAIResponseInputFunctionCall": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "function_call",
+            "title": "Type",
+            "description": "Always `function_call`."
+          },
+          "call_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Call Id",
+            "description": "The call's id, as the answer gave it: the function's result names it as its\n`call_id`."
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Name",
+            "description": "The name of the function called."
+          },
+          "arguments": {
+            "type": "string",
+            "title": "Arguments",
+            "description": "What it was called with, as the answer gave it: JSON's text of an object, 100\nobjects and lists inside each other at the most, itself included, or an empty string\nfor nothing."
+          },
+          "extra_content": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChatCompletionRequestToolCallExtraContent"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the answer gave beside the call, such as the thought's signature the model's\nserver gave with it: send it back as it came. It goes on with the call to a model\nwhose server wants it back. Left out, or `null`: nothing."
+          }
+        },
+        "type": "object",
+        "required": [
+          "type",
+          "call_id",
+          "name",
+          "arguments"
+        ],
+        "title": "OpenAIResponseInputFunctionCall",
+        "description": "A call of a function that an earlier answer made, as the answer gave it, which goes\nback to the model with the answer. Any member beside these, such as `id`, `status` or\n`namespace`, is passed over."
+      },
+      "OpenAIResponseInputFunctionCallOutput": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "function_call_output",
+            "title": "Type",
+            "description": "Always `function_call_output`."
+          },
+          "call_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Call Id",
+            "description": "The `call_id` of the call it is the result of, an earlier item of type\n`function_call`."
+          },
+          "output": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "items": {
+                  "$ref": "#/components/schemas/OpenAIResponseInputPart"
+                },
+                "type": "array"
+              }
+            ],
+            "title": "Output",
+            "description": "What the function gave: a string, or a list of parts of type `input_text`, whose\ntexts are joined by a line break."
+          }
+        },
+        "type": "object",
+        "required": [
+          "type",
+          "output"
+        ],
+        "title": "OpenAIResponseInputFunctionCallOutput",
+        "description": "The result of a call of a function that an earlier item made, as the program sends\nit back. Any member beside these, such as `id` or `status`, is passed over: the\nresult's text is all the model is told."
+      },
+      "OpenAIResponseInputMessage": {
+        "properties": {
+          "type": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "message"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Type",
+            "description": "`message`, or left out."
+          },
+          "role": {
+            "type": "string",
+            "title": "Role",
+            "description": "`user`, what the person asks; `assistant`, an earlier answer's words; or `system`\nor `developer`, instructions, which are one and the same here. Any other role is\nrefused. The model is sent every instruction of the request as one, before the\nconversation: `instructions` first, then these, in their order."
+          },
+          "content": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "items": {
+                  "$ref": "#/components/schemas/OpenAIResponseInputPart"
+                },
+                "type": "array"
+              }
+            ],
+            "title": "Content",
+            "description": "What the message says: a string, or a list of parts of type `input_text` or\n`output_text`, whose texts are joined by a line break."
+          }
+        },
+        "type": "object",
+        "required": [
+          "role",
+          "content"
+        ],
+        "title": "OpenAIResponseInputMessage",
+        "description": "A message of the conversation: what the person asks, an earlier answer's words, or\ninstructions. Any member beside these, such as `id`, `status` or `phase`, is passed\nover."
+      },
+      "OpenAIResponseInputOther": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "title": "Type",
+            "description": "Any type but the four taken: refused."
+          }
+        },
+        "type": "object",
+        "required": [
+          "type"
+        ],
+        "title": "OpenAIResponseInputOther",
+        "description": "An item of any other type, such as a call of one of OpenAI's own tools, or a\nreference to an item kept on a server: refused, whatever else it holds."
+      },
+      "OpenAIResponseInputPart": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "title": "Type",
+            "description": "`input_text`, or in a message `output_text` too, whatever its role. Any other part,\nsuch as an image or a file, is refused: only text is taken here."
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Text",
+            "description": "What a part of text says."
+          }
+        },
+        "type": "object",
+        "required": [
+          "type"
+        ],
+        "title": "OpenAIResponseInputPart",
+        "description": "A part of a message's content, or of a function's result. Any member beside these,\nsuch as `annotations` or `logprobs`, is passed over."
+      },
+      "OpenAIResponseInputReasoning": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "reasoning",
+            "title": "Type",
+            "description": "Always `reasoning`."
+          }
+        },
+        "type": "object",
+        "required": [
+          "type"
+        ],
+        "title": "OpenAIResponseInputReasoning",
+        "description": "What an earlier answer's model thought: passed over, whatever it holds, since what a\nmodel thought isn't sent back to it."
+      },
+      "OpenAIResponseInputTokensDetails": {
+        "properties": {
+          "cached_tokens": {
+            "type": "integer",
+            "title": "Cached Tokens",
+            "description": "How many of the tokens read its server read again from its cache."
+          },
+          "cache_write_tokens": {
+            "type": "integer",
+            "title": "Cache Write Tokens",
+            "description": "Always 0: nothing here writes to a cache on a request's behalf."
+          }
+        },
+        "type": "object",
+        "required": [
+          "cached_tokens",
+          "cache_write_tokens"
+        ],
+        "title": "OpenAIResponseInputTokensDetails",
+        "description": "Of the tokens read, those of a cache."
+      },
+      "OpenAIResponseNamedToolChoice": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "title": "Type",
+            "description": "`function`. Any other, such as one of OpenAI's own tools, is refused."
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name",
+            "description": "The name of the function the model has to call, one of the request's `tools`."
+          }
+        },
+        "type": "object",
+        "required": [
+          "type"
+        ],
+        "title": "OpenAIResponseNamedToolChoice",
+        "description": "One of the request's functions, which the model has to call. Any member beside\nthese is passed over."
+      },
+      "OpenAIResponseOtherTool": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "title": "Type",
+            "description": "Any type but `function`: refused."
+          }
+        },
+        "type": "object",
+        "required": [
+          "type"
+        ],
+        "title": "OpenAIResponseOtherTool",
+        "description": "A tool of another type than a function, such as one of OpenAI's own, which its\nservers run, or a group of tools: refused, whatever else it holds."
+      },
+      "OpenAIResponseOutputMessage": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id",
+            "description": "The item's id: `msg_`, the request's own id, `_` and the item's place in `output`,\nfrom 0."
+          },
+          "type": {
+            "type": "string",
+            "const": "message",
+            "title": "Type",
+            "description": "Always `message`."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "in_progress",
+              "completed",
+              "incomplete"
+            ],
+            "title": "Status",
+            "description": "`completed`; `incomplete` when the answer was cut while this was its last item;\nand `in_progress` in a stream's event that begins it."
+          },
+          "role": {
+            "type": "string",
+            "const": "assistant",
+            "title": "Role",
+            "description": "Always `assistant`."
+          },
+          "content": {
+            "items": {
+              "$ref": "#/components/schemas/OpenAIResponseOutputText"
+            },
+            "type": "array",
+            "title": "Content",
+            "description": "The words, as one part; empty in a stream's event that begins it."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "type",
+          "status",
+          "role",
+          "content"
+        ],
+        "title": "OpenAIResponseOutputMessage",
+        "description": "A run of the model's words."
+      },
+      "OpenAIResponseOutputText": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "output_text",
+            "title": "Type",
+            "description": "Always `output_text`."
+          },
+          "text": {
+            "type": "string",
+            "title": "Text",
+            "description": "What the model wrote."
+          },
+          "annotations": {
+            "items": {},
+            "type": "array",
+            "title": "Annotations",
+            "description": "Always empty: nothing here cites a source."
+          }
+        },
+        "type": "object",
+        "required": [
+          "type",
+          "text",
+          "annotations"
+        ],
+        "title": "OpenAIResponseOutputText",
+        "description": "The model's words, as the one part of a message."
+      },
+      "OpenAIResponseOutputTokensDetails": {
+        "properties": {
+          "reasoning_tokens": {
+            "type": "integer",
+            "title": "Reasoning Tokens",
+            "description": "Always 0: what the model thought isn't counted apart here, and is among\n`output_tokens`."
+          }
+        },
+        "type": "object",
+        "required": [
+          "reasoning_tokens"
+        ],
+        "title": "OpenAIResponseOutputTokensDetails",
+        "description": "Of the tokens written, those of a thought."
+      },
+      "OpenAIResponseReasoning": {
+        "properties": {
+          "effort": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReasoningEffort"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`none`, or left out, for not at all, and any other level for as the model reasons.\nThe level itself isn't passed on. Refused for a model that can't reason."
+          }
+        },
+        "type": "object",
+        "title": "OpenAIResponseReasoning",
+        "description": "Whether the model reasons before it answers. Any member beside `effort`, such as\n`summary`, is passed over: a model is told only whether to reason."
+      },
+      "OpenAIResponseReasoningItem": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id",
+            "description": "The item's id: `rs_`, the request's own id, `_` and the item's place in `output`,\nfrom 0."
+          },
+          "type": {
+            "type": "string",
+            "const": "reasoning",
+            "title": "Type",
+            "description": "Always `reasoning`."
+          },
+          "summary": {
+            "items": {},
+            "type": "array",
+            "title": "Summary",
+            "description": "Always empty: no summary of a thought is written here."
+          },
+          "content": {
+            "items": {
+              "$ref": "#/components/schemas/OpenAIResponseReasoningText"
+            },
+            "type": "array",
+            "title": "Content",
+            "description": "The thought, as one part; empty in a stream's event that begins it."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "type",
+          "summary",
+          "content"
+        ],
+        "title": "OpenAIResponseReasoningItem",
+        "description": "A run of what the model thought before it wrote its words. Sent back in a later\nrequest, it is passed over, whatever it holds."
+      },
+      "OpenAIResponseReasoningText": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "reasoning_text",
+            "title": "Type",
+            "description": "Always `reasoning_text`."
+          },
+          "text": {
+            "type": "string",
+            "title": "Text",
+            "description": "What the model thought."
+          }
+        },
+        "type": "object",
+        "required": [
+          "type",
+          "text"
+        ],
+        "title": "OpenAIResponseReasoningText",
+        "description": "What the model thought, as the one part of a thought."
+      },
+      "OpenAIResponseTextConfig": {
+        "properties": {
+          "format": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OpenAIResponseTextFormat"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Of type `text`, or left out. Any other type is refused."
+          }
+        },
+        "type": "object",
+        "title": "OpenAIResponseTextConfig",
+        "description": "What an answer's text is to be. Any member beside `format`, such as `verbosity`, is\npassed over."
+      },
+      "OpenAIResponseTextFormat": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "title": "Type",
+            "description": "`text`. Any other, such as `json_schema` or `json_object`, is refused: an answer is\nwritten as text here, in whatever form the model gives it."
+          }
+        },
+        "type": "object",
+        "required": [
+          "type"
+        ],
+        "title": "OpenAIResponseTextFormat",
+        "description": "The form an answer is to have. Any member beside `type`, such as a schema, is\npassed over."
+      },
+      "OpenAIResponseToolChoiceFunction": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "function",
+            "title": "Type",
+            "description": "Always `function`."
+          },
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "Its name, as the request's `tools` named it."
+          }
+        },
+        "type": "object",
+        "required": [
+          "type",
+          "name"
+        ],
+        "title": "OpenAIResponseToolChoiceFunction",
+        "description": "The function the model had to call."
+      },
+      "OpenAIResponseUsage": {
+        "properties": {
+          "input_tokens": {
+            "type": "integer",
+            "title": "Input Tokens",
+            "description": "The tokens read: the instructions, the input, and what the model's template adds\nto them."
+          },
+          "input_tokens_details": {
+            "$ref": "#/components/schemas/OpenAIResponseInputTokensDetails"
+          },
+          "output_tokens": {
+            "type": "integer",
+            "title": "Output Tokens",
+            "description": "The tokens written: the answer, and what the model thought before it."
+          },
+          "output_tokens_details": {
+            "$ref": "#/components/schemas/OpenAIResponseOutputTokensDetails",
+            "description": "Of the tokens written, those of a thought, which aren't counted apart."
+          },
+          "total_tokens": {
+            "type": "integer",
+            "title": "Total Tokens",
+            "description": "The two together."
+          }
+        },
+        "type": "object",
+        "required": [
+          "input_tokens",
+          "input_tokens_details",
+          "output_tokens",
+          "output_tokens_details",
+          "total_tokens"
+        ],
+        "title": "OpenAIResponseUsage",
+        "description": "The tokens counted for the request, which its account's usage was counted by: the\nmodel's server's own count where it gave one that can be right, otherwise Actio's\nguess, and zeros when nothing was counted."
       },
       "Part": {
         "oneOf": [
@@ -5828,6 +6987,487 @@
           "function"
         ],
         "title": "ChatCompletionChunkToolCall",
+        "type": "object"
+      },
+      "OpenAIResponseContentPartEvent": {
+        "description": "The one part of an item of words, or of a thought, begins, or is whole.",
+        "properties": {
+          "type": {
+            "description": "`response.content_part.added` right after its item begins, the part empty, and\n`response.content_part.done` when the item ends, the part whole.",
+            "enum": [
+              "response.content_part.added",
+              "response.content_part.done"
+            ],
+            "title": "Type",
+            "type": "string"
+          },
+          "sequence_number": {
+            "description": "The event's place in the stream, from 0.",
+            "title": "Sequence Number",
+            "type": "integer"
+          },
+          "item_id": {
+            "description": "The id of the item the part is of.",
+            "title": "Item Id",
+            "type": "string"
+          },
+          "output_index": {
+            "description": "The place of the item the part is of.",
+            "title": "Output Index",
+            "type": "integer"
+          },
+          "content_index": {
+            "description": "The part's place in its item: always 0.",
+            "title": "Content Index",
+            "type": "integer"
+          },
+          "part": {
+            "description": "The part, as it stands.",
+            "discriminator": {
+              "mapping": {
+                "output_text": "#/components/schemas/OpenAIResponseOutputText",
+                "reasoning_text": "#/components/schemas/OpenAIResponseReasoningText"
+              },
+              "propertyName": "type"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/OpenAIResponseOutputText"
+              },
+              {
+                "$ref": "#/components/schemas/OpenAIResponseReasoningText"
+              }
+            ],
+            "title": "Part"
+          }
+        },
+        "required": [
+          "type",
+          "sequence_number",
+          "item_id",
+          "output_index",
+          "content_index",
+          "part"
+        ],
+        "title": "OpenAIResponseContentPartEvent",
+        "type": "object"
+      },
+      "OpenAIResponseFunctionCallArgumentsDeltaEvent": {
+        "description": "The arguments of a call of a function, in its item: all of them, in one piece.",
+        "properties": {
+          "type": {
+            "const": "response.function_call_arguments.delta",
+            "description": "Always `response.function_call_arguments.delta`.",
+            "title": "Type",
+            "type": "string"
+          },
+          "sequence_number": {
+            "description": "The event's place in the stream, from 0.",
+            "title": "Sequence Number",
+            "type": "integer"
+          },
+          "item_id": {
+            "description": "The id of the call's item.",
+            "title": "Item Id",
+            "type": "string"
+          },
+          "output_index": {
+            "description": "The place of the call's item.",
+            "title": "Output Index",
+            "type": "integer"
+          },
+          "delta": {
+            "description": "What the model called the function with, as JSON's compact text of an object,\nwhole, since a call comes whole here, never in fragments, and `{}` for nothing.",
+            "title": "Delta",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "sequence_number",
+          "item_id",
+          "output_index",
+          "delta"
+        ],
+        "title": "OpenAIResponseFunctionCallArgumentsDeltaEvent",
+        "type": "object"
+      },
+      "OpenAIResponseFunctionCallArgumentsDoneEvent": {
+        "description": "The arguments of a call of a function, whole, right before its item ends.",
+        "properties": {
+          "type": {
+            "const": "response.function_call_arguments.done",
+            "description": "Always `response.function_call_arguments.done`.",
+            "title": "Type",
+            "type": "string"
+          },
+          "sequence_number": {
+            "description": "The event's place in the stream, from 0.",
+            "title": "Sequence Number",
+            "type": "integer"
+          },
+          "item_id": {
+            "description": "The id of the call's item.",
+            "title": "Item Id",
+            "type": "string"
+          },
+          "output_index": {
+            "description": "The place of the call's item.",
+            "title": "Output Index",
+            "type": "integer"
+          },
+          "arguments": {
+            "description": "What the model called the function with, as JSON's compact text of an object.",
+            "title": "Arguments",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "sequence_number",
+          "item_id",
+          "output_index",
+          "arguments"
+        ],
+        "title": "OpenAIResponseFunctionCallArgumentsDoneEvent",
+        "type": "object"
+      },
+      "OpenAIResponseLifecycleEvent": {
+        "description": "The response as it stands: at the stream's start, twice, and as its last event.",
+        "properties": {
+          "type": {
+            "description": "`response.created`, then `response.in_progress`, with the model's first piece,\nthe response with nothing in it yet; last, once the request is recorded,\n`response.completed`, or `response.incomplete` for an answer that was cut, with the\nresponse whole; or `response.failed`, when something went wrong once the stream had\nbegun, with the items that had ended and what went wrong, and nothing after it.",
+            "enum": [
+              "response.created",
+              "response.in_progress",
+              "response.completed",
+              "response.incomplete",
+              "response.failed"
+            ],
+            "title": "Type",
+            "type": "string"
+          },
+          "sequence_number": {
+            "description": "The event's place in the stream, from 0.",
+            "title": "Sequence Number",
+            "type": "integer"
+          },
+          "response": {
+            "$ref": "#/components/schemas/OpenAIResponse",
+            "description": "The response as it stands."
+          }
+        },
+        "required": [
+          "type",
+          "sequence_number",
+          "response"
+        ],
+        "title": "OpenAIResponseLifecycleEvent",
+        "type": "object"
+      },
+      "OpenAIResponseOutputItemEvent": {
+        "description": "An item of the answer begins, or has ended: a run of the model's pieces of one\nkind, what it thought or its words, as the whole answer has an item for each; or a\ncall of a function. An item ends before the next one begins.",
+        "properties": {
+          "type": {
+            "description": "`response.output_item.added` when the item begins, with nothing in it yet, and\n`response.output_item.done` when it has ended, whole.",
+            "enum": [
+              "response.output_item.added",
+              "response.output_item.done"
+            ],
+            "title": "Type",
+            "type": "string"
+          },
+          "sequence_number": {
+            "description": "The event's place in the stream, from 0.",
+            "title": "Sequence Number",
+            "type": "integer"
+          },
+          "output_index": {
+            "description": "The item's place in the response's `output`, from 0, in the order the items\nbegin.",
+            "title": "Output Index",
+            "type": "integer"
+          },
+          "item": {
+            "description": "The item, as it stands.",
+            "discriminator": {
+              "mapping": {
+                "function_call": "#/components/schemas/OpenAIResponseFunctionToolCall",
+                "message": "#/components/schemas/OpenAIResponseOutputMessage",
+                "reasoning": "#/components/schemas/OpenAIResponseReasoningItem"
+              },
+              "propertyName": "type"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/OpenAIResponseReasoningItem"
+              },
+              {
+                "$ref": "#/components/schemas/OpenAIResponseOutputMessage"
+              },
+              {
+                "$ref": "#/components/schemas/OpenAIResponseFunctionToolCall"
+              }
+            ],
+            "title": "Item"
+          }
+        },
+        "required": [
+          "type",
+          "sequence_number",
+          "output_index",
+          "item"
+        ],
+        "title": "OpenAIResponseOutputItemEvent",
+        "type": "object"
+      },
+      "OpenAIResponseReasoningTextDeltaEvent": {
+        "description": "The next piece of what the model thinks, in the thought that is open.",
+        "properties": {
+          "type": {
+            "const": "response.reasoning_text.delta",
+            "description": "Always `response.reasoning_text.delta`.",
+            "title": "Type",
+            "type": "string"
+          },
+          "sequence_number": {
+            "description": "The event's place in the stream, from 0.",
+            "title": "Sequence Number",
+            "type": "integer"
+          },
+          "item_id": {
+            "description": "The id of the item the piece is of.",
+            "title": "Item Id",
+            "type": "string"
+          },
+          "output_index": {
+            "description": "The place of the item the piece is of.",
+            "title": "Output Index",
+            "type": "integer"
+          },
+          "content_index": {
+            "description": "The place of the part the piece is of: always 0.",
+            "title": "Content Index",
+            "type": "integer"
+          },
+          "delta": {
+            "description": "The next of what the model thinks.",
+            "title": "Delta",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "sequence_number",
+          "item_id",
+          "output_index",
+          "content_index",
+          "delta"
+        ],
+        "title": "OpenAIResponseReasoningTextDeltaEvent",
+        "type": "object"
+      },
+      "OpenAIResponseReasoningTextDoneEvent": {
+        "description": "What the model thought in an item, whole, once it ends.",
+        "properties": {
+          "type": {
+            "const": "response.reasoning_text.done",
+            "description": "Always `response.reasoning_text.done`.",
+            "title": "Type",
+            "type": "string"
+          },
+          "sequence_number": {
+            "description": "The event's place in the stream, from 0.",
+            "title": "Sequence Number",
+            "type": "integer"
+          },
+          "item_id": {
+            "description": "The id of the item.",
+            "title": "Item Id",
+            "type": "string"
+          },
+          "output_index": {
+            "description": "The place of the item.",
+            "title": "Output Index",
+            "type": "integer"
+          },
+          "content_index": {
+            "description": "The place of the part: always 0.",
+            "title": "Content Index",
+            "type": "integer"
+          },
+          "text": {
+            "description": "The item's thought, whole: its pieces joined.",
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "sequence_number",
+          "item_id",
+          "output_index",
+          "content_index",
+          "text"
+        ],
+        "title": "OpenAIResponseReasoningTextDoneEvent",
+        "type": "object"
+      },
+      "OpenAIResponseStreamEvent": {
+        "description": "One event of a streamed response, as OpenAI's Responses API streams one: the JSON of its `data:` line, whose `type` names the event, as the `event:` line before it does, and whose `sequence_number` counts the stream's events from 0. `response.created` and `response.in_progress` come with the model's first piece; then, for each item of the answer, `response.output_item.added`, for words or a thought its part's `response.content_part.added`, a delta for each piece, and once it ends its text's `done`, `response.content_part.done` and `response.output_item.done`, or for a call of a function one delta with all of its arguments, `response.function_call_arguments.done` and `response.output_item.done`; then `response.completed`, or `response.incomplete` for an answer that was cut, once the answer is whole and counted. What goes wrong once the stream has begun is its last event, `response.failed`, and nothing comes after it.",
+        "discriminator": {
+          "mapping": {
+            "response.completed": "#/components/schemas/OpenAIResponseLifecycleEvent",
+            "response.content_part.added": "#/components/schemas/OpenAIResponseContentPartEvent",
+            "response.content_part.done": "#/components/schemas/OpenAIResponseContentPartEvent",
+            "response.created": "#/components/schemas/OpenAIResponseLifecycleEvent",
+            "response.failed": "#/components/schemas/OpenAIResponseLifecycleEvent",
+            "response.function_call_arguments.delta": "#/components/schemas/OpenAIResponseFunctionCallArgumentsDeltaEvent",
+            "response.function_call_arguments.done": "#/components/schemas/OpenAIResponseFunctionCallArgumentsDoneEvent",
+            "response.in_progress": "#/components/schemas/OpenAIResponseLifecycleEvent",
+            "response.incomplete": "#/components/schemas/OpenAIResponseLifecycleEvent",
+            "response.output_item.added": "#/components/schemas/OpenAIResponseOutputItemEvent",
+            "response.output_item.done": "#/components/schemas/OpenAIResponseOutputItemEvent",
+            "response.output_text.delta": "#/components/schemas/OpenAIResponseTextDeltaEvent",
+            "response.output_text.done": "#/components/schemas/OpenAIResponseTextDoneEvent",
+            "response.reasoning_text.delta": "#/components/schemas/OpenAIResponseReasoningTextDeltaEvent",
+            "response.reasoning_text.done": "#/components/schemas/OpenAIResponseReasoningTextDoneEvent"
+          },
+          "propertyName": "type"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/OpenAIResponseLifecycleEvent"
+          },
+          {
+            "$ref": "#/components/schemas/OpenAIResponseOutputItemEvent"
+          },
+          {
+            "$ref": "#/components/schemas/OpenAIResponseContentPartEvent"
+          },
+          {
+            "$ref": "#/components/schemas/OpenAIResponseTextDeltaEvent"
+          },
+          {
+            "$ref": "#/components/schemas/OpenAIResponseTextDoneEvent"
+          },
+          {
+            "$ref": "#/components/schemas/OpenAIResponseReasoningTextDeltaEvent"
+          },
+          {
+            "$ref": "#/components/schemas/OpenAIResponseReasoningTextDoneEvent"
+          },
+          {
+            "$ref": "#/components/schemas/OpenAIResponseFunctionCallArgumentsDeltaEvent"
+          },
+          {
+            "$ref": "#/components/schemas/OpenAIResponseFunctionCallArgumentsDoneEvent"
+          }
+        ]
+      },
+      "OpenAIResponseTextDeltaEvent": {
+        "description": "The next piece of the model's words, in the item of words that is open.",
+        "properties": {
+          "type": {
+            "const": "response.output_text.delta",
+            "description": "Always `response.output_text.delta`.",
+            "title": "Type",
+            "type": "string"
+          },
+          "sequence_number": {
+            "description": "The event's place in the stream, from 0.",
+            "title": "Sequence Number",
+            "type": "integer"
+          },
+          "item_id": {
+            "description": "The id of the item the piece is of.",
+            "title": "Item Id",
+            "type": "string"
+          },
+          "output_index": {
+            "description": "The place of the item the piece is of.",
+            "title": "Output Index",
+            "type": "integer"
+          },
+          "content_index": {
+            "description": "The place of the part the piece is of: always 0.",
+            "title": "Content Index",
+            "type": "integer"
+          },
+          "delta": {
+            "description": "The next of the model's words.",
+            "title": "Delta",
+            "type": "string"
+          },
+          "logprobs": {
+            "description": "Always empty: the chance of each token isn't given here.",
+            "items": {},
+            "title": "Logprobs",
+            "type": "array"
+          }
+        },
+        "required": [
+          "type",
+          "sequence_number",
+          "item_id",
+          "output_index",
+          "content_index",
+          "delta",
+          "logprobs"
+        ],
+        "title": "OpenAIResponseTextDeltaEvent",
+        "type": "object"
+      },
+      "OpenAIResponseTextDoneEvent": {
+        "description": "The words of an item, whole, once it ends.",
+        "properties": {
+          "type": {
+            "const": "response.output_text.done",
+            "description": "Always `response.output_text.done`.",
+            "title": "Type",
+            "type": "string"
+          },
+          "sequence_number": {
+            "description": "The event's place in the stream, from 0.",
+            "title": "Sequence Number",
+            "type": "integer"
+          },
+          "item_id": {
+            "description": "The id of the item.",
+            "title": "Item Id",
+            "type": "string"
+          },
+          "output_index": {
+            "description": "The place of the item.",
+            "title": "Output Index",
+            "type": "integer"
+          },
+          "content_index": {
+            "description": "The place of the part: always 0.",
+            "title": "Content Index",
+            "type": "integer"
+          },
+          "text": {
+            "description": "The item's words, whole: its pieces joined.",
+            "title": "Text",
+            "type": "string"
+          },
+          "logprobs": {
+            "description": "Always empty: the chance of each token isn't given here.",
+            "items": {},
+            "title": "Logprobs",
+            "type": "array"
+          }
+        },
+        "required": [
+          "type",
+          "sequence_number",
+          "item_id",
+          "output_index",
+          "content_index",
+          "text",
+          "logprobs"
+        ],
+        "title": "OpenAIResponseTextDoneEvent",
         "type": "object"
       }
     },

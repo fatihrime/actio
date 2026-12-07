@@ -39,8 +39,9 @@ class Resources:
     Built here once too, for the API's turns and the worker's titles, which ask the same
     models, so that the two count each model's requests in the same buckets."""
     at_once: AtOnce
-    """What one subject has under way at once: the chat completions and messages an API
-    key has under way (ADR 0040, ADR 0044), counted for every API process in the same
+    """What one subject has under way at once: the chat completions, messages and
+    responses an API key has under way (ADR 0040, ADR 0044, ADR 0052), counted for every
+    API process in the same
     sets."""
     schema_head: str
     """The migration this code expects the database to be at."""

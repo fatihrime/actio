@@ -1,6 +1,6 @@
 """Limits on what anyone can ask for: new guests, new accounts, password attempts, what
 one account asks of the models, and how often one API key asks the developer gateway for
-a chat completion or a message, which take from one bucket.
+a chat completion, a message or a response, which take from one bucket.
 
 A route counts an attempt before doing its work, in one line: `await limits.log_in(...)`.
 With no room left, that raises a 429 problem with a `Retry-After` header, and the work
@@ -55,8 +55,8 @@ the count of what an API key has under way at once (`actio.api.gateway`)."""
 @dataclass(frozen=True, slots=True)
 class Noun:
     """What one request of the developer gateway's is called in a refusal, and several:
-    the form it was asked in says which. Only the words differ: a key's chat completions
-    and its messages are counted together."""
+    the form it was asked in says which. Only the words differ: a key's chat completions,
+    its messages and its responses are counted together."""
 
     one: str
     many: str
@@ -71,6 +71,9 @@ CHAT_COMPLETIONS = Noun("chat completion", "chat completions")
 
 MESSAGES = Noun("message", "messages")
 """What `POST /v1/messages` asks for, in Anthropic's form."""
+
+RESPONSES = Noun("response", "responses")
+"""What `POST /v1/responses` asks for, in the form of OpenAI's Responses API."""
 
 
 class TooFast(Problem):
@@ -202,11 +205,12 @@ class RateLimits:
         )
 
     async def chat_completion(self, key: KeyUse, *, called: Noun = CHAT_COMPLETIONS) -> Left | None:
-        """Count a chat completion of the developer gateway's, or a message, against the
-        API key that asks for it, at the pace the plan of its account says: N a minute, N
-        at once and then one more every 60/N seconds. A key's chat completions and its
-        messages take from the one bucket, so that a key has its plan's pace once,
-        whichever form it speaks: `called` is only what the refusal calls them.
+        """Count a chat completion of the developer gateway's, a message or a response,
+        against the API key that asks for it, at the pace the plan of its account says: N
+        a minute, N at once and then one more every 60/N seconds. A key's chat
+        completions, its messages and its responses take from the one bucket, so that a
+        key has its plan's pace once, whichever form it speaks: `called` is only what the
+        refusal calls them.
 
         Per key, by its id, never by its account, its name or its prefix: each key of an
         account has the whole pace, and a key is what its owner revokes when its program

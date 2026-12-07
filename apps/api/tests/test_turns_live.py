@@ -489,11 +489,13 @@ async def hung_up_on(
     """Ask for a chat completion over a connection of its own, as a program does, and
     close it once the model waits at its hold, before the answer is whole. `stream`: ask
     for it streamed. `meanwhile` is awaited just before the connection is closed. `path`:
-    `/v1/messages` asks for a message instead, whose request has the same two members."""
-    asked: dict[str, Any] = {
-        "model": "standard",
-        "messages": [{"role": "user", "content": QUESTION}],
-    }
+    `/v1/messages` asks for a message instead, whose request has the same two members,
+    and `/v1/responses` for a response, whose question is its `input`."""
+    asked: dict[str, Any] = {"model": "standard"}
+    if path == "/v1/responses":
+        asked["input"] = QUESTION
+    else:
+        asked["messages"] = [{"role": "user", "content": QUESTION}]
     if stream:
         asked["stream"] = True
     body = json.dumps(asked).encode()
@@ -596,6 +598,55 @@ async def test_a_program_that_hangs_up_on_a_message_stops_its_model(
     key = await a_key_at(browser, address, db)
 
     await hung_up_on(address, key, model, path="/v1/messages")
+    await asyncio.wait_for(model.closed.wait(), PATIENCE_S)
+
+    async with asyncio.timeout(PATIENCE_S):
+        while True:
+            rows = (await db.scalars(select(UsageEntry))).all()
+            await db.commit()
+            if (rows or not written) and not gate.full and await held_now(browser, address) == 0:
+                break
+            await asyncio.sleep(0.01)
+    assert (gate.full, gate.waiting, gate.accounts) == (False, 0, 0)
+    stopped = [
+        m for m in caplog.messages if m.endswith(": its program hung up, and its model was stopped")
+    ]
+    assert len(stopped) == 1
+    if written:
+        [entry] = rows
+        assert (entry.estimated, entry.input_tokens, entry.output_tokens) == (
+            True,
+            prompt_tokens([User(QUESTION)]),
+            tokens_in(written),
+        )
+    else:
+        assert rows == []
+
+
+@pytest.mark.parametrize(
+    ("script", "written"), [(("Half an ", "answer"), "Half an answer"), ((), "")]
+)
+async def test_a_program_that_hangs_up_on_a_response_stops_its_model(
+    serve: Any,
+    browser: httpx2.AsyncClient,
+    db: AsyncSession,
+    lineup: Any,
+    plans_with: Any,
+    caplog: pytest.LogCaptureFixture,
+    script: tuple[str, ...],
+    written: str,
+) -> None:
+    """`POST /v1/responses`, asked as a chat completion is (ADR 0052): the same. Its
+    model's stream closed, its place at its gate given back, what it had written counted
+    by guess, or nothing, and the hold given back."""
+    gate, never = Gate(1), asyncio.Event()
+    model = lineup.add(
+        "standard", *(TextDelta(text) for text in script), never, TextDelta("."), DONE, gate=gate
+    )
+    address = await serve(lineup.catalog(), plans=plans_with(plans=DEV, models=lineup.names))
+    key = await a_key_at(browser, address, db)
+
+    await hung_up_on(address, key, model, path="/v1/responses")
     await asyncio.wait_for(model.closed.wait(), PATIENCE_S)
 
     async with asyncio.timeout(PATIENCE_S):

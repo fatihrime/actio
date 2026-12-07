@@ -161,14 +161,14 @@ class KeyAccount(Described):
 class KeyLimits(Described):
     """How often, and how many requests at once, the plan of the key's account lets one
     key ask the developer gateway. Each key of the account has the whole of each, and a
-    key's chat completions and its messages are counted together."""
+    key's chat completions, its messages and its responses are counted together."""
 
     requests_a_minute: int | None
-    """How many chat completions and messages the key may ask for in a minute: that many
-    at once, and then one more each time that share of the minute passes, one a second
-    for 60. One counts whether it is answered or not, unless it is refused for its form,
-    for something it asks that isn't taken here, or for naming no model on offer. Nothing
-    else the key asks counts. Empty when the plan sets no such limit."""
+    """How many chat completions, messages and responses the key may ask for in a minute:
+    that many at once, and then one more each time that share of the minute passes, one a
+    second for 60. One counts whether it is answered or not, unless it is refused for its
+    form, for something it asks that isn't taken here, or for naming no model on offer.
+    Nothing else the key asks counts. Empty when the plan sets no such limit."""
     answers_at_once: int | None
     """How many requests the key may have under way at once, each from when its pace
     lets it in until it is answered. Empty when the plan sets no such limit."""

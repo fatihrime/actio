@@ -1,6 +1,7 @@
 """The developer gateway: routes under `/v1`, in the form OpenAI's API has, for a program
 that carries an API key (ADR 0034), and on `/v1/messages` and below it in the form
-Anthropic's has (ADR 0043).
+Anthropic's has (ADR 0043), and at `/v1/responses` in that of OpenAI's Responses API
+(ADR 0052).
 
 - `GET /v1/models`: every model on offer;
 - `GET /v1/models/{model}`: one of them, by all that follows in the path: an id with a
@@ -10,7 +11,9 @@ Anthropic's has (ADR 0043).
 - `POST /v1/chat/completions`: an answer to the request's messages, whole (ADR 0035), or
   as it is written (ADR 0036);
 - `POST /v1/messages`: an answer to the request's messages, in Anthropic's form, asked as
-  a chat completion is, whole (ADR 0044), or as it is written (ADR 0045).
+  a chat completion is, whole (ADR 0044), or as it is written (ADR 0045);
+- `POST /v1/responses`: an answer to the request's `input`, in the form of OpenAI's
+  Responses API, asked and streamed as a chat completion is (ADR 0052).
 
 Each takes a key, any key that works, and no session: a session's cookie is not looked
 at (`CurrentKey`). A model is named by its name in the models file, and the two lists and
@@ -20,19 +23,19 @@ here is OpenAI's, and on the messages' paths Anthropic's, made from the `Problem
 raised, wherever it was raised (`actio.api.problems`). The two lists and the count are
 counted against no rate limit: a route that refuses whoever has no key that works is not
 one that anyone can call (ADR 0033). The count costs nothing, and takes nothing of what
-a key may ask. A chat completion and a message count against their key's own pace, when
-the plan of the key's account says one (ADR 0039), and against what their key has under
-way at once, when the plan says how many it may (ADR 0040): one bucket and one set for
-both, so that a key has its plan's numbers once, whichever form it speaks. Each request
-here is named by one id before any route (`RequestId`, ADR 0050): the one its answer's
-header says, every line of the log about it, its row of the ledger and its place under
-way, and its answer's `id`, after `chatcmpl-` or `msg_`.
+a key may ask. A chat completion, a message and a response count against their key's own
+pace, when the plan of the key's account says one (ADR 0039), and against what their key
+has under way at once, when the plan says how many it may (ADR 0040): one bucket and one
+set for all three, so that a key has its plan's numbers once, whichever form it speaks.
+Each request here is named by one id before any route (`RequestId`, ADR 0050): the one
+its answer's header says, every line of the log about it, its row of the ledger and its
+place under way, and its answer's `id`, after `chatcmpl-`, `msg_` or `resp_`.
 
-A chat completion and a message are asked by one body (`_ask`), each from what its form
-read of the request, in neutral terms (`_Wanted`), and with the few words of its form
-that a refusal on the way says (`_Said`): no line of the order is written twice, and
-each route answers what came of it in its own form, whole, or as a stream, which both
-send by one order (`_Asked.answered_as`, `_streamed`), each in the events of its form
+A chat completion, a message and a response are asked by one body (`_ask`), each from
+what its form read of the request, in neutral terms (`_Wanted`), and with the few words of
+its form that a refusal on the way says (`_Said`): no line of the order is written twice,
+and each route answers what came of it in its own form, whole, or as a stream, which all
+three send by one order (`_Asked.answered_as`, `_streamed`), each in the events of its form
 (`_Form`). A request is asked as a turn is
 (`actio.api.turns.start_turn`), in its order, before a model is asked: the key's pace,
 where a turn's start asks the chat's, and the
@@ -61,8 +64,8 @@ take says them, nor the 503 of a limiter that couldn't count.
 
 Every answer from the hold on the account's credits on says each window of the account's
 plan as it stands when its headers are written, and, where the request had ended with
-its record by then, what it was counted for, in headers of Actio's own, the same on both
-routes (`actio.api.usage.usage_headers`, ADR 0049): the usage limit's own refusal, by a
+its record by then, what it was counted for, in headers of Actio's own, the same on every
+route that answers (`actio.api.usage.usage_headers`, ADR 0049): the usage limit's own refusal, by a
 read at the request's moment, nothing held for it, in `_reserve`; and the answer, whole
 or streamed, and the problem its outcome is, by a read once its outcome or its first
 piece is in (`_ask`), which `_Asked` holds and puts on beside the pace's. One read of
@@ -82,11 +85,13 @@ response is over, however that came about, its model is stopped (`_Streaming`): 
 program that hung up in the middle has its model stopped there, as before its first
 piece. What differs by form is how each event is written, and that is the form's own:
 OpenAI's chunks in `openai_format` (`Stream`), Anthropic's events in `anthropic_format`
-(`MessageStream`).
+(`MessageStream`), and the Responses API's events in `responses_format`
+(`ResponseStream`, ADR 0052).
 
-A program may offer its own tools to the model (ADR 0037), in either form (ADR 0046):
+A program may offer its own tools to the model (ADR 0037), in every form (ADR 0046, ADR
+0052):
 they are passed on, and the model's calls of them are its answer's, whole, or each in a
-chunk, or a block, of its own in a stream, which a call begins as a piece does. Nothing
+chunk, a block or an item of its own in a stream, which a call begins as a piece does. Nothing
 here runs a tool. Tools offered to a model when no ready model of its chain can call any
 are refused, at the place where reasoning asked of a model that can't is, in the words
 of the request's form (`_Said`). A call that `tool_choice` requires is passed
@@ -123,7 +128,7 @@ from pydantic import TypeAdapter
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.types import Receive, Scope, Send
 
-from actio.api import anthropic_format, openai_format
+from actio.api import anthropic_format, openai_format, responses_format
 from actio.api.anthropic_format import (
     AnthropicCountTokensRequest,
     AnthropicCreateMessageRequest,
@@ -157,11 +162,17 @@ from actio.api.rate_limits import (
     AWAY,
     CHAT_COMPLETIONS,
     MESSAGES,
+    RESPONSES,
     Limits,
     Noun,
     RateLimits,
     TooFast,
     in_words,
+)
+from actio.api.responses_format import (
+    OpenAIResponse,
+    OpenAIResponseCreateRequest,
+    OpenAIResponseUsage,
 )
 from actio.api.usage import UNAVAILABLE, usage_headers
 from actio.catalog import Asked, Catalog, ModelStatus, OfferedModel, Spent
@@ -200,7 +211,8 @@ NOT_OFFERED: dict[int | str, dict[str, Any]] = {
 }
 
 USAGE_SAID = (
-    "Headers of Actio's own, the same for a chat completion and a message, say the usage "
+    "Headers of Actio's own, the same for a chat completion, a message and a response, say "
+    "the usage "
     "of the key's account, each window of its plan as it stands when the answer's headers "
     "are written: `x-usage-session-limit`, the credits a session allows; "
     "`x-usage-session-remaining`, how many a new request could still hold; and "
@@ -214,15 +226,16 @@ USAGE_SAID = (
     "failure after the credits are held says the windows too, and a failure says its cost "
     "where what it used was recorded, 0 when it cost nothing."
 )
-"""What the 200 of a chat completion and of a message says of the usage headers."""
+"""What the 200 of a chat completion, of a message and of a response says of the usage
+headers."""
 
 USAGE_SAID_AT_ITS_LIMIT = (
     "The windows' headers say where each stands, nothing held for this request: "
     "`x-usage-session-limit`, `x-usage-session-remaining` and `x-usage-session-reset`, "
     "and `x-usage-week-limit`, `x-usage-week-remaining` and `x-usage-week-reset`."
 )
-"""What the 429 of a chat completion and of a message says of the usage headers at a usage
-limit."""
+"""What the 429 of a chat completion, of a message and of a response says of the usage
+headers at a usage limit."""
 
 CANT_REASON = (
     'This model can\'t reason before it answers: leave `reasoning_effort` out, or send "none".'
@@ -234,6 +247,13 @@ CANT_THINK = (
 )
 """The same refusal on the messages' paths, whose error has no member for the place: its
 words say it."""
+
+CANT_REASON_IN_A_RESPONSE = (
+    "This model can't reason before it answers: leave `reasoning` out, or send its `effort`"
+    ' as "none".'
+)
+"""The same refusal at `POST /v1/responses`, which asks for reasoning by its `reasoning`'s
+`effort`."""
 
 CANT_CALL = "This model can't call tools: leave `tools` out, or ask another model."
 """For a request that offers tools when no ready model of its model's chain can call
@@ -295,11 +315,21 @@ class _Failed:
     """How the route answers a request whose model failed."""
 
     status: int
-    said: str | None = None
-    """The words, where they aren't those a failed turn is told (`EXPLANATIONS`)."""
     code: str | None = None
     param: str | None = None
 
+
+TOO_LONG_FOR_ITS_MODEL = "context_overflow"
+"""The code a request whose conversation its model's server found too long is stored
+under (`answering.code_for`)."""
+
+TOO_LONG = "These messages are too long for the model. Send fewer, or shorter ones."
+"""For a chat completion's request, and a message's, whose `messages` are too long for
+the model."""
+
+TOO_LONG_AS_INPUT = "This `input` is too long for the model. Send a shorter one."
+"""The same failure at `POST /v1/responses`, whose request holds its conversation in
+`input`, a string or a list of items."""
 
 FAILED = {
     "model_unavailable": _Failed(503),
@@ -308,24 +338,21 @@ FAILED = {
     "answer_interrupted": _Failed(502),
     "model_error": _Failed(502),
     "model_refused": _Failed(400),
-    "context_overflow": _Failed(
-        400,
-        "These messages are too long for the model. Send fewer, or shorter ones.",
-        code="context_length_exceeded",
-        param="messages",
-    ),
+    TOO_LONG_FOR_ITS_MODEL: _Failed(400, code="context_length_exceeded"),
     relay.TOOL_NOT_CALLED: _Failed(502, param="tool_choice"),
 }
 """A model that failed, by the code its failure is stored under (`answering.code_for`),
 as the route answers it. A call required and not made is said in its form's own words,
-which name `tool_choice` as the form writes it (`_Said.not_called`)."""
+which name `tool_choice` as the form writes it (`_Said.not_called`), and a conversation
+too long for the model in its form's own too, which name the member that holds it, as
+its `param` in a form that has a place for one (`_Said.too_long`)."""
 
 
 @dataclass(frozen=True, slots=True)
 class _Wanted:
     """What a request of the gateway's asks of its model, as its form read it, in neutral
-    terms: a chat completion's and a message's alike, so that the order a request is
-    asked in is written once (`_ask`)."""
+    terms: a chat completion's, a message's and a response's alike, so that the order a
+    request is asked in is written once (`_ask`)."""
 
     model: str
     """The name of the model asked, as the request wrote it."""
@@ -354,8 +381,9 @@ class _Said:
     """The words of the shared order's refusals and failures that differ by the form a
     request was asked in: what its requests are called, by the pace and by the number
     under way; the refusals of reasoning asked of a model that can't, and of tools
-    offered to models that can't call them, which name the form's member; and a call
-    required and not made, which names `tool_choice` as the form writes it. And the
+    offered to models that can't call them, which name the form's member; a call
+    required and not made, which names `tool_choice` as the form writes it; and a
+    conversation too long for the model, which names the member that holds it. And the
     headers its answers say the key's pace in. Nothing else of the order differs."""
 
     called: Noun
@@ -370,6 +398,12 @@ class _Said:
     not_called: str
     """The words of the 502 of an answer without the call its request requires
     (`relay.TOOL_NOT_CALLED`)."""
+    too_long: str
+    """The words of the 400 of a conversation too long for the model
+    (`TOO_LONG_FOR_ITS_MODEL`)."""
+    too_long_param: str | None
+    """The member that failure names as its `param`, the one that holds the conversation,
+    in a form that has a place for one."""
     paced: Callable[[Left], dict[str, str]]
     """What a request's take left of its key's pace, in the headers of the form, by its
     own names: written in the form's own module."""
@@ -382,6 +416,8 @@ AS_A_CHAT_COMPLETION = _Said(
     CANT_CALL,
     "tools",
     NOT_CALLED,
+    TOO_LONG,
+    "messages",
     openai_format.rate_limit_headers,
 )
 """`POST /v1/chat/completions`, in OpenAI's form."""
@@ -393,9 +429,26 @@ AS_A_MESSAGE = _Said(
     CANT_CALL_TOOLS,
     None,
     NOT_CALLED_IN_A_MESSAGE,
+    TOO_LONG,
+    None,
     anthropic_format.rate_limit_headers,
 )
 """`POST /v1/messages`, in Anthropic's form, whose error says the place in its words."""
+
+AS_A_RESPONSE = _Said(
+    RESPONSES,
+    CANT_REASON_IN_A_RESPONSE,
+    "reasoning.effort",
+    CANT_CALL,
+    "tools",
+    NOT_CALLED,
+    TOO_LONG_AS_INPUT,
+    "input",
+    openai_format.rate_limit_headers,
+)
+"""`POST /v1/responses`, in the form of OpenAI's Responses API, whose errors and pace are
+OpenAI's, whose `tool_choice` is written as a chat completion's word is, and whose
+conversation is its `input`."""
 
 
 @router.get("/v1/models", responses=NO_KEY)
@@ -509,12 +562,12 @@ async def count_message_tokens(
         **NOT_OFFERED,
         429: {
             "description": "This key asks faster than the plan of its account allows, in "
-            "chat completions a minute, its messages counted with them: `code` says "
-            "`rate_limit_exceeded`, `Retry-After` how long to wait, in seconds and a minute "
-            "at most, `retry-after-ms` the same in milliseconds, and "
+            "chat completions a minute, its messages and responses counted with them: `code` "
+            "says `rate_limit_exceeded`, `Retry-After` how long to wait, in seconds and a "
+            "minute at most, `retry-after-ms` the same in milliseconds, and "
             "`x-ratelimit-remaining-requests` 0. "
             "Or this key has as many chat completions under way as the plan of its account "
-            "allows at once, its messages counted with them: `code` says "
+            "allows at once, its messages and responses counted with them: `code` says "
             "`rate_limit_exceeded`, and there is no `Retry-After`, since nobody knows when "
             "an answer ends: one more can be asked once one is answered. Or the usage limit "
             "of the key's account is reached: `code` says `insufficient_quota`, "
@@ -591,7 +644,8 @@ async def create_chat_completion(
     refused, without `Retry-After`, since nobody knows when an answer ends, and asks
     nothing of a model. A request's place is given back once it is answered, before its
     answer, or its stream's last chunk, is sent. A key's messages, `POST /v1/messages`,
-    are counted with its chat completions, for both. Where the plan sets a pace, the
+    and its responses, `POST /v1/responses`, are counted with its chat completions, for
+    both. Where the plan sets a pace, the
     answer says what the request left of it, in OpenAI's `x-ratelimit-*-requests`
     headers, and so does a refusal or a failure once the pace is counted; its own refusal
     says the wait in milliseconds too, `retry-after-ms`.
@@ -698,11 +752,12 @@ async def create_chat_completion(
         404: {"description": "No model is called that."},
         429: {
             "description": "This key asks faster than the plan of its account allows, in "
-            "messages a minute, its chat completions counted with them: `Retry-After` says "
-            "how long to wait, in seconds and a minute at most, `retry-after-ms` the same in "
-            "milliseconds, and `anthropic-ratelimit-requests-remaining` 0. Or this key has "
-            "as many messages and chat "
-            "completions under way as the plan of its account allows at once: there is no "
+            "messages a minute, its chat completions and responses counted with them: "
+            "`Retry-After` says how long to wait, in seconds and a minute at most, "
+            "`retry-after-ms` the same in milliseconds, and "
+            "`anthropic-ratelimit-requests-remaining` 0. Or this key has as many messages, "
+            "chat completions and responses under way as the plan of its account allows at "
+            "once: there is no "
             "`Retry-After`, since nobody knows when an answer ends, and one more can be "
             "asked once one is answered. Or the usage limit of the key's account is "
             "reached: `x-should-retry` says `false`, and `Retry-After` how long until it "
@@ -777,7 +832,8 @@ async def create_message(
     `GET /api/usage` says it to the account's browser. Its messages and its answer are
     kept nowhere.
 
-    A key's messages and its chat completions are counted together. One key may ask for
+    A key's messages, its chat completions and its responses are counted together. One
+    key may ask for
     N of them a minute and no more, when the plan of its account says N: N at once, and
     then one more every 60/N seconds. A request past them is refused, with
     `Retry-After`, and asks nothing of a model. And one key may have M of them under way
@@ -851,6 +907,205 @@ async def create_message(
     )
 
 
+@router.post(
+    "/v1/responses",
+    response_model=OpenAIResponse,
+    responses={
+        200: {
+            "description": "The answer: whole, as a response; or, asked with `stream: true`, "
+            "as it is written, in server-sent events, as OpenAI's Responses API streams a "
+            "response, each an `event:` line that names its type and a `data:` line whose "
+            "`sequence_number` counts the events from 0: `response.created` and "
+            "`response.in_progress`, then for each item of the answer "
+            "`response.output_item.added`, a delta for each piece, or for a call of a "
+            "function one with all of its arguments, and `response.output_item.done`, then "
+            "`response.completed`, or `response.incomplete` for an answer that was cut, "
+            "once the response is whole and counted. A stream begins with the model's "
+            "first piece, or call. What goes wrong after that is its last event, "
+            "`response.failed`, with nothing after it. Where the plan of the key's account "
+            "sets a pace, three headers say what this request left of it, as OpenAI's API "
+            "says a pace of requests: `x-ratelimit-limit-requests`, how many a minute; "
+            "`x-ratelimit-remaining-requests`, how many more may be asked right away; and "
+            "`x-ratelimit-reset-requests`, how long from this request until that many may "
+            "again, such as `1s` or `1m0s`. Every refusal and failure after the pace is "
+            "counted says them too. " + USAGE_SAID,
+            "content": {
+                openai_format.STREAM_MEDIA_TYPE: {"schema": {"$ref": responses_format.EVENT_SCHEMA}}
+            },
+        },
+        400: {
+            "description": "The body isn't of the expected form, or holds what isn't taken "
+            "here: `previous_response_id`, `conversation` or `prompt`, since nothing is "
+            "kept between requests, or `background` as `true`; a tool that isn't a "
+            "function, such as one of OpenAI's own, two tools of one name, or a "
+            "`tool_choice` of another form, or that requires a call no tool of the request "
+            "can be; an answer in JSON's form (`text.format`); an item of `input` of "
+            "another type, a role other than `user`, `assistant`, `system` and "
+            "`developer`, a part that isn't text, or a function's result of no call before "
+            "it; or an `input` of thoughts alone. `param` names where, as the request "
+            "wrote it. Or reasoning is asked of a model that can't reason, or tools are "
+            "offered to a model that can't call them, or the model's server refused the "
+            "request, or the conversation is too long for the model, which `code` says as "
+            "`context_length_exceeded`."
+        },
+        **NO_KEY,
+        **NOT_OFFERED,
+        429: {
+            "description": "This key asks faster than the plan of its account allows, in "
+            "responses a minute, its chat completions and messages counted with them: "
+            "`code` says `rate_limit_exceeded`, `Retry-After` how long to wait, in seconds "
+            "and a minute at most, `retry-after-ms` the same in milliseconds, and "
+            "`x-ratelimit-remaining-requests` 0. Or this key has as many responses, chat "
+            "completions and messages under way as the plan of its account allows at once: "
+            "`code` says `rate_limit_exceeded`, and there is no `Retry-After`, since "
+            "nobody knows when an answer ends: one more can be asked once one is answered. "
+            "Or the usage limit of the key's account is reached: `code` says "
+            "`insufficient_quota`, `x-should-retry` says `false`, and `Retry-After` how "
+            "long until it starts over, unless the request alone needs more than the plan "
+            "allows. "
+            + USAGE_SAID_AT_ITS_LIMIT
+            + " Or no model that could answer can take the request right now, the "
+            "installation having reached the limits of its models' providers: `code` says "
+            "`rate_limit_exceeded`, and `Retry-After` how long to wait; when that is longer "
+            "than two minutes, `x-should-retry` says `false` too, so that an SDK doesn't "
+            "try it again by itself before then."
+        },
+        502: {
+            "description": "The model's answer broke off, or its server failed, or the "
+            "model called a function though none was offered to it. Or the model didn't "
+            "call a function as `tool_choice` requires: `param` says `tool_choice`, and "
+            "nothing of that answer was given, so a stream never began. What the model "
+            "wrote for such an answer is counted all the same, as it is for one its server "
+            "refused for what the model did with the request's tools, and for one in which "
+            "it called a function though none was offered to it, and the message then says "
+            "so. For a call not made, and for an answer that was counted, `x-should-retry` "
+            "says `false`, so that an SDK doesn't try it again by itself: each try would be "
+            "counted again."
+        },
+        503: {
+            "description": "The model can't answer right now, nor can any model asked in "
+            "its place. Or the key's pace, what it has under way or the account's usage "
+            "can't be counted right now, or this server is stopping, and the answer wasn't "
+            "finished."
+        },
+        504: {"description": "The model took too long, and wrote no answer."},
+    },
+)
+async def create_response(
+    body: OpenAIResponseCreateRequest,
+    key: CurrentKey,
+    request: Request,
+    response: Response,
+    db: Database,
+    catalog: Models,
+    limits: Limits,
+    usage: Usage,
+    runner: Runner,
+    resources: AppResources,
+    clock: Clock,
+    now: Now,
+    request_id: RequestId,
+) -> OpenAIResponse | Response:
+    """An answer to the request's `input`, in the form OpenAI's Responses API gives a
+    response: an item for each part of what the model wrote, in its order, what it
+    thought and its words, and one for each call of a function it made; whole, or with
+    `stream: true` as it is written, as OpenAI's Responses API streams one. It is asked as
+    a chat completion is, with the same limits, refusals and failures, in OpenAI's form.
+
+    Nothing is kept between requests: each holds the whole conversation in its `input`,
+    an earlier answer's items among it as the answer gave them, and a request that counts
+    on something kept, `previous_response_id`, `conversation` or `prompt`, is refused.
+    `store` and every member this route doesn't take are passed over, whatever they say.
+
+    The model may call the functions the request offers: the answer holds the calls, as
+    items of type `function_call`, and the program runs each function itself, and sends
+    its result back in its next request, after the answer's items, as an item of type
+    `function_call_output`. Nothing here runs a tool: a tool that isn't a function is
+    refused. With a call required by `tool_choice`, nothing of the answer is given before
+    the call, streamed or not, and an answer without it isn't given at all, and is counted
+    all the same for what the model wrote, as an answer its model's server refused for
+    its use of tools is, and one in which the model called a function though none was
+    offered to it.
+
+    When the model can't answer before its first word, a model asked in its place does,
+    as `GET /api/models` lists them (`then`): the answer's `model` names the model that
+    wrote it. The request costs what a request to the model named costs, whoever
+    answers, and its credits are counted for the key's account, as the usage limits of
+    its plan allow: the answer says how much is left of each, in the `x-usage-*` headers,
+    and what the request cost, `x-usage-cost`, as a chat completion's does, and so do its
+    refusals and failures once its credits are held; `GET /api/usage` says it to the
+    account's browser. Its `input` and its answer are kept nowhere.
+
+    A key's responses, its chat completions and its messages are counted together. One
+    key may ask for N of them a minute and no more, when the plan of its account says N:
+    N at once, and then one more every 60/N seconds. A request past them is refused, with
+    `Retry-After`, and asks nothing of a model. And one key may have M of them under way
+    at once and no more, when the plan says M: one more is refused, without
+    `Retry-After`, since nobody knows when an answer ends, and asks nothing of a model. A
+    request's place is given back once it is answered, before its answer, or its
+    stream's last event, is sent. Where the plan sets a pace, the answer says what the
+    request left of it, in OpenAI's `x-ratelimit-*-requests` headers, and so does a
+    refusal or a failure once the pace is counted; its own refusal says the wait in
+    milliseconds too, `retry-after-ms`.
+
+    An answer cut at its longest, or by its provider's filter, is `incomplete`, and its
+    `incomplete_details` says why. A stream begins with the model's first piece, or call:
+    until then, a refusal or a model that failed is answered with its status, as for a
+    whole answer. Its last event, `response.completed` or `response.incomplete`, has the
+    response whole, with the tokens counted.
+
+    A program that closes the connection before the answer is whole stops the model:
+    what it had written is counted all the same."""
+    if (refused := responses_format.refused(body)) is not None:
+        raise Problem(400, refused.message, param=refused.param)
+    # The tools the models are shown: none when `tool_choice` says "none".
+    tools = responses_format.tools_of(body)
+    asked = await _ask(
+        _Wanted(
+            model=body.model,
+            messages=responses_format.messages_of(body),
+            tools=tools,
+            thinking=responses_format.thinks(body),
+            most_written=responses_format.most_written(body),
+            temperature=body.temperature,
+            top_p=body.top_p,
+            # Of any function, or of the one named: passed on, and the answer held to it
+            # either way, as a chat completion's.
+            must_call=responses_format.must_call(body) if tools else None,
+            one_call=responses_format.one_call(body),
+            streams=responses_format.streams(body),
+        ),
+        AS_A_RESPONSE,
+        key=key,
+        receive=request.receive,
+        db=db,
+        catalog=catalog,
+        limits=limits,
+        usage=usage,
+        runner=runner,
+        resources=resources,
+        clock=clock,
+        now=now,
+        request_id=request_id,
+    )
+    # As its stream, from its first piece on, or as the 499 of a program that hung up, as
+    # for a chat completion; otherwise whole, here, with the headers `response` is given.
+    relayed = asked.answered_as(_as_response_events(asked.request_id, now, body), runner, response)
+    if isinstance(relayed, Response):
+        return relayed
+    ending = relayed.ending
+    return responses_format.response(
+        asked.request_id,
+        created=now,
+        model=ending.answered_by or body.model,
+        parts=ending.parts,
+        finish_reason=ending.finish_reason,
+        counted=_counted_as_a_response(relayed.counted),
+        calls=relayed.calls,
+        request=body,
+    )
+
+
 class _Pieces:
     """The pieces of a streamed answer, and its calls of tools, on their way from the
     relay to the response that sends them: they wait in the process, in the order they
@@ -882,8 +1137,8 @@ class _Pieces:
 class _Writing(Protocol):
     """The events of one streamed answer, in a form of the gateway's, once the model that
     writes it is known: what the order a stream is sent in (`_streamed`) asks of the
-    form's own writer. OpenAI's is `openai_format.Stream`, Anthropic's
-    `anthropic_format.MessageStream`."""
+    form's own writer. A chat completion's is `openai_format.Stream`, a message's
+    `anthropic_format.MessageStream`, a response's `responses_format.ResponseStream`."""
 
     def begun(self) -> bytes:
         """The stream's first event."""
@@ -906,7 +1161,7 @@ class _Writing(Protocol):
 class _Form:
     """How one request's answer is streamed in a form of the gateway's: what the order a
     stream is sent in (`_streamed`) needs of the form, whose module writes its events
-    (`_as_chunks`, `_as_events`)."""
+    (`_as_chunks`, `_as_events`, `_as_response_events`)."""
 
     writing: Callable[[str], _Writing]
     """The events of the answer, once the model that writes it is known, by its name."""
@@ -951,7 +1206,7 @@ class _Asked:
         return model.reads(self.tokens, self.signatures)
 
     def answered_as(self, form: _Form, runner: TurnRunner, whole: Response) -> Relayed | Response:
-        """How the request is answered, by the one order both forms share: as a stream
+        """How the request is answered, by the one order every form shares: as a stream
         in `form` once its first piece, or call, was handed on and its program is still
         there; the empty 499 when its program hung up; as a stream all the same when it
         was streamed and completed without a piece; and otherwise the request, completed,
@@ -1044,7 +1299,8 @@ async def _ask(
     # route has made the neutral messages of the body by then, one more pass over a text
     # that was read and checked already.) From here on the
     # request has taken its token, however it ends. One bucket for a key's chat
-    # completions and its messages: a key has its plan's pace once, whichever it asks.
+    # completions, its messages and its responses: a key has its plan's pace once,
+    # whichever it asks.
     # What the take left of the bucket goes on every answer from here: a refusal below,
     # and the request's answer (`_Asked`).
     paced = await _take_a_token(limits, key, said)
@@ -1300,6 +1556,12 @@ def _counted_as_anthropics(counted: Used | None) -> AnthropicUsage:
     return anthropic_format.usage(read=read, from_cache=from_cache, written=written)
 
 
+def _counted_as_a_response(counted: Used | None) -> OpenAIResponseUsage:
+    """The tokens of a request's row of the ledger, as a response says them."""
+    read, from_cache, written = _tokens(counted)
+    return responses_format.usage(read=read, from_cache=from_cache, written=written)
+
+
 def _as_chunks(request_id: uuid.UUID, created: datetime, body: ChatCompletionRequest) -> _Form:
     """A chat completion's stream, in OpenAI's form: chunks, each with the request's own
     id, the moment it came and the model that writes it, and its usage when the request
@@ -1325,18 +1587,50 @@ def _as_events(asked: _Asked, catalog: Catalog) -> _Form:
     )
 
 
+def _as_response_events(
+    request_id: uuid.UUID, created: datetime, body: OpenAIResponseCreateRequest
+) -> _Form:
+    """A response's stream, in the events of OpenAI's Responses API
+    (`responses_format.ResponseStream`): every event counts on from the one before it, so
+    the form keeps the writer it made, and a failure is that writer's last event, with the
+    items that had ended. A failure comes only once a writer was made (`_streamed`): were
+    it to come before, it would be the first event of a writer for the model asked."""
+    made: list[responses_format.ResponseStream] = []
+
+    def writing(model: str) -> _Writing:
+        stream = responses_format.ResponseStream(request_id, created, model, request=body)
+        made.append(stream)
+        return stream
+
+    def failed(problem: Problem) -> bytes:
+        stream = (
+            made[-1]
+            if made
+            else responses_format.ResponseStream(request_id, created, body.model, request=body)
+        )
+        return stream.failed(problem.detail, code=problem.code)
+
+    return _Form(writing=writing, failed=failed)
+
+
 def describe_streams(document: dict[str, Any]) -> None:
     """Make an OpenAPI `document` say what the gateway streams, in place: a chunk of a
-    chat completion, and any event of a message, with what each is made of. No route
-    answers with either as its model, so the framework leaves them out, and the routes'
-    200 name them under the streams' media type (`openai_format.CHUNK_SCHEMA`,
-    `anthropic_format.EVENT_SCHEMA`). Given to `problems.install`, which runs it once the
+    chat completion, any event of a message, and any event of a response, with what each
+    is made of. No route answers with one as its model, so the framework leaves them out,
+    and the routes' 200 name them under the streams' media type
+    (`openai_format.CHUNK_SCHEMA`, `anthropic_format.EVENT_SCHEMA`,
+    `responses_format.EVENT_SCHEMA`). Given to `problems.install`, which runs it once the
     description is built."""
     schemas = document.setdefault("components", {}).setdefault("schemas", {})
     _, defined = TypeAdapter.json_schemas(
         [
             ("chunk", "serialization", TypeAdapter(openai_format.ChatCompletionChunk)),
             ("event", "serialization", TypeAdapter(anthropic_format.AnthropicStreamEvent)),
+            (
+                "response event",
+                "serialization",
+                TypeAdapter(responses_format.OpenAIResponseStreamEvent),
+            ),
         ],
         ref_template="#/components/schemas/{model}",
     )
@@ -1361,7 +1655,7 @@ def _stream(pieces: _Pieces, asked: _Asked, form: _Form, runner: TurnRunner) -> 
 
 
 class _Streaming(StreamingResponse):
-    """A response that streams an answer as its model writes it, in either form. Once it
+    """A response that streams an answer as its model writes it, in any form. Once it
     is over, its model is stopped (`TurnRunner.stop`), which stops nothing once the
     request has ended, and a mistake of Actio's own is said in the log, once: however it
     came to be over, whether the stream was read to its end, its program hung up in the
@@ -1420,7 +1714,7 @@ def _said_if_a_mistake(outcome: asyncio.Future[Relayed], request_id: uuid.UUID) 
 async def _streamed(
     pieces: _Pieces, outcome: asyncio.Future[Relayed], form: _Form, *, asked: str, said: _Said
 ) -> AsyncIterator[bytes]:
-    """The request's answer as a stream, in `form`, by one order for both forms: its
+    """The request's answer as a stream, in `form`, by one order for every form: its
     first event with the first piece, or call, the events of each piece and each call as
     it comes, then, once the request is recorded, its last events; or, when it didn't
     complete, the error its answer would have been given whole, in the words of its form
@@ -1575,7 +1869,9 @@ def _answered(relayed: Relayed, said: _Said) -> Relayed:
 
 def _failed(code: str | None, said: _Said, *, counted: bool = False) -> Problem:
     """The error a request whose model failed with `code` is answered with (`FAILED`), a
-    call required and not made in the words of the form it was asked in (`said`).
+    call required and not made, and a conversation too long for the model, in the words
+    of the form it was asked in (`said`), the second with the member that holds the
+    conversation in that form as its `param`.
 
     One that was `counted` all the same says so after its own words (`COUNTED`). It, and
     a call required and not made whether or not it was counted, carries
@@ -1584,23 +1880,26 @@ def _failed(code: str | None, said: _Said, *, counted: bool = False) -> Problem:
     the program's to decide. A stream that has begun has no headers left to set, and is
     tried again by no SDK."""
     failed = FAILED.get(code or "", FAILED["model_error"])
+    param = failed.param
     if code == relay.TOOL_NOT_CALLED:
         words = said.not_called
+    elif code == TOO_LONG_FOR_ITS_MODEL:
+        words, param = said.too_long, said.too_long_param
     else:
-        words = failed.said or answering.EXPLANATIONS[code or "model_error"]
+        words = answering.EXPLANATIONS[code or "model_error"]
     if counted:
         words = f"{words} {COUNTED}"
     headers = {"x-should-retry": "false"} if counted or code == relay.TOOL_NOT_CALLED else None
-    return Problem(failed.status, words, headers=headers, code=failed.code, param=failed.param)
+    return Problem(failed.status, words, headers=headers, code=failed.code, param=param)
 
 
 async def _take_a_place(
     at_once: AtOnce, key: KeyUse, request_id: uuid.UUID, now: datetime, called: Noun
 ) -> UnderWay | None:
-    """Take the request's place among the chat completions and messages its key has
-    under way, by the request's id, when the plan of the key's account says how many it
-    may have at once, or say as a problem why it can't run: one too many, in the words of
-    what its form calls a request (`called`), or Valkey away. One set for both: a key has
+    """Take the request's place among the chat completions, messages and responses its
+    key has under way, by the request's id, when the plan of the key's account says how
+    many it may have at once, or say as a problem why it can't run: one too many, in the
+    words of what its form calls a request (`called`), or Valkey away. One set for all: a key has
     its plan's number once, whichever form it speaks. By the key's id, never its account,
     its name or its prefix: each key of an account has the whole number. A plan that says
     none asks nothing of Valkey, and the request has no place.

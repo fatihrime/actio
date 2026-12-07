@@ -854,6 +854,64 @@ async def test_a_program_that_hangs_up_on_a_streamed_message_gives_its_place_bac
     assert after.status_code == 200, after.text
 
 
+# --- A response, streamed -------------------------------------------------------------
+#
+# Asked by the body a chat completion is, and streamed by its stream, in the events of
+# OpenAI's Responses API (ADR 0052): its own route's wiring is held here too.
+
+RESPONSES = "/v1/responses"
+
+
+async def test_a_streamed_responses_end_isnt_said_before_it_is_recorded_and_its_place_back(
+    gateway: Gateway,
+    lineup: Any,
+    settings: Settings,
+    valkey: Valkey,
+    db: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The give-back held: the request is recorded by then, and the stream has sent its
+    pieces, and neither its item's end, its text's and its part's, nor
+    `response.completed`, until the place is back."""
+    lineup.add("standard", TextDelta("A chain, "), TextDelta("a crank."), DONE)
+    opened = await gateway.opened(lineup.catalog(), at_once=1)
+    giving, go = asyncio.Event(), asyncio.Event()
+    give_back = AtOnce.give_back
+
+    async def held_back(at_once: AtOnce, place: Place) -> None:
+        giving.set()
+        await go.wait()
+        await give_back(at_once, place)
+
+    monkeypatch.setattr(AtOnce, "give_back", held_back)
+    sent: list[Any] = []
+
+    async def send(message: Any) -> None:
+        sent.append(message)
+
+    scope = opened.scope() | {"path": RESPONSES, "raw_path": RESPONSES.encode()}
+    body = {"model": "standard", "input": "Name a bike part.", "stream": True}
+    asking = asyncio.create_task(opened.app(scope, receiving(body, asyncio.Event().wait), send))
+    try:
+        await asyncio.wait_for(giving.wait(), PATIENCE_S)
+        await until(lambda: "a crank." in bodies(sent))
+        meanwhile = (bodies(sent), await rows(db))
+    finally:
+        go.set()
+    await asyncio.wait_for(asking, PATIENCE_S)
+
+    assert meanwhile[1] == 1
+    for unsaid in (
+        "response.output_text.done",
+        "response.content_part.done",
+        "response.output_item.done",
+        "response.completed",
+    ):
+        assert f"event: {unsaid}" not in meanwhile[0], unsaid
+        assert f"event: {unsaid}" in bodies(sent), unsaid
+    assert await under_way(valkey, settings, opened.key) == []
+
+
 async def keyed(browser: httpx.AsyncClient, db: AsyncSession) -> Key:
     """Sign up in `browser`, put the account on `dev` and make a key there, then leave
     the browser without its cookie: the key."""

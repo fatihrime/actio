@@ -1309,9 +1309,8 @@ class Catalog:
         will do: only for a request that a person, or a program, waits for, whose models
         are then asked through the walk, which moves on to the next model when an old
         `ready` was wrong. Today a turn's start and a request of the developer gateway's,
-        a chat completion or a message, asked by one body there, its two callers. The
-        name says what sets it apart from
-        `chain_status`, which asks.
+        a chat completion, a message or a response, asked by one body there, its two
+        callers. The name says what sets it apart from `chain_status`, which asks.
 
         By the age of what each model's provider said at `now`, by the `now` of the
         request that had it asked:

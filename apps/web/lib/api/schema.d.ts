@@ -607,7 +607,8 @@ export interface paths {
          *     refused, without `Retry-After`, since nobody knows when an answer ends, and asks
          *     nothing of a model. A request's place is given back once it is answered, before its
          *     answer, or its stream's last chunk, is sent. A key's messages, `POST /v1/messages`,
-         *     are counted with its chat completions, for both. Where the plan sets a pace, the
+         *     and its responses, `POST /v1/responses`, are counted with its chat completions, for
+         *     both. Where the plan sets a pace, the
          *     answer says what the request left of it, in OpenAI's `x-ratelimit-*-requests`
          *     headers, and so does a refusal or a failure once the pace is counted; its own refusal
          *     says the wait in milliseconds too, `retry-after-ms`.
@@ -667,7 +668,8 @@ export interface paths {
          *     `GET /api/usage` says it to the account's browser. Its messages and its answer are
          *     kept nowhere.
          *
-         *     A key's messages and its chat completions are counted together. One key may ask for
+         *     A key's messages, its chat completions and its responses are counted together. One
+         *     key may ask for
          *     N of them a minute and no more, when the plan of its account says N: N at once, and
          *     then one more every 60/N seconds. A request past them is refused, with
          *     `Retry-After`, and asks nothing of a model. And one key may have M of them under way
@@ -694,6 +696,75 @@ export interface paths {
          *     what it had written is counted all the same.
          */
         post: operations["create_message"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/responses": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Response
+         * @description An answer to the request's `input`, in the form OpenAI's Responses API gives a
+         *     response: an item for each part of what the model wrote, in its order, what it
+         *     thought and its words, and one for each call of a function it made; whole, or with
+         *     `stream: true` as it is written, as OpenAI's Responses API streams one. It is asked as
+         *     a chat completion is, with the same limits, refusals and failures, in OpenAI's form.
+         *
+         *     Nothing is kept between requests: each holds the whole conversation in its `input`,
+         *     an earlier answer's items among it as the answer gave them, and a request that counts
+         *     on something kept, `previous_response_id`, `conversation` or `prompt`, is refused.
+         *     `store` and every member this route doesn't take are passed over, whatever they say.
+         *
+         *     The model may call the functions the request offers: the answer holds the calls, as
+         *     items of type `function_call`, and the program runs each function itself, and sends
+         *     its result back in its next request, after the answer's items, as an item of type
+         *     `function_call_output`. Nothing here runs a tool: a tool that isn't a function is
+         *     refused. With a call required by `tool_choice`, nothing of the answer is given before
+         *     the call, streamed or not, and an answer without it isn't given at all, and is counted
+         *     all the same for what the model wrote, as an answer its model's server refused for
+         *     its use of tools is, and one in which the model called a function though none was
+         *     offered to it.
+         *
+         *     When the model can't answer before its first word, a model asked in its place does,
+         *     as `GET /api/models` lists them (`then`): the answer's `model` names the model that
+         *     wrote it. The request costs what a request to the model named costs, whoever
+         *     answers, and its credits are counted for the key's account, as the usage limits of
+         *     its plan allow: the answer says how much is left of each, in the `x-usage-*` headers,
+         *     and what the request cost, `x-usage-cost`, as a chat completion's does, and so do its
+         *     refusals and failures once its credits are held; `GET /api/usage` says it to the
+         *     account's browser. Its `input` and its answer are kept nowhere.
+         *
+         *     A key's responses, its chat completions and its messages are counted together. One
+         *     key may ask for N of them a minute and no more, when the plan of its account says N:
+         *     N at once, and then one more every 60/N seconds. A request past them is refused, with
+         *     `Retry-After`, and asks nothing of a model. And one key may have M of them under way
+         *     at once and no more, when the plan says M: one more is refused, without
+         *     `Retry-After`, since nobody knows when an answer ends, and asks nothing of a model. A
+         *     request's place is given back once it is answered, before its answer, or its
+         *     stream's last event, is sent. Where the plan sets a pace, the answer says what the
+         *     request left of it, in OpenAI's `x-ratelimit-*-requests` headers, and so does a
+         *     refusal or a failure once the pace is counted; its own refusal says the wait in
+         *     milliseconds too, `retry-after-ms`.
+         *
+         *     An answer cut at its longest, or by its provider's filter, is `incomplete`, and its
+         *     `incomplete_details` says why. A stream begins with the model's first piece, or call:
+         *     until then, a refusal or a model that failed is answered with its status, as for a
+         *     whole answer. Its last event, `response.completed` or `response.incomplete`, has the
+         *     response whole, with the tokens counted.
+         *
+         *     A program that closes the connection before the answer is whole stops the model:
+         *     what it had written is counted all the same.
+         */
+        post: operations["create_response"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1976,16 +2047,16 @@ export interface components {
          * KeyLimits
          * @description How often, and how many requests at once, the plan of the key's account lets one
          *     key ask the developer gateway. Each key of the account has the whole of each, and a
-         *     key's chat completions and its messages are counted together.
+         *     key's chat completions, its messages and its responses are counted together.
          */
         KeyLimits: {
             /**
              * Requests A Minute
-             * @description How many chat completions and messages the key may ask for in a minute: that many
-             *     at once, and then one more each time that share of the minute passes, one a second
-             *     for 60. One counts whether it is answered or not, unless it is refused for its form,
-             *     for something it asks that isn't taken here, or for naming no model on offer. Nothing
-             *     else the key asks counts. Empty when the plan sets no such limit.
+             * @description How many chat completions, messages and responses the key may ask for in a minute:
+             *     that many at once, and then one more each time that share of the minute passes, one a
+             *     second for 60. One counts whether it is answered or not, unless it is refused for its
+             *     form, for something it asks that isn't taken here, or for naming no model on offer.
+             *     Nothing else the key asks counts. Empty when the plan sets no such limit.
              */
             requests_a_minute: number | null;
             /**
@@ -2390,6 +2461,695 @@ export interface components {
              *     the key's account is on.
              */
             data: components["schemas"]["OpenAIModel"][];
+        };
+        /**
+         * OpenAIResponse
+         * @description A whole answer, as OpenAI's Responses API gives a response, or as it stands in a
+         *     stream's event. It is kept nowhere: a later request sends the whole conversation
+         *     again.
+         */
+        OpenAIResponse: {
+            /**
+             * Id
+             * @description The request's own id, after `resp_`. Its row of the usage ledger is kept under
+             *     it.
+             */
+            id: string;
+            /**
+             * Object
+             * @description Always `response`.
+             * @constant
+             */
+            object: "response";
+            /**
+             * Created At
+             * @description When the request came, as a Unix time, in seconds.
+             */
+            created_at: number;
+            /**
+             * Status
+             * @description `completed` when the model finished, by itself or with a call of a function;
+             *     `incomplete` when the answer was cut, which `incomplete_details` says why; and in a
+             *     stream, `in_progress` until it has ended, and `failed` when something went wrong
+             *     after it had begun.
+             * @enum {string}
+             */
+            status: "completed" | "incomplete" | "in_progress" | "failed";
+            /** @description What went wrong, in a stream's `response.failed`: `null` otherwise. */
+            error: components["schemas"]["OpenAIResponseError"] | null;
+            /** @description Why the answer is incomplete: `null` for any other. */
+            incomplete_details: components["schemas"]["OpenAIResponseIncompleteDetails"] | null;
+            /**
+             * Model
+             * @description The name of the model that wrote the answer, as `GET /v1/models` lists it: the one
+             *     asked, or one asked in its place.
+             */
+            model: string;
+            /**
+             * Output
+             * @description What the model wrote, an item for each part of it, in the order written: what it
+             *     thought, of type `reasoning`, and its words, of type `message`; and after them an
+             *     item of type `function_call` for each call of the request's functions it made, in
+             *     the order made. Empty when it wrote nothing. In a stream, the items in the order
+             *     they began.
+             */
+            output: (components["schemas"]["OpenAIResponseReasoningItem"] | components["schemas"]["OpenAIResponseOutputMessage"] | components["schemas"]["OpenAIResponseFunctionToolCall"])[];
+            /**
+             * Parallel Tool Calls
+             * @description As the request said it: `false` for one call at most, and otherwise `true`.
+             */
+            parallel_tool_calls: boolean;
+            /**
+             * Tool Choice
+             * @description As the request said it, and `auto` when it said none.
+             */
+            tool_choice: ("auto" | "none" | "required") | components["schemas"]["OpenAIResponseToolChoiceFunction"];
+            /**
+             * Tools
+             * @description The functions the request offered, as they were taken, also when its `tool_choice`
+             *     showed the model none.
+             */
+            tools: components["schemas"]["OpenAIResponseFunctionTool"][];
+            /**
+             * @description The tokens counted for the request: `null` in a stream's event until the request
+             *     is recorded, and in `response.failed`.
+             */
+            usage: components["schemas"]["OpenAIResponseUsage"] | null;
+        };
+        /**
+         * OpenAIResponseCreateRequest
+         * @description A request for an answer to a conversation, whole or as it is written, in the form
+         *     OpenAI's Responses API takes one. Any member beside these, known to OpenAI's API or
+         *     not, such as `store`, `include`, `metadata`, `prompt_cache_key`, `truncation` or
+         *     `service_tier`, is passed over, whatever it says: nothing is kept here.
+         */
+        OpenAIResponseCreateRequest: {
+            /**
+             * Model
+             * @description The name of the model to ask, as `GET /v1/models` lists it, such as `standard`.
+             *     When it can't answer before its first word, a model asked in its place does, and the
+             *     answer's `model` names that one. The request costs what a request to the model named
+             *     costs, whoever answers.
+             */
+            model: string;
+            /**
+             * Input
+             * @description The conversation so far: a string, which is one message of the role `user`; or a
+             *     list of at least one item, oldest first, taken in this order, and nothing added.
+             *     Each item is a message, of type `message` or with none; an earlier answer's call of a
+             *     function, `function_call`; a function's result, `function_call_output`; or what an
+             *     earlier answer's model thought, `reasoning`, which is passed over. Any other item is
+             *     refused. An earlier answer is its items in a row, its words, then its calls, and
+             *     after them the result of each call.
+             */
+            input: string | (components["schemas"]["OpenAIResponseInputMessage"] | components["schemas"]["OpenAIResponseInputFunctionCall"] | components["schemas"]["OpenAIResponseInputFunctionCallOutput"] | components["schemas"]["OpenAIResponseInputReasoning"] | components["schemas"]["OpenAIResponseInputOther"])[];
+            /**
+             * Instructions
+             * @description Instructions, which the model is sent first, before any message of the role `system`
+             *     or `developer`. Left out, or nothing but blank space: none.
+             */
+            instructions?: string | null;
+            /**
+             * Tools
+             * @description The tools the model may call, 128 at the most, each a function the program runs
+             *     itself, of type `function` with its `name`: the answer holds the calls, and the
+             *     program sends each result back in its next request, as an item of type
+             *     `function_call_output`. Nothing here runs a tool: any other type of tool is refused.
+             *     Empty, or left out: none.
+             */
+            tools?: (components["schemas"]["OpenAIResponseFunctionTool"] | components["schemas"]["OpenAIResponseOtherTool"])[] | null;
+            /**
+             * Tool Choice
+             * @description Whether the model calls a function: `auto`, or left out, as it chooses; `none`,
+             *     never, and the tools aren't shown to it at all; `required`, it has to call one; or
+             *     `{"type": "function", "name": …}`, it has to call that one, and a call of any other is
+             *     dropped. With a call required, nothing of the answer is given before that call comes,
+             *     streamed or not: what the model thought and wrote before it comes with it. An answer
+             *     without it isn't given at all: the request fails, 502, with `param` `tool_choice`,
+             *     streamed too, and what the model wrote is counted all the same, which the error says.
+             *     A model whose server can't be told this may answer in words all the same.
+             */
+            tool_choice?: (string | components["schemas"]["OpenAIResponseNamedToolChoice"]) | null;
+            /**
+             * Parallel Tool Calls
+             * @description `false`: the answer holds one call at most, the model's first, and those after it
+             *     are dropped. `true`, or left out: as many as the model makes. The model's server
+             *     isn't told.
+             */
+            parallel_tool_calls?: boolean | null;
+            /**
+             * @description Whether the model reasons before it answers, by its `effort`. Left out, or `null`:
+             *     not at all.
+             */
+            reasoning?: components["schemas"]["OpenAIResponseReasoning"] | null;
+            /**
+             * Max Output Tokens
+             * @description The most tokens the answer may have, its reasoning included: never more than the
+             *     model's own longest answer, nor than the usage limits of the key's account leave
+             *     room for. Left out: as many as those allow.
+             */
+            max_output_tokens?: number | null;
+            /**
+             * Temperature
+             * @description How freely the model chooses its words, from 0 to 2. Left out: the model's own
+             *     default.
+             */
+            temperature?: number | null;
+            /**
+             * Top P
+             * @description Of the words the model may choose next, the most likely that together have this
+             *     share of the chance, from 0 to 1. Left out: the model's own default.
+             */
+            top_p?: number | null;
+            /**
+             * Stream
+             * @description `true`: the answer comes as it is written, in server-sent events, as OpenAI's API
+             *     streams a response, from the model's first piece on. `false`, or left out: the answer
+             *     comes whole.
+             */
+            stream?: boolean | null;
+            /**
+             * @description What the answer's text is to be: its `format` is refused unless it is of type
+             *     `text`, and anything else of it is passed over.
+             */
+            text?: components["schemas"]["OpenAIResponseTextConfig"] | null;
+            /**
+             * Previous Response Id
+             * @description Refused unless it is `null`, or left out: no response is kept here, so none can be
+             *     gone on from. Send the whole conversation in `input` with each request.
+             */
+            previous_response_id?: unknown;
+            /**
+             * Conversation
+             * @description Refused unless it is `null`, or left out: no conversation is kept here. Send the
+             *     whole conversation in `input` with each request.
+             */
+            conversation?: unknown;
+            /**
+             * Prompt
+             * @description Refused unless it is `null`, or left out: no prompt is kept here. Send its text as
+             *     `instructions`.
+             */
+            prompt?: unknown;
+            /**
+             * Background
+             * @description Refused when `true`: a response is written while its request waits for it here.
+             *     `false`, or left out: as here.
+             */
+            background?: boolean | null;
+        };
+        /**
+         * OpenAIResponseError
+         * @description What went wrong once a stream had begun.
+         */
+        OpenAIResponseError: {
+            /**
+             * Code
+             * @description `context_length_exceeded` for a conversation too long for the model, and
+             *     `server_error` for anything else.
+             */
+            code: string;
+            /**
+             * Message
+             * @description What happened, in words a person can act on: those the same failure has as a
+             *     status.
+             */
+            message: string;
+        };
+        /**
+         * OpenAIResponseFunctionTool
+         * @description A function the program offers the model: the program runs it when the model calls
+         *     it, and sends its result back in its next request. Nothing here runs a function. Any
+         *     member beside these is passed over.
+         */
+        OpenAIResponseFunctionTool: {
+            /**
+             * Type
+             * @description Always `function`.
+             * @constant
+             */
+            type: "function";
+            /**
+             * Name
+             * @description The name the model calls it by: 1 to 64 letters, digits, `_` and `-`. No two tools
+             *     of a request may have the same.
+             */
+            name: string;
+            /**
+             * Description
+             * @description What it does, which the model chooses by. Left out: nothing.
+             */
+            description?: string | null;
+            /**
+             * Parameters
+             * @description The JSON Schema of its arguments, passed on to the model's server as it was sent:
+             *     what that server makes of a schema it doesn't take is its own refusal. 100 objects and
+             *     lists inside each other at the most, itself included. Left out, or `null`: it takes no
+             *     arguments.
+             */
+            parameters?: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Strict
+             * @description Passed over: nothing here holds the arguments a model calls it with to its
+             *     schema.
+             */
+            strict?: boolean | null;
+        };
+        /**
+         * OpenAIResponseFunctionToolCall
+         * @description A call of one of the request's functions. The program runs the function, and sends
+         *     its result back in its next request, as an item of type `function_call_output` whose
+         *     `call_id` is this call's `call_id`, after this answer's items, which it sends back
+         *     with this one among them.
+         */
+        OpenAIResponseFunctionToolCall: {
+            /**
+             * Id
+             * @description The item's id: `fc_`, the request's own id, `_` and the item's place in `output`,
+             *     from 0.
+             */
+            id: string;
+            /**
+             * @description Always `function_call`. (enum property replaced by openapi-typescript)
+             * @enum {string}
+             */
+            type: "function_call";
+            /**
+             * Status
+             * @description `completed`; and `in_progress` in a stream's event that begins it.
+             * @enum {string}
+             */
+            status: "in_progress" | "completed";
+            /**
+             * Call Id
+             * @description The call's id, as the model's server gave it, or `call_1` and on when it gave
+             *     none.
+             */
+            call_id: string;
+            /**
+             * Name
+             * @description The name of the function called, as the request's `tools` named it.
+             */
+            name: string;
+            /**
+             * Arguments
+             * @description What the model called it with: JSON's text of an object, compact, written here
+             *     from what the model gave, never in the model's own spacing. Nothing here holds it to
+             *     the function's `parameters`: the program checks it before it runs the function. Empty
+             *     in a stream's event that begins it.
+             */
+            arguments: string;
+            /**
+             * @description What the model's server gave with the call, such as the signature of the model's
+             *     thought that the Gemini API gives: send it back with the call, as it came, in the
+             *     next request. Left out when it gave nothing.
+             */
+            extra_content?: components["schemas"]["ChatCompletionToolCallExtraContent"] | null;
+        };
+        /**
+         * OpenAIResponseIncompleteDetails
+         * @description Why an answer is incomplete.
+         */
+        OpenAIResponseIncompleteDetails: {
+            /**
+             * Reason
+             * @description `max_output_tokens` when it was cut, at its longest, at the end of the model's
+             *     window or at its server's time for a whole answer; `content_filter` when its
+             *     provider's filter cut it.
+             * @enum {string}
+             */
+            reason: "max_output_tokens" | "content_filter";
+        };
+        /**
+         * OpenAIResponseInputFunctionCall
+         * @description A call of a function that an earlier answer made, as the answer gave it, which goes
+         *     back to the model with the answer. Any member beside these, such as `id`, `status` or
+         *     `namespace`, is passed over.
+         */
+        OpenAIResponseInputFunctionCall: {
+            /**
+             * Type
+             * @description Always `function_call`.
+             * @constant
+             */
+            type: "function_call";
+            /**
+             * Call Id
+             * @description The call's id, as the answer gave it: the function's result names it as its
+             *     `call_id`.
+             */
+            call_id: string;
+            /**
+             * Name
+             * @description The name of the function called.
+             */
+            name: string;
+            /**
+             * Arguments
+             * @description What it was called with, as the answer gave it: JSON's text of an object, 100
+             *     objects and lists inside each other at the most, itself included, or an empty string
+             *     for nothing.
+             */
+            arguments: string;
+            /**
+             * @description What the answer gave beside the call, such as the thought's signature the model's
+             *     server gave with it: send it back as it came. It goes on with the call to a model
+             *     whose server wants it back. Left out, or `null`: nothing.
+             */
+            extra_content?: components["schemas"]["ChatCompletionRequestToolCallExtraContent"] | null;
+        };
+        /**
+         * OpenAIResponseInputFunctionCallOutput
+         * @description The result of a call of a function that an earlier item made, as the program sends
+         *     it back. Any member beside these, such as `id` or `status`, is passed over: the
+         *     result's text is all the model is told.
+         */
+        OpenAIResponseInputFunctionCallOutput: {
+            /**
+             * Type
+             * @description Always `function_call_output`.
+             * @constant
+             */
+            type: "function_call_output";
+            /**
+             * Call Id
+             * @description The `call_id` of the call it is the result of, an earlier item of type
+             *     `function_call`.
+             */
+            call_id?: string | null;
+            /**
+             * Output
+             * @description What the function gave: a string, or a list of parts of type `input_text`, whose
+             *     texts are joined by a line break.
+             */
+            output: string | components["schemas"]["OpenAIResponseInputPart"][];
+        };
+        /**
+         * OpenAIResponseInputMessage
+         * @description A message of the conversation: what the person asks, an earlier answer's words, or
+         *     instructions. Any member beside these, such as `id`, `status` or `phase`, is passed
+         *     over.
+         */
+        OpenAIResponseInputMessage: {
+            /**
+             * Type
+             * @description `message`, or left out.
+             */
+            type?: "message" | null;
+            /**
+             * Role
+             * @description `user`, what the person asks; `assistant`, an earlier answer's words; or `system`
+             *     or `developer`, instructions, which are one and the same here. Any other role is
+             *     refused. The model is sent every instruction of the request as one, before the
+             *     conversation: `instructions` first, then these, in their order.
+             */
+            role: string;
+            /**
+             * Content
+             * @description What the message says: a string, or a list of parts of type `input_text` or
+             *     `output_text`, whose texts are joined by a line break.
+             */
+            content: string | components["schemas"]["OpenAIResponseInputPart"][];
+        };
+        /**
+         * OpenAIResponseInputOther
+         * @description An item of any other type, such as a call of one of OpenAI's own tools, or a
+         *     reference to an item kept on a server: refused, whatever else it holds.
+         */
+        OpenAIResponseInputOther: {
+            /**
+             * Type
+             * @description Any type but the four taken: refused.
+             */
+            type: string;
+        };
+        /**
+         * OpenAIResponseInputPart
+         * @description A part of a message's content, or of a function's result. Any member beside these,
+         *     such as `annotations` or `logprobs`, is passed over.
+         */
+        OpenAIResponseInputPart: {
+            /**
+             * Type
+             * @description `input_text`, or in a message `output_text` too, whatever its role. Any other part,
+             *     such as an image or a file, is refused: only text is taken here.
+             */
+            type: string;
+            /**
+             * Text
+             * @description What a part of text says.
+             */
+            text?: string | null;
+        };
+        /**
+         * OpenAIResponseInputReasoning
+         * @description What an earlier answer's model thought: passed over, whatever it holds, since what a
+         *     model thought isn't sent back to it.
+         */
+        OpenAIResponseInputReasoning: {
+            /**
+             * Type
+             * @description Always `reasoning`.
+             * @constant
+             */
+            type: "reasoning";
+        };
+        /**
+         * OpenAIResponseInputTokensDetails
+         * @description Of the tokens read, those of a cache.
+         */
+        OpenAIResponseInputTokensDetails: {
+            /**
+             * Cached Tokens
+             * @description How many of the tokens read its server read again from its cache.
+             */
+            cached_tokens: number;
+            /**
+             * Cache Write Tokens
+             * @description Always 0: nothing here writes to a cache on a request's behalf.
+             */
+            cache_write_tokens: number;
+        };
+        /**
+         * OpenAIResponseNamedToolChoice
+         * @description One of the request's functions, which the model has to call. Any member beside
+         *     these is passed over.
+         */
+        OpenAIResponseNamedToolChoice: {
+            /**
+             * Type
+             * @description `function`. Any other, such as one of OpenAI's own tools, is refused.
+             */
+            type: string;
+            /**
+             * Name
+             * @description The name of the function the model has to call, one of the request's `tools`.
+             */
+            name?: string | null;
+        };
+        /**
+         * OpenAIResponseOtherTool
+         * @description A tool of another type than a function, such as one of OpenAI's own, which its
+         *     servers run, or a group of tools: refused, whatever else it holds.
+         */
+        OpenAIResponseOtherTool: {
+            /**
+             * Type
+             * @description Any type but `function`: refused.
+             */
+            type: string;
+        };
+        /**
+         * OpenAIResponseOutputMessage
+         * @description A run of the model's words.
+         */
+        OpenAIResponseOutputMessage: {
+            /**
+             * Id
+             * @description The item's id: `msg_`, the request's own id, `_` and the item's place in `output`,
+             *     from 0.
+             */
+            id: string;
+            /**
+             * @description Always `message`. (enum property replaced by openapi-typescript)
+             * @enum {string}
+             */
+            type: "message";
+            /**
+             * Status
+             * @description `completed`; `incomplete` when the answer was cut while this was its last item;
+             *     and `in_progress` in a stream's event that begins it.
+             * @enum {string}
+             */
+            status: "in_progress" | "completed" | "incomplete";
+            /**
+             * Role
+             * @description Always `assistant`.
+             * @constant
+             */
+            role: "assistant";
+            /**
+             * Content
+             * @description The words, as one part; empty in a stream's event that begins it.
+             */
+            content: components["schemas"]["OpenAIResponseOutputText"][];
+        };
+        /**
+         * OpenAIResponseOutputText
+         * @description The model's words, as the one part of a message.
+         */
+        OpenAIResponseOutputText: {
+            /**
+             * @description Always `output_text`. (enum property replaced by openapi-typescript)
+             * @enum {string}
+             */
+            type: "output_text";
+            /**
+             * Text
+             * @description What the model wrote.
+             */
+            text: string;
+            /**
+             * Annotations
+             * @description Always empty: nothing here cites a source.
+             */
+            annotations: unknown[];
+        };
+        /**
+         * OpenAIResponseOutputTokensDetails
+         * @description Of the tokens written, those of a thought.
+         */
+        OpenAIResponseOutputTokensDetails: {
+            /**
+             * Reasoning Tokens
+             * @description Always 0: what the model thought isn't counted apart here, and is among
+             *     `output_tokens`.
+             */
+            reasoning_tokens: number;
+        };
+        /**
+         * OpenAIResponseReasoning
+         * @description Whether the model reasons before it answers. Any member beside `effort`, such as
+         *     `summary`, is passed over: a model is told only whether to reason.
+         */
+        OpenAIResponseReasoning: {
+            /**
+             * @description `none`, or left out, for not at all, and any other level for as the model reasons.
+             *     The level itself isn't passed on. Refused for a model that can't reason.
+             */
+            effort?: components["schemas"]["ReasoningEffort"] | null;
+        };
+        /**
+         * OpenAIResponseReasoningItem
+         * @description A run of what the model thought before it wrote its words. Sent back in a later
+         *     request, it is passed over, whatever it holds.
+         */
+        OpenAIResponseReasoningItem: {
+            /**
+             * Id
+             * @description The item's id: `rs_`, the request's own id, `_` and the item's place in `output`,
+             *     from 0.
+             */
+            id: string;
+            /**
+             * @description Always `reasoning`. (enum property replaced by openapi-typescript)
+             * @enum {string}
+             */
+            type: "reasoning";
+            /**
+             * Summary
+             * @description Always empty: no summary of a thought is written here.
+             */
+            summary: unknown[];
+            /**
+             * Content
+             * @description The thought, as one part; empty in a stream's event that begins it.
+             */
+            content: components["schemas"]["OpenAIResponseReasoningText"][];
+        };
+        /**
+         * OpenAIResponseReasoningText
+         * @description What the model thought, as the one part of a thought.
+         */
+        OpenAIResponseReasoningText: {
+            /**
+             * @description Always `reasoning_text`. (enum property replaced by openapi-typescript)
+             * @enum {string}
+             */
+            type: "reasoning_text";
+            /**
+             * Text
+             * @description What the model thought.
+             */
+            text: string;
+        };
+        /**
+         * OpenAIResponseTextConfig
+         * @description What an answer's text is to be. Any member beside `format`, such as `verbosity`, is
+         *     passed over.
+         */
+        OpenAIResponseTextConfig: {
+            /** @description Of type `text`, or left out. Any other type is refused. */
+            format?: components["schemas"]["OpenAIResponseTextFormat"] | null;
+        };
+        /**
+         * OpenAIResponseTextFormat
+         * @description The form an answer is to have. Any member beside `type`, such as a schema, is
+         *     passed over.
+         */
+        OpenAIResponseTextFormat: {
+            /**
+             * Type
+             * @description `text`. Any other, such as `json_schema` or `json_object`, is refused: an answer is
+             *     written as text here, in whatever form the model gives it.
+             */
+            type: string;
+        };
+        /**
+         * OpenAIResponseToolChoiceFunction
+         * @description The function the model had to call.
+         */
+        OpenAIResponseToolChoiceFunction: {
+            /**
+             * Type
+             * @description Always `function`.
+             * @constant
+             */
+            type: "function";
+            /**
+             * Name
+             * @description Its name, as the request's `tools` named it.
+             */
+            name: string;
+        };
+        /**
+         * OpenAIResponseUsage
+         * @description The tokens counted for the request, which its account's usage was counted by: the
+         *     model's server's own count where it gave one that can be right, otherwise Actio's
+         *     guess, and zeros when nothing was counted.
+         */
+        OpenAIResponseUsage: {
+            /**
+             * Input Tokens
+             * @description The tokens read: the instructions, the input, and what the model's template adds
+             *     to them.
+             */
+            input_tokens: number;
+            input_tokens_details: components["schemas"]["OpenAIResponseInputTokensDetails"];
+            /**
+             * Output Tokens
+             * @description The tokens written: the answer, and what the model thought before it.
+             */
+            output_tokens: number;
+            /** @description Of the tokens written, those of a thought, which aren't counted apart. */
+            output_tokens_details: components["schemas"]["OpenAIResponseOutputTokensDetails"];
+            /**
+             * Total Tokens
+             * @description The two together.
+             */
+            total_tokens: number;
         };
         Part: components["schemas"]["TextPart"] | components["schemas"]["ReasoningPart"];
         /** PasswordChange */
@@ -3306,6 +4066,314 @@ export interface components {
              * @default null
              */
             extra_content: components["schemas"]["ChatCompletionToolCallExtraContent"] | null;
+        };
+        /**
+         * OpenAIResponseContentPartEvent
+         * @description The one part of an item of words, or of a thought, begins, or is whole.
+         */
+        OpenAIResponseContentPartEvent: {
+            /**
+             * @description `response.content_part.added` right after its item begins, the part empty, and
+             *     `response.content_part.done` when the item ends, the part whole. (enum property replaced by openapi-typescript)
+             * @enum {string}
+             */
+            type: "response.content_part.added" | "response.content_part.done";
+            /**
+             * Sequence Number
+             * @description The event's place in the stream, from 0.
+             */
+            sequence_number: number;
+            /**
+             * Item Id
+             * @description The id of the item the part is of.
+             */
+            item_id: string;
+            /**
+             * Output Index
+             * @description The place of the item the part is of.
+             */
+            output_index: number;
+            /**
+             * Content Index
+             * @description The part's place in its item: always 0.
+             */
+            content_index: number;
+            /**
+             * Part
+             * @description The part, as it stands.
+             */
+            part: components["schemas"]["OpenAIResponseOutputText"] | components["schemas"]["OpenAIResponseReasoningText"];
+        };
+        /**
+         * OpenAIResponseFunctionCallArgumentsDeltaEvent
+         * @description The arguments of a call of a function, in its item: all of them, in one piece.
+         */
+        OpenAIResponseFunctionCallArgumentsDeltaEvent: {
+            /**
+             * @description Always `response.function_call_arguments.delta`. (enum property replaced by openapi-typescript)
+             * @enum {string}
+             */
+            type: "response.function_call_arguments.delta";
+            /**
+             * Sequence Number
+             * @description The event's place in the stream, from 0.
+             */
+            sequence_number: number;
+            /**
+             * Item Id
+             * @description The id of the call's item.
+             */
+            item_id: string;
+            /**
+             * Output Index
+             * @description The place of the call's item.
+             */
+            output_index: number;
+            /**
+             * Delta
+             * @description What the model called the function with, as JSON's compact text of an object,
+             *     whole, since a call comes whole here, never in fragments, and `{}` for nothing.
+             */
+            delta: string;
+        };
+        /**
+         * OpenAIResponseFunctionCallArgumentsDoneEvent
+         * @description The arguments of a call of a function, whole, right before its item ends.
+         */
+        OpenAIResponseFunctionCallArgumentsDoneEvent: {
+            /**
+             * @description Always `response.function_call_arguments.done`. (enum property replaced by openapi-typescript)
+             * @enum {string}
+             */
+            type: "response.function_call_arguments.done";
+            /**
+             * Sequence Number
+             * @description The event's place in the stream, from 0.
+             */
+            sequence_number: number;
+            /**
+             * Item Id
+             * @description The id of the call's item.
+             */
+            item_id: string;
+            /**
+             * Output Index
+             * @description The place of the call's item.
+             */
+            output_index: number;
+            /**
+             * Arguments
+             * @description What the model called the function with, as JSON's compact text of an object.
+             */
+            arguments: string;
+        };
+        /**
+         * OpenAIResponseLifecycleEvent
+         * @description The response as it stands: at the stream's start, twice, and as its last event.
+         */
+        OpenAIResponseLifecycleEvent: {
+            /**
+             * @description `response.created`, then `response.in_progress`, with the model's first piece,
+             *     the response with nothing in it yet; last, once the request is recorded,
+             *     `response.completed`, or `response.incomplete` for an answer that was cut, with the
+             *     response whole; or `response.failed`, when something went wrong once the stream had
+             *     begun, with the items that had ended and what went wrong, and nothing after it. (enum property replaced by openapi-typescript)
+             * @enum {string}
+             */
+            type: "response.completed" | "response.created" | "response.failed" | "response.in_progress" | "response.incomplete";
+            /**
+             * Sequence Number
+             * @description The event's place in the stream, from 0.
+             */
+            sequence_number: number;
+            /** @description The response as it stands. */
+            response: components["schemas"]["OpenAIResponse"];
+        };
+        /**
+         * OpenAIResponseOutputItemEvent
+         * @description An item of the answer begins, or has ended: a run of the model's pieces of one
+         *     kind, what it thought or its words, as the whole answer has an item for each; or a
+         *     call of a function. An item ends before the next one begins.
+         */
+        OpenAIResponseOutputItemEvent: {
+            /**
+             * @description `response.output_item.added` when the item begins, with nothing in it yet, and
+             *     `response.output_item.done` when it has ended, whole. (enum property replaced by openapi-typescript)
+             * @enum {string}
+             */
+            type: "response.output_item.added" | "response.output_item.done";
+            /**
+             * Sequence Number
+             * @description The event's place in the stream, from 0.
+             */
+            sequence_number: number;
+            /**
+             * Output Index
+             * @description The item's place in the response's `output`, from 0, in the order the items
+             *     begin.
+             */
+            output_index: number;
+            /**
+             * Item
+             * @description The item, as it stands.
+             */
+            item: components["schemas"]["OpenAIResponseReasoningItem"] | components["schemas"]["OpenAIResponseOutputMessage"] | components["schemas"]["OpenAIResponseFunctionToolCall"];
+        };
+        /**
+         * OpenAIResponseReasoningTextDeltaEvent
+         * @description The next piece of what the model thinks, in the thought that is open.
+         */
+        OpenAIResponseReasoningTextDeltaEvent: {
+            /**
+             * @description Always `response.reasoning_text.delta`. (enum property replaced by openapi-typescript)
+             * @enum {string}
+             */
+            type: "response.reasoning_text.delta";
+            /**
+             * Sequence Number
+             * @description The event's place in the stream, from 0.
+             */
+            sequence_number: number;
+            /**
+             * Item Id
+             * @description The id of the item the piece is of.
+             */
+            item_id: string;
+            /**
+             * Output Index
+             * @description The place of the item the piece is of.
+             */
+            output_index: number;
+            /**
+             * Content Index
+             * @description The place of the part the piece is of: always 0.
+             */
+            content_index: number;
+            /**
+             * Delta
+             * @description The next of what the model thinks.
+             */
+            delta: string;
+        };
+        /**
+         * OpenAIResponseReasoningTextDoneEvent
+         * @description What the model thought in an item, whole, once it ends.
+         */
+        OpenAIResponseReasoningTextDoneEvent: {
+            /**
+             * @description Always `response.reasoning_text.done`. (enum property replaced by openapi-typescript)
+             * @enum {string}
+             */
+            type: "response.reasoning_text.done";
+            /**
+             * Sequence Number
+             * @description The event's place in the stream, from 0.
+             */
+            sequence_number: number;
+            /**
+             * Item Id
+             * @description The id of the item.
+             */
+            item_id: string;
+            /**
+             * Output Index
+             * @description The place of the item.
+             */
+            output_index: number;
+            /**
+             * Content Index
+             * @description The place of the part: always 0.
+             */
+            content_index: number;
+            /**
+             * Text
+             * @description The item's thought, whole: its pieces joined.
+             */
+            text: string;
+        };
+        /** @description One event of a streamed response, as OpenAI's Responses API streams one: the JSON of its `data:` line, whose `type` names the event, as the `event:` line before it does, and whose `sequence_number` counts the stream's events from 0. `response.created` and `response.in_progress` come with the model's first piece; then, for each item of the answer, `response.output_item.added`, for words or a thought its part's `response.content_part.added`, a delta for each piece, and once it ends its text's `done`, `response.content_part.done` and `response.output_item.done`, or for a call of a function one delta with all of its arguments, `response.function_call_arguments.done` and `response.output_item.done`; then `response.completed`, or `response.incomplete` for an answer that was cut, once the answer is whole and counted. What goes wrong once the stream has begun is its last event, `response.failed`, and nothing comes after it. */
+        OpenAIResponseStreamEvent: components["schemas"]["OpenAIResponseLifecycleEvent"] | components["schemas"]["OpenAIResponseOutputItemEvent"] | components["schemas"]["OpenAIResponseContentPartEvent"] | components["schemas"]["OpenAIResponseTextDeltaEvent"] | components["schemas"]["OpenAIResponseTextDoneEvent"] | components["schemas"]["OpenAIResponseReasoningTextDeltaEvent"] | components["schemas"]["OpenAIResponseReasoningTextDoneEvent"] | components["schemas"]["OpenAIResponseFunctionCallArgumentsDeltaEvent"] | components["schemas"]["OpenAIResponseFunctionCallArgumentsDoneEvent"];
+        /**
+         * OpenAIResponseTextDeltaEvent
+         * @description The next piece of the model's words, in the item of words that is open.
+         */
+        OpenAIResponseTextDeltaEvent: {
+            /**
+             * @description Always `response.output_text.delta`. (enum property replaced by openapi-typescript)
+             * @enum {string}
+             */
+            type: "response.output_text.delta";
+            /**
+             * Sequence Number
+             * @description The event's place in the stream, from 0.
+             */
+            sequence_number: number;
+            /**
+             * Item Id
+             * @description The id of the item the piece is of.
+             */
+            item_id: string;
+            /**
+             * Output Index
+             * @description The place of the item the piece is of.
+             */
+            output_index: number;
+            /**
+             * Content Index
+             * @description The place of the part the piece is of: always 0.
+             */
+            content_index: number;
+            /**
+             * Delta
+             * @description The next of the model's words.
+             */
+            delta: string;
+            /**
+             * Logprobs
+             * @description Always empty: the chance of each token isn't given here.
+             */
+            logprobs: unknown[];
+        };
+        /**
+         * OpenAIResponseTextDoneEvent
+         * @description The words of an item, whole, once it ends.
+         */
+        OpenAIResponseTextDoneEvent: {
+            /**
+             * @description Always `response.output_text.done`. (enum property replaced by openapi-typescript)
+             * @enum {string}
+             */
+            type: "response.output_text.done";
+            /**
+             * Sequence Number
+             * @description The event's place in the stream, from 0.
+             */
+            sequence_number: number;
+            /**
+             * Item Id
+             * @description The id of the item.
+             */
+            item_id: string;
+            /**
+             * Output Index
+             * @description The place of the item.
+             */
+            output_index: number;
+            /**
+             * Content Index
+             * @description The place of the part: always 0.
+             */
+            content_index: number;
+            /**
+             * Text
+             * @description The item's words, whole: its pieces joined.
+             */
+            text: string;
+            /**
+             * Logprobs
+             * @description Always empty: the chance of each token isn't given here.
+             */
+            logprobs: unknown[];
         };
     };
     responses: never;
@@ -4612,7 +5680,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description The answer: whole, as a chat completion; or, asked with `stream: true`, as it is written, in server-sent events, each a chunk of it on a `data:` line, and `data: [DONE]` once it is whole and counted. A stream begins with the model's first piece. What goes wrong after that is its last event, OpenAI's error, with nothing after it. Where the plan of the key's account sets a pace, three headers say what this request left of it, as OpenAI's API says a pace of requests: `x-ratelimit-limit-requests`, how many a minute; `x-ratelimit-remaining-requests`, how many more may be asked right away; and `x-ratelimit-reset-requests`, how long from this request until that many may again, such as `1s` or `1m0s`. Every refusal and failure after the pace is counted says them too. Headers of Actio's own, the same for a chat completion and a message, say the usage of the key's account, each window of its plan as it stands when the answer's headers are written: `x-usage-session-limit`, the credits a session allows; `x-usage-session-remaining`, how many a new request could still hold; and `x-usage-session-reset`, the moment the session starts over, in RFC 3339, such as `2026-12-06T20:04:05Z`, left out while no session is open; the same for the week, `x-usage-week-limit`, `x-usage-week-remaining` and `x-usage-week-reset`; none for a window the plan doesn't have. And `x-usage-cost`, the credits this request was counted for, once it has ended. A stream says the windows at its start, with what is held for its answer, and no cost: its last events say its tokens, a chat completion's when it is asked with `stream_options.include_usage`. Every refusal and failure after the credits are held says the windows too, and a failure says its cost where what it used was recorded, 0 when it cost nothing. */
+            /** @description The answer: whole, as a chat completion; or, asked with `stream: true`, as it is written, in server-sent events, each a chunk of it on a `data:` line, and `data: [DONE]` once it is whole and counted. A stream begins with the model's first piece. What goes wrong after that is its last event, OpenAI's error, with nothing after it. Where the plan of the key's account sets a pace, three headers say what this request left of it, as OpenAI's API says a pace of requests: `x-ratelimit-limit-requests`, how many a minute; `x-ratelimit-remaining-requests`, how many more may be asked right away; and `x-ratelimit-reset-requests`, how long from this request until that many may again, such as `1s` or `1m0s`. Every refusal and failure after the pace is counted says them too. Headers of Actio's own, the same for a chat completion, a message and a response, say the usage of the key's account, each window of its plan as it stands when the answer's headers are written: `x-usage-session-limit`, the credits a session allows; `x-usage-session-remaining`, how many a new request could still hold; and `x-usage-session-reset`, the moment the session starts over, in RFC 3339, such as `2026-12-06T20:04:05Z`, left out while no session is open; the same for the week, `x-usage-week-limit`, `x-usage-week-remaining` and `x-usage-week-reset`; none for a window the plan doesn't have. And `x-usage-cost`, the credits this request was counted for, once it has ended. A stream says the windows at its start, with what is held for its answer, and no cost: its last events say its tokens, a chat completion's when it is asked with `stream_options.include_usage`. Every refusal and failure after the credits are held says the windows too, and a failure says its cost where what it used was recorded, 0 when it cost nothing. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -4658,7 +5726,7 @@ export interface operations {
                     "application/json": components["schemas"]["OpenAIErrorResponse"];
                 };
             };
-            /** @description This key asks faster than the plan of its account allows, in chat completions a minute, its messages counted with them: `code` says `rate_limit_exceeded`, `Retry-After` how long to wait, in seconds and a minute at most, `retry-after-ms` the same in milliseconds, and `x-ratelimit-remaining-requests` 0. Or this key has as many chat completions under way as the plan of its account allows at once, its messages counted with them: `code` says `rate_limit_exceeded`, and there is no `Retry-After`, since nobody knows when an answer ends: one more can be asked once one is answered. Or the usage limit of the key's account is reached: `code` says `insufficient_quota`, `x-should-retry` says `false`, and `Retry-After` how long until it starts over, unless the request alone needs more than the plan allows. The windows' headers say where each stands, nothing held for this request: `x-usage-session-limit`, `x-usage-session-remaining` and `x-usage-session-reset`, and `x-usage-week-limit`, `x-usage-week-remaining` and `x-usage-week-reset`. Or no model that could answer can take the request right now, the installation having reached the limits of its models' providers: `code` says `rate_limit_exceeded`, and `Retry-After` how long to wait; when that is longer than two minutes, `x-should-retry` says `false` too, so that an SDK doesn't try it again by itself before then. */
+            /** @description This key asks faster than the plan of its account allows, in chat completions a minute, its messages and responses counted with them: `code` says `rate_limit_exceeded`, `Retry-After` how long to wait, in seconds and a minute at most, `retry-after-ms` the same in milliseconds, and `x-ratelimit-remaining-requests` 0. Or this key has as many chat completions under way as the plan of its account allows at once, its messages and responses counted with them: `code` says `rate_limit_exceeded`, and there is no `Retry-After`, since nobody knows when an answer ends: one more can be asked once one is answered. Or the usage limit of the key's account is reached: `code` says `insufficient_quota`, `x-should-retry` says `false`, and `Retry-After` how long until it starts over, unless the request alone needs more than the plan allows. The windows' headers say where each stands, nothing held for this request: `x-usage-session-limit`, `x-usage-session-remaining` and `x-usage-session-reset`, and `x-usage-week-limit`, `x-usage-week-remaining` and `x-usage-week-reset`. Or no model that could answer can take the request right now, the installation having reached the limits of its models' providers: `code` says `rate_limit_exceeded`, and `Retry-After` how long to wait; when that is longer than two minutes, `x-should-retry` says `false` too, so that an SDK doesn't try it again by itself before then. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -4709,7 +5777,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description The answer: whole, as a message; or, asked with `stream: true`, as it is written, in server-sent events, as Anthropic's API streams a message, each an `event:` line that names its type and a `data:` line: `message_start`, then for each block a `content_block_start`, a `content_block_delta` for each piece, or for a call of a tool one with all of its input, and a `content_block_stop`, then `message_delta` and `message_stop` once the message is whole and counted. A stream begins with the model's first piece, or call. What goes wrong after that is its last event, an `error`, with nothing after it. Where the plan of the key's account sets a pace, three headers say what this request left of it, as Anthropic's API says a pace of requests: `anthropic-ratelimit-requests-limit`, how many a minute; `anthropic-ratelimit-requests-remaining`, how many more may be asked right away; and `anthropic-ratelimit-requests-reset`, the moment that many may again, in RFC 3339, such as `2026-12-06T15:04:05Z`. Every refusal and failure after the pace is counted says them too. Headers of Actio's own, the same for a chat completion and a message, say the usage of the key's account, each window of its plan as it stands when the answer's headers are written: `x-usage-session-limit`, the credits a session allows; `x-usage-session-remaining`, how many a new request could still hold; and `x-usage-session-reset`, the moment the session starts over, in RFC 3339, such as `2026-12-06T20:04:05Z`, left out while no session is open; the same for the week, `x-usage-week-limit`, `x-usage-week-remaining` and `x-usage-week-reset`; none for a window the plan doesn't have. And `x-usage-cost`, the credits this request was counted for, once it has ended. A stream says the windows at its start, with what is held for its answer, and no cost: its last events say its tokens, a chat completion's when it is asked with `stream_options.include_usage`. Every refusal and failure after the credits are held says the windows too, and a failure says its cost where what it used was recorded, 0 when it cost nothing. */
+            /** @description The answer: whole, as a message; or, asked with `stream: true`, as it is written, in server-sent events, as Anthropic's API streams a message, each an `event:` line that names its type and a `data:` line: `message_start`, then for each block a `content_block_start`, a `content_block_delta` for each piece, or for a call of a tool one with all of its input, and a `content_block_stop`, then `message_delta` and `message_stop` once the message is whole and counted. A stream begins with the model's first piece, or call. What goes wrong after that is its last event, an `error`, with nothing after it. Where the plan of the key's account sets a pace, three headers say what this request left of it, as Anthropic's API says a pace of requests: `anthropic-ratelimit-requests-limit`, how many a minute; `anthropic-ratelimit-requests-remaining`, how many more may be asked right away; and `anthropic-ratelimit-requests-reset`, the moment that many may again, in RFC 3339, such as `2026-12-06T15:04:05Z`. Every refusal and failure after the pace is counted says them too. Headers of Actio's own, the same for a chat completion, a message and a response, say the usage of the key's account, each window of its plan as it stands when the answer's headers are written: `x-usage-session-limit`, the credits a session allows; `x-usage-session-remaining`, how many a new request could still hold; and `x-usage-session-reset`, the moment the session starts over, in RFC 3339, such as `2026-12-06T20:04:05Z`, left out while no session is open; the same for the week, `x-usage-week-limit`, `x-usage-week-remaining` and `x-usage-week-reset`; none for a window the plan doesn't have. And `x-usage-cost`, the credits this request was counted for, once it has ended. A stream says the windows at its start, with what is held for its answer, and no cost: its last events say its tokens, a chat completion's when it is asked with `stream_options.include_usage`. Every refusal and failure after the credits are held says the windows too, and a failure says its cost where what it used was recorded, 0 when it cost nothing. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -4755,7 +5823,7 @@ export interface operations {
                     "application/json": components["schemas"]["AnthropicErrorResponse"];
                 };
             };
-            /** @description This key asks faster than the plan of its account allows, in messages a minute, its chat completions counted with them: `Retry-After` says how long to wait, in seconds and a minute at most, `retry-after-ms` the same in milliseconds, and `anthropic-ratelimit-requests-remaining` 0. Or this key has as many messages and chat completions under way as the plan of its account allows at once: there is no `Retry-After`, since nobody knows when an answer ends, and one more can be asked once one is answered. Or the usage limit of the key's account is reached: `x-should-retry` says `false`, and `Retry-After` how long until it starts over, unless the request alone needs more than the plan allows. The windows' headers say where each stands, nothing held for this request: `x-usage-session-limit`, `x-usage-session-remaining` and `x-usage-session-reset`, and `x-usage-week-limit`, `x-usage-week-remaining` and `x-usage-week-reset`. Or no model that could answer can take the request right now, the installation having reached the limits of its models' providers: `Retry-After` says how long to wait; when that is longer than two minutes, `x-should-retry` says `false` too, so that an SDK doesn't wait it out by itself. */
+            /** @description This key asks faster than the plan of its account allows, in messages a minute, its chat completions and responses counted with them: `Retry-After` says how long to wait, in seconds and a minute at most, `retry-after-ms` the same in milliseconds, and `anthropic-ratelimit-requests-remaining` 0. Or this key has as many messages, chat completions and responses under way as the plan of its account allows at once: there is no `Retry-After`, since nobody knows when an answer ends, and one more can be asked once one is answered. Or the usage limit of the key's account is reached: `x-should-retry` says `false`, and `Retry-After` how long until it starts over, unless the request alone needs more than the plan allows. The windows' headers say where each stands, nothing held for this request: `x-usage-session-limit`, `x-usage-session-remaining` and `x-usage-session-reset`, and `x-usage-week-limit`, `x-usage-week-remaining` and `x-usage-week-reset`. Or no model that could answer can take the request right now, the installation having reached the limits of its models' providers: `Retry-After` says how long to wait; when that is longer than two minutes, `x-should-retry` says `false` too, so that an SDK doesn't wait it out by itself. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -4789,6 +5857,103 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AnthropicErrorResponse"];
+                };
+            };
+        };
+    };
+    create_response: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OpenAIResponseCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description The answer: whole, as a response; or, asked with `stream: true`, as it is written, in server-sent events, as OpenAI's Responses API streams a response, each an `event:` line that names its type and a `data:` line whose `sequence_number` counts the events from 0: `response.created` and `response.in_progress`, then for each item of the answer `response.output_item.added`, a delta for each piece, or for a call of a function one with all of its arguments, and `response.output_item.done`, then `response.completed`, or `response.incomplete` for an answer that was cut, once the response is whole and counted. A stream begins with the model's first piece, or call. What goes wrong after that is its last event, `response.failed`, with nothing after it. Where the plan of the key's account sets a pace, three headers say what this request left of it, as OpenAI's API says a pace of requests: `x-ratelimit-limit-requests`, how many a minute; `x-ratelimit-remaining-requests`, how many more may be asked right away; and `x-ratelimit-reset-requests`, how long from this request until that many may again, such as `1s` or `1m0s`. Every refusal and failure after the pace is counted says them too. Headers of Actio's own, the same for a chat completion, a message and a response, say the usage of the key's account, each window of its plan as it stands when the answer's headers are written: `x-usage-session-limit`, the credits a session allows; `x-usage-session-remaining`, how many a new request could still hold; and `x-usage-session-reset`, the moment the session starts over, in RFC 3339, such as `2026-12-06T20:04:05Z`, left out while no session is open; the same for the week, `x-usage-week-limit`, `x-usage-week-remaining` and `x-usage-week-reset`; none for a window the plan doesn't have. And `x-usage-cost`, the credits this request was counted for, once it has ended. A stream says the windows at its start, with what is held for its answer, and no cost: its last events say its tokens, a chat completion's when it is asked with `stream_options.include_usage`. Every refusal and failure after the credits are held says the windows too, and a failure says its cost where what it used was recorded, 0 when it cost nothing. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpenAIResponse"];
+                    "text/event-stream": components["schemas"]["OpenAIResponseStreamEvent"];
+                };
+            };
+            /** @description The body isn't of the expected form, or holds what isn't taken here: `previous_response_id`, `conversation` or `prompt`, since nothing is kept between requests, or `background` as `true`; a tool that isn't a function, such as one of OpenAI's own, two tools of one name, or a `tool_choice` of another form, or that requires a call no tool of the request can be; an answer in JSON's form (`text.format`); an item of `input` of another type, a role other than `user`, `assistant`, `system` and `developer`, a part that isn't text, or a function's result of no call before it; or an `input` of thoughts alone. `param` names where, as the request wrote it. Or reasoning is asked of a model that can't reason, or tools are offered to a model that can't call them, or the model's server refused the request, or the conversation is too long for the model, which `code` says as `context_length_exceeded`. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpenAIErrorResponse"];
+                };
+            };
+            /** @description No API key, one that isn't known, mistyped or revoked, or two different keys in `Authorization` and `x-api-key`. `WWW-Authenticate` says `Bearer`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpenAIErrorResponse"];
+                };
+            };
+            /** @description The plan of the key's account allows no API keys. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpenAIErrorResponse"];
+                };
+            };
+            /** @description No model is called that. `code` says `model_not_found`. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpenAIErrorResponse"];
+                };
+            };
+            /** @description This key asks faster than the plan of its account allows, in responses a minute, its chat completions and messages counted with them: `code` says `rate_limit_exceeded`, `Retry-After` how long to wait, in seconds and a minute at most, `retry-after-ms` the same in milliseconds, and `x-ratelimit-remaining-requests` 0. Or this key has as many responses, chat completions and messages under way as the plan of its account allows at once: `code` says `rate_limit_exceeded`, and there is no `Retry-After`, since nobody knows when an answer ends: one more can be asked once one is answered. Or the usage limit of the key's account is reached: `code` says `insufficient_quota`, `x-should-retry` says `false`, and `Retry-After` how long until it starts over, unless the request alone needs more than the plan allows. The windows' headers say where each stands, nothing held for this request: `x-usage-session-limit`, `x-usage-session-remaining` and `x-usage-session-reset`, and `x-usage-week-limit`, `x-usage-week-remaining` and `x-usage-week-reset`. Or no model that could answer can take the request right now, the installation having reached the limits of its models' providers: `code` says `rate_limit_exceeded`, and `Retry-After` how long to wait; when that is longer than two minutes, `x-should-retry` says `false` too, so that an SDK doesn't try it again by itself before then. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpenAIErrorResponse"];
+                };
+            };
+            /** @description The model's answer broke off, or its server failed, or the model called a function though none was offered to it. Or the model didn't call a function as `tool_choice` requires: `param` says `tool_choice`, and nothing of that answer was given, so a stream never began. What the model wrote for such an answer is counted all the same, as it is for one its server refused for what the model did with the request's tools, and for one in which it called a function though none was offered to it, and the message then says so. For a call not made, and for an answer that was counted, `x-should-retry` says `false`, so that an SDK doesn't try it again by itself: each try would be counted again. */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpenAIErrorResponse"];
+                };
+            };
+            /** @description The model can't answer right now, nor can any model asked in its place. Or the key's pace, what it has under way or the account's usage can't be counted right now, or this server is stopping, and the answer wasn't finished. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpenAIErrorResponse"];
+                };
+            };
+            /** @description The model took too long, and wrote no answer. */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpenAIErrorResponse"];
                 };
             };
         };

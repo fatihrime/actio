@@ -155,7 +155,8 @@ async def test_every_error_is_described_as_a_problem_document_or_on_the_gateway_
         ("GET /v1/models/{model}", "403"),
         ("GET /v1/models/{model}", "404"),
         *(
-            ("POST /v1/chat/completions", status)
+            (route, status)
+            for route in ("POST /v1/chat/completions", "POST /v1/responses")
             for status in ("400", "401", "403", "404", "429", "502", "503", "504")
         ),
     }
@@ -234,7 +235,7 @@ async def test_a_message_is_described_in_anthropics_form(description: dict[str, 
         assert "`code`" not in response["description"], status
         assert "`param`" not in response["description"], status
     said = message["responses"]["429"]["description"]
-    assert "messages a minute, its chat completions counted with them" in said
+    assert "messages a minute, its chat completions and responses counted with them" in said
     assert "`x-should-retry` says `false`" in said
     for name in (
         "AnthropicCreateMessageRequest",
@@ -361,6 +362,104 @@ async def test_a_chat_completion_is_described_whole_and_streamed(
     asked = schemas["ChatCompletionRequest"]["properties"]
     assert asked["stream_options"]["description"]
     assert "Refused" not in asked["stream"]["description"]
+
+
+RESPONSE_EVENTS = {
+    **dict.fromkeys(
+        (
+            "response.created",
+            "response.in_progress",
+            "response.completed",
+            "response.incomplete",
+            "response.failed",
+        ),
+        "OpenAIResponseLifecycleEvent",
+    ),
+    **dict.fromkeys(
+        ("response.output_item.added", "response.output_item.done"),
+        "OpenAIResponseOutputItemEvent",
+    ),
+    **dict.fromkeys(
+        ("response.content_part.added", "response.content_part.done"),
+        "OpenAIResponseContentPartEvent",
+    ),
+    "response.output_text.delta": "OpenAIResponseTextDeltaEvent",
+    "response.output_text.done": "OpenAIResponseTextDoneEvent",
+    "response.reasoning_text.delta": "OpenAIResponseReasoningTextDeltaEvent",
+    "response.reasoning_text.done": "OpenAIResponseReasoningTextDoneEvent",
+    "response.function_call_arguments.delta": "OpenAIResponseFunctionCallArgumentsDeltaEvent",
+    "response.function_call_arguments.done": "OpenAIResponseFunctionCallArgumentsDoneEvent",
+}
+"""A streamed response's events, by their `type`, each with its schema's name: the events
+of one shape share one, as the response's at its start and at its end do (ADR 0052)."""
+
+
+async def test_a_response_is_described_whole_and_streamed(description: dict[str, Any]) -> None:
+    """Its body and its answer, each with every member described; its 200 the whole
+    response as JSON, or with `stream: true` the server-sent events of a stream, each any
+    of its events by its `type`, a schema that is there though no route answers with it
+    as its model; every member of the response written each time; and its 429 says that a
+    key's chat completions and messages are counted with its responses (ADR 0052)."""
+    schemas = description["components"]["schemas"]
+    response = operations(description)["POST /v1/responses"]
+    ok = response["responses"]["200"]
+    asked = response["requestBody"]["content"]["application/json"]["schema"]
+
+    assert ok["content"] == {
+        "application/json": {"schema": {"$ref": "#/components/schemas/OpenAIResponse"}},
+        "text/event-stream": {"schema": {"$ref": "#/components/schemas/OpenAIResponseStreamEvent"}},
+    }
+    assert "stream: true" in ok["description"]
+    assert asked == {"$ref": "#/components/schemas/OpenAIResponseCreateRequest"}
+    assert set(response["responses"]) == {
+        "200",
+        "400",
+        "401",
+        "403",
+        "404",
+        "429",
+        "502",
+        "503",
+        "504",
+    }
+    said = response["responses"]["429"]["description"]
+    assert "responses a minute, its chat completions and messages counted with them" in said
+    assert "`param` names where" in response["responses"]["400"]["description"]
+    event = schemas["OpenAIResponseStreamEvent"]
+    assert event["description"]
+    assert event["discriminator"] == {
+        "mapping": {kind: f"#/components/schemas/{name}" for kind, name in RESPONSE_EVENTS.items()},
+        "propertyName": "type",
+    }
+    answer = schemas["OpenAIResponse"]
+    assert list(answer["properties"]) == [
+        "id",
+        "object",
+        "created_at",
+        "status",
+        "error",
+        "incomplete_details",
+        "model",
+        "output",
+        "parallel_tool_calls",
+        "tool_choice",
+        "tools",
+        "usage",
+    ]
+    assert set(answer["required"]) == set(answer["properties"])
+    described = {name for name in schemas if name.startswith("OpenAIResponse")}
+    assert len(described) > 30
+    for name in sorted(described - {"OpenAIResponseStreamEvent"}):
+        assert schemas[name]["description"], name
+        for member, about in schemas[name]["properties"].items():
+            if set(about) == {"$ref"}:
+                continue  # a reference alone: its schema says what it is
+            assert about.get("description"), f"{name}.{member}"
+    assert "OpenAIResponseCreateRequest" in described
+    assert (
+        "Refused"
+        not in schemas["OpenAIResponseCreateRequest"]["properties"]["stream"]["description"]
+    )
 
 
 async def test_the_tools_of_a_chat_completion_and_their_calls_are_described(
@@ -492,6 +591,10 @@ async def test_each_forms_answers_say_a_keys_pace_in_the_forms_own_headers(
             [f"anthropic-ratelimit-requests-{name}" for name in ("limit", "remaining", "reset")],
             "x-ratelimit-",
         ),
+        "POST /v1/responses": (
+            [f"x-ratelimit-{name}-requests" for name in ("limit", "remaining", "reset")],
+            "anthropic-",
+        ),
     }
 
     for route, (names, others) in own.items():
@@ -518,7 +621,7 @@ async def test_both_forms_answers_say_the_accounts_usage_by_the_same_names(
         for name in ("limit", "remaining", "reset")
     ]
 
-    for route in ("POST /v1/chat/completions", "POST /v1/messages"):
+    for route in ("POST /v1/chat/completions", "POST /v1/messages", "POST /v1/responses"):
         answered = ops[route]["responses"]["200"]["description"]
         refused = ops[route]["responses"]["429"]["description"]
         for name in [*windows, "x-usage-cost"]:
@@ -657,9 +760,11 @@ async def test_no_operation_of_the_gateway_claims_a_422(description: dict[str, A
         "POST /v1/chat/completions",
         "POST /v1/messages",
         "POST /v1/messages/count_tokens",
+        "POST /v1/responses",
     }
     assert on_the_gateway["GET /v1/models/{model}"]["parameters"][0]["in"] == "path"
     assert "requestBody" in on_the_gateway["POST /v1/chat/completions"]
+    assert "requestBody" in on_the_gateway["POST /v1/responses"]
     assert "requestBody" in on_the_gateway["POST /v1/messages"]
     assert "requestBody" in on_the_gateway["POST /v1/messages/count_tokens"]
     for name, operation in on_the_gateway.items():

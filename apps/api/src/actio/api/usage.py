@@ -6,8 +6,8 @@ opens with the first question and lasts some hours, and the week. What a questio
 cost, and when it is refused, is decided where turns start (`actio.api.turns`); this
 only reads.
 
-A chat completion and a message say the same of the account whose key asked, in headers
-of Actio's own, the same in either form (`usage_headers`, ADR 0049): each window as it
+A chat completion, a message and a response say the same of the account whose key asked,
+in headers of Actio's own, the same in every form (`usage_headers`, ADR 0049): each window as it
 stands when the answer's headers are written, and what the request cost, where it had
 ended by then.
 """
@@ -90,7 +90,8 @@ async def get_usage(principal: CurrentPrincipal, db: Database, usage: Usage, now
 
 def usage_headers(windows: Sequence[Window] | None, *, cost: int | None) -> dict[str, str]:
     """What an answer of the developer gateway's says of its account's usage, in headers
-    of Actio's own, by the same names on a chat completion and a message (ADR 0049).
+    of Actio's own, by the same names on a chat completion, a message and a response (ADR
+    0049).
 
     For each window of the plan, by its name, `session` or `week`: `x-usage-<name>-limit`,
     the credits it allows; `x-usage-<name>-remaining`, what a new request could still

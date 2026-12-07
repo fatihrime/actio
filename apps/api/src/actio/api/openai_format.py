@@ -1,7 +1,8 @@
 """OpenAI's form, written in one place: what a program sends and reads under `/v1/`, the
 developer gateway, as `ui_stream` is the one place for what a browser reads of a turn.
 The gateway's messages' paths, `/v1/messages` and below it, are Anthropic's
-(`anthropic_format`).
+(`anthropic_format`), and a response's request and answer, at `/v1/responses`, are those
+of OpenAI's Responses API (`responses_format`), whose errors are this module's.
 
 A model, and the list of them, as OpenAI's API lists its own:
 
@@ -663,6 +664,18 @@ def refused(request: ChatCompletionRequest) -> Refused | None:
     return None
 
 
+SAME_NAME = "Two tools of this request have the same name: give each a name of its own."
+"""For two tools of one name: a response's request is refused in these words too
+(`actio.api.responses_format`)."""
+
+NO_TOOL_TO_CALL = (
+    "The request offers no tool, so none can be required: send its `tools`, or leave"
+    " `tool_choice` out."
+)
+"""For a call required of a request that offers no tool: a response's request is refused
+in these words too (`actio.api.responses_format`)."""
+
+
 def _refused_tools(request: ChatCompletionRequest) -> Refused | None:
     """The first of the request's tools that is refused by name, if any: one that isn't a
     function, or one whose name an earlier tool has."""
@@ -676,10 +689,7 @@ def _refused_tools(request: ChatCompletionRequest) -> Refused | None:
                 " with its `function`.",
             )
         if function.name in named:
-            return Refused(
-                f"tools[{number}].function.name",
-                "Two tools of this request have the same name: give each a name of its own.",
-            )
+            return Refused(f"tools[{number}].function.name", SAME_NAME)
         named.add(function.name)
     return None
 
@@ -700,11 +710,7 @@ def _refused_choice(request: ChatCompletionRequest) -> Refused | None:
             ' by its name: {"type": "function", "function": {"name": …}}.',
         )
     if not request.tools:
-        return Refused(
-            "tool_choice",
-            "The request offers no tool, so none can be required: send its `tools`, or leave"
-            " `tool_choice` out.",
-        )
+        return Refused("tool_choice", NO_TOOL_TO_CALL)
     required = must_call(request)
     if required is not None and required.tool is not None and required.tool not in _names(request):
         return Refused(

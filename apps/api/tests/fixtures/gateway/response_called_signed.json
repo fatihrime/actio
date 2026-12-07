@@ -1,0 +1,64 @@
+{
+  "id": "resp_01900000-0000-7000-8000-000000000002",
+  "object": "response",
+  "created_at": 1794312000,
+  "status": "completed",
+  "error": null,
+  "incomplete_details": null,
+  "model": "standard",
+  "output": [
+    {
+      "id": "fc_01900000-0000-7000-8000-000000000002_0",
+      "type": "function_call",
+      "status": "completed",
+      "call_id": "call_1",
+      "name": "get_weather",
+      "arguments": "{\"city\":\"Izmir\"}",
+      "extra_content": {
+        "google": {
+          "thought_signature": "made-up-signature"
+        }
+      }
+    }
+  ],
+  "parallel_tool_calls": true,
+  "tool_choice": "auto",
+  "tools": [
+    {
+      "type": "function",
+      "name": "get_weather",
+      "description": "The weather in a city, now.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "city": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "city"
+        ]
+      },
+      "strict": false
+    },
+    {
+      "type": "function",
+      "name": "get_time",
+      "description": "The time now.",
+      "parameters": null,
+      "strict": null
+    }
+  ],
+  "usage": {
+    "input_tokens": 12,
+    "input_tokens_details": {
+      "cached_tokens": 0,
+      "cache_write_tokens": 0
+    },
+    "output_tokens": 5,
+    "output_tokens_details": {
+      "reasoning_tokens": 0
+    },
+    "total_tokens": 17
+  }
+}

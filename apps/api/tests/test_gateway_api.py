@@ -6463,6 +6463,58 @@ async def test_a_program_that_hangs_up_on_a_message_is_answered_the_499_nobody_r
     assert await served.session() == (entry.credits, 0)
 
 
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed, before its first piece"])
+async def test_a_program_that_hangs_up_on_a_response_is_answered_the_499_nobody_reads(
+    bare: Any,
+    gateway: Gateway,
+    lineup: Any,
+    db: AsyncSession,
+    stream: bool,
+) -> None:
+    """`POST /v1/responses`, asked by the body a chat completion is (ADR 0052): its route
+    answers a hang-up before anything of a stream as a chat completion's does, with the
+    empty 499, and raises nothing. The model is stopped, and what it wrote counted, or
+    nothing, and nothing is held."""
+    never = asyncio.Event()
+    words = () if stream else (TextDelta("Half an answer"),)
+    model = lineup.add("standard", *words, never, TextDelta("."), DONE)
+    catalog = lineup.catalog()
+    served: Bare = await bare(catalog, gateway.limited(catalog))
+    sent: list[Any] = []
+    hangs_up = asyncio.Event()
+    read = False
+
+    async def receive() -> Any:
+        nonlocal read
+        if not read:
+            read = True
+            body = {"model": "standard", "input": "Hi", "stream": stream}
+            return {"type": "http.request", "body": json.dumps(body).encode(), "more_body": False}
+        await hangs_up.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message: Any) -> None:
+        sent.append(message)
+
+    scope = served.scope() | {"path": "/v1/responses", "raw_path": b"/v1/responses"}
+    asking = asyncio.create_task(served.app(scope, receive, send))
+    await held(model)
+    hangs_up.set()
+    await asyncio.wait_for(asking, PATIENCE_S)
+    await asyncio.wait_for(model.closed.wait(), PATIENCE_S)
+
+    assert [m.get("status") for m in sent if m["type"] == "http.response.start"] == [499]
+    assert bodies(sent) == ""
+    rows = await ledger(db)
+    if stream:
+        assert rows == []
+        assert await served.session() == (0, 0)
+    else:
+        [entry] = rows
+        assert (entry.estimated, entry.output_tokens) == (True, tokens_in("Half an answer"))
+        assert await served.session() == (entry.credits, 0)
+
+
 async def test_a_program_that_hangs_up_before_a_streamed_messages_first_piece_gets_the_499(
     bare: Any,
     gateway: Gateway,

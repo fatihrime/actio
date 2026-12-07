@@ -1,6 +1,6 @@
 """Following a model's answer for a request that has no turn's row: a request of the
-developer gateway's, a chat completion or a message, whose program waits for the whole
-answer, or reads it as it is written (ADR 0035, ADR 0036, ADR 0044).
+developer gateway's, a chat completion, a message or a response, whose program waits for
+the whole answer, or reads it as it is written (ADR 0035, ADR 0036, ADR 0044, ADR 0052).
 
 `relay` asks the models of a chain as a turn asks them (`actio.chat.answering`): in
 order, each through the client that counts what it takes of its model's budget and
@@ -223,8 +223,8 @@ type Handed = Piece | Called
 
 @dataclass(frozen=True, slots=True)
 class UnderWay:
-    """The place a request holds among the chat completions and messages its key has
-    under way at once (ADR 0040), taken before it was started, and where it is
+    """The place a request holds among the chat completions, messages and responses its
+    key has under way at once (ADR 0040), taken before it was started, and where it is
     counted."""
 
     at_once: AtOnce

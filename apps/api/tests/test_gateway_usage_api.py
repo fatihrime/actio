@@ -1,5 +1,6 @@
 """An account's usage, and what an answer cost, in the headers of the developer gateway's
-answers (ADR 0049). Every answer of `POST /v1/chat/completions` and `POST /v1/messages`
+answers (ADR 0049). Every answer of `POST /v1/chat/completions`, `POST /v1/messages` and
+`POST /v1/responses` (ADR 0052)
 from the hold on the account's credits on says each window of the account's plan as it
 stands when the answer's headers are written, `x-usage-session-limit`, `-remaining` and
 `-reset`, and the same three for the week, by the same names in either form; and, where
@@ -95,7 +96,13 @@ def message(text: str = "Name a bike part.", **more: Any) -> Any:
     return {"model": "standard", "messages": [{"role": "user", "content": text}], **more}
 
 
-FORMS = {"a chat completion": (COMPLETIONS, asked()), "a message": (MESSAGES, message())}
+RESPONSES = "/v1/responses"
+
+FORMS = {
+    "a chat completion": (COMPLETIONS, asked()),
+    "a message": (MESSAGES, message()),
+    "a response": (RESPONSES, {"model": "standard", "input": "Name a bike part."}),
+}
 """Each route that answers a question, with the question asked of it."""
 
 
