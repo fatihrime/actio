@@ -27,13 +27,22 @@ the role `system`, first, joined in their order by a blank line (`chat.as_sent`)
 shipped local model, given one instruction before the conversation and one before its
 last question, followed both in 11 answers of 11 joined, and in 1 of 11 with each at its
 place (ADR 0047).
+
+A call of a tool comes whole, in one line, once the model has written all of it, and
+the stream says nothing while the model writes it: after the answer's words, or before
+any line at all when the call comes first. Measured on 0.40.16, the shipped local model
+was silent for 10 to 26 s before a call after its words, and for 37 to 95 s before a
+call with none. So a request that offers tools is given its answer's time alone
+(`Timeouts.answer_s`), and neither the first line's time nor the time between two lines
+ends it sooner (`_timed_for_whole_calls`, ADR 0028, revision of 2026-12-07). A request
+that offers none, and a load ahead, are given all three.
 """
 
 import json
 import re
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import httpx2
@@ -148,7 +157,9 @@ class Ollama:
 
     @property
     def timeouts(self) -> Timeouts:
-        """How long it waits at each stage of a call."""
+        """How long it waits at each stage of a call, as it was given them; a request
+        that offers tools has the answer's time for its first line and between two lines
+        too (`stream`)."""
         return self._timeouts
 
     # --- Chat ------------------------------------------------------------------------
@@ -160,6 +171,9 @@ class Ollama:
         the final chunk, the rest of the body is read for a moment at the most, and
         nothing of it handed on, before the `Finish` is handed on, so that the
         connection is kept for the next request (`wire.read_to_end`).
+
+        A request that offers tools is given its answer's time for its first line and
+        between two lines too, since a call comes whole (`_timed_for_whole_calls`).
         """
         await self._ensure_supported()
         parser = _Parser()
@@ -168,7 +182,7 @@ class Ollama:
             "/api/chat",
             _body(request, self._keep_alive),
             provider="Ollama",
-            timeouts=self._timeouts,
+            timeouts=_timed_for_whole_calls(request, self._timeouts),
             rejection=lambda response, text: _rejection(response.status_code, text, request.model),
         )
         async with aclosing(lines):  # closing this stream must close the connection too
@@ -192,11 +206,12 @@ class Ollama:
         Ollama 0.40.16 (ADR 0026): after a load without `"shift": false`, the next
         question loaded the model again, for 1.4 to 3.4 s.
 
-        The server's answer is waited for as long as a chat's first line is
-        (`Timeouts.first_event_s`, or `Timeouts.answer_s` when that is shorter): a cold
-        load takes seconds. Hanging up before it comes abandons the load at the server.
-        Once it came, the rest of the body is read before this returns, as after an
-        answer's final chunk, so that the connection is kept for the question after.
+        The server's answer is waited for as long as the first line of a chat that offers
+        no tools is (`Timeouts.first_event_s`, or `Timeouts.answer_s` when that is
+        shorter): a cold load takes seconds. Hanging up before it comes abandons the load
+        at the server. Once it came, the rest of the body is read before this returns, as
+        after an answer's final chunk, so that the connection is kept for the question
+        after.
         """
         await self._ensure_supported()
         # A request needs a message to be made; the load sends none.
@@ -369,6 +384,19 @@ def _count(chunk: dict[str, Any], key: str) -> int:
     """A counter from the final chunk; 0 when Ollama left it out."""
     value = chunk.get(key, 0)
     return value if isinstance(value, int) and value > 0 else 0
+
+
+def _timed_for_whole_calls(request: ChatRequest, timeouts: Timeouts) -> Timeouts:
+    """The times `request` is given. One that offers tools may be answered with a call,
+    which Ollama hands over whole, and says nothing while the model writes it: so it has
+    the answer's time alone, for its first line and between two lines too. That time
+    still bounds it, as every answer: with no line come when it is over, the server
+    didn't start answering in time, and after one, the answer took too long. One that
+    offers none is given `timeouts` as they are: then every piece is streamed as it is
+    written, a thought's too, and a silence between two lines is a server that stopped."""
+    if not request.tools:
+        return timeouts
+    return replace(timeouts, first_event_s=timeouts.answer_s, idle_s=timeouts.answer_s)
 
 
 def _body(request: ChatRequest, keep_alive: str | int) -> dict[str, Any]:

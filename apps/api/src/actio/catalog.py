@@ -140,7 +140,10 @@ long as the first word of an answer to a model that isn't loaded. So does the re
 of an answer's body to its end after its last event, which is short
 (`Timeouts.after_last_s`). A provider may say itself how long it is given to start an
 answer (`ProviderEntry.begins_within_seconds`) and to write a whole one
-(`ProviderEntry.answers_within_seconds`): those values are replaced for its models."""
+(`ProviderEntry.answers_within_seconds`): those values are replaced for its models. An
+Ollama's client gives a request that offers tools the time for a whole answer alone, to
+start it and between its pieces too: Ollama hands a call of a tool over whole, and says
+nothing while the model writes it (`actio_llm.ollama`)."""
 
 IDLE_CONNECTION_KEPT_S = 60.0
 """How long a provider's HTTP client keeps a connection nothing is asked on, in seconds,
@@ -211,9 +214,11 @@ class ProviderEntry(BaseModel):
     """How many seconds the server is given, from the moment a request is sent, to send
     the first line of its answer: after that it counts as away, and the next model of a
     chain is asked. It bounds a load ahead too, which waits as an answer's first line is
-    waited for. A number greater than 0, whole or not: a string that holds one is a
-    mistake. Left out: the client's own (`Timeouts.first_event_s`), 90 seconds, which
-    covers a model that is loaded cold."""
+    waited for. On an Ollama it doesn't bound a request that offers tools, which has
+    `answers_within_seconds` alone: Ollama hands a call of a tool over whole, and says
+    nothing while the model writes it. A number greater than 0, whole or not: a string
+    that holds one is a mistake. Left out: the client's own (`Timeouts.first_event_s`),
+    90 seconds, which covers a model that is loaded cold."""
     answers_within_seconds: float | None = Field(
         default=None, gt=0, strict=True, allow_inf_nan=False
     )
@@ -222,8 +227,9 @@ class ProviderEntry(BaseModel):
     one that reached a limit when something of it was handed on; with nothing handed on,
     the next model of a chain is asked, as after any failure. A number greater than 0,
     whole or not, as above, and nothing ties it to `begins_within_seconds`: the first
-    line, and a load ahead, have to come within the shorter of the two. Left out: the
-    client's own (`Timeouts.answer_s`), 300 seconds."""
+    line, and a load ahead, have to come within the shorter of the two, but for the
+    first line of a request that offers tools on an Ollama, which has this time alone.
+    Left out: the client's own (`Timeouts.answer_s`), 300 seconds."""
 
     @property
     def timeouts(self) -> Timeouts:

@@ -48,7 +48,9 @@ from actio_llm import (
     Usage,
     User,
 )
+from actio_llm import ollama as adapter
 from actio_llm.ollama import MIN_VERSION
+from actio_llm.wire import stream_lines
 
 pytestmark = pytest.mark.anyio
 
@@ -929,6 +931,28 @@ async def test_a_load_waits_no_longer_than_a_whole_answer_may_take(serve: Serve)
     assert silent.closed
 
 
+async def test_a_load_waits_no_longer_than_its_time_to_begin_as_a_request_without_tools(
+    serve: Serve,
+) -> None:
+    """A load offers no tools: its one line is waited for within the time to begin, as a
+    question's first line is, and not for the whole answer's time, which a request that
+    offers tools is given."""
+    silent = Paced(60.0, ndjson(LOADED))
+    ollama = serve(
+        lambda _request: httpx2.Response(200, stream=silent),
+        timeouts=Timeouts(first_event_s=0.05, answer_s=3.0),
+    )
+    loop = asyncio.get_running_loop()
+    began = loop.time()
+
+    with pytest.raises(ProviderUnavailableError, match=r"didn't start answering within 0\.05 s"):
+        async with asyncio.timeout(5):
+            await ollama.load(MODEL, context_window=CONTEXT)
+
+    assert loop.time() - began < 1.0
+    assert silent.closed
+
+
 @pytest.mark.parametrize(
     "chunks",
     [[], [{"error": "llama runner process has terminated"}]],
@@ -1216,6 +1240,163 @@ async def test_an_answer_that_ends_within_its_time_is_read_whole(
     assert ollama.timeouts == timeouts
     assert ollama.timeouts.answer_s == answer_s
     assert Timeouts().answer_s == 300.0
+
+
+# A call of a tool comes whole, once the model has written all of it, and Ollama says
+# nothing while it is written: a request that offers tools has its answer's time alone,
+# for its first line and between two lines too (ADR 0028, revision of 2026-12-07).
+
+CALLED = piece(
+    tool_calls=[
+        {"id": "call_1", "function": {"name": "get_weather", "arguments": {"city": "Izmir"}}}
+    ]
+)
+CALL = ToolCall("call_1", "get_weather", {"city": "Izmir"})
+
+
+async def test_a_call_after_words_is_waited_for_longer_than_the_time_between_two_lines(
+    serve: Serve,
+) -> None:
+    """The model says what it will do, and then writes its call for six times the time
+    between two lines: the words, the call and the finish are handed on. The adapter
+    still says the times it was given."""
+    paced = Paced(ndjson(piece("I'll look it up.")), 0.3, ndjson(CALLED, DONE))
+    ollama = serve(lambda _request: httpx2.Response(200, stream=paced), timeouts=FAST)
+
+    async with asyncio.timeout(PATIENCE_S):
+        events = await collect(ollama.stream(ask("Weather in Izmir?", tools=[WEATHER])))
+
+    *handed, finish = events
+    assert handed == [TextDelta("I'll look it up."), CALL]
+    assert isinstance(finish, Finish)
+    assert finish.reason is FinishReason.TOOL_CALLS
+    assert ollama.timeouts == FAST
+
+
+async def test_a_call_with_no_word_before_it_is_waited_for_longer_than_the_time_to_begin(
+    serve: Serve,
+) -> None:
+    """The model writes its call first, for six times the time to begin: the call and the
+    finish are handed on, and the server isn't taken for away."""
+    paced = Paced(0.3, ndjson(CALLED, DONE))
+    ollama = serve(lambda _request: httpx2.Response(200, stream=paced), timeouts=FAST)
+
+    async with asyncio.timeout(PATIENCE_S):
+        events = await collect(ollama.stream(ask("Weather in Izmir?", tools=[WEATHER])))
+
+    *handed, finish = events
+    assert handed == [CALL]
+    assert isinstance(finish, Finish)
+    assert finish.reason is FinishReason.TOOL_CALLS
+
+
+async def test_a_call_still_written_when_the_answers_time_is_over_is_cut_there(
+    serve: Serve,
+) -> None:
+    """After the words, a silence that never ends: the answer's time ends it, as it ends
+    every answer, and not before, though the time between two lines is a sixth of it."""
+    stalled = Paced(ndjson(piece("I'll look it up.")), 60.0, ndjson(CALLED, DONE))
+    ollama = serve(
+        lambda _request: httpx2.Response(200, stream=stalled), timeouts=replace(FAST, answer_s=0.3)
+    )
+    received: list[StreamEvent] = []
+    loop = asyncio.get_running_loop()
+    began = loop.time()
+
+    async def read() -> None:
+        request = ask("Weather in Izmir?", tools=[WEATHER])
+        async with asyncio.timeout(PATIENCE_S), aclosing(ollama.stream(request)) as events:
+            async for event in events:
+                received.append(event)  # noqa: PERF401 - the list must outlive the exception
+
+    with pytest.raises(
+        TookTooLongError, match=r"Ollama was still answering after 0\.3 s"
+    ) as caught:
+        await read()
+
+    assert type(caught.value) is TookTooLongError
+    assert 0.3 <= loop.time() - began < 1.0
+    assert received == [TextDelta("I'll look it up.")]
+    assert stalled.closed
+
+
+async def test_a_server_that_never_begins_an_answer_with_tools_is_away_once_its_time_is_over(
+    serve: Serve,
+) -> None:
+    """Nothing comes: the answer's time ends the wait, as it ends a wait for any first
+    line, and not the time to begin, which is a sixth of it. Nothing was handed on, so
+    the server counts as away."""
+    silent = Paced(60.0, ndjson(DONE))
+    ollama = serve(
+        lambda _request: httpx2.Response(200, stream=silent), timeouts=replace(FAST, answer_s=0.3)
+    )
+    loop = asyncio.get_running_loop()
+    began = loop.time()
+
+    with pytest.raises(
+        ProviderUnavailableError, match=r"didn't start answering within 0\.3 s"
+    ) as caught:
+        async with asyncio.timeout(PATIENCE_S):
+            await collect(ollama.stream(ask("Weather in Izmir?", tools=[WEATHER])))
+
+    assert type(caught.value) is ProviderUnavailableError
+    assert 0.3 <= loop.time() - began < 1.0
+    assert silent.closed
+
+
+async def test_the_time_a_request_with_tools_is_given_is_the_adapters_own_for_an_answer(
+    serve: Serve, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The answer's time as the adapter was given it, such as a server's own from the
+    models file, never the client's default. Where the adapter's is the longer of the
+    two, as the 600 seconds here, no test can wait it out: so this one looks at the
+    times the reading of each answer is handed. A request that offers no tools is handed
+    the adapter's own, as they are."""
+    handed: list[Timeouts] = []
+
+    def looked_at(*args: Any, timeouts: Timeouts, **named: Any) -> AsyncGenerator[str]:
+        handed.append(timeouts)
+        return stream_lines(*args, timeouts=timeouts, **named)
+
+    monkeypatch.setattr(adapter, "stream_lines", looked_at)
+    given = Timeouts(first_event_s=45.0, idle_s=20.0, answer_s=600.0)
+    ollama = serve(answering(CALLED, DONE), timeouts=given)
+
+    async with asyncio.timeout(PATIENCE_S):
+        await collect(ollama.stream(ask("Weather in Izmir?", tools=[WEATHER])))
+        await collect(ollama.stream(ask("Weather in Izmir?")))
+
+    assert handed == [replace(given, first_event_s=600.0, idle_s=600.0), given]
+
+
+async def test_a_request_that_offers_no_tools_is_timed_as_before_whatever_its_history_holds(
+    serve: Serve,
+) -> None:
+    """The rule goes by the tools a request offers: one that offers none, with an earlier
+    call and its result among its messages, is ended by a silence between two lines as
+    any other is."""
+    stalled = Paced(ndjson(piece("It is 18")), 60.0, ndjson(DONE))
+    ollama = serve(lambda _request: httpx2.Response(200, stream=stalled), timeouts=FAST)
+    request = ChatRequest(
+        model=MODEL,
+        messages=[
+            User("What is the weather in Izmir right now?"),
+            Assistant(tool_calls=(CALL,)),
+            ToolResult(CALL.id, CALL.name, "18 degrees Celsius, light rain"),
+        ],
+        tools=(),
+        context_window=CONTEXT,
+    )
+    loop = asyncio.get_running_loop()
+    began = loop.time()
+
+    with pytest.raises(StreamInterruptedError, match=r"Ollama sent nothing for 0\.05 s") as caught:
+        async with asyncio.timeout(PATIENCE_S):
+            await collect(ollama.stream(request))
+
+    assert type(caught.value) is StreamInterruptedError
+    assert loop.time() - began < 1.0
+    assert stalled.closed
 
 
 async def test_closing_the_stream_closes_the_connection(serve: Serve) -> None:

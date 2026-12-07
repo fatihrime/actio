@@ -51,8 +51,10 @@ titles = "standard"
 #   ahead of the first question waits as long. Models of one server that need different
 #   times go on two tables of it, as config/examples/free-cloud has the Gemini API's.
 #   Each table counts its answers_at_once by itself, so two tables of a server that
-#   writes one answer at a time may send it two. A number greater than 0. Left out, it
-#   is 90 seconds, which covers a model that the server has to load first:
+#   writes one answer at a time may send it two. On "ollama", a question that offers the
+#   model tools, as a coding agent's does, isn't held to it: Ollama sends a call whole,
+#   and nothing while the model writes it. A number greater than 0. Left out, it is 90
+#   seconds, which covers a model that the server has to load first:
 #
 #   begins_within_seconds = 30
 #
@@ -61,10 +63,13 @@ titles = "standard"
 #   paid for, as one that reached a limit, and the page says so. A model that has
 #   written nothing by then counts as failing, and the models that stand in for it are
 #   asked. The first line of an answer has to come within it too, and so has a load of
-#   a model ahead of the first question. A number greater than 0. Left out, it is 300
-#   seconds, in which an answer at the longest the model below may write, 4,096 tokens,
-#   needs more than 13.7 tokens a second, since loading the model and reading the
-#   conversation count too: on a machine that writes more slowly, raise it:
+#   a model ahead of the first question. On "ollama", it is the only time a question
+#   that offers tools is given, to begin too: a call is sent whole, after a silence as
+#   long as the model takes to write it, over a minute for a long one. A number
+#   greater than 0. Left out, it is 300 seconds, in which an answer at the longest the
+#   model below may write, 4,096 tokens, needs more than 13.7 tokens a second, since
+#   loading the model and reading the conversation count too: on a machine that writes
+#   more slowly, raise it:
 #
 #   answers_within_seconds = 600
 

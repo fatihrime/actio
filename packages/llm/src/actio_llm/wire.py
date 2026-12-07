@@ -38,9 +38,11 @@ class Timeouts:
     connect_s: float = 3.0
     first_event_s: float = 90.0
     """From sending a chat request to the first line of its answer. Generous: for a
-    local model it covers a cold load, and waiting in the queue behind another request."""
+    local model it covers a cold load, and waiting in the queue behind another request;
+    Ollama's adapter gives a request that offers tools `answer_s` instead."""
     idle_s: float = 20.0
-    """Between two lines of an answer."""
+    """Between two lines of an answer; Ollama's adapter gives a request that offers tools
+    `answer_s` instead."""
     answer_s: float = 300.0
     """From sending a chat request to the end of its answer, by the clock: the caller's
     own time between two lines counts too. A full answer of 4,096 tokens in 300 seconds
