@@ -745,3 +745,84 @@ One account's free keys; times are UTC.
 ### 2026-12-04: the shipped model's longest answer needs 13.7 tokens a second in the 300 seconds
 
 The revision "the longest an answer may take" worked out that a full answer of 2,048 tokens in the 300 seconds is 6.8 tokens a second, and left under "Known, and left" that a machine that writes fewer doesn't finish one. Since this day the shipped model's longest answer is 4,096 tokens ([ADR 0013](0013-the-models-on-offer-are-a-file.md), revision of 2026-12-04, with what was counted and what it costs), which in the same time is 13.7 tokens a second. The 300 seconds stay as they are: an answer cut at them has written no fewer tokens than 2,048 allowed it at the same speed, and a slower machine's file raises the key, as before. The models file, the getting-started page and the model client's own note say the new figure.
+
+### 2026-12-07: a request that offers tools to an Ollama server has its answer's time alone
+
+The model's client gives a server three times for one request (`Timeouts` in `actio_llm.wire`): 90 seconds for the first line of its answer, or the models file's `begins_within_seconds` (the revision "a model is asked once more, and a server says how long it may take to begin"); 20 seconds between two lines, which no key of the file sets; and 300 seconds for the whole answer, or the file's `answers_within_seconds` (the revision "the longest an answer may take", whose "Known, and left" says "the time between two lines stays 20 seconds for every server"). The two shorter times take a silence for a server that is away, or that stopped.
+
+Ollama hands a call of a tool over whole, in one line, once the model has written all of it (`_Parser.feed` in `actio_llm.ollama`), and its stream says nothing while the model writes it. So a request that offers tools was cut while its model was working: after words, at 20 seconds of silence, as a `StreamInterruptedError`, which the gateway answers as "The answer broke off: nothing more of it came from the model's server. Try again in a moment.", counted for nothing, while the same request sent again meets the same; and with no word before the call, at the first line's 90 seconds, as a `ProviderUnavailableError`, a server taken for away while it writes. It shows only now: until the coding-agent eval ([ADR 0053](0053-coding-agents-are-scored-by-the-files-they-leave.md), "What the first runs found in the gateway") nothing asked the shipped model for calls of more than a few tokens. The client's recorded calls are `get_weather` with a city's name, and the coding agents' recipes were looked at on edits of files of a few lines.
+
+**Where the rule lives:**
+
+1. **In the catalog,** which builds each provider's client with its times.
+    - Con: the client is used without it too (`actio-llm chat`), and the catalog doesn't see a request: it could only give an Ollama's every request the longer times.
+2. **In `wire.stream_lines`,** which reads every answer's lines.
+    - Con: it knows a request's body alone, and nothing of which server hands a call over whole; the OpenAI-compatible adapter reads through it too.
+3. **In the Ollama adapter, by the request.** Chosen: it is the adapter of the one server known to hand a call over whole, and it has the request in hand. `stream_lines` stays as it is, and is handed other times for such a request.
+
+**Which requests:**
+
+1. **Every request to Ollama.** Not chosen.
+    - Con: it gives up the 20 seconds for the chat's turns, which offer no tools today, with nothing gained. Without tools Ollama streams every piece as it is written, a thought's too, and a silence of 20 seconds is a server that stopped.
+2. **Only a request that offers tools,** `ChatRequest.tools` not empty. Chosen. It goes by the tools offered, never by an earlier call and its result among the messages.
+
+**Which times go:**
+
+1. **The time between two lines alone.**
+    - Con: a call with words before it is silent after the first line, and a call with none is silent before it: a model that says "I'll write the file now." first would be given 300 seconds, and one that calls at once 90.
+2. **Both, the first line's and the silence's.** Chosen: one rule for both kinds of call.
+
+**What bounds it:** the answer's time, as it bounds every answer. With the first line not come when it is over, `ProviderUnavailableError`, "Ollama didn't start answering within 300 s", with nothing handed on, so a walk moves on to the model that stands in; after the first line, `TookTooLongError`. Both are what `stream_lines` did already when the answer's time was the shortest of its times.
+
+**How a longer silence is said:**
+
+1. **A key of the models file,** such as the two `…_within_seconds`, for the silence. Not chosen.
+    - Con: nothing measured asks for one. The two cloud providers' recorded calls came in one piece each too, but at their speed 20 seconds of silence is a call of several thousand tokens, and no such answer was seen cut; and a server that speaks OpenAI's API has a place for a call's pieces in its stream.
+2. **No key: the answer's time,** which `answers_within_seconds` says already. Chosen. No key of the models file is added, and none changes its checks.
+
+**What changed:**
+
+- **The Ollama adapter** (`actio_llm.ollama`): `Ollama.stream` hands `stream_lines` the times `_timed_for_whole_calls` gives it: for a request whose `tools` isn't empty, the adapter's own with `first_event_s` and `idle_s` each replaced by `answer_s`, and for any other the adapter's own. With `idle_s` equal to `answer_s`, the time between two lines is never over before the answer's, so a silence after the first line ends at the answer's end, as `TookTooLongError`; before the first line the shorter of the two times is the answer's. `Ollama.timeouts` still says the times the adapter was given, which the catalog's tests compare.
+- **As before:** a request that offers no tools, a load ahead (`Ollama.load`, which offers none), `wire.stream_lines`, the OpenAI-compatible adapter, the catalog and the times it gives each provider's clients, and the request the adapter sends, whose recorded exchanges pass untouched.
+- **What says so:** the adapter's module docstring and `stream`'s, `Timeouts`' two fields, the client's README, the catalog's `TIMEOUTS` and `ProviderEntry.begins_within_seconds`, the comments of the two keys in `config/models.toml`, the getting-started page, and the API's conventions (`conventions/api/models.md`, the rule "a model's server is given only so long for a whole answer"); and a revision of this day in [ADR 0036](0036-a-chat-completion-is-streamed-from-its-first-piece.md) and in [ADR 0045](0045-a-message-is-streamed-as-anthropics-api-streams-one-by-the-one-stream.md), whose reasons for no line that keeps a silent connection open said the 20 seconds.
+
+**Tests** (`packages/llm/tests/test_ollama.py`), with short times and a time limit of their own around every read that could wait:
+
+- a call after words, through a silence six times the time between two lines, handed on with the words and a finish of `tool_calls`, and the adapter still saying the times it was given;
+- a call with no word before it, after six times the time to begin, handed on with its finish;
+- with tools, words and a silence that never ends: `TookTooLongError`, exactly, once the answer's time is over, not before and within a second of the request, the words handed on and the connection closed;
+- with tools, a server that never begins: `ProviderUnavailableError`, exactly, naming the answer's seconds, once the answer's time is over and not at the time to begin, the connection closed;
+- a request that offers no tools, with an earlier call and its result among its messages, still ended by a silence between two lines as `StreamInterruptedError`;
+- a load that waits no longer than its time to begin, where the answer's time is sixty times as long: no test of a load held that before, so a load given the answer's time would have passed them all.
+
+The tests of a request without tools, of a load and of the catalog's times pass unchanged.
+
+**Known, and left,** each worked out from the rules unless it says what was seen:
+
+- **with tools, an Ollama server that takes a request and then says nothing,** hung or held by another program's answer, is noticed when the answer's time is over, 300 seconds, where it was 90 before the first line and 20 after it. A connection that drops is noticed at once, as before. What such an ending is, by the rules that were there already:
+    - **before the first line,** a server away, as before, only later: nothing is counted, the model's breaker counts a failure, and the model that stands in is asked;
+    - **after words,** no longer an answer that broke off, which cost nothing and counted as a failure at the model's breaker, but an answer cut at its time (the revision "the longest an answer may take"): the request is recorded `completed`, with `time_limit`, and counted by guess, its prompt and the words that came; the gateway's forms say `length`, `max_tokens` and `max_output_tokens`, with no call; and the try counts as answered at the breaker ([ADR 0031](0031-a-model-that-keeps-failing-is-asked-last.md)), which a server that hangs this way therefore never opens. The client can't tell that server from one that is writing a call: that is what the rule gives up;
+    - **the server's gate is held meanwhile:** Ollama writes one answer at a time unless its table says otherwise, so the chat's turns wait behind such a request for as long, where they waited 20 or 90 seconds at the most;
+- **in a chain whose model is on Ollama,** with tools, the model that stands in is asked after the answer's time, not after the time to begin;
+- **`begins_within_seconds` on an Ollama table** bounds a load ahead and a request without tools, not a request that offers tools;
+- **the gateway sends no line while a stream is silent** ([ADR 0036](0036-a-chat-completion-is-streamed-from-its-first-piece.md)): a program now waits in silence for as long as the call takes to write, up to the answer's time, and one whose own time limit for a silent stream is shorter hangs up first;
+- **the answer's time itself:** a call the model is still writing when it is over is lost whole, and `answers_within_seconds` raises it. After words it is the `TookTooLongError` above, an answer cut at its time, with nothing of the call in it; with no word before it, a `ProviderUnavailableError`, and the model that stands in is asked;
+- **a call the model is still writing at its longest answer is lost whole too,** and now reaches the program so: Ollama hands on nothing of a call that isn't whole, and ends its stream with one line, `done_reason` `length`. Seen after the change (Measured): a chat completion with `finish_reason` `length`, neither words nor a call, after 107.8 s, and 4,096 tokens counted for it, which the model did write. Before the change that request was the 503 at 90 seconds, which cost nothing. A request whose own `max_tokens` is shorter than its call meets the same, as it did before the change, whose times it never reaches: seen with `max_tokens` 200, `length` after 8.5 s, neither words nor a call, 200 tokens counted;
+- **a server that speaks OpenAI's API keeps the 20 seconds:** Groq and the Gemini API were each recorded sending a short call in one piece, and a long one was not looked at.
+
+#### Measured
+
+On 2026-12-07, on the development machine, with Ollama 0.40.16 and the shipped model `qwen3.5:4b-q4_K_M`; times are UTC.
+
+- **The coding-agent eval's pilot, 13:40 to 14:10** ([ADR 0053](0053-coding-agents-are-scored-by-the-files-they-leave.md), "What the first runs found in the gateway"): 12 of the 170 requests the gateway took ended as `StreamInterruptedError`, two in Claude Code's run of one task, four in a row in Cline's, which then gave up, five in Codex's, and one in a second run of Cline's. In the API's log from 13:30 to 17:17: 14 such endings, the pilot's twelve and the two of the measurement below, and no `ProviderUnavailableError`. The eval's own runs of that afternoon, from 14:36 on, had neither.
+- **One recorded request of Cline's, sent five times to Ollama's own API and five times through the gateway, in turns, that day:** at Ollama the stream was silent for 11.9, 18.2, 10.0, 20.9 and 26.0 s before the call came, with 483, 742, 486, 798 and 1,098 tokens written. Through the gateway two of the five ended with the error event exactly 20.0 s after the answer's last words, one was answered after 19.3 s of silence, and two were calls with no words before them.
+- **A call with no word before it, straight at Ollama's `/api/chat`, 17:19 to 17:22,** with one tool, `write_file`, `think: false`, the shipped window and longest answer, and a prompt of 374 and 375 tokens, read in 1.0 and 0.9 s. Asked for a module of about 60 lines, the stream's first line was the call, after 37.0 s, 1,267 tokens at 38.9 a second. Asked for about 250 lines, the first line was the call, after 94.8 s, 3,567 tokens at 38.0 a second, and asked the same again, after 95.2 s, 3,603 tokens at 38.2 a second: both past the first line's 90 seconds. Asked for about 400 lines, the model wrote to its longest answer, 4,096 tokens, and the stream's one line, after 108.9 s, was its last, `done_reason` `length`, with neither words nor a call: Ollama hands on nothing of a call that isn't whole.
+- **Through the gateway, before the change, 17:25 to 17:31:** the same request as a streamed chat completion. Asked for about 250 lines, once, the call came after 65.5 s, 2,498 tokens counted; asked for about 320, twice, after 81.5 and 64.4 s, 3,041 and 2,439 tokens: the model wrote shorter calls those three times. Asked for about 400 lines, once: HTTP 503 after 90.1 s, "The model's server can't be reached, or is too busy. Try again in a moment.", and the API's log: "the model failed (ProviderUnavailableError), and it is answered as model_unavailable". The model was writing: asked the same at its own API, it wrote for 108.9 s (above). That one request is what was seen of the first line's cut through the gateway.
+- **Six replays of one of the cut requests straight at Ollama** all ended with `done` and a call: no error of Ollama's own.
+
+**After the change,** through the stack rebuilt from the changed tree, 17:47 to 19:13:
+
+- **The request with no word before its call,** asked for about 400 lines, four times: the call came after 75.6, 94.2 and 101.8 s, 2,731, 3,591 and 3,700 tokens counted, two of the three past the 90 seconds that ended such a request before. Once the model wrote to its longest answer, and the chat completion ended after 107.8 s with `finish_reason` `length`, neither words nor a call, 4,096 tokens counted. With `max_tokens` 200, asked for about 60 lines: `length` after 8.5 s, neither words nor a call, 200 tokens counted. Asked for a sentence before its call, for about 250 lines, twice: the model wrote none either time; the call came after 59.7 s, 2,275 tokens, and once the answer ended as `length` after 107.1 s, 4,096 tokens.
+- **The recorded request of Cline's, five times at Ollama's own API and five through the gateway, in turns:** at Ollama the stream was silent for 13.1, 18.2, 22.7 and 16.3 s before a call after words, and one call came with no word before it. Through the gateway all five were answered with their call: three after 14.8, 16.9 and 13.0 s of silence after the answer's last words, and two with no word before them. None of the gateway's five was silent for more than 20 s after words that time: a silence longer than the old times was seen answered only before a first line, above.
+- **The API's log over those requests:** no warning.
+- **The coding-agent eval's whole run, 18:10 to 19:13,** five agents on eight tasks each ([ADR 0053](0053-coding-agents-are-scored-by-the-files-they-leave.md), revision of this day): of the 420 requests the gateway took, none ended as `StreamInterruptedError`, where the pilot had 12 of 170, and none as `ProviderUnavailableError` or `TookTooLongError`. 412 were answered, four of them hung up on by their agent at its task's time limit, and eight were refused as too long for the model's window.
