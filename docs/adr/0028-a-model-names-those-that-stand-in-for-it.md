@@ -826,3 +826,43 @@ On 2026-12-07, on the development machine, with Ollama 0.40.16 and the shipped m
 - **The recorded request of Cline's, five times at Ollama's own API and five through the gateway, in turns:** at Ollama the stream was silent for 13.1, 18.2, 22.7 and 16.3 s before a call after words, and one call came with no word before it. Through the gateway all five were answered with their call: three after 14.8, 16.9 and 13.0 s of silence after the answer's last words, and two with no word before them. None of the gateway's five was silent for more than 20 s after words that time: a silence longer than the old times was seen answered only before a first line, above.
 - **The API's log over those requests:** no warning.
 - **The coding-agent eval's whole run, 18:10 to 19:13,** five agents on eight tasks each ([ADR 0053](0053-coding-agents-are-scored-by-the-files-they-leave.md), revision of this day): of the 420 requests the gateway took, none ended as `StreamInterruptedError`, where the pilot had 12 of 170, and none as `ProviderUnavailableError` or `TookTooLongError`. 412 were answered, four of them hung up on by their agent at its task's time limit, and eight were refused as too long for the model's window.
+
+### 2026-12-08: Groq and the Gemini API send a long call whole too, and keep their times
+
+**Why now:** the revision of 2026-12-07 gave a request that offers tools its answer's time alone on Ollama, and left the cloud providers as they were, with "a long one was not looked at" of their calls. One of its reasons for no key of the file was that "a server that speaks OpenAI's API has a place for a call's pieces in its stream". The coding-agent eval's run on the cloud example ([ADR 0053](0053-coding-agents-are-scored-by-the-files-they-leave.md), revision "the eval on the cloud example") is the first that asks those models for calls of more than a few tokens, so a long call was looked at beside it.
+
+**What was seen,** on 2026-12-08 at 08:42 and 08:51 UTC, through the gateway with the cloud example's file, on free accounts: the request of the revision before, a streamed chat completion that offers one tool, `write_file`, and asks for a module written in one call, with each event's time kept.
+
+- **The Gemini API's flash-lite, `gemini-lite`, with no word before the call,** asked for about 600 lines, twice: nothing for 12.7 s and for 9.9 s, and then the whole answer at once, the call's arguments in one event, 21,262 and 16,666 characters, 5,415 and 4,150 tokens by the provider's count.
+- **The same model told to say a sentence first,** twice: the sentence within 0.7 s, then nothing for 10.6 s and for 9.7 s, then the arguments in one event, 19,613 and 18,355 characters, answers of 4,964 and 4,628 tokens. Some 420 to 440 tokens a second in the four.
+- **Groq's two models,** asked for about 150 lines with no word before the call: `groq-small` sent a first event after 0.7 s, nothing for 1.8 s, and the arguments in one event, 6,767 characters, its answer of 1,683 tokens over after 2.6 s; `groq-large` a first event after 0.5 s, nothing for 3.8 s, the arguments in one event, 7,315 characters, 1,800 tokens, over after 4.4 s. Told to say a sentence first, `groq-small` said none, and sent its call the same way, after 1.7 s of nothing.
+
+So neither provider uses the place OpenAI's stream has for a call's pieces: each sends a call whole, once the model has written it, as Ollama does, and its stream says nothing meanwhile.
+
+**What the times hold then.** The OpenAI-compatible adapter keeps all three: the table's time to begin, 30 seconds for both providers in the example; 20 seconds between two lines; and the answer's 300.
+
+- **Groq** begins within a second, and the silence after that is as long as the call takes, which the model's longest answer bounds: 2,048 tokens in the example, written in 2.35 to 4.65 s on 2026-12-01 (the example's file). Nowhere near the 20 seconds.
+- **The Gemini API, with no word before the call:** the call is the stream's first event, so the model has to write it within the table's time to begin, and its thought before it where the request asks for reasoning and the provider sends none of the thought. At the speed seen here, 30 seconds are a call of some 12,600 tokens, more than the model's longest answer in the example, 8,192. At the speed of 2026-12-01, when an answer of 8,192 tokens took the model 40.83 to 47.73 s, they are one of some 5,100 to 6,000. A longer call would be taken for a server away, `ProviderUnavailableError`, the gateway's 503, counted for nothing, and the same at the next try.
+- **The Gemini API, after words:** the 20 seconds bound the call, which no key of the file sets. At the speed seen here that is some 8,400 tokens, again more than the longest answer; at the speed of 2026-12-01, some 3,400 to 4,000, a file of several hundred lines in one call. A longer one would be an answer that broke off, `StreamInterruptedError`, at every try.
+
+**What the eval's run saw,** 08:46 to 10:00 UTC, the five agents on eight tasks each on `gemini-lite`, 362 requests asked with the run's key, two of them this look's own:
+
+- **22 ended as `ProviderUnavailableError`:** eight exactly 30.0 s after they were asked, and fourteen sooner, after 0.4 to 14.1 s, which is the provider's own refusal as too busy. Eighteen of the 22, the eight among them, fell between 09:17 and 09:43, and the model's breaker opened once in that time ([ADR 0031](0031-a-model-that-keeps-failing-is-asked-last.md)). In a single task before the run, two of Claude Code's nine requests ended so at 30.0 s, and the next try of each was answered within 19 s.
+- **Eight streams broke off,** `StreamInterruptedError`, all of them Codex's and all 1.5 to 4.4 s after they were asked: the provider ending a stream early, and none after a silence of 20 seconds.
+- **So no call was seen cut for the time it took to write.** What was cut at 30 seconds came in the stretch in which the provider refused others outright, and whether those eight were being written or never begun can't be told from here. Every agent asked again, and every task passed.
+
+**Options:**
+
+1. **The Ollama adapter's rule for these servers too:** a request that offers tools has its answer's time alone. Not chosen.
+    - Con: it gives up what the time to begin is for where it was just seen to matter: on a free account the Gemini API took requests and said nothing for 30 seconds, eight times between 09:27 and 09:43, and the agents asked again. With the rule, each of those would be waited on for 300 seconds, as every request of a coding agent offers tools; and in a chain, as `groq-large`'s, the model that stands in would be asked that much later;
+    - Con: no call was seen cut. One that would be is longer than any the look or the eval drew, at a speed half that of this day.
+2. **A key of the file for the time between two lines.** Not chosen now: it is what an installation would need for the case after words, and nothing measured asks for it yet.
+3. **Nothing: the times stay, and the pages say what they bound.** Chosen. An installation whose agents have a model write files of many hundred lines in one call raises `begins_within_seconds` on the table of that model, as the example's second table of the Gemini API has 120 seconds; the 20 seconds it can't raise.
+
+**What changed:** no source and no test. The example's models file says, under the two providers' times, that a call comes whole and what the time to begin then has to hold; and the getting-started page says it under `begins_within_seconds` and under a streamed call.
+
+**Known, and left:**
+
+- **on the Gemini API, a call that takes its model longer to write than the table's time to begin, its thought included, is a server away at every try,** and after words, one that takes longer than 20 seconds is an answer that broke off at every try, which no key of the file changes. Neither was seen: each is worked out from the two times and the speeds of two days;
+- **a request the Gemini API took and didn't begin to answer within the time to begin costs the agent that time,** and may count against the provider's day all the same: on 2026-12-01 `gemini-3.6-flash` refused for its day of 20 requests after 24 it had taken, 5 of them answered (the revision of 2026-12-03, Measured);
+- **the gateway sends nothing meanwhile,** as on Ollama (the revision of 2026-12-07).

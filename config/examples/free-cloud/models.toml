@@ -43,6 +43,17 @@ kind = "ollama"
 # 4.38 to 4.65 from its gpt-oss-120b, of 2,048 tokens; 40.83 to 47.73 from flash-lite,
 # of 8,192; and 87.7 from gemini-3.6-flash, once, of 8,188 tokens without reasoning,
 # 32.2 of them before it began.
+#
+# Both providers send a call of a tool whole, once the model has written it, and
+# nothing while it writes: on 2026-12-08 flash-lite's stream said nothing for 12.7
+# seconds before a call of 5,415 tokens, and for 10.6 seconds after a sentence, in an
+# answer of 4,964. So for a question that offers the model tools, as a coding
+# agent's does, the time to begin has to hold a whole call that comes with no word
+# before it, and the model's thought before that. Where agents have a model write
+# files of many hundred lines in one call, give its table more, as the second table of
+# the Gemini API's below has. A call after words has the client's 20 seconds between
+# two lines, which no key here sets:
+# docs/adr/0028-a-model-names-those-that-stand-in-for-it.md, revision of 2026-12-08.
 
 # Groq's OpenAI-compatible API. A key is made at https://console.groq.com/keys.
 [providers.groq]

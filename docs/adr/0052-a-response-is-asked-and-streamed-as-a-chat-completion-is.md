@@ -126,3 +126,43 @@ On the built stack (`make up`), through the proxy, with the shipped model, Qwen 
 **Seen,** the same day, on the stack built from that tree with the cloud example's models, Codex 0.144.5 by the recipe with `-m groq-small`, through the server between: three requests, where there had been 31. The first, 36.1 kB, was answered within 0.8 s, 7,159 tokens by Groq's count; the second met Groq's own 429, a wait of 50 s by the gateway's log, and was the gateway's 503 after 0.11 s; the third, the same request again, was the gateway's own 429 after 0.03 s, `Retry-After: 50`, and was not sent to Groq. Codex ended after 1.8 s with "ERROR: exceeded retry limit, last status: 429 Too Many Requests", the file as it was.
 
 So Codex still can't run on a model whose provider's minute holds fewer than two of its requests, as "What it leaves" says. What changed is that its tries no longer reach the provider, nor spend the gateway's count of the model's day.
+
+### 2026-12-08: the cloud example's profile turns Codex's goals off, and its instructions for the shipped model stay
+
+**Why now:** the revision "Codex was run through the gateway by a recipe" kept Codex's goals in the cloud example's profile, "since they are functions and the gateway takes them" (decision 4), left the wording of the instructions for the shipped model to the evaluation's figures, and had looked at Codex 0.174.0 on one task of the shipped model. The coding-agent eval ran 0.174.0 on eight tasks on each model on 2026-12-08 ([ADR 0053](0053-coding-agents-are-scored-by-the-files-they-leave.md), revision "the eval on the cloud example").
+
+**What the eval's run found.** The first of Codex's eight tasks on `gemini-lite` in that run ended with status 1, its file fixed: after the model's last words Codex printed, twice, the gateway's 400, "A function's result is the result of a call that an earlier item of `input` made: its `call_id` is the `call_id` of no call before it.", its `param` `input[30].call_id`. That request was not written down. Six more runs of the same task through a server that writes requests down drew no such refusal, so the item was looked for at a stand-in server, which answered Codex with a call of each function that Codex runs without a line of its own in print mode:
+
+- **after a call of `create_goal`, Codex 0.174.0 sends one item more than the call and its result:** `{"type": "function_call_output", "id": "fco_…", "name": "goal_objective", "namespace": "agent", "output": "Fix add in calc.py"}`, the goal's words, with no `call_id`, after the result of the call. It is in that request's `input` and in every later one's;
+- **`get_goal`, `update_goal`, `request_user_input`, `view_image` and `write_stdin` add none,** each sent back as a call and its result, and two calls in one answer as two calls and two results;
+- **Codex 0.144.5 adds none** after `create_goal` either;
+- **with `goals = false`,** neither version offers the three functions, and a call of one all the same is Codex's "unsupported call", sent back as a call and its result.
+
+So a model that makes a goal ends a session of 0.174.0's at the gateway: the item is the result of no call, the gateway refuses the request by this record's rule for a function's result, and the item stays in the conversation. Fifteen tasks of Codex's were run on `gemini-lite` that day with the profile as it was, and one met it.
+
+**Options:**
+
+1. **The gateway takes such an item.** Not done here. The item is of the API's own form: OpenAI's JavaScript SDK 7.65.0 types a function's result in a request with `call_id` optional, and with a `name` and a `namespace`, "of the tool that produced the output". The gateway takes a function's result by its call's `call_id` alone, so it is narrower than the API there.
+    - Con: what a model that is asked as a chat completion is should be handed for a result that no call of its own asked for, a message of its own, or nothing, is a decision of this form's, with its tests, and the eval doesn't need it once the profile has the line.
+2. **`goals = false` in the cloud example's profile too.** Chosen. The shipped model's profile has had the line since the recipe was written, for its window; with it the model is offered no goal to make. A person's own goals are off under the profile.
+
+**What changed:**
+
+- **The recipes page's cloud profile for Codex ends with `goals = false`,** and so does the eval's (`codex_profile` in `evals/agents/recipes.py`, which a test holds to the page byte for byte). The page says what the line is for, and under "What doesn't work" what a session without it meets. Decision 4 of the revision before no longer holds for the cloud example.
+- **No fixture changed.** `codex_loop_unsigned.json` is a request of 0.144.5's with the profile as it was, eight functions, the goals among them: it is still a request the gateway has to take, from a profile without the line.
+- **Nothing of the gateway changed.**
+
+**The instructions for the shipped model stay,** six sentences. The eval's two whole runs with them, 0.174.0 on eight tasks each: twelve of the sixteen tasks ended by themselves with status 0, and the files of all twelve passed; none said a fix that wasn't made. Four more runs of the recipes page's own task that day, two with each version, fixed the file each time. The three of twelve the revision before saw stand as seen.
+
+**Seen of 0.174.0 beside that,** which the revision before had not looked at:
+
+- **a cloud model:** eight tasks on `gemini-lite`, all passed, in 22.4 to 104.9 s and 7 to 17 requests a task, with eight streams that broke off and four requests answered 503, each asked again;
+- **its summary of a conversation,** on the shipped model: in two of the eight tasks Codex printed "context compacted" and went on;
+- **a refusal for now:** 0.174.0 waited as `Retry-After` said and asked again, 2.0 s, 3.0 s and once 154.0 s later, where 0.144.5 had ended its task at a 429 with `Retry-After: 50` (the revision "a request no model has room for isn't sent to a provider that said to wait"). So "Codex ends its task at a 429", under "What it leaves", is 0.144.5's;
+- **its plugins:** at a start with a new home both versions ask GitHub for them, which `plugins = false` under `[features]` turns off; the eval adds that line, and the recipe doesn't ([ADR 0053](0053-coding-agents-are-scored-by-the-files-they-leave.md), the same revision).
+
+**Known, and left:**
+
+- **the gateway refuses a function's result that names its tool and no call,** a form OpenAI's SDK types: so a session of Codex 0.174.0's with its goals on ends at the gateway once the model makes a goal, every request after it the 400 above. The recipe's line keeps the model from being offered one; a person who takes the line out meets it, and so would any program that sends that form;
+- **the eval's block of Codex on `gemini-lite` was run before the line,** and is to be run again (ADR 0053, the same revision);
+- **not looked at, as before:** a typed session on the cloud example, 0.174.0's typed sessions, Linux and Windows, the desktop app and the extension for an editor, an image, `codex review`.
