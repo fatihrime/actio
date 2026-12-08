@@ -2,8 +2,9 @@
 adds what a run nobody watches needs.
 
 The page's code blocks are read here, each under its agent's heading, and each recipe is
-held to them: byte for byte where it is a file (Codex's two profiles and its
-instructions, Continue's file), and word for word where it is a command or a variable,
+held to them: byte for byte where it is a file (Codex's two profiles, each with the one
+line the eval adds after it, and its instructions, Continue's file), and word for word
+where it is a command or a variable,
 each command split as a shell splits it, with the page's prompt, model and file in their
 places. The page's lines use the shipped model, `standard`, its window of 8,192 tokens,
 the stack at `http://localhost:8080` and `act_…` for the key; Codex's second profile and
@@ -14,6 +15,7 @@ follow, or the other way round, fails a test.
 
 import re
 import shlex
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -217,7 +219,7 @@ def test_codex_small() -> None:
     run = run_of("codex", prompt=page[-1])
     assert list(run.command) == page
     assert dict(run.files) == {
-        ".codex/actio.config.toml": profiles[0],
+        ".codex/actio.config.toml": profiles[0] + "plugins = false\n",
         ".codex/actio-instructions.md": instructions,
     }
     assert dict(run.env) == exported("Codex") | {"CODEX_HOME": str(HOME / ".codex")}
@@ -231,8 +233,30 @@ def test_codex_whole() -> None:
     ]
     run = run_of("codex", prompt=page[-1], model="gemini-lite", window=1_048_576, recipe="whole")
     assert list(run.command) == page
-    assert dict(run.files) == {".codex/actio.config.toml": profiles[-1]}
+    assert dict(run.files) == {".codex/actio.config.toml": profiles[-1] + "plugins = false\n"}
     assert dict(run.env) == exported("Codex") | {"CODEX_HOME": str(HOME / ".codex")}
+
+
+def test_codexs_one_line_is_named_once() -> None:
+    assert recipes.CODEX_UNATTENDED == "plugins = false\n"
+
+
+def test_codexs_one_line_turns_its_plugins_off_and_changes_nothing_else() -> None:
+    """The line is the last of the file, so it belongs to whichever table the page's
+    profile ends with: read as Codex reads the file, it must be `[features]`'s."""
+    profiles = [
+        block.text for block in SECTIONS["Codex"] if block.language == "toml" and block.indent == 0
+    ]
+    cases: list[tuple[Recipe, str, int, str]] = [
+        ("small", "standard", 8192, profiles[0]),
+        ("whole", "gemini-lite", 1_048_576, profiles[-1]),
+    ]
+    for recipe, model, window, profile in cases:
+        run = run_of("codex", prompt="", model=model, window=window, recipe=recipe)
+        page = tomllib.loads(profile)
+        assert "plugins" not in page["features"]
+        page["features"]["plugins"] = False
+        assert tomllib.loads(run.files[".codex/actio.config.toml"]) == page
 
 
 def test_codex_small_has_the_models_own_window() -> None:

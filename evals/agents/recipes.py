@@ -8,8 +8,8 @@ the very path the five go through.
 
 A recipe is the page's, as it is written there for print mode, plus only what a run
 nobody watches needs: a home of its own, a clean environment and the rest of what the
-runner gives every agent, and for each agent what `UNATTENDED` and the functions below
-add, each with its reason. `evals/agents/tests/test_recipes.py` holds each recipe to the
+runner gives every agent, and for each agent what `AIDER_UNATTENDED`, `CODEX_UNATTENDED`
+and the functions below add, each with its reason. `evals/agents/tests/test_recipes.py` holds each recipe to the
 page's code blocks, byte for byte where it is a file and word for word where it is a
 command or a variable, so that a change to the page that the eval doesn't follow, or
 the other way round, fails there.
@@ -221,18 +221,27 @@ def codex_profile(setting: Setting) -> str:
         "",
         "[features]",
         "multi_agent = false",
+        "goals = false",
     ]
-    if small:
-        lines.append("goals = false")
     return "\n".join(lines) + "\n"
 
 
+CODEX_UNATTENDED = "plugins = false\n"
+"""What Codex's profile is given beyond the page's, as one more line of its last table,
+`[features]`, so that a run nobody watches asks the network for nothing but the model.
+Every task has a home of its own, and at a start with a new home Codex asks GitHub for
+its plugins: `git ls-remote https://github.com/openai/plugins.git HEAD`, and a shallow
+fetch of that repository into its home. Seen of Codex 0.174.0 for 8 s beside its task,
+and of 0.144.5 by the folder it left; with the line neither asked, and each version's
+first request to the gateway had the same tools and messages."""
+
+
 def codex(setting: Setting) -> Run:
-    """Codex: the page's profile, and for the small window its instructions file, in the
-    `.codex` folder of the task's home, which `CODEX_HOME` names, so that nothing of the
-    person's own configuration or login is read; the key in its variable; and its
-    command for print mode."""
-    files = {".codex/actio.config.toml": codex_profile(setting)}
+    """Codex: the page's profile with `CODEX_UNATTENDED`, and for the small window its
+    instructions file, in the `.codex` folder of the task's home, which `CODEX_HOME`
+    names, so that nothing of the person's own configuration or login is read; the key
+    in its variable; and its command for print mode."""
+    files = {".codex/actio.config.toml": codex_profile(setting) + CODEX_UNATTENDED}
     if setting.recipe == "small":
         files[".codex/actio-instructions.md"] = CODEX_INSTRUCTIONS
     return Run(
