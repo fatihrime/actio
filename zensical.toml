@@ -20,6 +20,7 @@ nav = [
   { "Architecture" = "architecture.md" },
   { "Development" = "development.md" },
   { "Performance" = "performance.md" },
+  { "Known limitations" = "known-limitations.md" },
   { "How AI is used" = "ai-workflow.md" },
   { "Reference" = [
     { "fakellm" = "reference/fakellm.md" },
