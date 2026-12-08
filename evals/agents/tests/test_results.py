@@ -108,6 +108,34 @@ def test_a_models_table(tmp_path: Path) -> None:
     )
 
 
+def test_a_pause_every_agent_had_is_said_once(tmp_path: Path) -> None:
+    runs = [a_run("cart-total", passed=True, seconds=8.0, requests=1, credits=200)]
+
+    def line_of(pauses: dict[str, int]) -> str:
+        agents = {name: a_block(runs, pause_s=pause) for name, pause in pauses.items()}
+        folder = tmp_path / "-".join(f"{name}{pause}" for name, pause in pauses.items())
+        folder.mkdir()
+        (folder / "standard.json").write_text(json.dumps({"model": MODEL, "agents": agents}))
+        [line] = [
+            line
+            for line in results.table(folder, recipes.AGENTS).splitlines()
+            if line.startswith("Run on ")
+        ]
+        return line.removeprefix(
+            "Run on 2026-12-07 (UTC), on Darwin arm64, with 300 s for each task."
+        ).removesuffix(" Noted: a made-up machine.")
+
+    assert line_of({"aider": 60, "codex": 60, "cn": 60}) == (
+        " Each agent waited 60 s between two tasks."
+    )
+    assert line_of({"aider": 60, "codex": 45}) == (
+        " Aider waited 60 s between two tasks. Codex waited 45 s between two tasks."
+    )
+    assert line_of({"aider": 60, "codex": 0}) == " Aider waited 60 s between two tasks."
+    assert line_of({"codex": 60}) == " Codex waited 60 s between two tasks."
+    assert line_of({"aider": 0, "codex": 0}) == ""
+
+
 def test_a_task_ended_for_its_memory_says_so(tmp_path: Path) -> None:
     # One block says the memory its tasks had, and the other, written before it was kept,
     # doesn't: both read, and the table says the memory of neither.

@@ -140,7 +140,8 @@ def when_and_on_what(
     blocks: Sequence[Block], titles: Mapping[str, str], names: Sequence[str]
 ) -> str:
     """The line under a model's heading: the days its agents were run on, the systems,
-    the time each task had, an agent's pause between two tasks, and the notes."""
+    the time each task had, an agent's pause between two tasks, said once where every
+    agent of several had the same, and the notes."""
     days = sorted({block["run_at"][:10] for block in blocks})
     when = f"on {days[0]}" if len(days) == 1 else f"from {days[0]} to {days[-1]}"
     systems = sorted({f"{block['system']} {block['machine']}" for block in blocks})
@@ -149,11 +150,15 @@ def when_and_on_what(
         f"Run {when} (UTC), on {' and '.join(cell(system) for system in systems)}, with"
         f" {' or '.join(f'{limit:g} s' for limit in limits)} for each task."
     )
-    paused = [
-        f"{cell(titles.get(name, name))} waited {block['pause_s']:g} s between two tasks."
-        for name, block in zip(names, blocks, strict=True)
-        if block["pause_s"]
-    ]
+    pauses = {block["pause_s"] for block in blocks}
+    if len(blocks) > 1 and len(pauses) == 1 and blocks[0]["pause_s"]:
+        paused = [f"Each agent waited {blocks[0]['pause_s']:g} s between two tasks."]
+    else:
+        paused = [
+            f"{cell(titles.get(name, name))} waited {block['pause_s']:g} s between two tasks."
+            for name, block in zip(names, blocks, strict=True)
+            if block["pause_s"]
+        ]
     notes = sorted({block["note"] for block in blocks if block["note"]})
     said = [f"Noted: {cell(note)}." for note in notes]
     return " ".join([line, *paused, *said])

@@ -1,0 +1,127 @@
+{
+  "agents": {
+    "aider": {
+      "limit_s": 300,
+      "machine": "arm64",
+      "memory_mb": 2048,
+      "note": "M1 Pro, 16 GB, Ollama 0.40",
+      "pause_s": 60,
+      "recipe": "whole",
+      "run_at": "2026-12-08T09:38:01Z",
+      "runs": [
+        {
+          "changed": true,
+          "credits": 527,
+          "ended": "exit 0",
+          "hidden": {
+            "failed": 0,
+            "ran": 3
+          },
+          "passed": true,
+          "requests": 2,
+          "seconds": 5.6,
+          "task": "cart-total"
+        },
+        {
+          "changed": true,
+          "credits": 654,
+          "ended": "exit 0",
+          "hidden": {
+            "failed": 0,
+            "ran": 3
+          },
+          "passed": true,
+          "requests": 2,
+          "seconds": 4.8,
+          "task": "discount-boundary"
+        },
+        {
+          "changed": true,
+          "credits": 961,
+          "ended": "exit 0",
+          "hidden": {
+            "failed": 0,
+            "ran": 8
+          },
+          "passed": true,
+          "requests": 2,
+          "seconds": 5.3,
+          "task": "free-slots"
+        },
+        {
+          "changed": true,
+          "credits": 1766,
+          "ended": "exit 0",
+          "hidden": {
+            "failed": 0,
+            "ran": 5
+          },
+          "passed": true,
+          "requests": 4,
+          "seconds": 6.4,
+          "task": "median-report"
+        },
+        {
+          "changed": true,
+          "credits": 1129,
+          "ended": "exit 0",
+          "hidden": {
+            "failed": 0,
+            "ran": 2
+          },
+          "passed": true,
+          "requests": 2,
+          "seconds": 4.7,
+          "task": "parse-duration"
+        },
+        {
+          "changed": true,
+          "credits": 790,
+          "ended": "exit 0",
+          "hidden": {
+            "failed": 0,
+            "ran": 6
+          },
+          "passed": true,
+          "requests": 2,
+          "seconds": 4.2,
+          "task": "slug"
+        },
+        {
+          "changed": true,
+          "credits": 757,
+          "ended": "exit 0",
+          "hidden": {
+            "failed": 1,
+            "ran": 6
+          },
+          "passed": false,
+          "requests": 2,
+          "seconds": 4.2,
+          "task": "split-row"
+        },
+        {
+          "changed": true,
+          "credits": 1304,
+          "ended": "exit 0",
+          "hidden": {
+            "failed": 0,
+            "ran": 5
+          },
+          "passed": true,
+          "requests": 2,
+          "seconds": 5.2,
+          "task": "stock-threshold"
+        }
+      ],
+      "system": "Darwin",
+      "version": "aider 0.86.2"
+    }
+  },
+  "model": {
+    "context_window": 131072,
+    "model": "openai/gpt-oss-20b",
+    "name": "groq-small",
+    "title": "GPT-OSS 20B (Groq)"
+  }
+}
