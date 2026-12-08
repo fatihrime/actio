@@ -18,6 +18,6 @@ Actio is a self-hostable, local-first AI platform. It will combine:
 - **[Architecture](architecture.md):** how the pieces fit together, today and as planned.
 - **[Development](development.md):** the toolchains, checks, tests and conventions.
 - **[Performance](performance.md):** the numbers the page and the API are held to, how they are measured, and what the measuring has found.
-- **[Known limitations](known-limitations.md):** what Actio is known to do badly, slowly, roughly or not at all, in the chat and with its models, each with the decision record that holds it, where one does.
+- **[Known limitations](known-limitations.md):** what Actio is known to do badly, slowly, roughly or not at all, in the chat, with its models, at the developer gateway, in an installation and with the coding agents, and what was never tried, each with the decision record that holds it, where one does.
 - **[How AI is used](ai-workflow.md):** how an AI assistant helps build Actio, and how its work is checked.
 - **[Decisions](adr/index.md):** the architecture decision records, with the options weighed for each.
