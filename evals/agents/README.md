@@ -8,7 +8,7 @@ The eval runs each coding agent that the [recipes page](https://fatihrime.github
 - **One attempt (pass@1):** each agent runs each task once on a model, with no second try, and with a time limit, 300 s unless `--limit` says otherwise. An agent still working at the limit is ended, recorded as `timeout`, and scored by its files all the same.
 - **The figures:** for each agent, how many tasks passed, and over its tasks the medians of three figures, with the credits of all its tasks together:
     - **seconds**, from the agent's start to its end, or to the limit;
-    - **requests** and **credits**, the gateway's own count: what `GET /api/key` says the key spent, before the agent started and after it ended. A request the gateway refused, or whose model failed, cost nothing and isn't among them, so an agent may have asked more often than its figure says.
+    - **requests** and **credits**, the gateway's own count: what `GET /api/key` says the key spent, before the agent started and after it ended. A request the gateway refused, or whose model failed, cost nothing and isn't among them, but for the three failures the gateway counts for what the model wrote: a call required and not made, an answer the provider refused for the model's use of tools, and a call of a tool by a model that was offered none. So an agent may have asked more often than its figure says.
 - **What it doesn't measure:**
     - **tokens:** the gateway says none for a key, so the eval has none to say;
     - **more than one attempt:** with eight tasks, one task is 12.5 points of a pass rate, and one attempt says nothing of how often an agent does a task, which the recipes page saw vary from run to run;
