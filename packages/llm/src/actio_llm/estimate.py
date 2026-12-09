@@ -20,9 +20,9 @@ whose tokenizer splits Turkish and Japanese finer and keeps digits together. The
 is in this package's README. Counting bytes alone, at three to a token, gave 0.46 for
 that JSON: under half.
 
-So the guess can be a third out either way, because tokenizers differ. A caller that
-must not come out short adds its own margin, and corrects itself with the provider's
-count when one arrives.
+So the guess can be as much as a third under or a half over, because tokenizers differ.
+A caller that must not come out short adds its own margin, and corrects itself with the
+provider's count when one arrives.
 
 A thought's signature that an earlier call of a tool is sent back with is guessed at
 apart (`signature_tokens`), by the third rule alone, four bytes to a token: only a model

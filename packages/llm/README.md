@@ -261,7 +261,7 @@ prompt_tokens(prompt)  # 31, with what a chat template writes around the two mes
     | `qwen3.5:4b` | 1.05 | 0.90 | 1.11 | 1.26 | 1.06 |
     | `granite4:micro` | 1.05 | 0.70 | 1.16 | 0.66 | 1.47 |
 
-- **It can be a third out either way,** because tokenizers differ. Counting bytes alone, at three to a token, came out at 0.46 for the JSON: under half. A caller that must not come out short adds its own margin, and uses the provider's count when one arrives.
+- **It can be as much as a third under or a half over,** because tokenizers differ. Counting bytes alone, at three to a token, came out at 0.46 for the JSON: under half. A caller that must not come out short adds its own margin, and uses the provider's count when one arrives.
 
 ## Not here yet
 
