@@ -225,3 +225,22 @@ The decision chose Ollama for local models, and [ADR 0013](0013-the-models-on-of
 ### 2026-12-06: a request's instructions are sent as one, before the conversation
 
 The adapter wrote each instruction of a request, every neutral `System`, as a message of the role `system` at its place among the others, which this record didn't say ("A neutral chat format", under "Decision"). That no longer holds ([ADR 0047](0047-a-requests-instructions-reach-its-model-as-one-before-the-conversation.md)): it sends every `System` of a request as one message of the role `system`, first, their contents in their order with a blank line between, as the OpenAI-compatible adapter does, by the one function of the neutral format. Measured on 2026-12-06, the shipped model, `qwen3.5:4b-q4_K_M`, given one instruction before the conversation and one before its last question, followed both in 1 answer of 11 with each at its place, and in 11 of 11 joined. A request with one `System`, first, is written as before, and the recorded exchanges are as they were. A conversation that gains an instruction on its way is read anew once by the server, whose kept prompt no longer begins as the next one does: 8.1 s for 3,077 tokens, where with the instruction at its place 1.4 to 1.6 s for 3,081.
+
+### 2026-12-09: what a kept connection saves a first word: the handshake, about a fifth of its time, and nothing else
+
+The revision "a connection to a model's server is kept" says under "Measured after the change": "What that saves is the handshake of 7. In these six answers each, the time to a first piece varied by more than a handshake takes, 125 to 305 ms at Groq and 863 to 2,009 ms at the Gemini API, so the saving doesn't show in them." Measured on 2026-12-01, on `0273673`, with one account's free keys, on a MacBook Pro (M1 Pro, 16 GB), through the catalog's own client from the machine itself, not through a stack, by a script outside the repository: thirty pairs of short questions at each provider, to Groq's `openai/gpt-oss-20b` and to the Gemini API's `gemini-3.5-flash-lite`. In each pair the same question went on a client that had asked a moment before, whose connection was kept, and on a client built for it, which makes a connection as the product's does after a minute of nothing; which went first changed with every pair. The HTTP client's own trace said, inside each request, whether a connection was made and when it was ready: every "kept" question went out on the kept connection and every "new" one made its own, 0 of 122 otherwise, and all were answered.
+
+| Milliseconds, the middle (the quarters) | Groq, `gpt-oss-20b` | the Gemini API, flash-lite |
+|---|---|---|
+| the first piece, kept connection | 307 (149 to 358) | 554 (495 to 606) |
+| the first piece, new connection | 393 (238 to 513) | 715 (657 to 783) |
+| the connection made, TCP and TLS, inside the new ones | 85 (72 to 128) | 154 (130 to 188) |
+| a new one's first piece less its own connection | 301 (141 to 356) | 550 (499 to 603) |
+| new less kept, pair by pair | +97; new the later in 23 of 30 | +153; new the later in 29 of 30 |
+
+- **Take the connection's own time off a new one's first piece, and it is the kept one's,** to within 6 ms at the middle, at both providers. So what the kept connection saves is the handshake: 85 ms of 393 at Groq and 154 ms of 715 at flash-lite, about a fifth of a first piece's time each.
+- **A provider's own time to its first piece still varies by more than that between two questions,** 97 to 632 ms at Groq on the kept connection: which is why six answers each couldn't show it.
+
+The machine's load was 3.1 before Groq's half, 4.0 after it, and 8.1 after the Gemini API's, which ran beside another measurement, of the list of models, each of the two asking a provider and waiting, while Spotlight was indexing, at 116 % and 68 % of a core.
+
+**Still not measured:** other models, and other questions than short ones.

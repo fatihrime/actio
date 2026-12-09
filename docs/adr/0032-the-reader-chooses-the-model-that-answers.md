@@ -651,3 +651,35 @@ Two more things of the same revisions were looked at again that day, by the supe
 ### 2026-12-02: the row of a model that nothing stands in for says that it keeps failing, end to end
 
 The last sentence of the revision above, that "Keeps failing" "still has no test through the stack", no longer holds. The end-to-end stack offers the fake as `lone`, under a name of its own on the fake's provider, with nothing to stand in for it, and `apps/web/e2e/breaker.spec.ts`'s second test has the fake fail questions to it until the list says that it keeps failing, each given to it all the same as its chain's only model. Lone's row in the menu then says "Keeps failing." before its cost; one more failing question changes nothing, and a plain question that `lone` answers closes the breaker, after which the row says its cost alone. The reasons and the margins are in [ADR 0017](0017-end-to-end-tests-on-the-real-stack.md), revision "a model that nothing stands in for keeps failing, and its row says so".
+
+### 2026-12-09: with cloud models, what the list takes since a provider's connection is kept, and the menu's costs in three engines
+
+Two measurements of this record's revisions are older or narrower than what was seen since: the list's time with cloud models, measured before a provider's connection was kept ([ADR 0007](0007-local-models-through-ollamas-native-api.md), revision "a connection to a model's server is kept"), and the menu's costs, with no cloud model and in one engine. Each was made again on 2026-12-01, on `0273673`, with one account's free keys, on a MacBook Pro (M1 Pro, 16 GB), on a scratch stack built from the tree with the cloud example's five models, by scripts outside the repository: the list's own time by requests as a guest through the proxy, and the page and the menu in Chromium, Firefox and WebKit as Playwright drives them.
+
+**The list.** The revision "a conversation's read names the models on offer, and an answer's line names its model from the first draw" has under "Measured" the list itself taking "358 to 2,484 ms" at 8 loads before it, and "330 to 589 ms: the providers' own pace that hour" after it; and under "Known, and left", "**the picker's button and the switch for reasoning still come with the list;**". A model's status is reused for 15 s, and older than that the list asks every model's server and waits for all; a provider's connection is kept 60 s.
+
+| `GET /api/models`, the whole request, as a guest through the proxy | Loads | Took |
+|---|---|---|
+| right after another load: every status fresh | 22 | 5 to 15 ms, the middle 7 |
+| 17 s after the last: the providers asked, on kept connections | 12 | 242 to 343 ms, the middle 259 |
+| 65 s after the last: the providers asked, on new connections | 6, and the first, 375 ms | 340 to 421 ms, the middle 380 |
+
+- **Whose time it is:** on a kept connection Groq's own list took 221 to 281 ms in 39 of 40 asks, the Gemini API's 108 to 172 ms in 38 of 40, and Ollama's, from the API's container, 25 to 57 ms. The list waits for the slowest, so it is Groq's quarter of a second, and a handshake more after a minute of nothing.
+- **Inside the page,** a new guest's first visit with the statuses stale, four loads an engine: the page asks for the list once, 102 to 263 ms after the navigation began, and the list came 240 to 311 ms later in 9 of 12 loads, and 1,343, 1,532 and 1,770 ms later in the other 3, one in Chromium and two in Firefox. The picker's button was there 4 to 17 ms after the list: 358 to 526 ms after the navigation in 9 of 12, and 1.46 to 1.89 s in 3.
+- **The slow ones are a provider's or the network's:** of the 80 asks straight at the two providers' lists, one of the Gemini API's took 889 ms, and one of each took 3,806 ms in the same moment; none of the table's 41 loads was slow.
+
+So the item stands, and the picker's button has its times now: 358 to 526 ms after the navigation in 9 loads of 12, and 1.46 to 1.89 s in the other 3. The switch for reasoning, which comes with the list too, was not timed apart.
+
+**The menu's costs.** The revision "the list says what a model costs, and the menu's rows say it where the models differ" has under "Measured" "**With real models,** on the stack of `make up` …": two local models and one at an address nothing listens at, "In Chromium:". The same look on this stack's five models, with three different prices set for it, where the example gives the five one price, so that its menu says no cost; twenty checks an engine, each of which held in the three:
+
+| The row | Says, in each engine |
+|---|---|
+| Qwen 3.5 4B, GPT-OSS 120B (Groq), Gemini 3.6 Flash | "1 credit a token written, 0.25 read" |
+| GPT-OSS 20B (Groq) | "Free" |
+| Gemini 3.5 Flash-Lite | "1 credit a token" |
+
+- **Each row was 48 px high** in each engine, its two lines 20 and 16.
+- **One question to each of the two cloud models at a price of its own, chosen in the menu,** in each engine: Groq's 20b read 132 tokens and wrote 41, 39 and 38, for 0 credits; flash-lite read 121, 120 and 119 and wrote 23, 23 and 18, for 144, 143 and 137 credits, what one credit a token makes of them. The line under each answer said the credits and the model: "0 credits · answered by GPT-OSS 20B (Groq)", "144 credits · answered by Gemini 3.5 Flash-Lite".
+- **The other checks of that look held too,** on this list: no row but the five, a row found by its title alone, the menu inside the window at 1100 by 800 without scrolling inside itself, at 320 px wide in light, dark and forced colours with no line past its row, at 360 px high with the checked row in view, and no error of the page.
+
+**Still not known:** whose the slow ones were, a provider's or the network's.
