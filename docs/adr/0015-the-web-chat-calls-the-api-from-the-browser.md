@@ -1235,3 +1235,18 @@ Made on purpose, the text put into the box by the element's prototype setter, wi
 - **Older turns have no count,** and keep the old rule's words.
 
 **Why now, and not at the start:** the rate came on 2026-11-23, and was measured with Ollama, which says its own time. The Gemini API's models came two days later, with ADR 0027, which named the fault and left it.
+
+### 2026-12-09: what a key costs under a long conversation, measured
+
+**What was left.** The revision "the box's text is the browser's own, and no draw writes it" says under "What it leaves": "`Chat` is no longer drawn at every key, only when the box goes from blank space to words, or back. What that saves was not measured." **Measured** at the performance run of 2026-12-09, the build before that change, `64b6538`, in turns with `0c52cc4`, in Chromium 158, Firefox 159 and WebKit 27.2: forty-one letters typed into the box, one every 60 ms, under 600 messages, four tries a build and engine, and twelve tries a build more in Chromium, in turns.
+
+| | Before the change (`64b6538`) | After it (`0c52cc4`) |
+|---|---|---|
+| Chromium: the page's script for the 41 keys, by the browser's own count | 97 to 111 ms in the four tries, 70 to 108 ms in the twelve | 34 to 39 ms, and 26 to 39 ms |
+| Chromium with the CPU slowed four times: the same | 115 to 118 ms | 32 to 39 ms |
+| Chromium: layouts and style passes for the 41 keys | 44 and 44 | 44 and 44 |
+| WebKit: a key's own task, the mean of 41 | 1.22 to 1.37 ms | 0.59 to 0.68 ms |
+| Firefox: the same | 3.93 to 4.32 ms | 1.17 to 2.2 ms |
+| A key to its paint, 95 of 100, Chromium's over the four tries and the twelve together | Chromium 19.4 to 23.8 ms, WebKit 18 to 19 ms, Firefox 10 ms | Chromium 21.6 to 26.9 ms, WebKit 17 to 20 ms, Firefox 6 to 10 ms |
+
+**So a key cost the page 1.7 to 2.7 ms of script in Chromium, and costs 0.6 to 0.9 ms now;** about 0.65 ms less in a task of WebKit's that was 1.3 ms, and some 2.5 ms less in Firefox's of 4. **No key was over a frame before, and none is now:** the change took away a draw that a reader could not have seen. **Chromium's key to its paint reads a few milliseconds later after the change at 95 of 100,** 24.7 to 26.9 ms against 19.6 to 23.3 in the four tries, **and that is not work:** the twelve tries took each key's lag apart, and the part inside the frame is the same on both builds, 0.8 to 1.5 and 0.9 to 1.6 ms of a mean of 11.1 to 16.4 and 13.3 to 17.7 ms, and so is the part before the input event, 0.8 to 1.4 and 0.9 to 1.5 ms; what differs from try to try, by up to 5 ms on either build, is the wait for the next frame, 9.2 to 14.4 and 11.3 to 15.1 ms.

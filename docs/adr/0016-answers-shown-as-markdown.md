@@ -705,3 +705,15 @@ No frame got longer. A long conversation takes longer to be whole on the page, b
 #### Why now, and not at the start
 
 Chromium hid it. The performance runs time the frames of a long conversation in all three browsers, and ask in Firefox and WebKit whether a reader's wheel is kept while older messages come in, not whether the page moves by more than the wheel when a block of code comes into view. It showed when a reader's place had to be found again to the pixel.
+
+### 2026-12-09: what the rule costs a window resized, or light and dark changed
+
+The revision above measured what the rule costs a conversation's opening, and no frame got longer. It didn't measure a window made narrower or wider, or light and dark changed, where the rule does cost. **Measured** at the performance run of 2026-12-09, on `0c52cc4`, in Chromium 158, Firefox 159 and WebKit 27.2, under a conversation of 600 messages with 200 blocks of code in it: the window to 1,000 px wide and back to 1,440, and the system's setting to dark and back to light, each change four times as the page is, four times with the rule taken out by the probe, and four times with the rule put back. The longest frame, with the rule, in its eight tries:
+
+| | To 1,000 px wide | Back to 1,440 | The system goes dark | Back to light |
+|---|---|---|---|---|
+| Chromium | 133 to 167 ms | 133 to 167 ms | 167 to 200 ms | 150 to 183 ms |
+| WebKit | 78 to 104 ms | 87 to 107 ms | 268 to 296 ms | 265 to 302 ms |
+| Firefox | 91.6 to 92.5 ms | 91.6 to 103.3 ms | 108.5 to 141.7 ms | 116.7 to 133.5 ms |
+
+Without the rule: Chromium 83 to 117 ms for each of the four; WebKit 69 to 76 and 48 to 72 ms for the width, and 249 to 265 ms for the system's setting; Firefox 83 to 92 and 83 to 100 ms, and 100 to 133 ms. **So the rule costs Chromium some 50 to 80 ms of each of the four, WebKit some 20 to 40 ms of each, and Firefox next to nothing.** It stays: without it the page jumps under a reader who goes up through code, and a place inside code can't be found again (the revision above), where this is one frame of a change a reader makes now and then. Since this run, [the performance page](../performance.md) holds a number for that frame: no more than 350 ms, in all three engines, at the machine's own speed.

@@ -171,3 +171,53 @@ On 2026-12-06, on the running stack, through the proxy (`make up`; the shipped c
 **Mistakes planted,** one at a time, in scratch copies of the tree, 29: in the read (what is left without what is held, or under nothing; a read that gives back the holds that ran out, raises, names the account in its line, says no line, or asks Valkey for a plan without windows); in what the headers say (the moment cut and not rounded up, the limit and what is left under each other's names, what is used for what is left, a cost of nothing left out, a reset for a session that isn't open); in when the read is made and for whom (at the request's own moment, for a program that hung up, by the plan for accounts); in the cost (said on a stream that has begun, on no stream of no piece, on no request that cost nothing, asked of a row that couldn't be written); in which answers say it (none on a whole answer, a stream, a failure, the usage limit's refusal; a cost on that refusal; a problem's own headers lost; the pace's lost on a whole answer and on a stream); and two in the description. A first pass, before the review's fixes, had one that failed nothing: a stream that has begun saying its cost once its outcome is in. No test had a stream whose request ended before its windows were read. The test of it was written after that pass, and on the final source and tests each of the 29 failed a test.
 
 **Not measured:** an answer delayed by a Valkey that hangs when the windows are read; the read while many answers are written at once; and a plan changed while a model writes.
+
+## Revisions
+
+### 2026-12-09: the read beside many answers, and a Valkey that says nothing, measured
+
+The first two things under "Not measured" were measured at the performance run of 2026-12-09, on `0c52cc4`: a stack of the production build with the fake model, the models' limits out of reach, in Docker's VM with 10 CPUs and 8 GB, on the same machine, asked without a browser by scripts that are not in the repository.
+
+- **What the read asks of Valkey,** counted with ten answers at once of each of the gateway's three forms: one transaction an answer, beside the three scripts an answer ran before. For ten answers, 30 `EVALSHA`, as before, and beside them 10 `MULTI`, 10 `HGETALL`, 10 `HGET` more, 40 where there had been 30, and 10 `EXEC`; the same in each form.
+- **The gateway's rate with the read and without,** in turns. The read was taken away by a scratch copy of `actio/usage/limits.py` mounted over the installed one, in which an account's windows were read once and every later answer was told the same ones, so that the headers were written as ever and only the read was gone. The tree, the copy, the tree, the copy, each started anew and asked six bursts of 200 whole answers at once and three of 200 streamed, a key each. The CPU time of the thread the API's event loop runs in, for each request, and the times of the bursts, least / middle / most:
+
+    | | With the read, the tree | Without |
+    |---|---|---|
+    | 200 whole at once, twelve bursts | 6.14 / 6.42 / 6.70 ms | 6.11 / 6.26 / 6.58 ms |
+    | 200 streamed at once, six bursts | 6.65 / 6.81 / 7.16 ms | 6.64 / 6.91 / 6.95 ms |
+    | A burst of 200 whole, until the last was answered | 1,280 / 1,336 / 1,395 ms | 1,275 / 1,310 / 1,372 ms |
+    | The status of 200 streamed, the bursts' middles | 645 to 682 ms | 618 to 684 ms |
+
+    **Nothing beyond the spread:** the middles are 0.16 ms apart one way for whole answers and 0.10 ms the other way for streamed ones, where one start's bursts differ by half a millisecond among themselves. All 7,200 answers of the four starts were whole, and the API's log held no warning.
+
+- **The read's own time,** by a second scratch copy of the module, which noted each read from its call to the moment its caller went on, least / middle / 95 of 100 / most:
+
+    | | The read took |
+    |---|---|
+    | Alone, whole answers 100 ms apart | 0.24 / 0.36 / 0.49 / 0.95 ms |
+    | Alone, streamed | 0.36 / 0.58 / 0.87 / 1.01 ms |
+    | 50 whole at once | 0.23 / 1.96 / 2.72 / 3.16 ms |
+    | 200 whole at once, by fifties | the middles 2.34 to 3.41 ms, 95 of 100 3.29 to 8.56 ms, the most 14.48 ms |
+    | 50 streamed at once | 3.04 / 7.02 / 11.16 / 12.72 ms |
+    | 200 streamed at once, by fifties | the middles 4.62 to 11.60 ms, 95 of 100 7.54 to 15.43 ms, the most 15.80 ms |
+    | 50 paced streams begun at once | 0.24 / 1.84 / 7.72 / 8.16 ms |
+
+    **Alone it is the figure under "Context" and a little more,** which was 3,000 reads one after the other by a script in the API's container. **Inside a burst a read waits its turn in the one event loop,** 2 to 12 ms at the middle and 16 at the most, between a streamed answer's first piece and its headers. It is time the burst spends either way: the status of 200 streamed answers comes at 645 to 682 ms with the read and 618 to 684 without.
+
+- **A Valkey that says nothing:** its container paused (`docker pause`) 1.0 s after a request was sent, so after its credits were held and before the model's first piece, which the fake model was told to hold back 3 s, and let go after 20 s. A streamed answer with Valkey as ever first, then one streamed and one whole, on a plan of 2,000,000,000 credits a session:
+
+    | | The status | The answer's end | Its headers |
+    |---|---|---|---|
+    | Streamed, Valkey as ever | 3,220 ms | 5,677 ms | the windows' six `x-usage-` headers |
+    | Streamed, Valkey paused | 5,214 ms | 7,687 ms | no `x-usage-` header |
+    | Whole, Valkey paused | 9,717 ms | 9,719 ms | `x-usage-cost: 25` alone |
+
+    - **Streamed: the status and the first words came 2.0 s late,** at the read's time limit, with its line, `usage: the windows an answer says couldn't be read in Valkey (TimeoutError)`, **and the stream's last events 2.0 s late too,** so that it ended 2.0 s late, held until the settle gave up, with its line, `usage: reservation … is in the ledger with 25 credits, and couldn't be settled in Valkey (TimeoutError)`, written the millisecond the body ended. The answer was whole, 14 events, and 200.
+    - **Whole: 4.0 s late,** the settle's two seconds, then the read's, the two lines in that order, 2.01 s apart; and it said what it cost.
+    - **No second 2 s to connect anew was met,** which "What it leaves" expects: a paused container keeps its connections, so each call ran into the one time limit.
+    - **Afterwards** the next answer said the windows again, 3 s after Valkey went on. What it said was left was 200,053 credits lower for a while: the paused request's hold, which no settle had given back.
+    - **The counters against the ledger,** after the worker's `count-missed-usage`, which tells the counters what a settle couldn't: `GET /api/usage` of the account said 1,675,929 credits used in each window and none held; its 8,169 rows of the ledger, the two paused requests' among them with 25 credits each, sum to 1,675,929; and no note of a row not yet counted was left. The same, to the credit.
+
+    So a Valkey that hangs while an answer is written delays a streamed one by 2 s at its start, the read's, and by 2 s at its end, the settle's, which was there before this record; and a whole one by both.
+
+**Still not measured:** a plan changed while a model writes; and a Valkey that has to be connected to anew, the second 2 s of "What it leaves", since a paused container keeps its connections.

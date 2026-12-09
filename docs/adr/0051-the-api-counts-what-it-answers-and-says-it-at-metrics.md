@@ -216,3 +216,44 @@ On 2026-12-06, before the build, on the maintainer's machine, by throwaway scrip
     - **the usage limit's window isn't told apart:** the session's and the week's refusals, and a request that alone needs more than a window, are all `usage`;
     - **no Prometheus and no dashboard is shipped:** a Prometheus of one's own reads it, as `docs/getting-started.md` shows.
 - **How to reverse it:** take out `actio.api.metrics`, with its middleware and its router in `create_app` and `app.state.counts`; `Limit`, `LIMITS`, `keep_limit` and `limit_of` in `actio.api.problems`, `Problem`'s `limit` and its check, and the limit kept by `raised_here`; every `limit=` at the places in decision 4, and `_spend`'s; the contract `prometheus-only-in-metrics` in `pyproject.toml`, and `prometheus-client` with `uv remove`; the tests above, and the paths added to `deploy/tests/test_proxy.py`; and the section "What the API counts" in `docs/getting-started.md`.
+
+## Revisions
+
+### 2026-12-09: the count under many requests at once, and a scrape beside streams, measured
+
+The first thing under "Not measured" was measured at the performance run of 2026-12-09, and a scrape beside many streams with it, on `0c52cc4`: a stack of the production build with the fake model, the models' limits out of reach and plans that differ in a key's two limits, in Docker's VM with 10 CPUs and 8 GB, on the same machine, asked without a browser by scripts that are not in the repository.
+
+- **The gateway's rate with the count and without,** in turns. The count was taken away by a scratch copy of `actio/app.py` without the line that adds `CountedRequests`, mounted over the installed one: the tree and the copy in turn, twice, each started anew and asked six bursts of 200 whole answers at once and three of 200 streamed. The tree's starts are those of [ADR 0049](0049-an-accounts-usage-is-said-in-the-headers-of-the-gateways-answers.md)'s revision of this day, in the same run, and so are its figures. The CPU time of the thread the API's event loop runs in, for each request, and the times of the bursts, least / middle / most:
+
+    | | With the count, the tree | Without |
+    |---|---|---|
+    | 200 whole at once, twelve bursts | 6.14 / 6.42 / 6.70 ms | 6.21 / 6.52 / 6.79 ms |
+    | 200 streamed at once, six bursts | 6.65 / 6.81 / 7.16 ms | 6.79 / 6.89 / 7.25 ms |
+    | A burst of 200 whole, until the last was answered | 1,280 / 1,336 / 1,395 ms | 1,303 / 1,368 / 1,414 ms |
+
+    **Nothing to see:** without the count the figures are a little higher, which is the spread. A count of under a microsecond in a request of six milliseconds is one part in several thousand.
+
+- **A scrape every second beside fifty streams.** One process of the probe's own, in a container of the API's image on the stack's network `backend`, kept one connection and read `/metrics` every second, the API's counts holding 42 series, 3.7 kB. Six rounds, each with two bursts of fifty paced streams of 3.7 s beside the scrape and two without, either first:
+
+    | | With a scrape every second | Without |
+    |---|---|---|
+    | A read of `/metrics`, by the scraper's clock, 132 reads | 0.79 to 11.71 ms; the rounds' middles 1.32 to 3.87 ms, their 95 of 100 6.00 to 8.25 ms | |
+    | The CPU time of the event loop's thread for a stream, twelve bursts each | 21.8 to 25.5 ms | 22.2 to 24.3 ms |
+    | Bursts with a wait over 40 ms between two pieces | 1 of 12: every stream once, 71 to 76 ms | 3 of 12: 6, 2 and 25 waits, 44 to 45 ms at the most |
+
+    **A scrape costs the streams nothing that shows,** and all 1,200 streams were whole. A read takes one to twelve milliseconds beside fifty streams, where the 0.54 ms above was the read alone, in the process, of 160 series: it waits its turn in the event loop as everything does. **The one long wait beside a scrape, 71 to 76 ms in every stream of one burst, is not placed at the scrape:** bursts without a scrape had waits over 40 ms three times in twelve here, the same run's bursts of paced streams of the gateway's three forms had them with no scrape anywhere, in two of nine bursts of fifty and in six of nine of a hundred, and no read of the scrape took 12 ms. What those waits are was not looked into.
+
+- **The counts against what was asked.** The probe of the gateway's three forms kept its own tally of every request that was answered, by method, path and status, and the API's `/metrics` was read in its container before each of the probe's two runs and after it:
+
+    | | The API counted | The probe asked |
+    |---|---|---|
+    | First run: `GET /v1/models`, 200 | 470 | 470 |
+    | `POST /v1/chat/completions`, 200 | 1,590 | 1,590 |
+    | `POST /v1/messages`, 200 | 1,590 | 1,590 |
+    | `POST /v1/responses`, 200 | 1,590 | 1,590 |
+    | Second run: `GET /v1/models`, 200 | 300 | 300 |
+    | Each of the three forms, 200 | 977 | 977 |
+
+    **The same, to the request: 8,471 requests in eight series, none apart.** Beside them the API counted what the probe never asks: `GET /api/healthz`, its container's check every five seconds, and the reads of `/metrics` themselves. No refusal was made, and none was counted. **And where the outcomes differ,** 106 requests at the API's routes, with a tally of their own: without a key, without a session, with a body the route refuses, for a model nobody offers, a guest's own, and seventy at once on a plan of sixty a minute. **38 series, each the same:** 401, 400, 404, 200, 201 and 204, a path no route has as `none`, and the seventy as 60 and 10; and `actio_refusals_total{limit="key_pace",route="/v1/chat/completions"}` 10, for the ten refused. The sixty let through were 503 that minute, the measuring stack's own network having lost the fake model's name, and were counted as 503.
+
+**Still not measured:** a request cancelled on a real server, and a second process of the API.
