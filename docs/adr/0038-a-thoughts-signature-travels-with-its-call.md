@@ -233,3 +233,37 @@ The look of 2026-12-01 put it at 4.1 to 5 characters of a signature for each tok
 ### 2026-12-06: a message's call carries its signature in the same member
 
 A message's model may call its program's tools now ([ADR 0046](0046-a-messages-model-may-call-its-programs-tools.md)), and its call carries the signature its model's server gave with it in the member a chat completion's call has, `"extra_content": {"google": {"thought_signature": …}}`, after `input` in its block of type `tool_use`, whole and in a stream's `content_block_start`, left out when there is none: one shape for one thing across both forms, which both of Anthropic's SDKs keep beside the block and send back with it. An earlier answer's `tool_use` block takes it back at the same place, by this record's decision 7, its form checked at each of its three levels as a chat completion's call's is, and empty or `null` at any of them none. What decision 6 and 7 did by functions of `actio.api.openai_format` they do by the same functions, shared now (`extra_of`, `signature_of`): nothing of the client, the models file, the guess or the log changes, and a `thinking` block sent back on the messages' paths stays passed over, whatever its `signature` says.
+
+### 2026-12-09: the five things "Measured" left, each looked at
+
+"Measured" says, at the end of its first list: "**Not measured:** a model of the Gemini API's 2.5 series, or one there that isn't a Gemini model; the stand-in on a call that isn't the first of its answer; `gemini-3.6-flash` through the stack, which was asked directly alone; a loop in which a model answered in another's place by the walk, the look having asked each model by its own name; and a signature of more than 704 characters." Each was looked at since, with one account's free keys, on a MacBook Pro (M1 Pro, 16 GB), on 2026-12-01, on `0273673`, and on 2026-12-09, on `0c52cc4`, by scripts outside the repository: straight at the Gemini API, with the body the repository's own client writes, a call sent back as the product writes it; or through the gateway of a scratch stack built from the tree with the cloud example's models. Times are UTC.
+
+1. **The 2.5 series can't be asked with this account; a Gemma model signs its call, and needs nothing back.** On 2026-12-01, a tool loop, the call sent back with `thought_signatures` set and with nothing written:
+
+    | Model | The call | Sent back with its signature | Sent back with nothing |
+    |---|---|---|---|
+    | `gemini-2.5-flash-lite`, `gemini-2.5-flash`, `gemini-2.5-pro` | 404, `NOT_FOUND`: "This model … is no longer available to new users. Please update your code to use …" | | |
+    | `gemini-3.1-flash-lite` | a signature of 248 characters | answered | 400, "Function call is missing a thought_signature in functionCall parts." |
+    | `gemma-4-26b-a4b-it` | a signature of 56 characters, and a thought, unasked (three calls of five tries) | answered once, 503 twice | answered twice, 503 once |
+    | `gemma-4-31b-it` | none: 503 once, and twice the answer broke off after a first thought | | |
+
+    The Gemini API's list of models offers the three of the 2.5 series to this key, and its chat refuses them: by the client's rule a `ModelNotFoundError`, so `make preflight`, which asks each model of the file a question, fails a file that names one. A Gemma model there needs no `thought_signatures`, and takes its own signature back; an older Gemini model needs it, as the example's two do. So "**a model on the Gemini API without the key** still fails a loop's second request", under "What it leaves", holds of the Gemini models that were asked, and not of that Gemma model.
+
+2. **Google's stand-in on a call that isn't the first does no harm.** On 2026-12-01 flash-lite was sent back two calls of one answer with no signature, as Groq's model makes them, four ways:
+
+    | Beside the two calls | Answered |
+    |---|---|
+    | the stand-in, nothing: as the product writes it | 200 |
+    | the stand-in on both, by hand | 200 |
+    | nothing, the stand-in: on the second alone, by hand | 200 |
+    | the first's own signature (224 characters, two real calls of flash-lite's), and the stand-in on the second by hand | 200 |
+
+    The third is new: a first call with nothing beside it was answered where a later call of the answer had the stand-in. One request; the product never writes it so.
+
+3. **`gemini-3.6-flash` through the stack.** On 2026-12-09, through the gateway, its call with a signature of 236 characters, sent back as it came, was answered (item 4). Asked straight that day with reasoning, as the example's `thinking_on` asks for it, a sum to work out and a tool to call, at 14:27:27: its first piece came after 52.4 s and the answer was over after 57.3 s, the call with a signature of 3,872 characters for 950 tokens written, 4.1 characters a token, as flash-lite's were 4.1 to 5. That call sent back with its signature, at 14:28:29, was a 503 after 5.5 s: the one try.
+
+4. **A loop in which a model answered in another's place.** Seen through the gateway on 2026-12-01 and on 2026-12-09 ([ADR 0037](0037-a-chat-completions-model-may-call-its-programs-tools.md), revision of this day, has the loops): each had a step, or both, that named a model at an address nothing listens at, whose status was `unreachable`, and which was passed over before it was asked. Its stand-in, flash-lite or `gemini-3.6-flash`, answered each step that named it; in two loops of 2026-12-01 the other step named Groq's model, which answered it itself, so that a call of one model's was answered by another's, Groq's by flash-lite and flash-lite's by Groq. Flash-lite's and `gemini-3.6-flash`'s own calls, sent back as they came, with their signatures, were answered; so were flash-lite's call sent back without its `extra_content` on purpose, in one loop, and Groq's call, which has none. A loop that the walk handed on after a model was asked and failed was not seen.
+
+5. **A signature of more than 704 characters.** The lengths seen, up to 11,260 characters, and what they do to the guess, are in the revision "a signature sent back is counted in the guess, for a model that is sent it". New here: on 2026-12-01 the longest, 11,260 characters, was sent back straight with its call and answered, 2,874 tokens read where the question was 127; and through the gateway, whole and streamed, signatures of 5,268 and 5,476 characters went out and came back, and were answered. Nothing in the product bounds a signature's length but the proxy's 2 MB for a whole request (`deploy/caddy/Caddyfile`): the gateway's model of an earlier call's signature, `ChatCompletionRequestToolCallGoogle.thought_signature` in `actio.api.openai_format`, which a message's request and a response's read too, is a string of any length.
+
+**Still not seen:** a model of the 2.5 series; a signature of `gemini-3.6-flash`'s made with reasoning taken back; and a tool loop handed on after a model's failure.
