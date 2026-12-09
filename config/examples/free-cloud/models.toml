@@ -73,15 +73,17 @@ begins_within_seconds = 30
 # The same server and the same key once more, for gemini-3.6-flash alone, which is given
 # 120 seconds to begin an answer. Its answers began after 1.3, 4.8, 32.2, 66.2 and 67.5
 # seconds on 2026-12-01, and after 0.8, 1.2, 1.2, 1.3, 3.0, 11.3, 21.3, 25.7, 25.7, 37.7
-# and 95.4 on 2026-12-03: with 30, five of the sixteen would have been cut. And a free
-# key got little of it: on 2026-12-01, 5 answers of the 24 requests it took before it
-# refused for the day, and on 2026-12-03 11 of 20. The others were refused as too busy,
-# or said nothing for four minutes, or were cut at 30 seconds by this file as it was
-# then, or by `make preflight`. What the 120 seconds cost: a question to it that isn't
-# answered says so only after two minutes, where it was half a minute. Stop works
-# meanwhile, and nothing in this file stands in for the model. `make preflight` takes
-# both tables for the Gemini API's, and checks each as one: a model named on its command
-# line for the Gemini API is asked in both.
+# and 95.4 on 2026-12-03: with 30, five of the sixteen would have been cut. A free key
+# got 5 answers of the 24 requests it took before it refused for the day on 2026-12-01,
+# 11 of 20 on 2026-12-03, and 18 of 25 on 2026-12-09, when three of the others were
+# refusals at its 5 requests a minute, brought about on purpose. The rest were refused
+# as too busy, or said nothing for four minutes, or were cut at 30 seconds by this file
+# as it was then, or by `make preflight`; and twice in a row on 2026-12-09 it said
+# nothing for the 120 seconds this table gives it. What the 120 seconds cost: a question
+# to it that isn't answered says so only after two minutes, where it was half a minute.
+# Stop works meanwhile, and nothing in this file stands in for the model.
+# `make preflight` takes both tables for the Gemini API's, and checks each as one: a
+# model named on its command line for the Gemini API is asked in both.
 [providers.gemini-patient]
 kind = "openai-compatible"
 url = "https://generativelanguage.googleapis.com/v1beta/openai"
@@ -171,11 +173,15 @@ thinking_on = { reasoning_effort = "medium" }
 # 250,000 that the free tier allowed each model that day, which the Gemini API's
 # documentation counts as input tokens. A request larger than that, by Actio's guess,
 # isn't sent there while another model that may answer it has room for it. Groq was
-# seen to refuse such a request whole; with the Gemini API it wasn't tried. Raise it on
-# a paid plan, to what the page above says. `make preflight` holds context_window and
-# max_output_tokens to what the API states of each model, and fails where this file
-# states more. None of the three limits can it check, since the API states none: read
-# them on the page above.
+# seen to refuse such a request whole. On 2026-12-01 the Gemini API's flash-lite
+# answered one a fifth larger, twice, with the minute unused, and refused one two and
+# a half times as large; after the first it answered, a prompt of 20,645 tokens was
+# refused once, with a wait to the next minute, and short questions weren't:
+# docs/adr/0029-a-model-is-passed-over-for-a-request-too-large.md, revision of
+# 2026-12-09. Raise tokens_a_minute on a paid plan, to what the page above says.
+# `make preflight` holds context_window and max_output_tokens to what the API states of
+# each model, and fails where this file states more. None of the three limits can it
+# check, since the API states none: read them on the page above.
 
 # Both of the Gemini API's models give a thought's signature with their first call of a
 # tool in an answer, and refuse the call sent back without it: `thought_signatures`
@@ -205,7 +211,13 @@ thought_signatures = true
 # asked to show its thoughts and nothing more, it showed none. On 2026-11-25, 11 of its
 # 17 answers with reasoning were refused or broke off because the model was too busy,
 # at each level of thinking that was tried, and none of 12 without: the page then says
-# so, and offers another try.
+# so, and offers another try. On 2026-12-01 each of its 17 answers with reasoning came,
+# and each of 12 without. Told "high", as thinking_on below tells it, it wrote 2,097 to
+# 7,953 tokens over one sum of one line, its first words after 5.2 to 21.2 seconds,
+# where without reasoning they came within 4.6; max_output_tokens holds the reasoning
+# too, and none of the 17 was cut:
+# docs/adr/0027-cloud-models-through-their-openai-compatible-layers.md, revision of
+# 2026-12-09.
 [models.gemini-lite]
 title = "Gemini 3.5 Flash-Lite"
 provider = "gemini"

@@ -236,3 +236,25 @@ The decision's rule 3, that a model whose breaker is open "may still be asked, a
 ### 2026-12-03: one model of the example is held longer than 30 seconds
 
 "30 seconds for the example's two cloud providers", in "Context", no longer holds for one model: the example gives `gemini-3.6-flash` a table of the Gemini API's of its own, and 120 seconds to begin an answer, so a turn to it whose server hangs is held that long ([ADR 0028](0028-a-model-names-those-that-stand-in-for-it.md), revision "the example gives `gemini-3.6-flash` a table of its own, and two minutes to begin"). Nothing stands in for that model in the example, so its breaker moves it behind no other model there.
+
+### 2026-12-09: a cloud model went through its breaker, opening and closing as decided
+
+"Measured" says: "**Not measured:** a cloud provider's model failing through a breaker; the waits from two minutes on, which the tests hold by their clock; the API's process and a separate worker's each with a breaker of its own, which is read in the code; and the page, whose source did not change." Seen on 2026-12-01, on `0273673`, with one account's free key, on a MacBook Pro (M1 Pro, 16 GB): a scratch stack built from the tree with the cloud example's models, and `gemini-flash` asked short questions through the API, by a script outside the repository, the model too busy the whole time of the look. For the look, flash-lite stood in for it, which the example doesn't say, and the model had the 30 seconds to begin that the example gave it that day, where it now gives it 120 (ADR 0028, revision "the example gives `gemini-3.6-flash` a table of its own, and two minutes to begin"). Times are UTC.
+
+| When | The question to `gemini-flash` | The API's line |
+|---|---|---|
+| 19:27:24 to 19:29:00 | five, each failed and answered by flash-lite in its place: two said nothing within the 30 s, two were refused as too busy, after 2.7 and 0.5 s, and the fifth said nothing within the 30 s | at the fifth: "model gemini-flash: 5 of its last 5 requests failed, and for 30 s it counts as failing: where a chain has models that aren't, it is asked after them" |
+| 19:29:01 | the sixth, a second later | "model gemini-flash is failing, and for about 29 s more it is asked after models that aren't"; flash-lite asked first, its first piece after 0.5 s |
+| 19:29:41 | the trial after the 30 s | refused after 4.5 s: "it failed again, and for 60 s more it counts as failing" |
+| 19:29:47 | the next | "for about 59 s more it is asked after models that aren't"; flash-lite first |
+| 19:30:52 | the trial after the 60 s | refused after 2.8 s: "it failed again, and for 120 s more" |
+| 19:30:57 | the next | "for about 119 s more"; flash-lite first |
+| 19:33:17 | the trial after the 120 s | answered by `gemini-3.6-flash`, its first piece after 4.8 s: "model gemini-flash: it answered, and is asked in its place again" |
+
+- **Every failure was `ProviderUnavailableError` in the log,** which names the error's kind alone: a 503, or a server that hadn't begun within its 30 s, to which the client gives the same kind. The two are told apart by the turn's time only, and the four refused as too busy are known so. Three of the five failures that opened the breaker were a server that hadn't begun within its time.
+- **So a model slow to begin was counted as failing, on short questions, by its own slowness.** "Consequences" has, under "Known, and left": "**a model that is slow on some requests alone can be put last, …** Not seen: the nearest was one short question that `gemini-3.6-flash` took 27.31 s to answer, of the example's 30 (ADR 0030);". That much is seen now. That a sender can bring it about with a request of its own, a long one or a hard one, is still worked out, not seen.
+- **What the breaker saved a reader:** a question to the failing model was answered by flash-lite after 0.5 to 1.6 s while the breaker was open, and after 0.9 to 30.9 s while it was closed and the model was tried first.
+- **The list of models said `asked_first` `gemini-lite` for the model while its breaker was open, and `failing` false:** that member says whether the model `asked_first` names keeps failing (`apps/api/openapi.json`), as the revision "the list and the menu say that a model keeps failing" has it, and flash-lite wasn't.
+- **At the day's limit the breaker doesn't come into it:** the one 429 is a failed try, and the provider's own wait keeps the model from being asked again ([ADR 0030](0030-the-providers-budgets-are-counted.md), revision of this day).
+
+**Still not measured:** the waits beyond the one of 120 seconds that was seen; a separate worker's breaker; and the page: the look read the API and its list, not the menu's row.

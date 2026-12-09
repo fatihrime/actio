@@ -179,3 +179,27 @@ A test was written for each after that run. On the tree as it was committed, all
 ### 2026-12-07: a provider's word refuses for now a request no model has room for; a guess still doesn't
 
 "A guess never refuses a turn" holds: when no ready model has room for a request, none is passed over, and Actio's own count of a request the guess calls too large refuses nothing, whatever the budgets say. A provider's own word now does: when no ready model has room and none has budget, a model whose provider said to wait is asked after those whose provider didn't, and when every ready model's provider said to wait, nobody is asked, and the request is refused for now, for the shortest of those waits. So "when none has, every ready model is asked", in the rule, and "when no model has room every one is asked", under "Known, and left", no longer hold for a model whose provider said to wait. Why, the rule whole and what it costs, are in [ADR 0030](0030-the-providers-budgets-are-counted.md), revision of this day.
+
+### 2026-12-09: the Gemini API answered a request a fifth over its tokens a minute, twice, with the minute unused, and after the first refused a long prompt, not a short one
+
+"Known, and left" says: "**by the Gemini API's documentation its tokens a minute are input tokens.** A request larger than its minute's was not sent on purpose, so what it answers is not known (ADR 0028's look saw 503 and 429 for prompts near the limit);". Sent on purpose on 2026-12-01, on `0273673`, with one account's free key, on a MacBook Pro (M1 Pro, 16 GB): straight at the Gemini API's `gemini-3.5-flash-lite`, whose free tier takes 250,000 input tokens a minute, with the body the repository's own client writes for the example's model, by a script outside the repository, each prompt counted by the Gemini API's own `countTokens` before it was sent. Times are UTC.
+
+| When | The prompt, by the Gemini API's count | What came |
+|---|---|---|
+| 19:43:29 | 300,043 tokens | **answered** after 3.5 s; 300,044 tokens read |
+| 19:43:41 | 300,043 again | 429 after 27.5 s: "generate_content_free_tier_input_token_count, limit: 250000 … Generate content input tokens per minute limit exceeded … Please retry in 51.9s", `quotaId` `GenerateContentInputTokensPerModelPerMinute-FreeTier` |
+| 19:44:11 | 20,645 | the same 429 after 0.3 s, "retry in 49.0s" |
+| 19:44:23 to 19:45:08 | ten short questions, 69 tokens each | all answered, the first 12 s after that refusal |
+| 19:47:39 | 618,229, the minute clear | the same 429 after 5.0 s, "retry in 16.7s" |
+| 19:49:04 | 309,135, the minute clear | **answered** after 2.8 s |
+
+- **The Gemini API doesn't refuse such a request whole, as Groq does** ("Context"): a request a fifth over the limit was let in twice, with the minute unused, and one of two and a half times the limit was not. Three tries.
+- **After the one let in,** a prompt of 20,645 tokens was refused, and short questions were not.
+- **Each wait named ends at the next minute by the clock,** to within 0.3 s.
+- **The refusal of a large request can take as long as an answer's time to begin:** 27.5 s here, and 24.6 s for a prompt larger than the model's window that day, where the example gives flash-lite's table 30 seconds to begin, then and now.
+
+A prompt larger than the model's window was refused for the same limit, on that free account: [ADR 0027](0027-cloud-models-through-their-openai-compatible-layers.md)'s revision of this day.
+
+**For Actio,** by this record's rule: a request larger than a model's room, the smaller of its window and its tokens a minute, by Actio's guess, isn't sent to that model while another ready model of its chain has room for it; when none has, every ready model is asked, unless its provider said to wait: then it is asked after those whose provider didn't, and when every ready model's provider said to wait, nobody is asked, and the request is refused for now (revision "a provider's word refuses for now a request no model has room for; a guess still doesn't"). Nothing stands in for either of the example's two Gemini models. So by this rule alone a request larger than flash-lite's room is sent to it all the same, and one that comes after a refusal whose wait Actio keeps, as it keeps a wait of more than 2 seconds, is refused for now until that wait is over: read from the rule, not seen, the look having asked the Gemini API straight. Actio's guess was 0.955 of the Gemini API's count for these prompts, 286,421 for 300,043.
+
+**Still not known:** where between a fifth over the limit and two and a half times it the Gemini API stops letting such a request in, which wasn't looked for; and what a paid account is told.
