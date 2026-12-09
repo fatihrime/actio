@@ -4,25 +4,26 @@ Written by the eval's runner from its files in `evals/agents/results/`, a sectio
 
 ### `gemini-lite`: Gemini 3.5 Flash-Lite (`gemini-3.5-flash-lite`, a window of 1,048,576 tokens)
 
-Run on 2026-12-08 (UTC), on Darwin arm64, with 300 s for each task. Each agent waited 60 s between two tasks. Noted: M1 Pro, 16 GB, Ollama 0.40.
+Run from 2026-12-08 to 2026-12-09 (UTC), on Darwin arm64, with 300 s for each task. Each agent waited 60 s between two tasks. Noted: M1 Pro, 16 GB, Ollama 0.40.
 
 | Agent | Version | Recipe | Passed | Seconds | Requests | Credits | Credits in all |
 |---|---|---|---|---|---|---|---|
+| Claude Code | 2.1.340 (Claude Code) | whole | 8 of 8 | 24.6 | 8 | 17,516.5 | 171,533 |
 | Aider | aider 0.86.2 | whole | 8 of 8 | 10.0 | 2 | 989.5 | 8,798 |
 | Continue | 1.5.47 | whole | 8 of 8 | 42.5 | 10 | 7,444 | 51,919 |
 | Cline | 3.0.76 | whole | 8 of 8 | 79.8 | 7.5 | 8,194 | 70,954 |
-| Codex | codex-cli 0.174.0 | whole | 8 of 8 | 43.8 | 9 | 14,134.5 | 114,538 |
+| Codex | codex-cli 0.174.0 | whole | 8 of 8 | 13.6 | 9.5 | 11,477.5 | 91,934 |
 
-| Task | Aider | Continue | Cline | Codex |
-|---|---|---|---|---|
-| `cart-total` | pass | pass | pass | pass |
-| `discount-boundary` | pass | pass | pass | pass |
-| `free-slots` | pass | pass | pass | pass |
-| `median-report` | pass | pass | pass | pass |
-| `parse-duration` | pass | pass | pass | pass |
-| `slug` | pass | pass | pass | pass |
-| `split-row` | pass | pass | pass | pass |
-| `stock-threshold` | pass | pass | pass | pass |
+| Task | Claude Code | Aider | Continue | Cline | Codex |
+|---|---|---|---|---|---|
+| `cart-total` | pass | pass | pass | pass | pass |
+| `discount-boundary` | pass | pass | pass | pass | pass |
+| `free-slots` | pass | pass | pass | pass | pass |
+| `median-report` | pass | pass | pass | pass | pass |
+| `parse-duration` | pass | pass | pass | pass | pass |
+| `slug` | pass | pass | pass | pass | pass |
+| `split-row` | pass | pass | pass | pass | pass |
+| `stock-threshold` | pass | pass | pass | pass | pass |
 
 ### `groq-small`: GPT-OSS 20B (Groq) (`openai/gpt-oss-20b`, a window of 131,072 tokens)
 

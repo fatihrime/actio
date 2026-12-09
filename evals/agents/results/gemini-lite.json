@@ -117,6 +117,123 @@
       "system": "Darwin",
       "version": "aider 0.86.2"
     },
+    "claude": {
+      "limit_s": 300,
+      "machine": "arm64",
+      "memory_mb": 2048,
+      "note": "M1 Pro, 16 GB, Ollama 0.40",
+      "pause_s": 60,
+      "recipe": "whole",
+      "run_at": "2026-12-09T09:25:55Z",
+      "runs": [
+        {
+          "changed": true,
+          "credits": 12854,
+          "ended": "exit 0",
+          "hidden": {
+            "failed": 0,
+            "ran": 3
+          },
+          "passed": true,
+          "requests": 7,
+          "seconds": 17.0,
+          "task": "cart-total"
+        },
+        {
+          "changed": true,
+          "credits": 25153,
+          "ended": "exit 0",
+          "hidden": {
+            "failed": 0,
+            "ran": 3
+          },
+          "passed": true,
+          "requests": 14,
+          "seconds": 50.9,
+          "task": "discount-boundary"
+        },
+        {
+          "changed": true,
+          "credits": 18377,
+          "ended": "exit 0",
+          "hidden": {
+            "failed": 0,
+            "ran": 8
+          },
+          "passed": true,
+          "requests": 8,
+          "seconds": 25.3,
+          "task": "free-slots"
+        },
+        {
+          "changed": true,
+          "credits": 14515,
+          "ended": "exit 0",
+          "hidden": {
+            "failed": 0,
+            "ran": 5
+          },
+          "passed": true,
+          "requests": 8,
+          "seconds": 18.8,
+          "task": "median-report"
+        },
+        {
+          "changed": true,
+          "credits": 33140,
+          "ended": "exit 0",
+          "hidden": {
+            "failed": 0,
+            "ran": 2
+          },
+          "passed": true,
+          "requests": 12,
+          "seconds": 50.0,
+          "task": "parse-duration"
+        },
+        {
+          "changed": true,
+          "credits": 16656,
+          "ended": "exit 0",
+          "hidden": {
+            "failed": 0,
+            "ran": 6
+          },
+          "passed": true,
+          "requests": 8,
+          "seconds": 17.1,
+          "task": "slug"
+        },
+        {
+          "changed": true,
+          "credits": 35111,
+          "ended": "exit 0",
+          "hidden": {
+            "failed": 0,
+            "ran": 6
+          },
+          "passed": true,
+          "requests": 18,
+          "seconds": 79.0,
+          "task": "split-row"
+        },
+        {
+          "changed": true,
+          "credits": 15727,
+          "ended": "exit 0",
+          "hidden": {
+            "failed": 0,
+            "ran": 5
+          },
+          "passed": true,
+          "requests": 8,
+          "seconds": 24.0,
+          "task": "stock-threshold"
+        }
+      ],
+      "system": "Darwin",
+      "version": "2.1.340 (Claude Code)"
+    },
     "cline": {
       "limit_s": 300,
       "machine": "arm64",
@@ -358,110 +475,110 @@
       "note": "M1 Pro, 16 GB, Ollama 0.40",
       "pause_s": 60,
       "recipe": "whole",
-      "run_at": "2026-12-08T09:45:11Z",
+      "run_at": "2026-12-09T09:37:50Z",
       "runs": [
         {
           "changed": true,
-          "credits": 11800,
-          "ended": "exit 1",
-          "hidden": {
-            "failed": 0,
-            "ran": 3
-          },
-          "passed": true,
-          "requests": 9,
-          "seconds": 43.8,
-          "task": "cart-total"
-        },
-        {
-          "changed": true,
-          "credits": 15305,
+          "credits": 6683,
           "ended": "exit 0",
           "hidden": {
             "failed": 0,
             "ran": 3
           },
           "passed": true,
-          "requests": 10,
-          "seconds": 43.9,
+          "requests": 6,
+          "seconds": 9.6,
+          "task": "cart-total"
+        },
+        {
+          "changed": true,
+          "credits": 8808,
+          "ended": "exit 0",
+          "hidden": {
+            "failed": 0,
+            "ran": 3
+          },
+          "passed": true,
+          "requests": 8,
+          "seconds": 11.1,
           "task": "discount-boundary"
         },
         {
           "changed": true,
-          "credits": 20344,
+          "credits": 9876,
           "ended": "exit 0",
           "hidden": {
             "failed": 0,
             "ran": 8
           },
           "passed": true,
-          "requests": 14,
-          "seconds": 59.4,
+          "requests": 8,
+          "seconds": 11.8,
           "task": "free-slots"
         },
         {
           "changed": true,
-          "credits": 19890,
+          "credits": 13079,
           "ended": "exit 0",
           "hidden": {
             "failed": 0,
             "ran": 5
           },
           "passed": true,
-          "requests": 17,
-          "seconds": 104.9,
+          "requests": 12,
+          "seconds": 15.4,
           "task": "median-report"
         },
         {
           "changed": true,
-          "credits": 10216,
+          "credits": 14920,
           "ended": "exit 0",
           "hidden": {
             "failed": 0,
             "ran": 2
           },
           "passed": true,
-          "requests": 8,
-          "seconds": 31.0,
+          "requests": 13,
+          "seconds": 30.0,
           "task": "parse-duration"
         },
         {
           "changed": true,
-          "credits": 15925,
+          "credits": 16667,
           "ended": "exit 0",
           "hidden": {
             "failed": 0,
             "ran": 6
           },
           "passed": true,
-          "requests": 9,
-          "seconds": 47.1,
+          "requests": 16,
+          "seconds": 20.7,
           "task": "slug"
         },
         {
           "changed": true,
-          "credits": 8094,
+          "credits": 13321,
           "ended": "exit 0",
           "hidden": {
             "failed": 0,
             "ran": 6
           },
           "passed": true,
-          "requests": 7,
-          "seconds": 22.4,
+          "requests": 11,
+          "seconds": 22.7,
           "task": "split-row"
         },
         {
           "changed": true,
-          "credits": 12964,
+          "credits": 8580,
           "ended": "exit 0",
           "hidden": {
             "failed": 0,
             "ran": 5
           },
           "passed": true,
-          "requests": 9,
-          "seconds": 42.3,
+          "requests": 7,
+          "seconds": 10.2,
           "task": "stock-threshold"
         }
       ],
