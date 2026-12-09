@@ -166,3 +166,20 @@ So a model that makes a goal ends a session of 0.174.0's at the gateway: the ite
 - **the gateway refuses a function's result that names its tool and no call,** a form OpenAI's SDK types: so a session of Codex 0.174.0's with its goals on ends at the gateway once the model makes a goal, every request after it the 400 above. The recipe's line keeps the model from being offered one; a person who takes the line out meets it, and so would any program that sends that form;
 - **the eval's block of Codex on `gemini-lite` was run before the line,** and is to be run again (ADR 0053, the same revision);
 - **not looked at, as before:** a typed session on the cloud example, 0.174.0's typed sessions, Linux and Windows, the desktop app and the extension for an editor, an image, `codex review`.
+
+### 2026-12-09: the eval's block of Codex on `gemini-lite`, run with the line
+
+**Why now:** the revision before this one left the eval's block of Codex on `gemini-lite` as run before the cloud example's profile had `goals = false`, to be run again once the provider's day had started over.
+
+**Seen,** on 2026-12-09 from 09:38 to 09:48 UTC, of Codex 0.174.0 run by the eval on `gemini-lite`, with the profile as the recipes page has it and the eval's one line more, a minute between two tasks ([ADR 0053](0053-coding-agents-are-scored-by-the-files-they-leave.md), revision of this day):
+
+- **the eight tasks passed, each ending with status 0,** in 9.6 to 30.0 s and 6 to 16 requests a task;
+- **the API's log has 81 requests at `/v1/responses` with the run's key, each answered 200:** none was the 400 for a function's result of no call, no stream broke off, where eight had the day before, and none was answered 503;
+- **in one task the model called `apply_patch`,** which Codex refused as a call it doesn't support: it printed "ERROR codex_core::tools::router: error=unsupported call: apply_patch", the model wrote the file by a Python script, and the task passed.
+
+**What changes:** Codex's block in `evals/agents/results/gemini-lite.json` and the eval's table are that run's, and the recipes page says so. Nothing of the gateway changes, and no fixture.
+
+**Known, and left:**
+
+- **the gateway still refuses a function's result that names its tool and no call,** as the revision before says: in this run the recipe's profile didn't meet it, and the run says nothing of what the gateway takes;
+- **the run's requests were not written down:** they went to the gateway itself, with no server between. That Codex offers no goal with the line is the revision before's, seen at a stand-in server.
