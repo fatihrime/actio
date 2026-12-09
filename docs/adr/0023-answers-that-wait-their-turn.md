@@ -516,3 +516,53 @@ The new end-to-end test, against a stack built from the scratch copy with a mist
 ### 2026-11-29: leases in Valkey, for what a key has under way
 
 "As leases in Valkey that run out", the option not taken for how many answers one account may have being written, is what counts how many chat completions one API key has under way at once ([ADR 0040](0040-a-key-has-only-so-many-chat-completions-under-way-at-once.md)). An account's turns have rows, which are the truth of what is running; a chat completion has none, but its row of the ledger, written once it is over. So its lease is renewed with its hold, given back on every way it ends and after the renewing is over, and heard of again at its next renewal by a Valkey that lost it: the cons named here, taken on for a request that leaves nothing else to count. An account's turns are counted as they were, and the plan's `answers_at_once` is not asked of a chat completion.
+
+### 2026-12-09: the rule and the waiting numbers at a real server that writes three answers at once, and why a run's later answers were slower
+
+Three sentences of this record's revisions were looked into on 2026-12-01, on the machine of the measurements above, on AC power with its battery charging, with Ollama 0.40.16 and `qwen3.5:4b-q4_K_M`, by scripts outside the repository. The revision "a place that comes free goes to the account that has had the least" says under "Measured": "The model didn't write at one speed, … The cause wasn't looked for.", and under "Not measured": "a server that writes several answers at once, whose part of the rule the tests hold alone; more than three accounts, and an hour of people asking, on a real server: …". The revision "a turn says that it waits, and behind how many answers" says under its "Not measured": "a server that writes several answers at once, on a real stack: its numbers are the made-up traffic's, and the tests'; …".
+
+**Why a run's later answers were slower: the machine, under answers back to back, at Ollama alone.**
+
+- **Ollama's own log of 2026-11-26,** which writes the runner's speed over the last three seconds every three seconds: in each of that night's three runs the first answers were written at 35 to 39 tokens a second, and then the speed fell to 10 to 12, in the middle of an answer, 54 to 75 s after the run's first answer began. The titles asked right after a run were written at 11 too, and one asked 20 to 31 s later at 36 to 38.
+
+- **Not the title requests.** In the same log five title requests that were answered, others than the five which that revision's "Measured" has ended after 30 seconds without an answer, waited inside Ollama behind an answer, for 14.7 to 18.8 s, while the answers beside them were written at 35 to 39, one of them at 38 to 39 from end to end; and the slow stretches begin and end inside answers, not where a title request comes or is hung up on. On 2026-12-01, at Ollama alone, an answer with a second, small request waiting behind it for 11 s was written at 37 to 39 the whole time.
+
+- **Made again at Ollama alone,** with nothing of Actio's running: eight answers of about 400 words back to back, each a conversation of its own, asked as the adapter asks, every figure Ollama's own count:
+
+    | | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | right after | a minute later |
+    |---|---|---|---|---|---|---|---|---|---|---|
+    | Began at | 6 s | 26 s | 46 s | 64 s | 84 s | 111 s | 136 s | 172 s | 212 s | 279 s |
+    | Tokens a second | 32.5 | 31.7 | 33.8 | 32.1 | 26.1 | 24.0 | 17.8 | 14.4 | 14.4 | 25.6 |
+
+    A minute and three quarters of rest before it had given 29 to 39 in one answer and 37 to 39 in the next.
+
+- **What else the machine did meanwhile,** a sample a second: the GPU was 92 to 96 % in use from the first answer to the last, the runner's own CPU fell with the speed, from 228 % to 113 %, the machine's load stayed at 5 to 7, and the busiest other processes were the same few throughout; `pmset -g therm` recorded no warning at any time. So the GPU was as busy as before, and the model got less of it done: the machine slows it under sustained work, or something else took a growing share of the GPU, which can't be read without root, and against which stands that the slowing came at the same place in four runs on two days, and went with rest each time.
+
+- **It doesn't come at a fixed moment:** three long answers back to back in 93 s, the first long answers Ollama wrote on 2026-12-01, were written at 38 to 39 tokens a second to the end, and Granite's among them at 48, by Ollama's log; and a run of six answers 78 s after them wrote at 12 to 17 from its first answer, with the machine's load at 23, whose cause is not known. The slowing came after 54 to 80 s in four runs, and not within 93 s in that stretch.
+
+- **So it is no fault of Actio's, and nothing in it is to mend.** A person asking one question after another with pauses is not slowed; several people's answers back to back are, after about a minute, to between a third and a half of the first speed.
+
+**The rule and the numbers at a real server.** A stack of the tree's own containers, built from `64b6538`, the shipped models file, the limits out of reach. At one answer at a time, the installed Ollama; at three at once, a second Ollama started for the look on another port with `OLLAMA_NUM_PARALLEL=3` and the same models, and the models file's `answers_at_once = 3`; each behind a server that wrote down what passed, from which Ollama's side was read: a place taken when Ollama is asked, and given back when its answer ends. Seven accounts: six guests asking through the API by a schedule, each question a conversation of its own and about 90 words asked for, and a seventh from a real page, 4.7 s in. Three runs of 50 to 75 s each:
+
+| | One at a time | Three at once | Three at once, one account asking seven |
+|---|---|---|---|
+| Schedule | A asks 4 at 0 s, B 2 at 1 s, C at 2 s, D at 3 s, the page at 4.7 s, E 2 at 5 s, F and B at 12 s, C and A at 20 s, D and E at 30 s | the same | H asks 5 at 0 s, B, C, D at 0.5, 1, 1.5 s, the page at 4.7 s, E, F at 6, 6.5 s, H 2 at 10 s, then B, C, D, E, F once more |
+| Answers, accounts | 17, 7 | 17, 7 | 18, 7 |
+| Answers Ollama had under way at once, at the most | 1 | 3 | 3 |
+| Passes of an answer that waited that went to the one the rule names | 16 of 16 | 14 of 14 | 15 of 15 |
+| The first number told was how many answers ended before it passed | 9 of 16 | 9 of 14 | 11 of 15 |
+| ... within one of it | 9 | 10 | 11 |
+| A number that went up at least once | 7 | 5 | 4 |
+| The last number told before it passed was 1 | 16 of 16 | 14 of 14 | 15 of 15 |
+| The most that ended beyond what was first told | 12 | 6 | 11 |
+| The page said | behind 3, 2, 1, then "Waiting for the model…" (Chromium) | behind 4, 3, 2, 1, then the same (Chromium) | behind 4, 3, 2, 1, then the same (WebKit) |
+| ... and that many ended before it passed | 3 | 4 | 4 |
+| The wait at the gate: the middle, the longest | 19.7 s, 65.4 s | 9.1 s, 29.8 s | 11.5 s, 39.9 s |
+| Each answer's speed, by Ollama's count | 35 to 37.8 tokens a second | 16 to 20.3 | 15.5 to 19 |
+
+- **The rule held at every pass,** replayed over Ollama's own moments: the account holding the fewest places, then the one given a place the longest ago, then the one that came first. The account that asked most waited longest: 65 s for A's fourth of five at one at a time, and 40 s for H's fifth of seven at three at once, where the six others waited 8 to 12 s.
+- **The numbers are a count of what is known when they are said.** The first one told was exact for 24 of 24 answers that were their account's only one at the gate when they came, the page's three among them, and for 5 of 21 of an account's further answers: the others were low, by 1 to 12, since accounts that come later go before them, and those are the numbers that went up. Each reached 1 before its turn.
+- **The gate filled the server and never overfilled it:** never four answers under way at three at once, and while somebody waited, fewer than three for 0.25 s and 0.20 s of 43.9 s, the moments a place changed hands, and none for 0.65 s of 69.8 s at one at a time. The worker's request for a title is a fourth request there, which waits inside Ollama: four requests under way at the server between, at the most. The API's own log has a line `waited … for the model's server` for each of the 16, and of the 29, that waited.
+- **Three at once on this machine:** each answer at about 17 tokens a second where one alone has 37, some 50 together, so that the middle wait fell from 19.7 s to 9.1 s. Ollama holds the model at a window of 8,192 a place, 4.12 GB where one place takes 3.38.
+
+**Still not known:** what in the machine slows the model under answers back to back, of which heat, or how power is shared while the battery charges, are the two candidates; and each process's share of the GPU. Both need root to be read, which the look didn't have. **Still not measured:** an hour of people asking, four answers at once, and more than seven accounts; and of the two "Not measured" above, the forward play with very many answers waiting, what a screen reader says, and that revision's end-to-end test on CI's machines.

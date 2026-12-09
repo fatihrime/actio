@@ -338,3 +338,24 @@ The page now says how fast a model wrote from its first piece on ([ADR 0015](001
     - **every other ending,** stopped, failed, interrupted, cut at its time or given up on: the model's last event, which says it, didn't come, or its process said nothing of it;
     - **the turns there were before:** nothing had kept the count.
 - **Where it is said:** `TurnOut.first_word_tokens`, after `first_word_at`: in the stream's `start` chunk (empty), its `finish` chunk and the conversation read. Every recorded stream's turn has the member now, empty, and nothing else of them changed. One recording was added: a model asked to think, whose server says no time of its own and had counted 1,444 of its 1,678 tokens by its first piece, with a clock that moves between the question, the first piece and the end (`thought_unseen.sse`).
+
+### 2026-12-09: Ollama holds 2,048 tokens at the least for a model that reads images
+
+The revision "a turn says which limit its answer reached" says under "What it leaves": "The second run asked for `num_ctx` 768 and the server held 2,048: Ollama seems to keep a floor there. Seen once, not looked into, and not this fix's." **Looked into** on 2026-12-01, on a MacBook Pro (M1 Pro, 16 GB), with Ollama 0.40.16, asked directly, as Actio's adapter asks, and its own `/api/ps` read for the window each model was held at:
+
+| Asked for (`num_ctx`) | `qwen3.5:4b-q4_K_M` holds | `granite4:micro` holds |
+|---|---|---|
+| 256, 512, 768, 1,024, 1,536, 2,047 | 2,048 each | 256 and 768 as asked, the two tried |
+| 2,048 | 2,048 | 2,048 |
+| 2,049, 3,072, 4,096, 8,192 | as asked | 2,049 and 4,096 as asked, the two tried |
+
+The MLX build, `qwen3.5:4b`, held 2,048 for 768 too, and 4,096 as asked.
+
+- **The cause is Ollama's own rule,** read in its source at the tag of the version installed, `v0.40.16` (`server/sched.go`, `getRunner`): "multimodal models require at least 2048 context", `opts.NumCtx = max(opts.NumCtx, 2048)`, for a model with the capability `vision`, or with projectors. `/api/show` says `vision` of both builds of Qwen, and not of Granite.
+- **What it does to a request made as the adapter makes it,** with `truncate` and `shift` false, the file's window as `num_ctx`, and the answer's limit, `num_predict`, never larger than that window ([ADR 0007](0007-local-models-through-ollamas-native-api.md)):
+    - **a question longer than the window asked for:** with 768 asked, Qwen took a question of 1,250 tokens and answered it, and with 1,024 one of 1,655; at 768 Granite refused the same question with a 400, "request (1268 tokens) exceeds the available context size (768 tokens)". At 2,048 asked, Qwen refused one of 3,305 the same way;
+    - **an answer that would run on:** with 768 asked, Qwen's was cut after 768 tokens of answer, 806 with its question, `done_reason` `length`: the answer's limit cut it, 768 too, and not the window. Granite's was cut after 714, 768 in all: the window.
+- **So, for a window under 2,048 in the models file, on a model that reads images:** the server takes questions the file's window has no room for, an answer and its question can be larger together than the window, and nothing is saved by it: Qwen took 3.08 GB of memory at every window up to 2,048. Nothing fails. No shipped or example file names such a window: `config/models.toml` gives its one model 8,192, and `config/examples/free-cloud/models.toml` gives its models 8,192, 131,072 and 1,048,576.
+- **Decided: the models file's reader stays as it is.** The floor is not Ollama's for every model, so a rule by the provider's kind would refuse Granite's 768, which the server holds; and whether a model reads images is asked of the server, which the reader of the file doesn't ask. The models file says it, at `context_window`.
+
+**Still not measured:** another version of Ollama; and what a turn's own reason says for an answer that, with its question, is larger than the file's window: the look asked Ollama directly, and made no turn. By the rule's code, read and not run (`reason_for` in `actio.chat.answering`), an answer that ends with `length` and whose question and answer together reach the request's window, or go past it, is recorded `context_window`, whichever of the two limits stopped it.

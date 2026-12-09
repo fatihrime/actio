@@ -81,7 +81,12 @@ kind = "ollama"
 # title              what people see
 # provider           one of the providers above
 # model              the model's name on that server
-# context_window     how many tokens the model holds: the conversation and its answer
+# context_window     how many tokens the model holds: the conversation and its answer.
+#                    Ollama 0.40.16 holds 2,048 at the least for a model that reads
+#                    images, so that a smaller number here saves no memory, and the
+#                    server takes questions this window has no room for. See
+#                    docs/adr/0014-turns-streamed-in-the-ai-sdks-format.md, revision of
+#                    2026-12-09.
 # max_output_tokens  the most tokens one answer may have, reasoning included
 # thinking           for an "openai-compatible" server only: whether the model can reason
 #                    before it answers (true or false). Ollama says so itself.
