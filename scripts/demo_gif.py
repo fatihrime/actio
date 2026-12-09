@@ -44,7 +44,7 @@ COLOURS = 256
 SAMPLED = 12
 # The heaviest GIF this passes. The commit hook that keeps large files out of git makes
 # an exception of the hero GIF's path, so this is the one place its weight is looked at:
-# a recording as it is made today weighs about 0.6 MB.
+# a recording as it is made today weighs 0.5 to 0.6 MB.
 MOST_BYTES = 1_500_000
 
 
