@@ -8,7 +8,13 @@
 
 _A local model of 4 billion parameters on a 16 GB laptop, recorded by `make demo-record`: the page as the browser painted it, with waits longer than a second and a half shortened._
 
-**Status:** Phase 1 of 7 is done, as `v0.2.0`: a chat on local models, with accounts and usage limits. `make up`, open <http://localhost:8080>, and ask. Answers are formatted, with code, formulas and diagrams, and your conversations are listed beside the chat, to open, rename and delete. A guest can sign up and keep them, and log in again from anywhere. Every answer is held to usage limits, per session and per week, and the page shows them: a meter, the time left when a limit is reached, and a model that costs nothing to carry on with, where one is offered. An answer is written at the server whether or not its page stays open, and only Stop ends it. Answers wait their turn for a local model that writes one at a time, and an account has only so many being written at once. Under each answer the page says what it took: how fast the model wrote, how soon its first word came, and what it cost. Under the box it says how full the model's context window is. The model is loaded ahead of the first question, and the page is light or dark as you choose. A conversation you left while reading an older part of it opens there again, after a reload of the page too. Phase 2 is next: the model router and the developer gateway. This README grows with each phase, and nothing below counts as done until it ships with tests.
+**Status:** Phase 2 of 7 is done, as `v0.3.0`: a model router and a developer gateway, beside the chat on local models with its accounts and usage limits. Five coding agents were run through the gateway.
+
+- **The chat.** `make up`, open <http://localhost:8080>, and ask. Answers are formatted, with code, formulas and diagrams, and your conversations are listed beside the chat, to open, rename and delete. A guest can sign up and keep them, and log in again from anywhere. Every answer is held to usage limits, per session and per week, and the page shows them: a meter, the time left when a limit is reached, and a model that costs nothing to carry on with, where one is offered. An answer is written at the server whether or not its page stays open, and only Stop ends it. Answers wait their turn for a local model that writes one at a time, and an account has only so many being written at once. Under each answer the page says what it took: how fast the model wrote, how soon its first word came, and what it cost. Under the box it says how full the model's context window is. The model is loaded ahead of the first question, and the page is light or dark as you choose. A conversation you left while reading an older part of it opens there again, after a reload of the page too.
+- **The models.** An installation can offer cloud models beside the local one: `config/examples/free-cloud` offers four, on the free tiers of Groq and the Gemini API. A model names others that are asked in its place when it can't answer before its first word: its server away, too busy or at a limit, or the request too large for it. Actio counts what it sends each provider, keeps to nine tenths of the limits the models file states for a model, and asks a model that keeps failing after the others. Where more than one model is on offer, the page has a list to choose from, which says of a model what a question to it would meet now, and each answer names the model that wrote it.
+- **The developer gateway.** An account on the plan `dev` makes API keys, and a program asks the same models with one, under `/v1`, in the form of OpenAI's chat completions, of Anthropic's messages, or of OpenAI's Responses API: whole or streamed, with the program's own tools. Every answer is held to the same usage limits as the chat's, and its headers say the key's pace and the account's usage. Claude Code, Aider, Continue, Cline and Codex were each run through it, by a recipe that says what doesn't work, and an eval scores them on tasks whose tests they never see.
+
+Knowledge and web search are next, then the channels. This README grows with each phase, and nothing below counts as done until it ships with tests.
 
 **Documentation:** <https://fatihrime.github.io/actio/>: getting started, architecture, development and the decision records. What Actio is known to do badly, slowly, roughly or not at all is on one page there: [known limitations](https://fatihrime.github.io/actio/known-limitations/).
 
@@ -56,12 +62,27 @@ Actio tackles these problems end to end on a 16 GB laptop and free tiers.
 - **An answer is written at the server, whoever is watching.**
   - A turn runs apart from the request that started it. Close the tab, reload, or open a second window: the answer goes on, and a page that comes back reads along with it. Only Stop ends one.
   - A turn that is being written says so every fifteen seconds, and saves what it has written with it. When its process dies, what it had written is kept as the answer, and nothing goes on looking busy.
-  - A local model writes one answer at a time, so answers wait their turn, and an account has only so many being written at once. Told to stop, the server lets the answers that are being written finish, or ends them while their readers are still connected.
+  - A local model writes one answer at a time, so answers wait their turn, and an account has only so many being written at once. A place that comes free goes to the account that has had the least, and an answer that waits says behind how many others. Told to stop, the server lets the answers that are being written finish, or ends them while their readers are still connected.
   - [Turns apart from their request (ADR 0022)](docs/adr/0022-turns-that-run-apart-from-their-request.md) · [answers that wait their turn (ADR 0023)](docs/adr/0023-answers-that-wait-their-turn.md) · [background jobs in Postgres (ADR 0024)](docs/adr/0024-background-jobs-in-a-queue-in-postgres.md)
 
+- **A router that keeps to the providers' limits by its own count.**
+  - Seen with real keys: of an account's four limits, Groq's answers state two in their headers, and the Gemini API's state none. So the models file states each model's limits, Actio counts in Valkey what it sends, by the provider's own count of an answer's tokens, and keeps to nine tenths of each. `make preflight` asks each provider what the account may use, fails where the file states more than the provider's API does, and names the figures no API states.
+  - A request too large for a model, by Actio's guess at its tokens, isn't sent to it while another model of its chain is ready and has room: Groq's free tier takes 8,000 tokens a minute from an account, for a model whose window is 131,072.
+  - A model that can't answer before its first word has the next of its chain asked, and the page says which model wrote the answer, and in whose place. One that keeps failing is asked after the others, for 30 seconds to five minutes, and nothing is refused for it. When none of the models with room for a question has budget left, it is refused for now, and the page counts the wait down.
+  - A provider's table of the models file says how long its server is given to begin an answer. Measured: one of the Gemini API's models began some of its answers after more than a minute, where the example allowed 30 seconds, so the example gives that model a table of its own, with two minutes.
+  - [Cloud models (ADR 0027)](docs/adr/0027-cloud-models-through-their-openai-compatible-layers.md) · [the models that stand in (ADR 0028)](docs/adr/0028-a-model-names-those-that-stand-in-for-it.md) · [a request too large (ADR 0029)](docs/adr/0029-a-model-is-passed-over-for-a-request-too-large.md) · [the budgets (ADR 0030)](docs/adr/0030-the-providers-budgets-are-counted.md) · [a model that keeps failing (ADR 0031)](docs/adr/0031-a-model-that-keeps-failing-is-asked-last.md)
+
+- **A gateway in the forms of three APIs, asked one way.**
+  - A chat completion, a message and a response are each asked as a turn of the chat is: through the same chain of models, with its credits held before a model is asked, and written to the same ledger. Only the form of the request and of the answer is each one's own.
+  - Measured: the Gemini API's OpenAI-compatible layer kept the last `system` message of a request and dropped the others without a word, so Actio sends a request's instructions as one. Its models refuse a tool's call that is sent back without the thought signature it came with, of which a program written for OpenAI's API knows nothing, so the gateway carries the signature with the call.
+  - Five coding agents were run through it, each by a recipe: Claude Code, Aider, Continue, Cline and Codex. What they sent is recorded, and tests hold the gateway to it.
+  - An eval runs each agent on eight small tasks, one attempt each, and scores a task by tests the agent never sees, on the files it left. On Gemini 3.5 Flash-Lite all five passed 8 of 8. On the shipped local model, 4 billion parameters in a window of 8,192 tokens, they passed 4 to 7 of 8.
+  - [In OpenAI's form (ADR 0034)](docs/adr/0034-the-gateway-answers-in-openais-form.md) · [in Anthropic's (ADR 0043)](docs/adr/0043-the-gateway-answers-in-anthropics-form-on-its-messages-paths.md) · [the Responses API (ADR 0052)](docs/adr/0052-a-response-is-asked-and-streamed-as-a-chat-completion-is.md) · [the recipes](https://fatihrime.github.io/actio/guides/coding-agents/) · [the eval and its results](https://fatihrime.github.io/actio/guides/coding-agent-eval/)
+
 - **A page whose speed is measured, in three browser engines.**
-  - Every phase ends with a performance run in Chromium, Firefox and WebKit, against numbers the project holds itself to: no frame longer than 50 ms while an answer of 4,000 words arrives at 300 words a second, and a box that can be typed into within 0.3 s of a first visit on a desktop. At the end of Phase 1 that took 0.11 s, and 1.9 s on a phone profile, which is a CPU slowed four times on slow 4G.
+  - Every phase ends with a performance run in Chromium, Firefox and WebKit, against numbers the project holds itself to: no frame longer than 50 ms while an answer of 4,000 words arrives at 300 words a second, and a box that can be typed into within 0.3 s of a first visit on a desktop. At the end of Phase 2 that took 0.09 s in Chromium, and 1.9 s on a phone profile, which is a CPU slowed four times on slow 4G.
   - The runs found what using the page had not: frames of 0.8 and 0.6 s at the first block of TypeScript in Safari's engine, a long conversation that opened as one uninterrupted render, and a query that read a conversation again at every step of walking it, 360,000 rows for 600 messages.
+  - The run at the end of Phase 2 asked the gateway too, without a browser: 200 answers at once, in each of its three forms, and the API's own counts at `/metrics` agreed with the probe's tally to the request.
   - A run can mislead too. One reported a click as slow that was slow only in the test's own driver, and the page on performance says so.
   - [How a run is made, the numbers, and what the runs found](https://fatihrime.github.io/actio/performance/)
 
@@ -69,19 +90,22 @@ _More are added as each piece ships, with links to the design records (ADRs), te
 
 ## The numbers so far
 
-Measured at the end of Phase 1 on an Apple M1 Pro with 16 GB: the production build in containers, with a fake model that answers at a set speed, so that the page and the API are measured and not a model. [How they are measured, and the rest of them](https://fatihrime.github.io/actio/performance/).
+Measured on 2026-12-09, at the end of Phase 2, on an Apple M1 Pro with 16 GB: the production build in containers, with a fake model that answers at a set speed, so that the page and the API are measured and not a model. [How they are measured, and the rest of them](https://fatihrime.github.io/actio/performance/). The coding agents' row is the eval's, with real models: [its results](https://fatihrime.github.io/actio/guides/coding-agent-eval/).
 
 | | |
 |---|---|
-| A first visit on a desktop, until the box can be typed into | 0.11 s |
-| The same on a phone profile: the CPU slowed four times, on slow 4G | 1.9 s |
-| Transferred on a first visit | 0.5 MB, in 20 requests |
-| The longest frame while 4,000 words arrive at 300 a second | 17 ms in Chromium, 9 to 41 ms in Firefox, 31 to 54 ms in WebKit over twelve runs on a busy machine, 41 ms in the middle |
-| A key typed beside an arriving answer, until it is shown, 95 times of 100 | within 17 to 19 ms in Chromium, 6 to 7 ms in Firefox, 17 ms in WebKit |
-| 50 answers started at once: the first word of each | within 0.7 s for 95 of 100, none refused |
-| A conversation of 600 messages, read whole | 37 to 38 ms |
-| Memory of the stack's six containers at rest, without a model's server | 373 MiB |
-| Tests | 1,607 in Python, 683 of the web app, 77 end to end in a real browser |
+| A first visit on a desktop, until the box can be typed into | 92 ms in Chromium, 84 and 89 ms in Firefox, 95 and 94 ms in WebKit: the middle of eight visits, twice |
+| The same on a phone profile: the CPU slowed four times, on slow 4G | 1.9 s in the middle of five visits, twice; all ten 1,904 to 2,001 ms, one of them a millisecond over the 2.0 s it is held to |
+| Transferred on a first visit | 0.52 MB, in the document and 18 requests after it, 19 in Firefox |
+| The longest frame while 4,000 words arrive at 300 a second | 17 and 33 ms in Chromium, 17 and 18 ms in Firefox, 29 to 34 ms in WebKit |
+| A key typed beside an arriving answer, until it is shown, 95 times of 100 | within 21 and 22 ms in Chromium, 6 ms in Firefox, 18 ms in WebKit |
+| The API's routes, 95 calls of 100 | within 4.3 to 9.9 ms, over four routes |
+| 50 answers started at once: the first word of each | within 0.59 to 0.66 s for 95 of 100, none refused or lost |
+| 200 answers of the gateway at once, a short answer each, in each of its three forms | all over within 1.37 to 1.55 s, none refused or lost |
+| A conversation of 600 messages, read whole | 38 ms in the middle of twenty reads |
+| Memory of the stack's six containers at rest, without a model's server | 373 to 376 MiB |
+| Five coding agents through the gateway, on eight small tasks each | 8 of 8 each on Gemini 3.5 Flash-Lite; 4 to 7 of 8 on the shipped local model |
+| Tests, counted on 2026-12-09 | 5,262 in Python, 1,094 of the web app, 137 end to end in a real browser |
 
 ## Quickstart
 
@@ -92,7 +116,9 @@ git clone https://github.com/fatihrime/actio.git && cd actio
 make up   # builds and starts every service in containers; open http://localhost:8080
 ```
 
-To chat, it needs a model: install [Ollama](https://ollama.com) and run `ollama pull qwen3.5:4b-q4_K_M` (3.3 GB). Until then the page says what is missing. See [getting started](https://fatihrime.github.io/actio/getting-started/#models).
+To chat, it needs a model: install [Ollama](https://ollama.com) and run `ollama pull qwen3.5:4b-q4_K_M` (3.3 GB). Until then the page says what is missing. See [getting started](https://fatihrime.github.io/actio/getting-started/#models), which also says how to offer the cloud models of [`config/examples/free-cloud`](config/examples/free-cloud) beside it.
+
+**Ask it from a program or a coding agent,** with an API key: [how to make one, and what `/v1` answers](https://fatihrime.github.io/actio/getting-started/#api-keys), and [a recipe for each of five coding agents](https://fatihrime.github.io/actio/guides/coding-agents/).
 
 **Develop it,** on macOS with [Docker Desktop](https://docs.docker.com/desktop/). The API and the web app run natively, with hot reload:
 
@@ -109,9 +135,9 @@ make dev         # starts the stack; open http://localhost:8080
 |---|---|---|
 | 0 | Foundation: repo, tooling, CI, docs | done |
 | 1 | Local chat + usage limits | done, `v0.2.0` |
-| 2 | Model router + developer gateway | planned |
-| 3 | Core chat UX | planned |
-| 4 | Knowledge + web search | planned |
+| 2 | Model router + developer gateway | done, `v0.3.0` |
+| 3 | Core chat UX | planned, after Phase 5 |
+| 4 | Knowledge + web search | next |
 | 5 | Telegram + WhatsApp | planned |
 | 6 | Video pipeline | after v1 |
 | 7 | Hardening + v1.0 | planned |

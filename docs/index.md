@@ -1,14 +1,18 @@
 # Actio
 
-Actio is a self-hostable, local-first AI platform. It will combine:
+Actio is a self-hostable, local-first AI platform. It combines:
 
 - a chat assistant that runs on local models through Ollama, with cloud models as an option;
 - a gateway compatible with OpenAI's and Anthropic's APIs, so coding agents can use the same models;
 - usage limits inspired by Claude's, whose correctness is tested.
 
-!!! info "Status: Phase 1 of 7 is done (v0.2.0), local chat and usage limits"
+!!! info "Status: Phase 2 of 7 is done (v0.3.0), the model router and the developer gateway"
 
-    The chat works on a local model: `make up`, open the page, and ask. Answers are formatted, conversations are kept and listed, and a guest can sign up. Every answer is held to [usage limits](getting-started.md#usage-limits), counted by a [tested engine](reference/quota.md), and the page shows how much is used and what to do at a limit. An answer is [written to its end](adr/0022-turns-that-run-apart-from-their-request.md) whether or not its page stays open, and a page that comes back to it, after a reload or from another window, reads along. Answers [wait their turn](adr/0023-answers-that-wait-their-turn.md) for a local model that writes one at a time, and an account has only so many being written at once. Phase 2 comes next, the model router and the developer gateway; see the [roadmap](https://github.com/fatihrime/actio#roadmap).
+    The chat works on a local model: `make up`, open the page, and ask. Answers are formatted, conversations are kept and listed, and a guest can sign up. Every answer is held to [usage limits](getting-started.md#usage-limits), counted by a [tested engine](reference/quota.md), and the page shows how much is used and what to do at a limit. An answer is [written to its end](adr/0022-turns-that-run-apart-from-their-request.md) whether or not its page stays open, and a page that comes back to it, after a reload or from another window, reads along. Answers [wait their turn](adr/0023-answers-that-wait-their-turn.md) for a local model that writes one at a time, and an account has only so many being written at once.
+
+    Since Phase 2 an installation can offer [cloud models](getting-started.md#models) beside the local one. A model names others that are [asked in its place](adr/0028-a-model-names-those-that-stand-in-for-it.md) when it can't answer before its first word, Actio [counts what it sends each provider](adr/0030-the-providers-budgets-are-counted.md) and keeps to nine tenths of the limits the models file states, and where more than one model is on offer the page has [a list to choose from](adr/0032-the-reader-chooses-the-model-that-answers.md). A program with an [API key](getting-started.md#api-keys) asks the same models at the developer gateway, under `/v1`, in the form of OpenAI's chat completions, of Anthropic's messages or of OpenAI's Responses API, held to the same usage limits. [Five coding agents](guides/coding-agents.md) were run through it, each by a recipe, and [an eval](guides/coding-agent-eval.md) scores them on tasks whose tests they never see.
+
+    Knowledge and web search come next; see the [roadmap](https://github.com/fatihrime/actio#roadmap).
 
 ## Where to start
 

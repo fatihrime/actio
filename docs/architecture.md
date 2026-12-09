@@ -122,7 +122,11 @@ The containers follow the same rules in both modes. Tests in `deploy/tests/` che
 
 The next phases add:
 
-- **more providers:** the rest of the router. Groq's and the Gemini API's can be offered in the models file already, each under a name of its own ([ADR 0027](adr/0027-cloud-models-through-their-openai-compatible-layers.md)), and a model can name others that are asked in its place when it can't answer before its first word ([ADR 0028](adr/0028-a-model-names-those-that-stand-in-for-it.md)). A model whose failure may be gone in a moment is asked once more first, and a provider may say how long its server is given to begin an answer (ADR 0028, revision of 2026-11-25). A model that keeps failing is asked after the others of its chain for a while ([ADR 0031](adr/0031-a-model-that-keeps-failing-is-asked-last.md)). Still to come: the wait a provider names heeded by the breaker, and what the list of models and the page say of a model that keeps failing. In tests, [fakellm](reference/fakellm.md) stands in for all of them, beside recordings of those two.
+- **knowledge:** questions answered from your own documents and from a web search, with the sources each answer rests on;
+- **channels:** an assistant on Telegram, and a support bot on WhatsApp for a fictional bike shop, with a person able to take a conversation over;
+- **more of the chat, in the page:** an answered question edited, another answer asked for, and the versions of each to go between. The API does these already, each a new branch of the conversation's tree ([ADR 0012](adr/0012-conversations-as-a-tree-of-messages.md)), and the page has two cases of them today: a failed answer tried again, and a question that got no answer reworded.
+
+Of the first two nothing is built yet: see the [roadmap](https://github.com/fatihrime/actio#roadmap).
 
 ## Repository layout
 
