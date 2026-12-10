@@ -116,7 +116,7 @@ git clone https://github.com/fatihrime/actio.git && cd actio
 make up   # builds and starts every service in containers; open http://localhost:8080
 ```
 
-To chat, it needs a model: install [Ollama](https://ollama.com) and run `ollama pull qwen3.5:4b-q4_K_M` (3.3 GB). Until then the page says what is missing. See [getting started](https://fatihrime.github.io/actio/getting-started/#models), which also says how to offer the cloud models of [`config/examples/free-cloud`](config/examples/free-cloud) beside it.
+To chat, it needs a model: install [Ollama](https://ollama.com) and run `ollama pull qwen3.5:4b-q4_K_M` (3.3 GB). Until then the page says what is missing. Documents need a second one, which embeds their passages: `ollama pull bge-m3` (1.2 GB). See [getting started](https://fatihrime.github.io/actio/getting-started/#models), which also says how to offer the cloud models of [`config/examples/free-cloud`](config/examples/free-cloud) beside it.
 
 **Ask it from a program or a coding agent,** with an API key: [how to make one, and what `/v1` answers](https://fatihrime.github.io/actio/getting-started/#api-keys), and [a recipe for each of five coding agents](https://fatihrime.github.io/actio/guides/coding-agents/).
 

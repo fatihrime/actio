@@ -34,6 +34,14 @@ Actio runs its models on [Ollama](https://ollama.com), version 0.40 or newer, in
 ollama pull qwen3.5:4b-q4_K_M
 ```
 
+Documents need a second model, which turns their passages into vectors so that a passage is found by its meaning (1.2 GB):
+
+```sh
+ollama pull bge-m3
+```
+
+Without it, a document that is uploaded is read, and then `failed`, and the worker's log says why. An installation whose `config/models.toml` names no such model, under `[embeddings]`, keeps no documents at all ([ADR 0057](adr/0057-a-documents-passages-are-embedded-a-batch-a-job-and-compared-without-an-index.md)).
+
 Then open <http://localhost:8080> and ask something. No account is needed: a first visit starts a guest session, which lasts a day.
 
 - **The answer appears as it is written.** **Stop** ends an answer early and keeps what was written.
@@ -93,7 +101,7 @@ And how long it is given for a whole answer, `answers_within_seconds`, counted f
 !!! note "On Linux"
     Ollama listens only on `127.0.0.1` by default, which containers can't reach, so with `make up` the model shows as `unreachable`. Ollama's `OLLAMA_HOST` setting changes where it listens: Docker's bridge address, usually `172.17.0.1`, is reachable from containers and not from your network. This follows Ollama's and Docker's documentation; this project's own Linux run, in CI, has no Ollama to try it with.
 
-Groq and the Gemini API have free tiers, and speak OpenAI's API too. `config/examples/free-cloud/` is a pair of files that offer four of their models beside the one above, which stays the default:
+Groq and the Gemini API have free tiers, and speak OpenAI's API too. `config/examples/free-cloud/` is a pair of files that offer four of their models beside the one above, which stays the default, and that embed documents' passages with `bge-m3` on Ollama, as the shipped file does, so `ollama pull bge-m3` above is needed with them too:
 
 1. Make a key for each, at <https://console.groq.com/keys> and <https://aistudio.google.com/apikey>, and put them in `.env` as `GROQ_API_KEY` and `GEMINI_API_KEY`.
 2. Run `make preflight args="--models-file config/examples/free-cloud/models.toml"`, which needs uv, as `make dev` does: with Docker alone, go on to the next step. It says whether each key works, whether the example's models are offered to it, and what its account may use. It fails where the example states more than the provider's API states for your account, and names the figures no API states, which you read on the provider's page. Once the copies below are in place, `make preflight` alone reads the file Actio reads.

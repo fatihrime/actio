@@ -216,3 +216,15 @@ The files were printed by Chromium from fictional text in English and Turkish, b
 **`os.killpg` of the group of a child that has ended and that nobody waited for yet:** on macOS, `PermissionError` (errno 1); on Linux, nothing. After the child is reaped, `ProcessLookupError` on both.
 
 **An empty environment,** on macOS: the child read a text and a PDF, status 0.
+
+## Revisions
+
+### 2026-12-10: a document is embedded after it is read, and a token a character is not the most
+
+The next step embeds a document's passages ([ADR 0057](0057-a-documents-passages-are-embedded-a-batch-a-job-and-compared-without-an-index.md)), and two things this record says change with it.
+
+**`ready` means embedded now.** The reading's last step writes the passages and makes the document `embedding`, not `ready`, its tries back to 0, and defers the job that embeds them, in the same transaction; that job makes it `ready` once every passage has its vector. So `ready`, in the decision, under "The API" and in the table of reasons, is now "read, cut, and every passage has its vector"; `tries` counts the readings of a `waiting` document and the embedding's tries of an `embedding` one; and `error` covers a document whose passages couldn't be embedded. "`ready` means read and cut, until the next step, which embeds", under "What it leaves", no longer holds. A reading that gives no passage is `failed`, for `no_text`, as before.
+
+**"A token a character at the most" was true of the kinds measured then, and is not true of every character.** Under "Context", "Measured" and the cut, this record said that `bge-m3` counted a token a character at the most, so that a passage with its heading, 1,400 characters, stays below the model's 2,048 tokens. The kinds of text measured then, English to emoji, do. Characters that the model's tokenizer writes out as several don't: 1,402 characters of ligatures, of vulgar fractions, of parenthesized numbers, of Arabic presentation forms or of U+FDFA were each refused by Ollama 0.40.16 as over the model's 2,048, and squared katakana words counted 1,873 tokens, roman numerals 1,754 (ADR 0057, "Measured"). It surfaced now because the step that embeds measured what it sends. The cut stays as it is: what is embedded of a passage is written out as Unicode's form NFKC and cut at 1,600 characters, which every kind tried passed, 1,603 tokens at the most.
+
+The rest of this record stands.
