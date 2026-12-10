@@ -223,3 +223,10 @@ A turn whose model fails leaves one warning in the log. It now reads `turn …: 
 
 - **One was in the code.** The fixture ended every connection to a database before dropping it. A role that is no superuser is refused that statement when one of the backends isn't its to end, and the database would have been left on a server a developer brings. Tried with such a role, and a superuser's connection standing in for a backend it may not end: refused, "permission denied to terminate process", and nothing is refused when the role ends its own alone. So only the role's own are ended, and any other is `FORCE`'s, as before.
 - **The others were words:** a copy said to be no slower than an empty database, where the table says 24 ms against 22; the two minutes, said as measured where they are the teardowns added up; which tests the planted mistakes failed; the opening sentence, narrower than the decision under it; and two things no test holds that weren't said.
+
+### 2026-12-10: one request's body is a file, and no `Body`
+
+"Every request's body is a `Body`", in the revision of 2026-11-20, holds of every route but one. A document's upload, `POST /api/documents`, takes the file itself as its body, as it is, never JSON, and its route reads it as it comes, piece by piece, held to a bound ([ADR 0055](0055-a-document-is-uploaded-and-kept-in-postgres.md)). Nothing of it is text kept as it came: its bytes are kept as bytes, a file that is to be text has to be UTF-8 without U+0000, and its name, which comes in a header, goes through `storable` where it comes in, as text from a new source does.
+
+- **The test that asks each route for the class its body is** (`test_every_request_with_a_body_takes_one_that_is_looked_through`) names that route as its one exception: it holds that the route's body is described as `application/octet-stream`, binary, and leaves it out of the comparison of the routes with the description, so that any other route without a `Body` still fails it.
+- **Why only now:** the upload is the first route whose body isn't JSON.
