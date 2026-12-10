@@ -41,6 +41,7 @@ from actio.core.text import MARK
 from actio.identity import accounts, sessions
 from actio.identity.passwords import MAX_LENGTH, MIN_LENGTH
 from actio.identity.sessions import Principal
+from actio.knowledge import documents
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["identity"])
@@ -192,7 +193,7 @@ async def log_in(
 
     401 for an unknown address and for a wrong password alike. The session this browser
     had before, if any, ends. A guest's is deleted with the guest, whose conversations
-    move to the account.
+    and documents move to the account.
 
     429 after too many attempts from the client's address, or for this email address
     from anywhere. Every attempt counts, right or wrong, and a refused one isn't checked
@@ -208,8 +209,10 @@ async def log_in(
     if current is not None:
         if current.is_guest:
             # The guest turned out to have an account: what they started as a guest
-            # goes with them, before the guest is deleted.
+            # goes with them, before the guest is deleted. Its documents count against
+            # the account's plan from then on, and nothing is refused for them here.
             await conversations.move_all(db, from_user=current.user_id, to_user=principal.user_id)
+            await documents.move_all(db, from_user=current.user_id, to_user=principal.user_id)
         await sessions.end_session(db, current.session_id)
     await db.commit()
     set_session_cookie(response, settings, token, principal, now=now)

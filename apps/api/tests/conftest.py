@@ -471,6 +471,7 @@ def plans_for_tests(
     credits_a_token: int = 1,
     prices: Mapping[str, Mapping[str, int]] | None = None,
     plans: Mapping[str, Mapping[str, Any]] | None = None,
+    documents: int | None = None,
 ) -> Plans:
     """Prices and plans for the app under test.
 
@@ -487,6 +488,8 @@ def plans_for_tests(
     `plans` states plans beside `guest` and `member` as a plans file would, such as
     `{"dev": {"title": "Developer", "session_credits": 5_000, "week_credits": 50_000}}`:
     plans that no account has unless it is put on one (`accounts.put_on_plan`).
+    `documents` is how many documents a guest and an account may each keep at once; by
+    default none, as a plans file that says nothing of them gives.
     """
 
     def plan(title: str, allowance: tuple[int, int] | None) -> dict[str, Any]:
@@ -495,6 +498,8 @@ def plans_for_tests(
             limits |= {"session_credits": allowance[0], "week_credits": allowance[1]}
         if answers_at_once is not None:
             limits["answers_at_once"] = answers_at_once
+        if documents is not None:
+            limits["documents"] = documents
         return limits
 
     price = 0 if free else credits_a_token * 1_000_000
@@ -531,6 +536,7 @@ class PlansWith(Protocol):
         credits_a_token: int = ...,
         prices: Mapping[str, Mapping[str, int]] | None = ...,
         plans: Mapping[str, Mapping[str, Any]] | None = ...,
+        documents: int | None = ...,
     ) -> Plans: ...
 
 
@@ -540,7 +546,8 @@ def plans_with() -> PlansWith:
     lets a guest use 1,000 credits a session and 10,000 a week, and
     `plans_with(answers_at_once=1)` lets it have one answer written at a time.
     `plans_with(plans={"dev": {...}})` offers a plan beside the two, that an account is
-    put on. See `plans_for_tests`."""
+    put on, and `plans_with(documents=3)` lets a guest and an account keep three
+    documents each, where by default they keep none. See `plans_for_tests`."""
     return plans_for_tests
 
 

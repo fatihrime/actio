@@ -188,6 +188,14 @@ def turn(
     return asyncio.wait_for(browser.post(path, json={"message": question}), PATIENCE_S)
 
 
+def upload(browser: httpx.AsyncClient) -> Coroutine[Any, Any, httpx.Response]:
+    """Upload a short text, with a time limit."""
+    sending = browser.post(
+        "/api/documents", headers={"Document-Name": "manual.md"}, content=b"Velora"
+    )
+    return asyncio.wait_for(sending, PATIENCE_S)
+
+
 def tight(settings: Settings, **rates: str) -> Settings:
     """These settings with some limits made tight: `guests_per_address="1/hour"`."""
     return settings.model_copy(
@@ -537,7 +545,7 @@ def test_the_limits_the_docs_list_are_the_codes_in_its_order() -> None:
 
     assert all(listed), rows
     assert tuple(found.group(1) for found in listed if found) == LIMITS
-    assert len(set(LIMITS)) == 12
+    assert len(set(LIMITS)) == 13
 
 
 GATEWAYS = {
@@ -708,6 +716,20 @@ async def test_too_many_loads_of_a_model_are_counted_as_warm_ups(
     )
 
 
+async def test_too_many_uploads_are_counted_as_uploads(
+    start_app: Any, settings: Settings, migrated: str, plans_with: Any
+) -> None:
+    assert migrated
+    plans = plans_with(documents=3)
+    browser = await start_app(tight(settings, uploads_per_user="1/hour"), plans=plans)
+    assert (await browser.post("/api/session/guest")).status_code == 201
+    assert (await upload(browser)).status_code == 201
+
+    await refused_once(
+        browser, upload(browser), method="POST", route="/api/documents", limit="uploads"
+    )
+
+
 async def test_too_many_messages_in_a_short_time_are_counted_as_the_turns_pace(
     start_app: Any, settings: Settings, migrated: str, lineup: Any
 ) -> None:
@@ -817,6 +839,7 @@ THE_PAGES = {
     "logins",
     "password_attempts",
     "warm_ups",
+    "uploads",
     "turn_pace",
     "answers_at_once",
     "readers",
@@ -842,9 +865,9 @@ async def test_over_a_run_of_the_pages_refusals_every_429_is_one_and_nothing_els
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """One browser on one app, with its limits made tight: a guest who signs up, logs
-    in wrong, changes its password wrong, has its model loaded and asks, each until it is
-    refused, among answers of every other kind. Every 429 is counted as a refusal, by the
-    limit that made it, and no other answer is."""
+    in wrong, changes its password wrong, has its model loaded, uploads and asks, each
+    until it is refused, among answers of every other kind. Every 429 is counted as a
+    refusal, by the limit that made it, and no other answer is."""
     assert migrated
     monkeypatch.setattr(turn_readers, "READERS_PER_ACCOUNT", 1)
     limits = {
@@ -853,13 +876,14 @@ async def test_over_a_run_of_the_pages_refusals_every_429_is_one_and_nothing_els
         "logins_per_address": "1/hour",
         "logins_per_email": "1/hour",
         "warm_ups_per_user": "1/hour",
+        "uploads_per_user": "1/hour",
         "turns_per_user": "5/hour",
     }
     hold = asyncio.Event()
     spent = Usage(input_tokens=900, output_tokens=90)
     model = lineup.add("standard", hold, TextDelta("Fine."), Finish(FinishReason.STOP, spent))
     catalog = lineup.catalog()
-    plans = plans_with(account=(1_000, 10_000), answers_at_once=1)
+    plans = plans_with(account=(1_000, 10_000), answers_at_once=1, documents=3)
     browser = await start_app(tight(settings, **limits), catalog=catalog, plans=plans)
     statuses: list[int] = []
 
@@ -886,6 +910,8 @@ async def test_over_a_run_of_the_pages_refusals_every_429_is_one_and_nothing_els
     await asked_for(browser.get("/api/me"))
     await asked_for(browser.post("/api/models/standard/warm-up"))
     await asked_for(browser.post("/api/models/standard/warm-up"))
+    await asked_for(upload(browser))
+    await asked_for(upload(browser))
     conversation = new_id()
     asking = asyncio.create_task(turn(browser, conversation))
     await held(model)
@@ -906,14 +932,15 @@ async def test_over_a_run_of_the_pages_refusals_every_429_is_one_and_nothing_els
 
     read = await counted(browser)
 
-    assert statuses.count(429) == 11
-    assert sum(read.refusals.values()) == read.answered("429") == 11
+    assert statuses.count(429) == 12
+    assert sum(read.refusals.values()) == read.answered("429") == 12
     assert read.refusals == {
         ("/api/session/guest", "guests"): 1,
         ("/api/account", "sign_ups"): 1,
         ("/api/session", "logins"): 1,
         ("/api/account/password", "password_attempts"): 1,
         ("/api/models/{model_id}/warm-up", "warm_ups"): 1,
+        ("/api/documents", "uploads"): 1,
         ("/api/conversations/{conversation_id}/turns/{turn_id}/stream", "readers"): 1,
         (TURNS, "answers_at_once"): 1,
         (TURNS, "usage"): 1,

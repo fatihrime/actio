@@ -12,13 +12,16 @@ and nothing rests on how much of a body the sockets on the way hold while nobody
 it. Where the same body is passed on, it is sent whole: with none of it sent, or its
 first part alone, such a request wasn't answered within 5 seconds, and sent whole it
 was answered at once, 300 times of 300 on either path. One sent in chunks is refused
-only once its upstream reads it, which the health listener never does, and none is
-sent here.
+only once its upstream reads it, which the health listener never does: so a body sent
+in chunks goes to a proxy whose upstream is a server that reads every body whole
+(`reading`), a second Caddy in the proxy's container, of the test's own (`READER`).
 
 The forms of the proxy's own errors on the API's routes: a body too large and a server
 that is away, each in Anthropic's form on the developer gateway's messages' paths, in
 OpenAI's on its other paths, told as the API tells them, and as a problem document on the
-API's other routes (ADR 0034, revision of 2026-12-03; ADR 0043)."""
+API's other routes (ADR 0034, revision of 2026-12-03; ADR 0043). And the bound of a
+document's upload, 10 MB at its path alone, refused in the API's own words for it, which
+every other spelling of that path doesn't share (ADR 0055)."""
 
 import http.client
 import json
@@ -31,7 +34,8 @@ from urllib.parse import unquote
 
 import pytest
 
-from actio.api import problems
+from actio.api import documents, problems
+from actio.knowledge.documents import MAX_BYTES
 
 ROOT = Path(__file__).resolve().parents[2]
 CADDYFILE = ROOT / "deploy" / "caddy" / "Caddyfile"
@@ -122,6 +126,14 @@ TO_THE_API = [
     "/x/../v1/messages",
     "/v1/messages/../models",
     "/v1/models/../messages",
+    # Paths that look like a document's upload, and aren't its path as the API's server
+    # hands it to the app: each keeps the 2 MB of every path but that one.
+    "/api/documents/",
+    "/API/documents",
+    "/api//documents",
+    "/api/x/../documents",
+    "/api/documents/abc",
+    "/api/documents%2F",
 ]
 """Paths, some of them odd, that the proxy sends to the API: the matcher that sends
 `/api/*` and `/v1/*` there is Caddy's path matcher, which ignores the letters' case,
@@ -156,6 +168,38 @@ AWAY_IN: dict[str, tuple[str, Any]] = {
 }
 """The proxy's own 502 on the API's routes, in each form, as `REFUSED_IN` has its 413."""
 
+TOO_LARGE_A_DOCUMENT = {
+    "type": "about:blank",
+    "title": "Content Too Large",
+    "status": 413,
+    "detail": documents.TOO_LARGE,
+}
+"""The proxy's refusal of a document over its bound, at the upload's path: the API's own
+words for it, as a problem document."""
+UPLOADS = [documents.PATH, "/api/%64ocuments", f"{documents.PATH}?a=/api/other"]
+"""The upload's path, as a client may write it, a query after it among them, which no
+upload sends: each is the route's own path once the API's server hands it to the app."""
+SOME_MB = 3_000_000
+"""More than every other path takes, less than a document may be."""
+
+READER = """\
+{
+	admin off
+	auto_https off
+}
+
+http://127.0.0.1:9000 {
+	bind 127.0.0.1
+	@read expression `{http.request.body}.size() >= 0`
+	respond @read "read" 200
+}
+"""
+"""A server of the test's own, run in the proxy's container beside the proxy, that reads
+every body it is sent whole, by the placeholder of a request's body, and answers 200
+`read`: in the API's place, where a body sent in chunks has to be read for the proxy to
+count it."""
+READING = "127.0.0.1:9000"
+
 
 @dataclass(frozen=True)
 class Answer:
@@ -189,6 +233,27 @@ def refused(address: str, path: str, length: int) -> Answer:
         connection.putrequest("POST", path)
         connection.putheader("Content-Length", str(length))
         connection.endheaders()
+        response = connection.getresponse()
+        return Answer(response.status, response.headers, response.read())
+    finally:
+        connection.close()
+
+
+def in_chunks(address: str, path: str, length: int) -> Answer:
+    """What the proxy at `address` answers a POST at `path` of `length` bytes, sent in
+    chunks of 64 KiB, with no length said. The connection is closed however it ended."""
+
+    def pieces() -> Iterator[bytes]:
+        left = length
+        while left:
+            piece = min(left, 64 * 1024)
+            left -= piece
+            yield b"a" * piece
+
+    host, port = address.rsplit(":", 1)
+    connection = http.client.HTTPConnection(host, int(port), timeout=PATIENCE_S)
+    try:
+        connection.request("POST", path, body=pieces(), encode_chunked=True)
         response = connection.getresponse()
         return Answer(response.status, response.headers, response.read())
     finally:
@@ -274,6 +339,42 @@ def away(throwaway_container: Any) -> Iterator[str]:
         yield address
 
 
+def read_through(address: str) -> None:
+    """Raise until the proxy at `address` passes a body on to its server that reads it,
+    which takes a moment longer to start than the proxy."""
+    answer = asked(address, "POST", "/api/ready", b"ready")
+    if (answer.status, answer.body) != (200, b"read"):
+        raise ConnectionError(f"the reader isn't there yet: {answer.status}")
+
+
+@pytest.fixture(scope="module")
+def reading(throwaway_container: Any) -> Iterator[str]:
+    """The address of a proxy whose server reads every body it is sent whole (`READER`):
+    the proxy's pinned image with the tree's Caddyfile, as `the_proxy` runs it, and the
+    reader started beside it in the same container."""
+    with throwaway_container(
+        "The proxy, before a server that reads",
+        8080,
+        "--env",
+        f"ACTIO_API_UPSTREAM={READING}",
+        "--env",
+        f"ACTIO_WEB_UPSTREAM={READING}",
+        "--env",
+        f"READER={READER}",
+        "--volume",
+        f"{CADDYFILE}:/etc/caddy/Caddyfile:ro",
+        the_proxys_image(),
+        "sh",
+        "-c",
+        'printf "%s" "$READER" > /tmp/reader'
+        " && { caddy run --config /tmp/reader --adapter caddyfile & }"
+        " && exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile",
+        answers=read_through,
+        not_yet=(OSError, http.client.HTTPException),
+    ) as address:
+        yield address
+
+
 # --- A body too large -----------------------------------------------------------------
 
 
@@ -300,6 +401,86 @@ def test_the_same_body_beside_the_apis_routes_is_passed_on(there: str, path: str
     answer = asked(there, "POST", path, TOO_LARGE)
 
     assert (answer.status, answer.body) == (200, b"ok")
+
+
+# --- A document's upload ----------------------------------------------------------------
+
+
+def test_each_spelling_of_the_upload_is_the_routes_path_as_the_api_reads_it() -> None:
+    """So the tests below hold the proxy to the API's own path: the upload's spellings
+    are the route's path as the app is handed them, and the odd paths above aren't."""
+    assert {as_the_app_reads_it(path) for path in UPLOADS} == {documents.PATH}
+    assert documents.PATH not in {as_the_app_reads_it(path) for path in TO_THE_API}
+
+
+@pytest.mark.parametrize("path", UPLOADS)
+def test_a_document_larger_than_2_mb_is_passed_on_at_the_uploads_path(
+    reading: str, path: str
+) -> None:
+    """Sent whole, with its length said."""
+    answer = asked(reading, "POST", path, b"a" * SOME_MB)
+
+    assert (answer.status, answer.body) == (200, b"read")
+
+
+@pytest.mark.parametrize("way", ["its length said", "in chunks"])
+def test_a_document_of_exactly_the_bound_is_passed_on(reading: str, way: str) -> None:
+    if way == "in chunks":
+        answer = in_chunks(reading, documents.PATH, MAX_BYTES)
+    else:
+        answer = asked(reading, "POST", documents.PATH, b"a" * MAX_BYTES)
+
+    assert (answer.status, answer.body) == (200, b"read")
+
+
+@pytest.mark.parametrize("path", UPLOADS)
+def test_a_document_a_byte_over_the_bound_is_refused_by_its_length_in_the_apis_words(
+    there: str, path: str
+) -> None:
+    """Before any of it is read: its head alone is sent."""
+    answer = refused(there, path, MAX_BYTES + 1)
+
+    assert answer.status == 413
+    said_as("elsewhere", answer, (PROBLEM, TOO_LARGE_A_DOCUMENT))
+
+
+def test_a_document_a_byte_over_the_bound_sent_in_chunks_is_refused_in_the_apis_words(
+    reading: str,
+) -> None:
+    """Once its server has read the bound, and the byte after it."""
+    answer = in_chunks(reading, documents.PATH, MAX_BYTES + 1)
+
+    assert answer.status == 413
+    said_as("elsewhere", answer, (PROBLEM, TOO_LARGE_A_DOCUMENT))
+
+
+@pytest.mark.parametrize(
+    "path", ["/api/other", "/v1/chat/completions", "/api/documents/", "/api/documents%2F"]
+)
+def test_the_same_document_elsewhere_meets_the_2_mb_of_every_other_path(
+    there: str, path: str
+) -> None:
+    """By its length, in the form the API gives the path, and never the upload's words."""
+    form = form_of(path)
+
+    answer = refused(there, path, SOME_MB)
+
+    assert answer.status == 413
+    said_as(form, answer, REFUSED_IN[form])
+
+
+def test_a_body_a_byte_over_2_mb_sent_in_chunks_elsewhere_is_refused(reading: str) -> None:
+    answer = in_chunks(reading, "/api/other", 2_000_001)
+
+    assert answer.status == 413
+    said_as("elsewhere", answer, REFUSED_IN["elsewhere"])
+
+
+def test_a_body_of_2_mb_sent_in_chunks_elsewhere_is_passed_on(reading: str) -> None:
+    """So the refusal above is of its one byte more."""
+    answer = in_chunks(reading, "/api/other", 2_000_000)
+
+    assert (answer.status, answer.body) == (200, b"read")
 
 
 # --- A server that is away ------------------------------------------------------------

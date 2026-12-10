@@ -143,7 +143,7 @@ An answer costs credits, and everyone has only so many: per session, which opens
 
     It answers with your plan, and for each limit how much is used and when it starts over. The page shows exactly this, and counts nothing itself ([ADR 0021](adr/0021-usage-limits-in-the-page.md)).
 
-Prices, plans, how many answers each plan may have written at once, the length of a session and the moment the week starts over are in `config/plans.toml`, which explains itself. Edit it and run `make up` or `make dev` again.
+Prices, plans, how many answers each plan may have written at once, how many documents an account on it may keep, `documents`, the length of a session and the moment the week starts over are in `config/plans.toml`, which explains itself. Edit it and run `make up` or `make dev` again.
 
 - Every model in `config/models.toml` needs a price there, or the API doesn't start, and says which model is missing one.
 - A model priced at nothing is free: it uses up no credits and is never refused. Offer a small one beside the default, at `input = 0` and `output = 0`, and the page offers it by its title to whoever reaches a limit: "Use Local (free)". It answers until the limit starts over, and then the model you chose before answers again, or the default. Chosen in the list of models, it answers at a limit too; choosing another model there while it stands in puts the limit back in your way.
@@ -570,6 +570,7 @@ The limits a refusal is counted by:
 | `answers_at_once` | As many answers being written for the account as its plan allows at once, `answers_at_once` |
 | `readers` | As many windows or tabs reading answers along as an account may have, six |
 | `warm_ups` | Too many requests of one account to load a model, `ACTIO_LIMIT_WARM_UPS_PER_USER` |
+| `uploads` | Too many documents uploaded by one account in a short time, `ACTIO_LIMIT_UPLOADS_PER_USER` |
 | `guests` | Too many new guests from one network, `ACTIO_LIMIT_GUESTS_PER_ADDRESS` |
 | `sign_ups` | Too many sign-up attempts from one network, `ACTIO_LIMIT_SIGNUPS_PER_ADDRESS` |
 | `logins` | Too many login attempts, from one network or for one email address, `ACTIO_LIMIT_LOGINS_PER_ADDRESS` and `ACTIO_LIMIT_LOGINS_PER_EMAIL` |
@@ -649,7 +650,7 @@ ACTIO_PUBLIC_URL=https://chat.example.com
 
 The API accepts changes only from pages at that address, and over HTTPS it marks the session cookie `Secure`. See [ADR 0009](adr/0009-sessions-in-the-database.md).
 
-New guests, sign-ups and password attempts are rate-limited, and so is what one account asks of the models. A limit is written as a count per `second`, `minute`, `hour` or `day`: `30/hour` allows 30 at once, then one more every two minutes. These are the defaults:
+New guests, sign-ups and password attempts are rate-limited, and so is what one account asks of the models, and the documents it uploads. A limit is written as a count per `second`, `minute`, `hour` or `day`: `30/hour` allows 30 at once, then one more every two minutes. These are the defaults:
 
 ```sh
 ACTIO_LIMIT_GUESTS_PER_ADDRESS=30/hour   # new guests from one address
@@ -658,6 +659,7 @@ ACTIO_LIMIT_LOGINS_PER_ADDRESS=30/hour   # login attempts from one address
 ACTIO_LIMIT_LOGINS_PER_EMAIL=10/hour     # password attempts for one account, from anywhere, API keys made among them
 ACTIO_LIMIT_TURNS_PER_USER=120/hour      # messages one account, a guest included, sends to a model
 ACTIO_LIMIT_WARM_UPS_PER_USER=120/hour   # requests of one account to have a model loaded ahead
+ACTIO_LIMIT_UPLOADS_PER_USER=60/hour     # documents one account, a guest included, uploads
 ```
 
 Everyone behind one router shares an address. With Docker Desktop, every browser on your machine does. Raise the first limit for a classroom; lower it, to `3/day` say, for a public demo. See [ADR 0011](adr/0011-rate-limits-as-token-buckets-in-valkey.md).
@@ -701,7 +703,7 @@ Everyone behind one router shares an address. With Docker Desktop, every browser
 :   The model's server writes one answer at a time, so this one waits its turn inside Actio, says behind how many other answers, and begins when they are done. The API's log says how long it waited: `turn …: waited 12.3 s for the model's server`. If the server can write several at once, say how many in `config/models.toml`: see [Models](#models).
 
 **"This is too much to send at once"**
-:   A request to the API was larger than 2 MB, and the proxy in front of it refused it. A question has room for 100,000 characters, which is far less.
+:   A request to the API was larger than 2 MB, and the proxy in front of it refused it. A question has room for 100,000 characters, which is far less. A document's upload has room for 10 MB, and a larger file is refused with "This file is too large: Actio takes a document of at most 10 MB." ([ADR 0055](adr/0055-a-document-is-uploaded-and-kept-in-postgres.md)).
 
 **"The server isn't answering right now"**
 :   The proxy is running, and the API behind it doesn't answer: it is starting, starting again or stopped. The page and a program get this as a 502, from the proxy. `docker compose ps` shows the API's state, and its log says more. Under `make dev` the API starts again after a change to its code, and answers a moment later.

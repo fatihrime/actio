@@ -120,23 +120,29 @@ cached_input = 25_000
 #                  Each key has its own. One more is refused, with the advice to wait
 #                  for one to finish, and no wait is said: nobody knows when an answer
 #                  ends.
+# documents        how many documents an account on the plan, a guest's included, may
+#                  keep at once, from 0 to 100. One more is refused, with the advice to
+#                  delete one first. How large a document may be is the installation's,
+#                  10 MB, the same on every plan.
 #
 # Leave session_credits, week_credits, answers_at_once, key_requests_a_minute or
 # key_answers_at_once out and that has no limit: a plan with none of the five limits
-# nothing. api_keys is the other way round: left out, or 0, an account on the plan may
-# have no API key at all.
+# nothing. api_keys and documents are the other way round: left out, or 0, an account
+# on the plan may have no API key, or no document, at all.
 
 [plans.guest]
 title = "Guest"
 session_credits = 25_000
 week_credits = 100_000
 answers_at_once = 2
+documents = 3
 
 [plans.free]
 title = "Free"
 session_credits = 100_000
 week_credits = 600_000
 answers_at_once = 3
+documents = 20
 
 # A plan that neither guests nor accounts names, above, is given to no account by
 # itself. An account is put on one, taken off it again, and asked which it is on with
@@ -156,3 +162,4 @@ answers_at_once = 4
 api_keys = 10
 key_requests_a_minute = 60
 key_answers_at_once = 4
+documents = 100

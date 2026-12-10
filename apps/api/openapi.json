@@ -190,7 +190,7 @@
           "identity"
         ],
         "summary": "Log In",
-        "description": "Log in with an email address and a password, and set a new session's cookie.\n\n401 for an unknown address and for a wrong password alike. The session this browser\nhad before, if any, ends. A guest's is deleted with the guest, whose conversations\nmove to the account.\n\n429 after too many attempts from the client's address, or for this email address\nfrom anywhere. Every attempt counts, right or wrong, and a refused one isn't checked\nat all: the right password gets a 429 too.",
+        "description": "Log in with an email address and a password, and set a new session's cookie.\n\n401 for an unknown address and for a wrong password alike. The session this browser\nhad before, if any, ends. A guest's is deleted with the guest, whose conversations\nand documents move to the account.\n\n429 after too many attempts from the client's address, or for this email address\nfrom anywhere. Every attempt counts, right or wrong, and a refused one isn't checked\nat all: the right password gets a 429 too.",
         "operationId": "log_in",
         "requestBody": {
           "content": {
@@ -1377,6 +1377,282 @@
           },
           "503": {
             "description": "Usage can't be read right now.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/documents": {
+      "post": {
+        "tags": [
+          "documents"
+        ],
+        "summary": "Upload Document",
+        "description": "Upload a document, a PDF, a Word file (.docx), Markdown or plain text, as the\nrequest's body, with its name in `Document-Name`. Nothing reads what it holds yet.\n\nIn this order: 422 for a name that can't be read or kept, which counts no attempt;\n403 when your plan allows no documents, which counts none either; then the attempt is\ncounted, and 429 after too many uploads in a short time, of which nothing of the file\nis read. 413 for a file over 10 MB, by the length the request says before any of it\nis read, or once more than that has come; 422 for an empty one; 415 for one that is\nnone of the kinds; 409 when you have as many documents as your plan allows, or more;\n401 when your account was gone by then. Nothing is kept then.",
+        "operationId": "upload_document",
+        "parameters": [
+          {
+            "name": "document-name",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "The file's name, as it is to be shown, percent-encoded as UTF-8, as `encodeURIComponent` writes it: what follows the last `/` or `\\` of it, on one line, 1 to 255 characters. A header, and never the address, so that no server's log of the addresses it was asked holds it.",
+              "title": "Document-Name"
+            },
+            "description": "The file's name, as it is to be shown, percent-encoded as UTF-8, as `encodeURIComponent` writes it: what follows the last `/` or `\\` of it, on one line, 1 to 255 characters. A header, and never the address, so that no server's log of the addresses it was asked holds it."
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session, or it has ended; or its account was gone by the time the file had come, as when it logged in from another tab. Nothing is kept.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Your plan allows no documents.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "You have as many documents as your plan allows, or more. Delete one first.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The file is larger than `bytes_at_most` of `GET /api/documents`.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The file is none of the kinds Actio reads: PDF, Word (.docx), and Markdown or other plain text in UTF-8.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`Document-Name` is missing, is longer than 8,192 characters as it was sent, holds a character outside ASCII, or a percent-encoding that isn't UTF-8; or nothing of the name is left once it is made one line, or it is longer than 255 characters; or the file is empty. `errors` names the member that is wrong.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many uploads in a short time. `Retry-After` says how long to wait.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Uploads can't be counted right now, so this one is refused.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "description": "The file itself, as it is, of at most 10 MB. Its type isn't read: the file's kind is told by its bytes.",
+          "required": true,
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "documents"
+        ],
+        "summary": "List Documents",
+        "description": "Your documents, newest first, how many your plan lets you keep at once, and the\nlargest file taken.",
+        "operationId": "list_documents",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session, or it has ended. Start one with `POST /api/session/guest`.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/documents/{document_id}": {
+      "get": {
+        "tags": [
+          "documents"
+        ],
+        "summary": "Get Document",
+        "description": "One of your documents: what it is, never what it holds.",
+        "operationId": "get_document",
+        "parameters": [
+          {
+            "name": "document_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Document Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session, or it has ended. Start one with `POST /api/session/guest`.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "You have no document with this id.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request doesn't have the expected form. `errors` lists what is wrong, and where.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "documents"
+        ],
+        "summary": "Delete Document",
+        "description": "Delete one of your documents, and the file with it. There is no way back.",
+        "operationId": "delete_document",
+        "parameters": [
+          {
+            "name": "document_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Document Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "No session, or it has ended. Start one with `POST /api/session/guest`.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "You have no document with this id.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request doesn't have the expected form. `errors` lists what is wrong, and where.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3791,6 +4067,80 @@
           "last_active_at"
         ],
         "title": "ConversationSummary"
+      },
+      "DocumentList": {
+        "properties": {
+          "documents": {
+            "items": {
+              "$ref": "#/components/schemas/DocumentOut"
+            },
+            "type": "array",
+            "title": "Documents",
+            "description": "Your documents, newest first."
+          },
+          "at_most": {
+            "type": "integer",
+            "title": "At Most",
+            "description": "How many documents your plan lets you keep at once: 0 for a plan that allows\nnone. A document of an account that has more, as a guest's are after it logs in to\nits account, is kept all the same: only a new upload is refused."
+          },
+          "bytes_at_most": {
+            "type": "integer",
+            "title": "Bytes At Most",
+            "description": "The largest file taken, in bytes, the same on every plan. Check a file's length\nagainst it before sending it: a larger one is refused, and some browsers can't read\nthe refusal of one sent whole."
+          }
+        },
+        "type": "object",
+        "required": [
+          "documents",
+          "at_most",
+          "bytes_at_most"
+        ],
+        "title": "DocumentList"
+      },
+      "DocumentOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id",
+            "description": "The document's id, which `GET` and `DELETE /api/documents/{document_id}` take."
+          },
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "The name it was uploaded with, on one line: without a folder's path before it and\nwithout the characters that change the direction a text is shown in, each line break\nor other control character a space, and spaces in a row one."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "pdf",
+              "docx",
+              "text"
+            ],
+            "title": "Kind",
+            "description": "What kind of file it is, told by its bytes: `pdf`, `docx`, a Word file, or `text`,\nwhich Markdown and any other plain text in UTF-8 are."
+          },
+          "byte_count": {
+            "type": "integer",
+            "title": "Byte Count",
+            "description": "How long the file is, in bytes."
+          },
+          "uploaded_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Uploaded At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "byte_count",
+          "uploaded_at"
+        ],
+        "title": "DocumentOut",
+        "description": "A document you uploaded: what it is, never what it holds."
       },
       "Health": {
         "properties": {

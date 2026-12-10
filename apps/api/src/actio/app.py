@@ -12,6 +12,7 @@ from actio import __version__, worker
 from actio.api import catalog as catalog_routes
 from actio.api import (
     conversations,
+    documents,
     gateway,
     health,
     identity,
@@ -200,6 +201,7 @@ def create_app(
     app.include_router(turns.router)
     app.include_router(catalog_routes.router)
     app.include_router(usage.router)
+    app.include_router(documents.router)
     app.include_router(gateway.router)
     app.include_router(metrics.router)
     return app

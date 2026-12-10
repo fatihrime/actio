@@ -157,6 +157,7 @@ type Limit = Literal[
     "answers_at_once",
     "readers",
     "warm_ups",
+    "uploads",
     "guests",
     "sign_ups",
     "logins",
@@ -167,9 +168,9 @@ in the counts (`actio.api.metrics`): an API key's pace and its answers under way
 the account's usage limit, either window, and a request that alone needs more than a
 window; the providers' budgets, a refusal for now; the pace of a person's messages and
 the answers an account may have written at once; the windows reading along; the loads of
-a model asked ahead; new guests, sign-ups and logins from a network, a login also by its
-email; and the attempts at an account's password, a change of it and the making of an
-API key."""
+a model asked ahead; the uploads of documents; new guests, sign-ups and logins from a
+network, a login also by its email; and the attempts at an account's password, a change
+of it and the making of an API key."""
 
 LIMITS: tuple[Limit, ...] = get_args(Limit.__value__)
 """Every word a refusal names its limit by, in the order `Limit` writes them."""

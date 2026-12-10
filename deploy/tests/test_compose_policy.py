@@ -22,11 +22,12 @@ from urllib.parse import urlsplit
 import pytest
 
 from actio import catalog
-from actio.api import anthropic_format, openai_format, problems, ui_stream
+from actio.api import anthropic_format, documents, openai_format, problems, ui_stream
 from actio.api.turns import MAX_QUESTION_CHARS
 from actio.chat.running import GRACE, LAST_WORDS
 from actio.cli import KEEPS_A_CONNECTION_S, WAITS_FOR_REQUESTS_S
 from actio.core import alive, jobs
+from actio.knowledge.documents import MAX_BYTES
 
 ROOT = Path(__file__).resolve().parents[2]
 DOCKERFILES = [
@@ -276,6 +277,7 @@ def test_a_client_cannot_choose_the_address_it_is_counted_under(stack: dict[str,
         "ACTIO_LIMIT_LOGINS_PER_EMAIL",
         "ACTIO_LIMIT_TURNS_PER_USER",
         "ACTIO_LIMIT_WARM_UPS_PER_USER",
+        "ACTIO_LIMIT_UPLOADS_PER_USER",
     ],
 )
 def test_a_rate_limit_set_in_env_reaches_the_api(limit: str) -> None:
@@ -469,15 +471,48 @@ def messages_matcher(caddyfile: str) -> tuple[str, str]:
     return placeholder, path
 
 
+def upload_matchers(caddyfile: str) -> tuple[str, str]:
+    """What the proxy's two matchers of a document's upload test, a placeholder's name,
+    and the path they hold it against: their one definition each, in the site's block,
+    `@upload` an expression of the form `{placeholder} == "path"`, and `@not_upload` the
+    very same with `!=`, so that each path is the one's or the other's, and never both."""
+    site = without_comments(caddy_block(caddyfile, ":8080 {"))
+    text = r'("(?:[^"\\]|\\.)*")'
+    found: dict[str, tuple[str, str]] = {}
+    for name, sign in (("upload", "=="), ("not_upload", "!=")):
+        [expression] = re.findall(
+            rf"^\s*@{name}\s+expression\s+`([^`]*)`\s*$", site, flags=re.MULTILINE
+        )
+        said = re.fullmatch(rf"\{{([\w.]+)\}} {sign} {text}", expression)
+        assert said is not None, f'{expression!r}: of the form {{placeholder}} {sign} "path"'
+        found[name] = (said[1], json.loads(said[2]))
+    assert found["upload"] == found["not_upload"]
+    return found["upload"]
+
+
+def request_bodies(caddyfile: str) -> dict[str, int]:
+    """The bounds the proxy holds a request's body to, by the matcher each is given, in
+    bytes: every `request_body` of the Caddyfile, each inside the block that sends the
+    API its routes, `handle @api`, and of the form `request_body @matcher { max_size N }`.
+    """
+    api_routes = without_comments(caddy_block(caddyfile, "handle @api {"))
+    bounds = re.findall(r"request_body\s+(@\w+)\s*\{\s*max_size\s+(\d+)([KM]?i?B)\s*\}", api_routes)
+    assert len(bounds) == without_comments(caddyfile).count("request_body")
+    found = {matcher: int(number) * CADDY_SIZES[unit] for matcher, number, unit in bounds}
+    assert len(found) == len(bounds), "two bounds for one matcher"
+    return found
+
+
 def test_the_proxy_takes_every_request_the_api_would_and_refuses_much_larger_ones() -> None:
     """The API reads a request's body whole before it can say that it is too large.
     So the proxy refuses a body over a size of its own, for the API's routes, first.
 
-    The limit must let through every request the API takes: the longest question,
-    `MAX_QUESTION_CHARS` characters, and the rest of the request around it. A character
-    takes at most twelve bytes in JSON: one beyond the first 65,536, written as two
-    `\\u` escapes, as a client that escapes everything outside ASCII writes it (Python's
-    `json.dumps` does). The API counts it as one character.
+    The limit must let through every request the API takes but a document's upload,
+    which has a limit of its own (below): the longest question, `MAX_QUESTION_CHARS`
+    characters, and the rest of the request around it. A character takes at most twelve
+    bytes in JSON: one beyond the first 65,536, written as two `\\u` escapes, as a client
+    that escapes everything outside ASCII writes it (Python's `json.dumps` does). The
+    API counts it as one character.
 
     And the refusal is in the API's own form: a problem document, as every error of the
     API is, so that the page has words to show; on the developer gateway OpenAI's error,
@@ -494,10 +529,7 @@ def test_the_proxy_takes_every_request_the_api_would_and_refuses_much_larger_one
     room_for_the_rest = 64 * 1024  # ids, a model's name, a flag, 16 parts' keys: far less
     longest_character = len(json.dumps("\U0001f6b2")) - 2  # a bicycle: two escapes
     caddyfile = (ROOT / "deploy/caddy/Caddyfile").read_text()
-    api_routes = caddy_block(caddyfile, "handle @api {")
-    [(number, unit)] = re.findall(
-        r"request_body\s*\{\s*max_size\s+(\d+)([KM]?i?B)\s*\}", api_routes
-    )
+    bounds = request_bodies(caddyfile)
     refusal = without_comments(caddy_block(caddyfile, "handle_errors 413 {"))
     handled = caddy_handles(refusal)
     on_the_gateway = caddy_handles(handled["@gateway"])
@@ -510,15 +542,18 @@ def test_the_proxy_takes_every_request_the_api_would_and_refuses_much_larger_one
     anthropics = json.loads(body_on_the_messages)
 
     assert longest_character == 12
-    assert (
-        int(number) * CADDY_SIZES[unit]
-        >= longest_character * MAX_QUESTION_CHARS + room_for_the_rest
-    )
-    assert caddyfile.count("request_body") == 1  # the web app's own routes are its own
-    assert len(re.findall(r"respond `", refusal)) == 3
-    # The gateway's paths first, then every other; and of the gateway's, its messages'
-    # first, then every other, nested so that the order Caddy sorts them in is moot.
-    assert [" ".join(words) for words in caddy_directives(refusal)] == ["handle @gateway", "handle"]
+    assert bounds["@not_upload"] >= longest_character * MAX_QUESTION_CHARS + room_for_the_rest
+    # Both on the API's routes: the web app's own routes are its own.
+    assert set(bounds) == {"@upload", "@not_upload"}
+    assert len(re.findall(r"respond `", refusal)) == 4
+    # A document's upload, then the gateway's paths, then every other; and of the
+    # gateway's, its messages' first, then every other, nested so that the order Caddy
+    # sorts them in is moot. The upload's path is none of the gateway's.
+    assert [" ".join(words) for words in caddy_directives(refusal)] == [
+        "handle @upload",
+        "handle @gateway",
+        "handle",
+    ]
     assert [" ".join(words) for words in caddy_directives(handled["@gateway"])] == [
         "handle @messages",
         "handle",
@@ -547,6 +582,43 @@ def test_the_proxy_takes_every_request_the_api_would_and_refuses_much_larger_one
     assert (
         problem["detail"] == f"{error['error']['message']} Shorten the message, and send it again."
     )
+
+
+def test_the_proxy_takes_a_document_as_large_as_the_api_does_at_the_uploads_path_alone() -> None:
+    """A document's upload sends the file itself as its body, of `MAX_BYTES` at the most,
+    which is more than any other request's 2 MB (above). So the proxy's bound on that
+    path is the API's own, byte for byte, and its refusal there says the API's own words
+    for it, as a problem document: neither can change without the other.
+
+    The path is told by the API's own rule, by an expression on the request's path, read
+    as the API's server reads it, percent-decoded and nothing else tidied, as the gateway's
+    paths are: the route's own path, exactly. Caddy's path matcher ignores the letters'
+    case, merges doubled slashes and resolves dots before it matches, and would give the
+    larger bound to paths the API answers otherwise. Every other path the API is sent
+    keeps the 2 MB, by the very opposite expression: no path is both, and none is
+    neither. What the proxy answers, spelling by spelling, is `test_proxy.py`'s. See ADR
+    0055."""
+    caddyfile = (ROOT / "deploy/caddy/Caddyfile").read_text()
+    bounds = request_bodies(caddyfile)
+    refusal = without_comments(caddy_block(caddyfile, "handle_errors 413 {"))
+    upload = caddy_handles(refusal)["@upload"]
+    [body] = re.findall(r"^\s*respond `(.+)` 413\s*$", upload, flags=re.MULTILINE)
+    problem = json.loads(body)
+    others = [words for words in caddy_directives(upload) if words[0] != "respond"]
+
+    assert upload_matchers(caddyfile) == ("http.request.uri.path", documents.PATH)
+    assert bounds["@upload"] == MAX_BYTES
+    assert bounds["@not_upload"] < MAX_BYTES
+    assert others == [["header", "Content-Type", problems.MEDIA_TYPE]]
+    assert problem == {
+        "type": "about:blank",
+        "title": HTTPStatus(413).phrase,
+        "status": 413,
+        "detail": documents.TOO_LARGE,
+    }
+    # The words say the number: 10 MB, as Caddy reads `10MB`, a million bytes a MB.
+    assert MAX_BYTES % CADDY_SIZES["MB"] == 0
+    assert f"at most {MAX_BYTES // CADDY_SIZES['MB']} MB." in documents.TOO_LARGE
 
 
 def test_the_proxys_own_502_is_in_the_form_of_the_surface_on_the_apis_routes_alone() -> None:

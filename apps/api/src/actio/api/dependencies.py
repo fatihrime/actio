@@ -189,12 +189,17 @@ async def get_principal_if_any(
     return principal
 
 
+NEEDS_A_SESSION = "This needs a session. Start one with POST /api/session/guest."
+"""Why a request is answered 401 when it has no live session: said too where its session
+was there when it came, and its account was gone by the time its work was done."""
+
+
 async def get_principal(
     principal: Annotated[Principal | None, Depends(get_principal_if_any)],
 ) -> Principal:
     """Who is asking. Answers 401 when the request has no live session."""
     if principal is None:
-        raise Problem(401, "This needs a session. Start one with POST /api/session/guest.")
+        raise Problem(401, NEEDS_A_SESSION)
     return principal
 
 

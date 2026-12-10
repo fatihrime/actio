@@ -4,10 +4,10 @@ Both are read from a TOML file, `config/plans.toml`:
 
 - a **price** for each model on offer, in credits per million tokens;
 - **plans:** how many credits a session and a week allow, how many answers may be
-  written at once, how many API keys an account may have, and how many chat completions,
+  written at once, how many API keys an account may have, how many chat completions,
   messages and responses, counted together, one of its keys may ask for in a minute and
-  have under way at once. Guests get one plan, and accounts another, unless an account is on one of
-  the others of its own.
+  have under way at once, and how many documents an account may keep. Guests get one
+  plan, and accounts another, unless an account is on one of the others of its own.
 
 `load` reads and checks the file. A mistake raises `PlansError`, which says where the
 file is and what is wrong in it. Every number of the file is a whole one, taken only as
@@ -60,6 +60,9 @@ token. More than that is a slip of the hand."""
 MAX_API_KEYS = 100
 """The most API keys a plan may let an account have at once."""
 
+MAX_DOCUMENTS = 100
+"""The most documents a plan may let an account keep at once."""
+
 MAX_KEY_REQUESTS_A_MINUTE = 600
 """The most chat completions, messages and responses, counted together, a plan may let one
 API key ask for in a minute. The rate
@@ -101,9 +104,10 @@ class PriceEntry(BaseModel):
 
 class PlanEntry(BaseModel):
     """One `[plans.<name>]` table: how many credits each window allows, how many
-    answers may be written at once, how many API keys an account may have, and how many
+    answers may be written at once, how many API keys an account may have, how many
     chat completions, messages and responses, counted together, one of them may ask for
-    in a minute and have under way at once."""
+    in a minute and have under way at once, and how many documents an account may
+    keep."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -129,6 +133,9 @@ class PlanEntry(BaseModel):
     """How many chat completions, messages and responses, counted together, one API key
     of an account on the plan may have under way at the same time, of the developer gateway's.
     Each key has its own. Left out: as many as it asks for."""
+    documents: int = Field(default=0, ge=0, le=MAX_DOCUMENTS, strict=True)
+    """How many documents an account on the plan, a guest's included, may keep at once.
+    Left out, or 0: none. Like `api_keys`, leaving it out gives nothing."""
 
     @model_validator(mode="after")
     def _lets_a_session_reach_its_limit(self) -> Self:
@@ -221,6 +228,9 @@ class Plan:
     key_answers_at_once: int | None
     """How many chat completions, messages and responses, counted together, one API key
     of an account on it may have under way at once. `None`: no limit."""
+    documents: int
+    """How many documents an account on it, a guest's included, may keep at once. 0:
+    none."""
 
 
 class Plans:
@@ -237,6 +247,7 @@ class Plans:
                 entry.api_keys,
                 entry.key_requests_a_minute,
                 entry.key_answers_at_once,
+                entry.documents,
             )
             for name, entry in file.plans.items()
         }

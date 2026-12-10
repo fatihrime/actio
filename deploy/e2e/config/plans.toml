@@ -101,12 +101,14 @@ output = 1_000_000
 input = 1_000_000
 output = 1_000_000
 
-# Two answers at once, as people get: apps/web/e2e/turns.spec.ts asks for a third.
+# Two answers at once, as people get: apps/web/e2e/turns.spec.ts asks for a third. Three
+# documents, as people get: apps/web/e2e/documents.spec.ts uploads one and deletes it.
 [plans.guest]
 title = "Guest"
 session_credits = 100_000
 week_credits = 400_000
 answers_at_once = 2
+documents = 3
 
 # Enough for the few short questions of the tests that sign up for other reasons, and
 # gone after two or three long ones. Two API keys, where the shipped file gives
@@ -122,7 +124,8 @@ answers_at_once = 2
 # slow ones, 19 at once and one more by itself, and then a 21st, which is refused for the
 # number once it is past the pace, asked again after the wait a refusal for the pace
 # names: the pace's own refill reaches the number in a test's time, where a pace below
-# the number never could. Left out, a key would have no such limit.
+# the number never could. Left out, a key would have no such limit. Twenty documents, as
+# people get.
 [plans.free]
 title = "Free"
 session_credits = 500
@@ -131,3 +134,4 @@ answers_at_once = 3
 api_keys = 2
 key_requests_a_minute = 20
 key_answers_at_once = 20
+documents = 20

@@ -190,9 +190,21 @@ containers = ["actio"]
 # modules' tables for the migrations. Below them come the domain modules, then `core`.
 # `chat` is above `identity` because a conversation belongs to an account: its table
 # points at theirs. It is above `usage` because a turn is paid for: recording one writes
-# the ledger too. `catalog`, the models on offer, `identity` and `usage` have nothing to
-# do with each other, which `|` says: none imports another.
-layers = ["cli", "app", "api | worker", "tables", "chat", "catalog | identity | usage", "core"]
+# the ledger too. It is above `knowledge`, the documents an account uploads, because a
+# turn will answer from a conversation's documents; `knowledge` is above `identity`
+# because a document belongs to an account: its table points at theirs. `catalog`, the
+# models on offer, `identity` and `usage` have nothing to do with each other, which `|`
+# says: none imports another.
+layers = [
+    "cli",
+    "app",
+    "api | worker",
+    "tables",
+    "chat",
+    "knowledge",
+    "catalog | identity | usage",
+    "core",
+]
 # Every module directly under `actio` must be given a layer above, so a new one can't
 # skip the question of where it belongs.
 exhaustive = true
@@ -208,6 +220,7 @@ source_modules = [
     "actio.catalog",
     "actio.chat",
     "actio.identity",
+    "actio.knowledge",
     "actio.usage",
     "actio.worker",
 ]

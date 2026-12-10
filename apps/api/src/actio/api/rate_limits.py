@@ -1,6 +1,7 @@
 """Limits on what anyone can ask for: new guests, new accounts, password attempts, what
-one account asks of the models, and how often one API key asks the developer gateway for
-a chat completion, a message or a response, which take from one bucket.
+one account asks of the models, the documents one account uploads, and how often one API
+key asks the developer gateway for a chat completion, a message or a response, which take
+from one bucket.
 
 A route counts an attempt before doing its work, in one line: `await limits.log_in(...)`.
 With no room left, that raises a 429 problem with a `Retry-After` header, and the work
@@ -202,6 +203,20 @@ class RateLimits:
             "Too many requests to load a model.",
             Take("warm-ups-user", str(user_id), self._settings.limit_warm_ups_per_user),
             limit="warm_ups",
+        )
+
+    async def upload(self, user_id: uuid.UUID) -> None:
+        """Count an upload of a document against the account that sends it, whether it
+        is kept or refused afterwards.
+
+        Per account, as messages are: a guest is an account too, and new guests are
+        limited per address. How many documents an account may keep is its plan's to
+        say; this only keeps one account from sending files faster than anyone could
+        choose them."""
+        await self._spend(
+            "Too many uploads in a short time.",
+            Take("uploads-user", str(user_id), self._settings.limit_uploads_per_user),
+            limit="uploads",
         )
 
     async def chat_completion(self, key: KeyUse, *, called: Noun = CHAT_COMPLETIONS) -> Left | None:

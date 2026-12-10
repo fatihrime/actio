@@ -360,7 +360,14 @@ async def test_every_request_with_a_body_takes_one_that_is_looked_through(
     """A route whose body isn't a `Body` would take such characters as they come. The
     class each route takes is asked of the routes themselves, and the API's description
     says whether that found every operation that takes a body: how an app holds the
-    routers it includes is the framework's own business, and may change."""
+    routers it includes is the framework's own business, and may change.
+
+    One route is the exception, by name: a document's upload, whose body is the file
+    itself, never JSON, which its route reads as it comes and no text of which is kept
+    as it came (ADR 0008, revision of 2026-12-10; ADR 0055). It is described so, as
+    bytes, and left out of the comparison: any other route without a `Body` still
+    fails."""
+    the_file = "POST /api/documents"
     bodies: dict[str, type] = {}
     for route in routes_of(create_app(settings)):
         if route.body_field is None:
@@ -377,8 +384,15 @@ async def test_every_request_with_a_body_takes_one_that_is_looked_through(
         if isinstance(operation, dict) and "requestBody" in operation
     }
 
-    assert len(described) >= 6
-    assert set(bodies) == described
+    upload = description["paths"]["/api/documents"]["post"]["requestBody"]
+
+    assert upload["content"] == {
+        "application/octet-stream": {"schema": {"type": "string", "format": "binary"}}
+    }
+    assert the_file in described
+    assert the_file not in bodies
+    assert len(described) >= 7
+    assert set(bodies) == described - {the_file}
     assert {where: body for where, body in bodies.items() if not issubclass(body, Body)} == {}
 
 

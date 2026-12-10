@@ -124,6 +124,9 @@ class Settings(PlanSettings):
     """Requests one account, a guest included, may make to have a model loaded ahead of
     a question. The page makes one a minute at most, in each tab."""
 
+    limit_uploads_per_user: RateSetting = Rate.parse("60/hour")
+    """Documents one account, a guest included, may upload, kept or refused."""
+
     @field_validator("public_url")
     @classmethod
     def _is_an_origin(cls, value: str) -> str:

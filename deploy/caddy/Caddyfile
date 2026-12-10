@@ -34,14 +34,29 @@
 	# same two tests hold it. See
 	# docs/adr/0043-the-gateway-answers-in-anthropics-form-on-its-messages-paths.md.
 	@messages expression `{http.request.uri.path} == "/v1/messages" || {http.request.uri.path}.startsWith("/v1/messages/")`
+	# The upload of a document (actio.api.documents), whose body is the file itself, and
+	# every other path, apart: the two bounds below, and the upload's own refusal. By an
+	# expression on the request's path, as @gateway is and for its reason: the path, as
+	# the API's server hands it to the app, is the route's own exactly, and nothing else.
+	# /api/documents/, /API/documents and /api//documents keep the 2 MB of every other
+	# path. deploy/tests/test_compose_policy.py holds the two expressions to the route's
+	# path, and deploy/tests/test_proxy.py what the proxy answers, spelling by spelling.
+	# See docs/adr/0055-a-document-is-uploaded-and-kept-in-postgres.md.
+	@upload expression `{http.request.uri.path} == "/api/documents"`
+	@not_upload expression `{http.request.uri.path} != "/api/documents"`
 	handle @api {
-		# The largest request the API takes is a question of 100,000 characters
-		# (MAX_QUESTION_CHARS), at most twelve bytes each as JSON: a character beyond
-		# the first 65,536 written as two \u escapes. That is 1.2 MB and a little more.
-		# A larger body is refused here: one that says its length before any of it is
-		# passed on, and one sent in chunks once the limit is reached.
-		# deploy/tests/test_compose_policy.py holds the two numbers together.
-		request_body {
+		# A document is at most 10 MB (MAX_BYTES, in actio.knowledge.documents), which
+		# the API holds it to as well. A larger body is refused here, as below.
+		request_body @upload {
+			max_size 10MB
+		}
+		# The largest request the API takes elsewhere is a question of 100,000
+		# characters (MAX_QUESTION_CHARS), at most twelve bytes each as JSON: a character
+		# beyond the first 65,536 written as two \u escapes. That is 1.2 MB and a little
+		# more. A larger body is refused here: one that says its length before any of it
+		# is passed on, and one sent in chunks once the limit is reached.
+		# deploy/tests/test_compose_policy.py holds each bound to its number in the API.
+		request_body @not_upload {
 			max_size 2MB
 		}
 		# What the API answers as JSON goes out compressed, to a client that takes gzip:
@@ -91,10 +106,16 @@
 	# Refused for its size: in the API's own error format, so that the page can say why,
 	# and on the developer gateway's paths (@gateway) in OpenAI's, as every error there
 	# is, so that the SDKs read it, but on its messages' paths (@messages) in Anthropic's.
-	# deploy/tests/test_compose_policy.py holds the three forms. See
-	# docs/adr/0034-the-gateway-answers-in-openais-form.md, and its revision of
-	# 2026-12-03, and docs/adr/0043-the-gateway-answers-in-anthropics-form-on-its-messages-paths.md.
+	# A document's upload (@upload) says its own bound, in the API's own words for it
+	# (actio.api.documents.TOO_LARGE). deploy/tests/test_compose_policy.py holds the four
+	# answers. See docs/adr/0034-the-gateway-answers-in-openais-form.md, and its revision
+	# of 2026-12-03, docs/adr/0043-the-gateway-answers-in-anthropics-form-on-its-messages-paths.md
+	# and docs/adr/0055-a-document-is-uploaded-and-kept-in-postgres.md.
 	handle_errors 413 {
+		handle @upload {
+			header Content-Type application/problem+json
+			respond `{"type":"about:blank","title":"Content Too Large","status":413,"detail":"This file is too large: Actio takes a document of at most 10 MB."}` 413
+		}
 		handle @gateway {
 			handle @messages {
 				header Content-Type application/json

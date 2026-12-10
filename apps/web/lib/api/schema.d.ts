@@ -108,7 +108,7 @@ export interface paths {
          *
          *     401 for an unknown address and for a wrong password alike. The session this browser
          *     had before, if any, ends. A guest's is deleted with the guest, whose conversations
-         *     move to the account.
+         *     and documents move to the account.
          *
          *     429 after too many attempts from the client's address, or for this email address
          *     from anywhere. Every attempt counts, right or wrong, and a refused one isn't checked
@@ -487,6 +487,64 @@ export interface paths {
         put?: never;
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/documents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Documents
+         * @description Your documents, newest first, how many your plan lets you keep at once, and the
+         *     largest file taken.
+         */
+        get: operations["list_documents"];
+        put?: never;
+        /**
+         * Upload Document
+         * @description Upload a document, a PDF, a Word file (.docx), Markdown or plain text, as the
+         *     request's body, with its name in `Document-Name`. Nothing reads what it holds yet.
+         *
+         *     In this order: 422 for a name that can't be read or kept, which counts no attempt;
+         *     403 when your plan allows no documents, which counts none either; then the attempt is
+         *     counted, and 429 after too many uploads in a short time, of which nothing of the file
+         *     is read. 413 for a file over 10 MB, by the length the request says before any of it
+         *     is read, or once more than that has come; 422 for an empty one; 415 for one that is
+         *     none of the kinds; 409 when you have as many documents as your plan allows, or more;
+         *     401 when your account was gone by then. Nothing is kept then.
+         */
+        post: operations["upload_document"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/documents/{document_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Document
+         * @description One of your documents: what it is, never what it holds.
+         */
+        get: operations["get_document"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete Document
+         * @description Delete one of your documents, and the file with it. There is no way back.
+         */
+        delete: operations["delete_document"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1969,6 +2027,64 @@ export interface components {
              * @description When a message was last added. The list is ordered by it.
              */
             last_active_at: string;
+        };
+        /** DocumentList */
+        DocumentList: {
+            /**
+             * Documents
+             * @description Your documents, newest first.
+             */
+            documents: components["schemas"]["DocumentOut"][];
+            /**
+             * At Most
+             * @description How many documents your plan lets you keep at once: 0 for a plan that allows
+             *     none. A document of an account that has more, as a guest's are after it logs in to
+             *     its account, is kept all the same: only a new upload is refused.
+             */
+            at_most: number;
+            /**
+             * Bytes At Most
+             * @description The largest file taken, in bytes, the same on every plan. Check a file's length
+             *     against it before sending it: a larger one is refused, and some browsers can't read
+             *     the refusal of one sent whole.
+             */
+            bytes_at_most: number;
+        };
+        /**
+         * DocumentOut
+         * @description A document you uploaded: what it is, never what it holds.
+         */
+        DocumentOut: {
+            /**
+             * Id
+             * Format: uuid
+             * @description The document's id, which `GET` and `DELETE /api/documents/{document_id}` take.
+             */
+            id: string;
+            /**
+             * Name
+             * @description The name it was uploaded with, on one line: without a folder's path before it and
+             *     without the characters that change the direction a text is shown in, each line break
+             *     or other control character a space, and spaces in a row one.
+             */
+            name: string;
+            /**
+             * Kind
+             * @description What kind of file it is, told by its bytes: `pdf`, `docx`, a Word file, or `text`,
+             *     which Markdown and any other plain text in UTF-8 are.
+             * @enum {string}
+             */
+            kind: "pdf" | "docx" | "text";
+            /**
+             * Byte Count
+             * @description How long the file is, in bytes.
+             */
+            byte_count: number;
+            /**
+             * Uploaded At
+             * Format: date-time
+             */
+            uploaded_at: string;
         };
         /** Health */
         Health: {
@@ -5511,6 +5627,231 @@ export interface operations {
             };
             /** @description Usage can't be read right now. */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    list_documents: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DocumentList"];
+                };
+            };
+            /** @description No session, or it has ended. Start one with `POST /api/session/guest`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    upload_document: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description The file's name, as it is to be shown, percent-encoded as UTF-8, as `encodeURIComponent` writes it: what follows the last `/` or `\` of it, on one line, 1 to 255 characters. A header, and never the address, so that no server's log of the addresses it was asked holds it. */
+                "document-name": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The file itself, as it is, of at most 10 MB. Its type isn't read: the file's kind is told by its bytes. */
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DocumentOut"];
+                };
+            };
+            /** @description No session, or it has ended; or its account was gone by the time the file had come, as when it logged in from another tab. Nothing is kept. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Your plan allows no documents. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description You have as many documents as your plan allows, or more. Delete one first. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The file is larger than `bytes_at_most` of `GET /api/documents`. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The file is none of the kinds Actio reads: PDF, Word (.docx), and Markdown or other plain text in UTF-8. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `Document-Name` is missing, is longer than 8,192 characters as it was sent, holds a character outside ASCII, or a percent-encoding that isn't UTF-8; or nothing of the name is left once it is made one line, or it is longer than 255 characters; or the file is empty. `errors` names the member that is wrong. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many uploads in a short time. `Retry-After` says how long to wait. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Uploads can't be counted right now, so this one is refused. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_document: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                document_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DocumentOut"];
+                };
+            };
+            /** @description No session, or it has ended. Start one with `POST /api/session/guest`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description You have no document with this id. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request doesn't have the expected form. `errors` lists what is wrong, and where. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    delete_document: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                document_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No session, or it has ended. Start one with `POST /api/session/guest`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description You have no document with this id. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request doesn't have the expected form. `errors` lists what is wrong, and where. */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

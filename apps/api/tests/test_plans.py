@@ -162,6 +162,18 @@ def test_the_end_to_end_stack_lets_a_key_have_twenty_completions_under_way_at_on
     assert loaded.plan_for(is_guest=True, own_plan=None).key_answers_at_once is None
 
 
+def test_the_end_to_end_stack_lets_a_guest_keep_documents() -> None:
+    """What its test of documents counts on (apps/web/e2e/documents.spec.ts): a guest
+    uploads one and finds it listed with its plan's number, as people get."""
+    folder = ROOT / "deploy/e2e/config"
+    offered = catalog.read_file(folder / "models.toml").models
+
+    loaded = plans.load(folder / "plans.toml", models=offered)
+
+    assert loaded.plan_for(is_guest=True, own_plan=None).documents == 3
+    assert loaded.plan_for(is_guest=False, own_plan=None).documents == 20
+
+
 def test_the_end_to_end_stack_names_conversations_with_a_model_that_isnt_free() -> None:
     """Its tests see a title arrive (apps/web/e2e/sidebar.spec.ts), from the fake's model
     that says only what a question tells it to (test_catalog.py). A model that cost
@@ -228,6 +240,13 @@ def test_the_shipped_files_have_a_plan_for_developers_that_no_account_has_by_its
         (plan.name, plan.key_answers_at_once) for plan in map(loaded.named, loaded.names()) if plan
     ] == [("guest", None), ("free", None), ("dev", 4)]
     assert dev.key_answers_at_once == dev.answers_at_once
+    # And how many documents each may keep (ADR 0055): a guest a few, as many as a plan
+    # may give on the plan for developers.
+    assert [(plan.name, plan.documents) for plan in map(loaded.named, loaded.names()) if plan] == [
+        ("guest", 3),
+        ("free", 20),
+        ("dev", plans.MAX_DOCUMENTS),
+    ]
     limits = [
         (dev.session_credits, accounts.session_credits),
         (dev.week_credits, accounts.week_credits),
@@ -261,6 +280,22 @@ def test_a_file_says_what_models_cost_and_what_each_plan_allows(tmp_path: Path) 
     assert [entry.key_answers_at_once for entry in file.plans.values()] == [None, None, None]
     numbers = [plan.key_answers_at_once for plan in map(Plans(file).named, file.plans) if plan]
     assert numbers == [None, None, None]
+    # As API keys: a plan that says nothing of documents lets an account keep none.
+    assert [entry.documents for entry in file.plans.values()] == [0, 0, 0]
+    assert [plan.documents for plan in map(Plans(file).named, file.plans) if plan] == [0, 0, 0]
+
+
+@pytest.mark.parametrize("documents", [0, 1, 100])
+def test_a_plan_says_how_many_documents_an_account_may_keep(tmp_path: Path, documents: int) -> None:
+    file = read_file(
+        written(
+            tmp_path, GOOD.replace('title = "Guest"', f'title = "Guest"\ndocuments = {documents}')
+        )
+    )
+
+    guest = Plans(file).plan_for(is_guest=True, own_plan=None)
+
+    assert guest.documents == documents
 
 
 @pytest.mark.parametrize("keys", [0, 1, 100])
@@ -462,6 +497,21 @@ MISTAKES = {
         'title = "Staff"\nkey_answers_at_once = "four"',
         "plans.staff.key_answers_at_once",
     ),
+    "fewer documents than none": (
+        'title = "Staff"',
+        'title = "Staff"\ndocuments = -1',
+        "plans.staff.documents",
+    ),
+    "more documents than a plan may give": (
+        'title = "Staff"',
+        'title = "Staff"\ndocuments = 101',
+        "plans.staff.documents",
+    ),
+    "documents written as a word": (
+        'title = "Staff"',
+        'title = "Staff"\ndocuments = "three"',
+        "plans.staff.documents",
+    ),
     # A number as TOML writes one, and nothing else (ADR 0013, revision of 2026-11-30):
     # each of these was taken as the number it reads as.
     "a price in quotes": ("input = 250_000", 'input = "250000"', "prices.standard.input"),
@@ -524,6 +574,21 @@ MISTAKES = {
         'title = "Staff"',
         'title = "Staff"\nkey_answers_at_once = 4.0',
         "plans.staff.key_answers_at_once",
+    ),
+    "documents in quotes": (
+        'title = "Staff"',
+        'title = "Staff"\ndocuments = "3"',
+        "plans.staff.documents",
+    ),
+    "documents written as a fraction": (
+        'title = "Staff"',
+        'title = "Staff"\ndocuments = 3.0',
+        "plans.staff.documents",
+    ),
+    "documents that are a yes": (
+        'title = "Staff"',
+        'title = "Staff"\ndocuments = true',
+        "plans.staff.documents",
     ),
     "a session's hours in quotes": ("session_hours = 5", 'session_hours = "5"', "session_hours"),
     "a session's hours written as a fraction": (
