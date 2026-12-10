@@ -17,22 +17,25 @@ default = "standard"
 # question's first line. See docs/adr/0025-titles-written-by-a-model.md.
 titles = "standard"
 
-# The model that turns passages and questions into vectors, so that a passage is found
-# by its meaning and not only by its words. It is not one of the models below: nobody
-# chats with it, and it has no price. It runs on one of the providers below, of either
-# kind, by its name there. On an Ollama a text goes to it whole, never cut: one longer
-# than the model takes is refused, and bge-m3 takes 2,048 tokens of one text on Ollama
-# 0.40.16. A server that speaks OpenAI's API can't be told so, and refuses or cuts such
-# a text as it does by itself. Left out, no model does. Nothing embeds documents yet, so
-# it is left out here. To try it, get it with `ollama pull bge-m3` (1.2 GB): on a
-# MacBook Pro (M1 Pro) it took 689 MB of memory beside the model below, and neither
-# pushed the other out. Then `uv run actio-llm embed bge-m3 "one text" "another"` says
-# how near the two are. See
-# docs/adr/0054-texts-are-embedded-by-a-model-the-models-file-names.md:
-#
-# [embeddings]
-# provider = "ollama"
-# model = "bge-m3"
+# The model that turns the passages of the documents people upload, and questions, into
+# vectors, so that a passage is found by its meaning and not only by its words. It is
+# not one of the models below: nobody chats with it, and it has no price. It runs on one
+# of the providers below, of either kind, by its name there. Documents need it: get it
+# with `ollama pull bge-m3` (1.2 GB). On a MacBook Pro (M1 Pro) it took 689 MB of memory
+# beside the model below, and neither pushed the other out, and it embedded about 13
+# passages a second. Without the model on the server, a document that is uploaded is
+# read, and then `failed`, and the worker's log names the error's kind, such as
+# ModelNotFoundError. Without this table, the installation keeps no documents: an upload
+# is refused. On an Ollama a text goes to the model whole, never cut, and Actio cuts what
+# it sends below the 2,048 tokens of one text bge-m3 takes on Ollama 0.40.16. A
+# server that speaks OpenAI's API can't be told not to cut, and refuses or cuts a text
+# too long as it does by itself. `uv run actio-llm embed bge-m3 "one text" "another"`
+# says how near two texts are. See
+# docs/adr/0054-texts-are-embedded-by-a-model-the-models-file-names.md and
+# docs/adr/0057-a-documents-passages-are-embedded-a-batch-a-job-and-compared-without-an-index.md.
+[embeddings]
+provider = "ollama"
+model = "bge-m3"
 
 # --- Where models run -------------------------------------------------------------------
 #

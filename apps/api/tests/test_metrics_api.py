@@ -55,6 +55,7 @@ from starlette.types import Message, Receive, Scope, Send
 from actio.api.metrics import CountedRequests, Counts
 from actio.api.problems import LIMITS, Problem
 from actio.app import create_app
+from actio.catalog import Catalog
 from actio.chat import readers as turn_readers
 from actio.core.ids import new_id
 from actio.core.rate_limit import Rate
@@ -863,11 +864,13 @@ async def test_over_a_run_of_the_pages_refusals_every_429_is_one_and_nothing_els
     plans_with: Any,
     clock: Any,
     monkeypatch: pytest.MonkeyPatch,
+    catalog: Catalog,
 ) -> None:
     """One browser on one app, with its limits made tight: a guest who signs up, logs
     in wrong, changes its password wrong, has its model loaded, uploads and asks, each
     until it is refused, among answers of every other kind. Every 429 is counted as a
-    refusal, by the limit that made it, and no other answer is."""
+    refusal, by the limit that made it, and no other answer is. The fake embeds texts
+    there, so that the app keeps documents."""
     assert migrated
     monkeypatch.setattr(turn_readers, "READERS_PER_ACCOUNT", 1)
     limits = {
@@ -882,9 +885,9 @@ async def test_over_a_run_of_the_pages_refusals_every_429_is_one_and_nothing_els
     hold = asyncio.Event()
     spent = Usage(input_tokens=900, output_tokens=90)
     model = lineup.add("standard", hold, TextDelta("Fine."), Finish(FinishReason.STOP, spent))
-    catalog = lineup.catalog()
+    lined_up = lineup.catalog(embedder=catalog.embedder)
     plans = plans_with(account=(1_000, 10_000), answers_at_once=1, documents=3)
-    browser = await start_app(tight(settings, **limits), catalog=catalog, plans=plans)
+    browser = await start_app(tight(settings, **limits), catalog=lined_up, plans=plans)
     statuses: list[int] = []
 
     async def asked_for(asking: Awaitable[httpx.Response]) -> httpx.Response:
@@ -924,7 +927,7 @@ async def test_over_a_run_of_the_pages_refusals_every_429_is_one_and_nothing_els
     await asked_for(asking)
     await asked_for(browser.get("/api/usage"))
     await asked_for(turn(browser))
-    catalog.get("standard").own_wait.told(clock.now + timedelta(seconds=49))
+    lined_up.get("standard").own_wait.told(clock.now + timedelta(seconds=49))
     await asked_for(turn(browser))
     await asked_for(turn(browser))
     await asked_for(turn(browser))

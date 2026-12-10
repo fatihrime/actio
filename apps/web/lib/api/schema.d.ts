@@ -501,8 +501,8 @@ export interface paths {
         };
         /**
          * List Documents
-         * @description Your documents, newest first, how many your plan lets you keep at once, and the
-         *     largest file taken.
+         * @description Your documents, newest first, how many your plan lets you keep at once, none where
+         *     this installation reads no documents, and the largest file taken.
          */
         get: operations["list_documents"];
         put?: never;
@@ -510,15 +510,16 @@ export interface paths {
          * Upload Document
          * @description Upload a document, a PDF, a Word file (.docx), Markdown or plain text, as the
          *     request's body, with its name in `Document-Name`. It is `waiting` to be read: its
-         *     `state` says when its text has been.
+         *     `state` says when its text has been, and when its passages are ready.
          *
          *     In this order: 422 for a name that can't be read or kept, which counts no attempt;
-         *     403 when your plan allows no documents, which counts none either; then the attempt is
-         *     counted, and 429 after too many uploads in a short time, of which nothing of the file
-         *     is read. 413 for a file over 10 MB, by the length the request says before any of it
-         *     is read, or once more than that has come; 422 for an empty one; 415 for one that is
-         *     none of the kinds; 409 when you have as many documents as your plan allows, or more;
-         *     401 when your account was gone by then. Nothing is kept then.
+         *     403 when your plan allows no documents, or when this installation reads none, having
+         *     no model that embeds them, which counts none either; then the attempt is counted,
+         *     and 429 after too many uploads in a short time, of which nothing of the file is
+         *     read. 413 for a file over 10 MB, by the length the request says before
+         *     any of it is read, or once more than that has come; 422 for an empty one; 415 for one
+         *     that is none of the kinds; 409 when you have as many documents as your plan allows,
+         *     or more; 401 when your account was gone by then. Nothing is kept then.
          */
         post: operations["upload_document"];
         delete?: never;
@@ -2039,7 +2040,8 @@ export interface components {
             /**
              * At Most
              * @description How many documents your plan lets you keep at once: 0 for a plan that allows
-             *     none. A document of an account that has more, as a guest's are after it logs in to
+             *     none, and on an installation that reads no documents, having no model that embeds
+             *     them. A document of an account that has more, as a guest's are after it logs in to
              *     its account, is kept all the same: only a new upload is refused.
              */
             at_most: number;
@@ -2088,13 +2090,15 @@ export interface components {
             uploaded_at: string;
             /**
              * State
-             * @description Whether its text has been read: `waiting` from its upload, until Actio has read it;
-             *     then `ready`, read and cut into passages; or `failed`, not read, which `failed_for`
-             *     says why. A failed document is never read again: delete it, and upload the file
-             *     again, or another.
+             * @description Where it is: `waiting` from its upload, until Actio has read it; then `embedding`,
+             *     read and cut into passages, each of which is being turned into a vector, the numbers
+             *     by which a passage is found by what it means; then `ready`, every passage with its
+             *     vector; or `failed`, not read, or its passages not embedded, which `failed_for` says
+             *     why. A failed document is never read again: delete it, and upload the file again, or
+             *     another.
              * @enum {string}
              */
-            state: "waiting" | "ready" | "failed";
+            state: "waiting" | "embedding" | "ready" | "failed";
             /**
              * Failed For
              * @description Why a `failed` document wasn't read, and nothing for any other: `locked`, a PDF
@@ -2102,8 +2106,8 @@ export interface components {
              *     kind, damaged or not what it began as; `no_text`, read, and no text was found in it,
              *     as in a scan, whose pages are pictures; `too_long`, more than 2,000,000 characters of
              *     text, or more than 10,000 passages, of which nothing is kept; `too_slow`, not read
-             *     within a minute; `error`, a fault of Actio's own, after which uploading it again may
-             *     help.
+             *     within a minute; `error`, a fault of Actio's own, or a model that couldn't embed its
+             *     passages, after which uploading it again may help.
              */
             failed_for: ("locked" | "unreadable" | "no_text" | "too_long" | "too_slow" | "error") | null;
         };
@@ -5721,7 +5725,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Your plan allows no documents. */
+            /** @description Your plan allows no documents; or this installation reads none, having no model that embeds them. */
             403: {
                 headers: {
                     [name: string]: unknown;

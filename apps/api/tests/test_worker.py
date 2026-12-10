@@ -40,7 +40,7 @@ from actio.identity import accounts, sessions
 from actio.identity.models import BrowserSession, User
 from actio.identity.passwords import Passwords
 from actio.identity.sessions import ACCOUNT_IDLE_LIFETIME, GUEST_LIFETIME
-from actio.knowledge import documents
+from actio.knowledge import documents, embedding
 from actio.usage import drift, ledger
 from actio.usage.limits import Account, Reserved, UsageLimits, to_ms
 from actio.usage.missed import COUNTED_WITHIN
@@ -135,22 +135,28 @@ async def a_turn(db: AsyncSession, *, heard_from: datetime) -> Turn:
     return begun.turn
 
 
-async def test_the_worker_runs_four_jobs_every_ten_minutes_one_every_hour_and_two_when_told_to(
+async def test_the_worker_runs_four_jobs_every_ten_minutes_one_every_hour_and_three_when_told_to(
     settings: Settings, clock: Any
 ) -> None:
     """The fourth looks after the queue itself, and is given it. The fifth compares the
     usage counters with the ledger, at five past each hour: off the ten-minute marks.
-    The sixth has no schedule: a turn defers it, once for a conversation. It is the one
-    job run again after an error of its own, a title its model couldn't give for now:
-    asked for again after half a minute, two minutes, then ten. The seventh has none
-    either: an upload defers it, once for a document, and no error of it is worth
-    another try."""
+    The sixth has no schedule: a turn defers it, once for a conversation. It is run again
+    after an error of its own, a title its model couldn't give for now: asked for again
+    after half a minute, two minutes, then ten. The seventh has none either: an upload
+    defers it, once for a document, and no error of it is worth another try. Nor has
+    the eighth: a document's reading defers it, then each of its runs while passages are
+    left, and a batch its model couldn't embed for now is embedded again after half a
+    minute, then five minutes."""
     async with open_resources(settings) as resources:
         listed = worker.listed(resources, NO_MODELS, clock=lambda: clock.now)
 
     asked_again = jobs.Again(
         errors=(titles.NotWrittenError,),
         waits=(timedelta(seconds=30), timedelta(seconds=120), timedelta(seconds=600)),
+    )
+    embedded_again = jobs.Again(
+        errors=(embedding.NotEmbeddedError,),
+        waits=(timedelta(seconds=30), timedelta(seconds=300)),
     )
     assert [(job.name, job.every, job.with_queue, job.again) for job in listed] == [
         (worker.SWEEP, "*/10 * * * *", False, None),
@@ -160,9 +166,11 @@ async def test_the_worker_runs_four_jobs_every_ten_minutes_one_every_hour_and_tw
         (worker.COMPARE_USAGE, "5 * * * *", False, None),
         ("write-title", None, False, asked_again),
         ("read-document", None, False, None),
+        ("embed-document", None, False, embedded_again),
     ]
     assert titles.WRITE_TITLE == "write-title"
     assert documents.READ == "read-document"
+    assert embedding.EMBED == "embed-document"
 
 
 async def test_the_worker_keeps_a_job_that_ended_without_succeeding_for_a_week(

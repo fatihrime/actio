@@ -3,6 +3,7 @@ runs them itself. Last, the databases the other tests are given."""
 
 import asyncio
 import importlib.resources
+import json
 import os
 import subprocess
 import sys
@@ -14,6 +15,7 @@ import psycopg
 import pytest
 from alembic.config import Config
 from alembic.script import ScriptDirectory
+from apps.api.tests.test_embedding_job import StandInEmbedder, as_kept, the_embedding_job
 from apps.api.tests.test_reading_job import the_reading_job
 from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
@@ -24,7 +26,9 @@ from actio.core.database import create_engine, create_session_factory
 from actio.core.resources import open_resources
 from actio.core.settings import Settings
 from actio.identity import keys
-from actio.knowledge import documents
+from actio.knowledge import documents, embedding
+from actio.knowledge.embedding import as_embedded
+from actio_fakellm.app import vector_of
 
 VALKEY = "valkey://127.0.0.1:1/0"  # required by the settings; a migrator never connects to it
 
@@ -355,10 +359,24 @@ STATE_AND_PASSAGES = (
 """Whether the passages' table is there, and how many of the documents' three columns."""
 
 
+async def worked_through(settings: Settings) -> None:
+    """Run a worker of the test over the jobs that read documents and embed their
+    passages, as the worker lists them, the second with a stand-in for the model, until
+    nothing is left."""
+    async with open_resources(settings) as resources, asyncio.timeout(30):
+        await jobs.work(
+            [the_reading_job(resources), the_embedding_job(resources, StandInEmbedder())],
+            database_url=settings.database_url.get_secret_value(),
+            grace=1,
+            until_idle=True,
+            on_signals=False,
+        )
+
+
 async def read_by_a_worker(settings: Settings) -> list[tuple[object, ...]]:
     """Keep a third document, as the code keeps one, which defers its job through the
-    queue's own code, and run a worker of the test over the job that reads documents, as
-    the worker lists it, until nothing is left. The queue as it was before the worker
+    queue's own code, and run a worker of the test over the jobs that read documents and
+    embed their passages, until nothing is left. The queue as it was before the worker
     ran."""
     engine = create_engine(settings.database_url.get_secret_value())
     try:
@@ -378,14 +396,7 @@ async def read_by_a_worker(settings: Settings) -> list[tuple[object, ...]]:
         await engine.dispose()
     with psycopg.connect(settings.database_url.get_secret_value()) as connection:
         before = connection.execute(QUEUED).fetchall()
-    async with open_resources(settings) as resources, asyncio.timeout(30):
-        await jobs.work(
-            [the_reading_job(resources)],
-            database_url=settings.database_url.get_secret_value(),
-            grace=1,
-            until_idle=True,
-            on_signals=False,
-        )
+    await worked_through(settings)
     return before
 
 
@@ -396,7 +407,7 @@ def test_the_documents_there_were_are_read_after_the_migration_that_reads_docume
     oldest first, by SQL of its own: as the queue's own code defers it, as a document the
     code keeps shows. Going back deletes those jobs, that haven't run, and none other,
     and the table and the columns; going forward again defers them again, and a worker
-    of the test reads every document."""
+    of the test reads every document, and embeds its passages."""
     schema.upgrade(database_url)
     schema.downgrade(database_url, "0020")
     with psycopg.connect(database_url) as connection:
@@ -454,6 +465,159 @@ def test_the_documents_there_were_are_read_after_the_migration_that_reads_docume
             ("saddle.txt", "ready", None, "Velora Cycles: the saddle clamp takes 5 Nm."),
             ("chain.md", "ready", "Chain", "Oil it monthly."),
             ("bell.txt", "ready", None, "Ring the bell twice."),
+        ]
+        assert connection.execute(QUEUED).fetchall() == []
+
+
+READ_BEFORE = {
+    uuid.UUID("01900000-0000-7000-8000-000000000021"): ("ready", None, 1),
+    uuid.UUID("01900000-0000-7000-8000-000000000022"): ("waiting", None, 2),
+    uuid.UUID("01900000-0000-7000-8000-000000000023"): ("failed", "locked", 1),
+}
+"""Three documents at migration 0021, by their ids, oldest first: each one's state, why
+it failed, and its tries. The first was read and cut: its passages are below."""
+
+READ_BEFORE_PASSAGES = [(None, "Velora Cycles: the saddle clamp takes 5 Nm."), ("Chain", "Oil it.")]
+"""The first document's passages, by position: each one's heading and text."""
+
+DOCUMENTS_NOW = "SELECT id, state, failed_for, tries FROM documents ORDER BY uploaded_at"
+
+EMBEDDING_AND_WORDS = (
+    "SELECT count(*) FROM information_schema.columns"
+    " WHERE table_name = 'passages' AND column_name IN ('embedding', 'words')"
+)
+"""How many of the passages' two columns of migration 0022 are there."""
+
+
+def index_on_words(connection: psycopg.Connection[tuple[object, ...]]) -> object:
+    return connection.execute("SELECT to_regclass('ix_passages_words') IS NOT NULL").fetchone()
+
+
+NOBODYS = "01900000-0000-7000-8000-000000000099"
+"""The id of a document nobody has."""
+
+
+async def an_embedding_job_as_the_code_defers_one(settings: Settings) -> None:
+    """The job that embeds a document's passages, deferred through the queue's own code,
+    for a document nobody has: what the migration's jobs are held to."""
+    engine = create_engine(settings.database_url.get_secret_value())
+    try:
+        async with create_session_factory(engine)() as db:
+            await jobs.defer(db, embedding.EMBED, document_id=NOBODYS)
+            await db.commit()
+    finally:
+        await engine.dispose()
+
+
+def test_the_documents_read_before_are_embedded_after_the_migration_that_embeds_them(
+    database_url: str, settings: Settings
+) -> None:
+    """Migration 0022 makes a document `ready` at 0021, read and cut, `embedding`, its
+    tries 0, and defers the job that embeds it, as the queue's own code defers one; a
+    `waiting` and a `failed` one are left as they were. Going back deletes the jobs of
+    that name that haven't run, and none other, makes `embedding` `ready` again, and
+    drops the two columns and the index, and keeps pgvector's extension; going forward
+    again works, and a worker of the test embeds every passage."""
+    schema.upgrade(database_url)
+    schema.downgrade(database_url, "0021")
+    with psycopg.connect(database_url) as connection:
+        connection.execute(
+            "INSERT INTO users (id, is_guest, created_at, email, password_hash)"
+            " VALUES (%s, false, now(), 'deniz@example.com', 'a hash')",
+            (DENIZ_ID,),
+        )
+        for hour, (document_id, (state, failed_for, tries)) in enumerate(READ_BEFORE.items()):
+            connection.execute(
+                "INSERT INTO documents (id, user_id, name, kind, byte_count, uploaded_at, state,"
+                " failed_for, tries) VALUES (%s, %s, 'notes.md', 'text', 5, %s, %s, %s, %s)",
+                (
+                    document_id,
+                    DENIZ_ID,
+                    datetime(2026, 12, 10, 9 + hour, tzinfo=UTC),
+                    state,
+                    failed_for,
+                    tries,
+                ),
+            )
+        [read] = [each for each, (state, _, _) in READ_BEFORE.items() if state == "ready"]
+        for position, (heading, said) in enumerate(READ_BEFORE_PASSAGES):
+            connection.execute(
+                "INSERT INTO passages (document_id, position, heading, text)"
+                " VALUES (%s, %s, %s, %s)",
+                (read, position, heading, said),
+            )
+        connection.execute(
+            "INSERT INTO procrastinate_jobs (queue_name, task_name, args)"
+            " VALUES ('default', 'write-title', '{}')"
+        )
+
+    schema.upgrade(database_url)
+
+    asyncio.run(an_embedding_job_as_the_code_defers_one(settings))
+    with psycopg.connect(database_url) as connection:
+        assert connection.execute(DOCUMENTS_NOW).fetchall() == [
+            (read, "embedding", None, 0),
+            *[
+                (document_id, *settled)
+                for document_id, settled in READ_BEFORE.items()
+                if document_id != read
+            ],
+        ]
+        title, migrated, coded = connection.execute(QUEUED).fetchall()
+        assert (title[1], title[-1]) == ("write-title", {})
+        assert migrated[-1] == {"document_id": str(read)}
+        assert (
+            migrated[:-1]
+            == coded[:-1]
+            == (
+                "default",
+                "embed-document",
+                0,
+                None,
+                None,
+                None,
+                "todo",
+                0,
+            )
+        )
+        connection.execute(
+            "DELETE FROM procrastinate_jobs WHERE args ->> 'document_id' = %s", (NOBODYS,)
+        )
+    schema.downgrade(database_url, "0021")
+    with psycopg.connect(database_url) as connection:
+        assert [row[1] for row in connection.execute(QUEUED).fetchall()] == ["write-title"]
+        assert connection.execute(DOCUMENTS_NOW).fetchall() == [
+            (read, "ready", None, 0),
+            *[
+                (document_id, *settled)
+                for document_id, settled in READ_BEFORE.items()
+                if document_id != read
+            ],
+        ]
+        assert connection.execute(EMBEDDING_AND_WORDS).fetchone() == (0,)
+        assert index_on_words(connection) == (False,)
+        assert connection.execute(
+            "SELECT extname FROM pg_extension WHERE extname = 'vector'"
+        ).fetchall() == [("vector",)]
+        with pytest.raises(psycopg.errors.CheckViolation, match="state_is_known"):
+            connection.execute("UPDATE documents SET state = 'embedding'")
+        connection.rollback()
+        connection.execute("DELETE FROM procrastinate_jobs")
+    assert schema.upgrade(database_url) == schema.head()
+
+    asyncio.run(worked_through(settings))
+
+    with psycopg.connect(database_url) as connection:
+        assert connection.execute(DOCUMENTS_NOW).fetchall()[0] == (read, "ready", None, 0)
+        assert connection.execute(EMBEDDING_AND_WORDS).fetchone() == (2,)
+        assert index_on_words(connection) == (True,)
+        kept = connection.execute(
+            "SELECT embedding::text FROM passages WHERE document_id = %s ORDER BY position",
+            (read,),
+        ).fetchall()
+        assert [as_kept(json.loads(vector)) for (vector,) in kept] == [
+            as_kept(vector_of(as_embedded(said, heading=heading)))
+            for heading, said in READ_BEFORE_PASSAGES
         ]
         assert connection.execute(QUEUED).fetchall() == []
 

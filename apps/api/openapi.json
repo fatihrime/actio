@@ -1394,7 +1394,7 @@
           "documents"
         ],
         "summary": "Upload Document",
-        "description": "Upload a document, a PDF, a Word file (.docx), Markdown or plain text, as the\nrequest's body, with its name in `Document-Name`. It is `waiting` to be read: its\n`state` says when its text has been.\n\nIn this order: 422 for a name that can't be read or kept, which counts no attempt;\n403 when your plan allows no documents, which counts none either; then the attempt is\ncounted, and 429 after too many uploads in a short time, of which nothing of the file\nis read. 413 for a file over 10 MB, by the length the request says before any of it\nis read, or once more than that has come; 422 for an empty one; 415 for one that is\nnone of the kinds; 409 when you have as many documents as your plan allows, or more;\n401 when your account was gone by then. Nothing is kept then.",
+        "description": "Upload a document, a PDF, a Word file (.docx), Markdown or plain text, as the\nrequest's body, with its name in `Document-Name`. It is `waiting` to be read: its\n`state` says when its text has been, and when its passages are ready.\n\nIn this order: 422 for a name that can't be read or kept, which counts no attempt;\n403 when your plan allows no documents, or when this installation reads none, having\nno model that embeds them, which counts none either; then the attempt is counted,\nand 429 after too many uploads in a short time, of which nothing of the file is\nread. 413 for a file over 10 MB, by the length the request says before\nany of it is read, or once more than that has come; 422 for an empty one; 415 for one\nthat is none of the kinds; 409 when you have as many documents as your plan allows,\nor more; 401 when your account was gone by then. Nothing is kept then.",
         "operationId": "upload_document",
         "parameters": [
           {
@@ -1431,7 +1431,7 @@
             }
           },
           "403": {
-            "description": "Your plan allows no documents.",
+            "description": "Your plan allows no documents; or this installation reads none, having no model that embeds them.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1519,7 +1519,7 @@
           "documents"
         ],
         "summary": "List Documents",
-        "description": "Your documents, newest first, how many your plan lets you keep at once, and the\nlargest file taken.",
+        "description": "Your documents, newest first, how many your plan lets you keep at once, none where\nthis installation reads no documents, and the largest file taken.",
         "operationId": "list_documents",
         "responses": {
           "200": {
@@ -4081,7 +4081,7 @@
           "at_most": {
             "type": "integer",
             "title": "At Most",
-            "description": "How many documents your plan lets you keep at once: 0 for a plan that allows\nnone. A document of an account that has more, as a guest's are after it logs in to\nits account, is kept all the same: only a new upload is refused."
+            "description": "How many documents your plan lets you keep at once: 0 for a plan that allows\nnone, and on an installation that reads no documents, having no model that embeds\nthem. A document of an account that has more, as a guest's are after it logs in to\nits account, is kept all the same: only a new upload is refused."
           },
           "bytes_at_most": {
             "type": "integer",
@@ -4134,11 +4134,12 @@
             "type": "string",
             "enum": [
               "waiting",
+              "embedding",
               "ready",
               "failed"
             ],
             "title": "State",
-            "description": "Whether its text has been read: `waiting` from its upload, until Actio has read it;\nthen `ready`, read and cut into passages; or `failed`, not read, which `failed_for`\nsays why. A failed document is never read again: delete it, and upload the file\nagain, or another."
+            "description": "Where it is: `waiting` from its upload, until Actio has read it; then `embedding`,\nread and cut into passages, each of which is being turned into a vector, the numbers\nby which a passage is found by what it means; then `ready`, every passage with its\nvector; or `failed`, not read, or its passages not embedded, which `failed_for` says\nwhy. A failed document is never read again: delete it, and upload the file again, or\nanother."
           },
           "failed_for": {
             "anyOf": [
@@ -4158,7 +4159,7 @@
               }
             ],
             "title": "Failed For",
-            "description": "Why a `failed` document wasn't read, and nothing for any other: `locked`, a PDF\nthat needs a password to open; `unreadable`, a file that couldn't be read as its\nkind, damaged or not what it began as; `no_text`, read, and no text was found in it,\nas in a scan, whose pages are pictures; `too_long`, more than 2,000,000 characters of\ntext, or more than 10,000 passages, of which nothing is kept; `too_slow`, not read\nwithin a minute; `error`, a fault of Actio's own, after which uploading it again may\nhelp."
+            "description": "Why a `failed` document wasn't read, and nothing for any other: `locked`, a PDF\nthat needs a password to open; `unreadable`, a file that couldn't be read as its\nkind, damaged or not what it began as; `no_text`, read, and no text was found in it,\nas in a scan, whose pages are pictures; `too_long`, more than 2,000,000 characters of\ntext, or more than 10,000 passages, of which nothing is kept; `too_slow`, not read\nwithin a minute; `error`, a fault of Actio's own, or a model that couldn't embed its\npassages, after which uploading it again may help."
           }
         },
         "type": "object",

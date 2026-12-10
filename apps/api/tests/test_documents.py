@@ -8,11 +8,11 @@ import re
 import uuid
 import zipfile
 from datetime import UTC, datetime, timedelta
-from typing import Any, get_args
+from typing import Any, cast, get_args
 
 import psycopg
 import pytest
-from sqlalchemy import func, insert, select, text, update
+from sqlalchemy import CheckConstraint, Table, func, insert, select, text, update
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -428,13 +428,21 @@ async def test_the_database_holds_a_documents_kind_and_its_length(
 async def test_the_database_takes_the_states_and_the_reasons_the_code_names_and_no_other(
     db: AsyncSession, literal: object, constraint: str
 ) -> None:
+    """The migration's check, as the database has it, and the model's own, which nothing
+    builds a table from and Alembic doesn't compare: both name the code's words."""
     definition = await db.scalar(
         text("SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = :name"),
         {"name": constraint},
     )
+    declared = [
+        str(check.sqltext)
+        for check in cast("Table", Document.__table__).constraints
+        if isinstance(check, CheckConstraint) and constraint.endswith(str(check.name))
+    ]
 
     assert definition is not None
     assert re.findall(r"'(\w+)'", definition) == list(get_args(literal))
+    assert [re.findall(r"'(\w+)'", check) for check in declared] == [list(get_args(literal))]
 
 
 @pytest.mark.parametrize(
@@ -445,6 +453,7 @@ async def test_the_database_takes_the_states_and_the_reasons_the_code_names_and_
         ({"state": "failed"}, "ck_documents_failed_for_a_reason"),
         ({"state": "ready", "failed_for": "locked"}, "ck_documents_failed_for_a_reason"),
         ({"state": "waiting", "failed_for": "error"}, "ck_documents_failed_for_a_reason"),
+        ({"state": "embedding", "failed_for": "error"}, "ck_documents_failed_for_a_reason"),
         ({"tries": -1}, "ck_documents_tries_from_0"),
     ],
     ids=[
@@ -453,6 +462,7 @@ async def test_the_database_takes_the_states_and_the_reasons_the_code_names_and_
         "failed for no reason",
         "ready for a reason",
         "waiting for a reason",
+        "embedding for a reason",
         "tries below 0",
     ],
 )

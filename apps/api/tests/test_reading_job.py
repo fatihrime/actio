@@ -1,6 +1,8 @@
 """The job that reads a document (`documents.READ`, run by `documents.read`), against a
 real Postgres: what each run does, its tries, a document that goes or is settled while
 it is read, two runs at once, a stop, an error nobody expected, and what the log says.
+A document read is `embedding`, and the job that embeds its passages is deferred: that
+job's own tests are in `test_embedding_job.py`.
 
 The file is read by a stand-in for the child, which the job is given, and which a test
 can hold half-way: none of these starts a process, but the tests that run the job as the
@@ -29,7 +31,7 @@ from actio.core import jobs
 from actio.core.ids import new_id
 from actio.core.resources import Resources, open_resources
 from actio.core.settings import Settings
-from actio.knowledge import documents, reading
+from actio.knowledge import documents, embedding, reading
 from actio.knowledge.models import Document, FailedFor, Kind, Passage
 
 pytestmark = pytest.mark.anyio
@@ -143,18 +145,57 @@ def as_written(passages: list[reading.Passage]) -> list[tuple[Any, ...]]:
 # --- What a run does ------------------------------------------------------------------
 
 
-async def test_a_document_read_is_ready_with_its_passages(
-    db: AsyncSession, resources: Resources
+async def test_a_document_read_is_embedding_with_its_passages_and_the_job_that_embeds_them(
+    db: AsyncSession, resources: Resources, migrated: str
 ) -> None:
-    """The reader is given its bytes, kind and name, and its try is counted."""
+    """The reader is given its bytes, kind and name. Its tries are back to 0, since from
+    now on they count the embedding's, and the job that embeds its passages is deferred
+    with its id alone, behind the one that read it, which a worker would have deleted."""
     document_id = await a_document(db)
     reader = StandIn(READ)
 
     await reads(resources, document_id, reader)
 
     assert reader.asked == [(CONTENT, "text", NAME)]
-    assert await state_of(db, document_id) == ("ready", None, 1)
+    assert await state_of(db, document_id) == ("embedding", None, 0)
     assert await passages_of(db, document_id) == as_written(READ)
+    assert await queued(migrated) == [
+        (documents.READ, {"document_id": str(document_id)}),
+        (embedding.EMBED, {"document_id": str(document_id)}),
+    ]
+
+
+async def test_the_job_that_embeds_is_deferred_in_the_readings_own_transaction(
+    db: AsyncSession, resources: Resources, migrated: str
+) -> None:
+    """Never in a savepoint: here the queue refuses that job, by a trigger of the
+    test's own, and the passages go with it. The document is `failed`, for `error`, as
+    after any error of the writing, and never `embedding` without its job."""
+    document_id = await a_document(db)
+    await refusing(
+        migrated,
+        "CREATE TRIGGER refuse BEFORE INSERT ON procrastinate_jobs FOR EACH ROW"
+        " WHEN (NEW.task_name = 'embed-document') EXECUTE FUNCTION refuse()",
+    )
+
+    with pytest.raises(jobs.DeferError, match="nothing today"):
+        await reads(resources, document_id, StandIn(READ))
+
+    assert await state_of(db, document_id) == ("failed", "error", 1)
+    assert await passages_of(db, document_id) == []
+    assert [name for name, _ in await queued(migrated)] == [documents.READ]
+
+
+async def test_a_reading_that_gives_no_passage_is_failed_for_no_text(
+    db: AsyncSession, resources: Resources, migrated: str
+) -> None:
+    """Nothing to embed, nor to answer from: no job is deferred for it."""
+    document_id = await a_document(db)
+
+    await reads(resources, document_id, StandIn([]))
+
+    assert await state_of(db, document_id) == ("failed", "no_text", 1)
+    assert [name for name, _ in await queued(migrated)] == [documents.READ]
 
 
 @pytest.mark.parametrize("reason", ["locked", "unreadable", "no_text", "too_long", "too_slow"])
@@ -184,7 +225,9 @@ async def test_a_document_gone_before_its_run_is_read_by_nobody_and_ends_it_well
 
 
 @pytest.mark.parametrize(
-    ("state", "failed_for"), [("ready", None), ("failed", "locked")], ids=["ready", "failed"]
+    ("state", "failed_for"),
+    [("embedding", None), ("ready", None), ("failed", "locked")],
+    ids=["embedding", "ready", "failed"],
 )
 async def test_a_document_settled_already_is_left_as_it_is(
     db: AsyncSession, resources: Resources, state: str, failed_for: str | None
@@ -248,10 +291,11 @@ async def test_a_document_deleted_while_it_is_read_is_written_nothing_and_no_err
 
 
 async def test_two_runs_at_once_leave_one_set_of_passages_and_no_error(
-    db: AsyncSession, resources: Resources
+    db: AsyncSession, resources: Resources, migrated: str
 ) -> None:
     """The second begins while the first's reader is held, and ends first. The first
-    finds the document read by then, and writes nothing. Both tries are counted."""
+    finds the document read by then, and writes nothing, and defers nothing. Both tries
+    were counted, and the second's ending put them back to 0."""
     document_id = await a_document(db)
     first = StandIn(READ, held=True)
     second = StandIn([reading.Passage(0, None, None, "Velora's second reading.")])
@@ -263,8 +307,9 @@ async def test_two_runs_at_once_leave_one_set_of_passages_and_no_error(
         first.go.set()
     await running
 
-    assert await state_of(db, document_id) == ("ready", None, 2)
+    assert await state_of(db, document_id) == ("embedding", None, 0)
     assert await passages_of(db, document_id) == [(0, None, None, "Velora's second reading.")]
+    assert [name for name, _ in await queued(migrated)] == [documents.READ, embedding.EMBED]
 
 
 async def test_a_stop_while_the_file_is_read_leaves_it_waiting_with_its_try_counted(
@@ -283,7 +328,7 @@ async def test_a_stop_while_the_file_is_read_leaves_it_waiting_with_its_try_coun
 
     assert await state_of(db, document_id) == ("waiting", None, 1)
     await reads(resources, document_id, StandIn(READ))
-    assert await state_of(db, document_id) == ("ready", None, 2)
+    assert await state_of(db, document_id) == ("embedding", None, 0)
 
 
 async def test_no_connection_to_the_database_is_held_while_the_file_is_read(
@@ -304,7 +349,7 @@ async def test_no_connection_to_the_database_is_held_while_the_file_is_read(
     await running
 
     assert held_meanwhile == 0
-    assert await state_of(db, document_id) == ("ready", None, 1)
+    assert await state_of(db, document_id) == ("embedding", None, 0)
 
 
 # --- An error nobody expected ----------------------------------------------------------
@@ -449,17 +494,19 @@ async def queued(database_url: str) -> list[tuple[str, Any]]:
 async def test_a_document_kept_is_read_by_the_worker_through_the_real_child(
     db: AsyncSession, resources: Resources, migrated: str, work_through: Any
 ) -> None:
-    """Its job is deferred where it is kept, by the name the worker lists, with its id."""
+    """Its job is deferred where it is kept, by the name the worker lists, with its id.
+    It succeeds, and is deleted, and the job that embeds the passages waits behind it,
+    for a worker that lists that one too."""
     document_id = await a_document(db)
     assert await queued(migrated) == [(documents.READ, {"document_id": str(document_id)})]
 
     await work_through(the_reading_job(resources))
 
-    assert await state_of(db, document_id) == ("ready", None, 1)
+    assert await state_of(db, document_id) == ("embedding", None, 0)
     assert await passages_of(db, document_id) == [
         (0, None, "Saddle", "The saddle clamp takes five newton metres.")
     ]
-    assert await queued(migrated) == []  # it succeeded, and was deleted
+    assert await queued(migrated) == [(embedding.EMBED, {"document_id": str(document_id)})]
     assert documents.READ == "read-document"
 
 

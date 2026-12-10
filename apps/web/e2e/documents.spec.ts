@@ -4,7 +4,8 @@
 // upload's path alone, where every other path takes 2 MB (turns.spec.ts and
 // gateway.spec.ts hold that), and refuses past it in the API's own words, before any of
 // it reaches the API. Then the stack's worker reads it, in a process of its own, and the
-// document says so (ADR 0056): `ready`, or `failed` and why. Asked as a program would,
+// document says so (ADR 0056): `embedding`, while the fake model embeds its passages, a
+// batch a job, then `ready` (ADR 0057); or `failed` and why. Asked as a program would,
 // with this test's own guest session: no page reads documents yet. What each route
 // answers, case by case, is the API's tests' (apps/api/tests/test_documents_api.py), how
 // a file is read theirs too (test_reading.py), and what the proxy answers, spelling by
@@ -54,8 +55,8 @@ function aRealPdf(lines: string[]): Buffer {
   return Buffer.from(written, "ascii");
 }
 
-/** What a document says of its reading, which the stack's worker changes on its own
- * time: `state` and `failed_for`. */
+/** What a document says of its reading and its embedding, which the stack's worker
+ * changes on its own time: `state` and `failed_for`. */
 type Reading = { state: string; failed_for: string | null };
 
 /** The document as the upload's answer said it, without what its reading changes. */
@@ -68,9 +69,10 @@ function withoutItsReading(
   return kept;
 }
 
-/** Ask for the document `id` until its reading has ended, for 20 seconds at the most,
- * inside the 30 that Playwright gives a whole test: a file this small is read in a
- * second or two, once the stack's worker takes its job. */
+/** Ask for the document `id` until it is settled, read and its passages embedded, or
+ * failed, for 20 seconds at the most, inside the 30 that Playwright gives a whole test:
+ * a file this small is read in a second or two, once the stack's worker takes its job,
+ * and its passages embedded by the fake model in a moment, by the next job. */
 async function readingOf(
   request: APIRequestContext,
   id: string,
@@ -83,11 +85,11 @@ async function readingOf(
           await request.get(`/api/documents/${id}`)
         ).json()) as Reading;
         reading = { state: read.state, failed_for: read.failed_for };
-        return reading.state;
+        return ["waiting", "embedding"].includes(reading.state);
       },
       { timeout: 20_000 },
     )
-    .not.toBe("waiting");
+    .toBe(false);
   return reading;
 }
 
@@ -161,7 +163,7 @@ test("a document a byte over 10 MB is refused by the proxy, as a problem documen
   ).toEqual([]);
 });
 
-test("a PDF a guest uploads is read by the stack's worker, and is ready", async ({
+test("a PDF a guest uploads is read by the stack's worker, its passages embedded, and is ready", async ({
   request,
 }) => {
   expect((await request.post("/api/session/guest")).status()).toBe(201);

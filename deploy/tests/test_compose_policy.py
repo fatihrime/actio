@@ -1034,7 +1034,9 @@ def test_the_e2e_stacks_fake_serves_every_name_its_models_file_asks_it_for(
     """A model of the stack's models file is asked for on the fake's server by its name
     there, and a name the fake isn't started to serve is one its server says it hasn't
     got: that model is never asked itself, and a test of it sees only the model that
-    stands in for it. The fake serves the names its command gives it, `--model`.
+    stands in for it. The fake serves the names its command gives it, `--model`. So
+    does the model that embeds texts: under a name the fake isn't started to serve,
+    every document of the stack would be `failed`.
 
     The command is the image's own with those names after it: listening for the stack's
     other containers, at the port the file's providers name. A provider is the fake's by
@@ -1053,6 +1055,9 @@ def test_the_e2e_stacks_fake_serves_every_name_its_models_file_asks_it_for(
         return (address.hostname, address.port) == ("fakellm", port)
 
     asked = {entry.model for entry in file.models.values() if at_the_fake(entry.provider)}
+    assert file.embeddings is not None
+    assert at_the_fake(file.embeddings.provider)
+    asked.add(file.embeddings.model)
 
     assert command[: len(own)] == own
     assert names[::2] == ["--model"] * len(served)

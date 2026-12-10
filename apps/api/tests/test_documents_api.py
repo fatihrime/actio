@@ -18,14 +18,15 @@ import httpx
 import pytest
 from apps.api.tests.test_cli import logging_put_back
 from apps.api.tests.test_documents import other_zip
-from apps.api.tests.test_reading_job import queued, the_reading_job
+from apps.api.tests.test_embedding_job import as_kept
+from apps.api.tests.test_reading_job import NOON, queued
 from prometheus_client.parser import text_string_to_metric_families
-from sqlalchemy import func, select, text
+from sqlalchemy import Float, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.pool import QueuePool
 
 import actio.app
-from actio import cli
+from actio import cli, worker
 from actio.api.dependencies import NEEDS_A_SESSION
 from actio.api.documents import (
     EMPTY,
@@ -33,16 +34,20 @@ from actio.api.documents import (
     NAME_SENT,
     NAME_SENT_MAX,
     NOT_A_KIND,
+    NOT_READ_HERE,
     PATH,
     TOO_LARGE,
 )
 from actio.catalog import Catalog
+from actio.core import jobs
 from actio.core.database import create_engine, create_session_factory
 from actio.core.rate_limit import Rate
 from actio.core.resources import Resources, open_resources
 from actio.core.settings import Settings
 from actio.knowledge.documents import MAX_BYTES, READ
+from actio.knowledge.embedding import EMBED, as_embedded
 from actio.knowledge.models import Document, DocumentContent, Passage
+from actio_fakellm.app import vector_of
 
 pytestmark = pytest.mark.anyio
 
@@ -207,13 +212,28 @@ async def test_the_kind_is_told_by_the_bytes_whatever_the_name_or_the_type(
     assert (made.json()["name"], made.json()["kind"]) == (named, kind)
 
 
+def the_documents_jobs(resources: Resources, catalog: Catalog) -> list[jobs.Job]:
+    """The jobs that read a document and embed its passages, as the worker lists them,
+    with the models of the app under test: the fake model embeds."""
+    return [
+        job
+        for job in worker.listed(resources, catalog, clock=lambda: NOON)
+        if job.name in {READ, EMBED}
+    ]
+
+
 async def test_an_upload_is_read_by_the_worker_and_its_document_says_so(
-    uploads: Any, settings: Settings, migrated: str, work_through: Any, db: AsyncSession
+    uploads: Any,
+    settings: Settings,
+    migrated: str,
+    work_through: Any,
+    db: AsyncSession,
+    catalog: Catalog,
 ) -> None:
     """Each upload defers the job that reads it, with the document's id. A worker of the
-    test runs the job as the worker lists it, with the real reader: the Markdown file is
-    `ready`, with its passage under its heading, and the file that begins as a PDF and
-    isn't one is `failed`, `unreadable`."""
+    test runs the jobs as the worker lists them, with the real reader and the app's own
+    model that embeds: the Markdown file is `ready`, with its passage under its heading,
+    and the file that begins as a PDF and isn't one is `failed`, `unreadable`."""
     browser = await uploads()
     manual = (await uploading(browser, MANUAL, "Velora manual.md")).json()
     broken = (await uploading(browser, PDF, "Velora broken.pdf")).json()
@@ -226,7 +246,7 @@ async def test_an_upload_is_read_by_the_worker_and_its_document_says_so(
     ]
 
     async with open_resources(settings) as resources:
-        await work_through(the_reading_job(resources))
+        await work_through(*the_documents_jobs(resources, catalog))
 
     read = (await browser.get(f"{PATH}/{manual['id']}")).json()
     failed = (await browser.get(f"{PATH}/{broken['id']}")).json()
@@ -239,7 +259,53 @@ async def test_an_upload_is_read_by_the_worker_and_its_document_says_so(
         )
     )
     assert [tuple(row) for row in found] == [(0, "Velora Cycles", "The saddle clamp takes 5 Nm.")]
-    assert await queued(migrated) == []  # both succeeded, and were deleted
+    assert await queued(migrated) == []  # each succeeded, and was deleted
+
+
+SECTIONS = (
+    b"# Saddle\n\nThe saddle clamp takes five newton metres.\n\n"
+    b"# Chain\n\nOil the chain every month with a dry lubricant.\n\n"
+    b"# Tyres\n\nPump the tyres to four bar before a long ride.\n"
+)
+"""A Markdown file of three sections: a passage each, under its heading."""
+
+
+async def test_an_uploads_passages_are_embedded_by_the_model_and_found_by_their_meaning(
+    uploads: Any,
+    settings: Settings,
+    work_through: Any,
+    db: AsyncSession,
+    catalog: Catalog,
+) -> None:
+    """Through the queue, with the app's own `Catalog.embedder`, the fake model, whose
+    vector of a text is made of its words: each passage's vector is the fake's for what
+    is embedded of it, and the passage nearest a question's vector is the one that
+    shares its words."""
+    browser = await uploads()
+    made = (await uploading(browser, SECTIONS, "Velora care.md")).json()
+
+    async with open_resources(settings) as resources:
+        await work_through(*the_documents_jobs(resources, catalog))
+
+    assert (await browser.get(f"{PATH}/{made['id']}")).json()["state"] == "ready"
+    found = await db.execute(
+        select(Passage.heading, Passage.text, Passage.embedding)
+        .where(Passage.document_id == uuid.UUID(made["id"]))
+        .order_by(Passage.position)
+    )
+    headings: list[str | None] = []
+    for heading, said, vector in found:
+        headings.append(heading)
+        assert vector is not None
+        assert as_kept(vector) == as_kept(vector_of(as_embedded(said, heading=heading)))
+    assert headings == ["Saddle", "Chain", "Tyres"]
+    question = vector_of(as_embedded("How tight is the saddle clamp?"))
+    nearest = await db.scalars(
+        select(Passage.heading)
+        .where(Passage.document_id == uuid.UUID(made["id"]))
+        .order_by(Passage.embedding.op("<=>", return_type=Float())(question))
+    )
+    assert nearest.first() == "Saddle"
 
 
 async def test_an_upload_refused_defers_nothing(uploads: Any, migrated: str) -> None:
@@ -459,6 +525,45 @@ async def test_an_account_whose_plan_allows_none_is_refused_and_counts_no_attemp
     assert made.status_code == 201, made.text
     assert paced.status_code == 429
     assert (await refusing.get(PATH)).json()["at_most"] == 0
+    assert await rows(db) == (1, 1)
+
+
+async def test_an_installation_with_no_model_that_embeds_keeps_no_documents(
+    uploads: Any, start_app: Any, settings: Settings, plans_with: Any, offer: Any, db: AsyncSession
+) -> None:
+    """Its models file names none: an upload is refused right after a plan that allows
+    none would be, in words of its own, counting no attempt and reading nothing of the
+    file, and the list says that none may be kept. Here the same guest, on an app whose
+    catalog has no model that embeds, also with plans that allow none, then on one whose
+    has, with one upload an hour."""
+    _, without = offer()
+    assert without.embedder is None
+    refusing = await start_app(
+        tight(settings, "1/hour"), catalog=without, plans=plans_with(documents=3)
+    )
+    no_plan = await start_app(tight(settings, "1/hour"), catalog=without, plans=plans_with())
+    taking = await uploads(3, rate="1/hour")
+    refusing.cookies = no_plan.cookies = taking.cookies
+    sent = Sent(4)
+
+    refused = [await uploading(refusing, sent.body()), await uploading(refusing, PDF)]
+    by_the_plan = await uploading(no_plan, PDF)
+    made = await uploading(taking, PDF)
+
+    assert [(response.status_code, response.json()["detail"]) for response in refused] == [
+        (403, NOT_READ_HERE)
+    ] * 2
+    assert (by_the_plan.status_code, by_the_plan.json()["detail"]) == (
+        403,
+        'Your plan, "Guest", allows no documents.',
+    )
+    assert NOT_READ_HERE == (
+        "This installation reads no documents: it has no model that embeds them."
+    )
+    assert sent.taken == 0
+    assert made.status_code == 201, made.text
+    assert (await refusing.get(PATH)).json()["at_most"] == 0
+    assert (await taking.get(PATH)).json()["at_most"] == 3
     assert await rows(db) == (1, 1)
 
 
@@ -874,15 +979,18 @@ async def test_the_routes_and_the_body_of_an_upload_are_in_the_api_description(
     for status in ("403", "409", "413", "415", "422", "429", "503"):
         assert said(upload["responses"][status]), status
     assert "gone by the time the file had come" in said(upload["responses"]["401"])
+    assert "having no model that embeds them" in said(upload["responses"]["403"])
     assert "a percent-encoding that isn't UTF-8" in said(upload["responses"]["422"])
     for path, method in ((f"{PATH}/{{document_id}}", "get"), (f"{PATH}/{{document_id}}", "delete")):
         assert said(paths[path][method]["responses"]["404"]) == "You have no document with this id."
     listed = schemas["DocumentList"]["properties"]
     assert "Check a file's length against it before sending it" in said(listed["bytes_at_most"])
     assert "0 for a plan that allows none" in said(listed["at_most"])
+    assert "on an installation that reads no documents" in said(listed["at_most"])
     document = schemas["DocumentOut"]
     assert document["properties"]["kind"]["enum"] == ["pdf", "docx", "text"]
-    assert document["properties"]["state"]["enum"] == ["waiting", "ready", "failed"]
+    assert document["properties"]["state"]["enum"] == ["waiting", "embedding", "ready", "failed"]
+    assert "`embedding`, read and cut into passages" in said(document["properties"]["state"])
     assert [option.get("enum") for option in document["properties"]["failed_for"]["anyOf"]] == [
         ["locked", "unreadable", "no_text", "too_long", "too_slow", "error"],
         None,

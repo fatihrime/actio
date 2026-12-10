@@ -44,6 +44,7 @@ from actio.app import create_app
 from actio.catalog import (
     Catalog,
     CatalogFile,
+    Embedder,
     Gate,
     ModelStatus,
     OfferedModel,
@@ -439,13 +440,16 @@ FAKE_MODELS = CatalogFile.model_validate(
                 "thinking": True,
             }
         },
+        "embeddings": {"provider": "fake", "model": "fake-chat"},
     }
 )
 """What the app under test offers: one model, on a provider called `fake`. Its title is
 the one the web app's tests give their own `standard` (`apps/web/tests/fake-api.ts`):
 the recorded read of a conversation names the model by it (`conversation.json`), and
 those tests read that file beside their own list of models, which a test of theirs holds
-it to (`apps/web/tests/contract/fake-api.test.ts`)."""
+it to (`apps/web/tests/contract/fake-api.test.ts`). The fake embeds texts too, under the
+same name, so that an app under test keeps documents; a test of an installation that
+names no model to embed them builds a catalog of its own."""
 
 
 @pytest.fixture
@@ -816,12 +820,19 @@ class Lineup:
     def names(self) -> list[str]:
         return list(self._offered)
 
-    def catalog(self, *, titles: str | None = None) -> Catalog:
+    def catalog(self, *, titles: str | None = None, embedder: Embedder | None = None) -> Catalog:
         """The catalog of the models added so far. `titles` names the one that writes
-        conversations' titles: by default none does."""
+        conversations' titles: by default none does. `embedder` is what embeds texts, such
+        as the `catalog` fixture's, the fake's: by default nothing does, and an app with
+        this catalog keeps no documents."""
         default = next(iter(self._offered))
         return _LinedUp(
-            self._offered, default=default, thinking=self._thinking, titles=titles, lineup=self
+            self._offered,
+            default=default,
+            thinking=self._thinking,
+            titles=titles,
+            embedder=embedder,
+            lineup=self,
         )
 
 
@@ -836,9 +847,12 @@ class _LinedUp(Catalog):
         default: str,
         thinking: Mapping[str, bool],
         titles: str | None,
+        embedder: Embedder | None,
         lineup: Lineup,
     ) -> None:
-        super().__init__(models, default=default, thinking=thinking, titles=titles)
+        super().__init__(
+            models, default=default, thinking=thinking, titles=titles, embedder=embedder
+        )
         self._lineup = lineup
 
     async def _ask(self, offered: OfferedModel) -> ModelStatus:

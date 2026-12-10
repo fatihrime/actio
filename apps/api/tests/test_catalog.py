@@ -201,9 +201,10 @@ def test_the_file_in_the_repository_is_valid() -> None:
     # as many requests as come: it has no budget.
     assert [model.tokens_a_minute for model in file.models.values()] == [None]
     assert [model.stated for model in file.models.values()] == [dict.fromkeys(LIMITS)]
-    # No model embeds texts: nothing embeds documents yet, and a first start asks for no
-    # download that nothing uses. The file shows the table commented out (ADR 0054).
-    assert file.embeddings is None
+    # The model that embeds documents' passages, on the same Ollama: without one, the
+    # installation keeps no documents (ADR 0057).
+    assert file.embeddings is not None
+    assert (file.embeddings.provider, file.embeddings.model) == ("ollama", "bge-m3")
 
 
 def test_the_file_of_the_end_to_end_stack_offers_the_fake_under_the_same_name() -> None:
@@ -218,6 +219,10 @@ def test_the_file_of_the_end_to_end_stack_offers_the_fake_under_the_same_name() 
     assert provider.url == "http://fakellm:8100/v1"  # the container's name and port
     assert standard.model in FAKE_MODELS
     assert standard.thinking is True  # so a test can ask for reasoning
+    # The fake embeds the documents' passages there, under a name it serves: without a
+    # model that embeds, the stack would keep no documents (apps/web/e2e/documents.spec.ts).
+    assert file.embeddings is not None
+    assert (file.embeddings.provider, file.embeddings.model) == (standard.provider, standard.model)
     # Every answer is asked at once: the tests run side by side, on one fake.
     assert provider.at_once is None
     # The tests find a conversation in the list by its first question's words. The
@@ -478,6 +483,9 @@ async def test_the_example_that_offers_free_cloud_models_opens_with_their_keys(
 
     assert (file.default, file.titles) == (shipped.default, shipped.titles)
     assert file.models[file.default] == shipped.models[shipped.default]
+    # The documents' passages are embedded on the local Ollama, as the shipped file has it.
+    assert file.embeddings is not None
+    assert file.embeddings == shipped.embeddings
     assert offered == [
         ("standard", "ollama"),
         ("groq-large", "openai-compatible"),

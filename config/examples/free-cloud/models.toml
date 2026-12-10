@@ -28,6 +28,13 @@
 default = "standard"
 titles = "standard"
 
+# The model that embeds the passages of documents, on the local Ollama, as in
+# config/models.toml: documents need it, `ollama pull bge-m3` (1.2 GB). Neither cloud
+# provider's embedding route was ever asked.
+[embeddings]
+provider = "ollama"
+model = "bge-m3"
+
 [providers.ollama]
 kind = "ollama"
 

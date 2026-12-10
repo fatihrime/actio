@@ -23,6 +23,14 @@ default = "standard"
 # the question after the same instructions each time.
 titles = "namer"
 
+# The fake embeds the passages of the documents the tests upload, under the default
+# model's name on its server: it embeds texts under every name it serves, each into a
+# vector made of its words alone (packages/fakellm/README.md). Without this table the
+# stack would keep no documents.
+[embeddings]
+provider = "fake"
+model = "fake-chat"
+
 [providers.fake]
 kind = "openai-compatible"
 # The fakellm container, by its name on the stack's `models` network.

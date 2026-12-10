@@ -75,9 +75,11 @@ if TYPE_CHECKING:
 PASSAGE_MAX = 1_200
 """The most characters a passage holds. The model that embeds the passages, `bge-m3`,
 takes 2,048 tokens a text, and counted 235 of them for 1,000 characters of English, 689
-of Chinese and 1,003 of emoji (ADR 0056, "Measured"): for every kind of text measured, a
-token a character at the most, emoji's, so a passage with its heading, 1,400 characters,
-stays below the model's 2,048."""
+of Chinese and 1,003 of emoji (ADR 0056, "Measured"): for ordinary text, a token a
+character at the most, emoji's, so a passage with its heading, 1,402 characters, stays
+below the model's 2,048. Characters the model's tokenizer writes out as several, as
+ligatures, are more: what is embedded of a passage is cut for them
+(`actio.knowledge.embedding.as_embedded`, ADR 0057)."""
 
 HEADING_MAX = 200
 """The most characters a passage's heading holds: past it, the outermost headings of its
@@ -94,7 +96,7 @@ PASSAGES_AT_MOST = 10_000
 document is refused whole (`too_long`), as one of too much text is. A document of
 `TEXT_AT_MOST` characters in passages of 200 on average. Each passage cost the process
 that takes them about 0.8 kB, 116 MB for 145,000, before a row of it is written (ADR
-0056, "Measured"), and the next step keeps a vector of about 4 kB for each."""
+0056, "Measured"), and its vector, of about 4 kB, is kept too (ADR 0057)."""
 
 READ_WITHIN_S = 60.0
 """How long the child is given to read a file and answer. Past it, it is killed, and the

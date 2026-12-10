@@ -11,6 +11,11 @@ Each takes a session, a guest's included, and sees only the caller's own documen
 someone else's answers 404, like one that doesn't exist. No route gives a file's bytes
 back: whoever reads them asks `documents.content_of`.
 
+An installation whose models file names no model that embeds texts (`Catalog.embedder`)
+keeps no documents: an upload is refused, and the list says that none may be kept. A
+document's passages without vectors would be found by their words alone, without a
+word that the search is the weaker one (ADR 0057).
+
 The upload's body is the file, as it is, never JSON or a form: the one body of the API's
 that isn't a `Body`. Its type is not read: the kind is told by the bytes
 (`documents.kind_of`). It is refused at `MAX_BYTES` in three places: by the proxy on the
@@ -38,6 +43,7 @@ from actio.api.dependencies import (
     NO_SESSION,
     CurrentPrincipal,
     Database,
+    Models,
     NewId,
     Now,
     Usage,
@@ -67,6 +73,9 @@ NOT_A_KIND = (
 
 EMPTY = "This file is empty."
 """Why a file of no bytes isn't kept."""
+
+NOT_READ_HERE = "This installation reads no documents: it has no model that embeds them."
+"""Why no document is kept where the models file names no model that embeds texts."""
 
 NAME_RULE = (
     f"A document's name is 1 to {NAME_MAX} characters, once a folder's path before it, its"
@@ -118,18 +127,20 @@ class DocumentOut(Described):
     """How long the file is, in bytes."""
     uploaded_at: datetime
     state: State
-    """Whether its text has been read: `waiting` from its upload, until Actio has read it;
-    then `ready`, read and cut into passages; or `failed`, not read, which `failed_for`
-    says why. A failed document is never read again: delete it, and upload the file
-    again, or another."""
+    """Where it is: `waiting` from its upload, until Actio has read it; then `embedding`,
+    read and cut into passages, each of which is being turned into a vector, the numbers
+    by which a passage is found by what it means; then `ready`, every passage with its
+    vector; or `failed`, not read, or its passages not embedded, which `failed_for` says
+    why. A failed document is never read again: delete it, and upload the file again, or
+    another."""
     failed_for: FailedFor | None
     """Why a `failed` document wasn't read, and nothing for any other: `locked`, a PDF
     that needs a password to open; `unreadable`, a file that couldn't be read as its
     kind, damaged or not what it began as; `no_text`, read, and no text was found in it,
     as in a scan, whose pages are pictures; `too_long`, more than 2,000,000 characters of
     text, or more than 10,000 passages, of which nothing is kept; `too_slow`, not read
-    within a minute; `error`, a fault of Actio's own, after which uploading it again may
-    help."""
+    within a minute; `error`, a fault of Actio's own, or a model that couldn't embed its
+    passages, after which uploading it again may help."""
 
     @classmethod
     def of(cls, document: Document) -> "DocumentOut":
@@ -149,7 +160,8 @@ class DocumentList(Described):
     """Your documents, newest first."""
     at_most: int
     """How many documents your plan lets you keep at once: 0 for a plan that allows
-    none. A document of an account that has more, as a guest's are after it logs in to
+    none, and on an installation that reads no documents, having no model that embeds
+    them. A document of an account that has more, as a guest's are after it logs in to
     its account, is kept all the same: only a new upload is refused."""
     bytes_at_most: int
     """The largest file taken, in bytes, the same on every plan. Check a file's length
@@ -162,7 +174,10 @@ class DocumentList(Described):
     status_code=201,
     response_model=DocumentOut,
     responses={
-        403: {"description": "Your plan allows no documents."},
+        403: {
+            "description": "Your plan allows no documents; or this installation reads none,"
+            " having no model that embeds them."
+        },
         409: {
             "description": "You have as many documents as your plan allows, or more. Delete"
             " one first."
@@ -214,26 +229,30 @@ async def upload_document(
     db: Database,
     usage: Usage,
     limits: Limits,
+    catalog: Models,
     now: Now,
     new_id: NewId,
 ) -> DocumentOut | Response:
     """Upload a document, a PDF, a Word file (.docx), Markdown or plain text, as the
     request's body, with its name in `Document-Name`. It is `waiting` to be read: its
-    `state` says when its text has been.
+    `state` says when its text has been, and when its passages are ready.
 
     In this order: 422 for a name that can't be read or kept, which counts no attempt;
-    403 when your plan allows no documents, which counts none either; then the attempt is
-    counted, and 429 after too many uploads in a short time, of which nothing of the file
-    is read. 413 for a file over 10 MB, by the length the request says before any of it
-    is read, or once more than that has come; 422 for an empty one; 415 for one that is
-    none of the kinds; 409 when you have as many documents as your plan allows, or more;
-    401 when your account was gone by then. Nothing is kept then."""
+    403 when your plan allows no documents, or when this installation reads none, having
+    no model that embeds them, which counts none either; then the attempt is counted,
+    and 429 after too many uploads in a short time, of which nothing of the file is
+    read. 413 for a file over 10 MB, by the length the request says before
+    any of it is read, or once more than that has come; 422 for an empty one; 415 for one
+    that is none of the kinds; 409 when you have as many documents as your plan allows,
+    or more; 401 when your account was gone by then. Nothing is kept then."""
     kept_as = documents.cleaned(_name_sent(document_name))
     if kept_as is None:
         raise Problem(422, NAME_RULE, errors=[{"where": NAMED_IN, "problem": NAME_RULE}])
     plan = usage.plans.plan_for(is_guest=principal.is_guest, own_plan=principal.own_plan)
     if plan.documents == 0:
         raise Problem(403, no_documents_on(plan))
+    if catalog.embedder is None:
+        raise Problem(403, NOT_READ_HERE)
     # Counted before any of the file is read, kept or refused, as a question is.
     await limits.upload(principal.user_id)
     if _says_too_long(request):
@@ -270,14 +289,16 @@ async def upload_document(
 
 
 @router.get("")
-async def list_documents(principal: CurrentPrincipal, db: Database, usage: Usage) -> DocumentList:
-    """Your documents, newest first, how many your plan lets you keep at once, and the
-    largest file taken."""
+async def list_documents(
+    principal: CurrentPrincipal, db: Database, usage: Usage, catalog: Models
+) -> DocumentList:
+    """Your documents, newest first, how many your plan lets you keep at once, none where
+    this installation reads no documents, and the largest file taken."""
     plan = usage.plans.plan_for(is_guest=principal.is_guest, own_plan=principal.own_plan)
     found = await documents.listed(db, principal.user_id)
     return DocumentList(
         documents=[DocumentOut.of(document) for document in found],
-        at_most=plan.documents,
+        at_most=0 if catalog.embedder is None else plan.documents,
         bytes_at_most=MAX_BYTES,
     )
 

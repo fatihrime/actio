@@ -16,7 +16,7 @@ The files, and what the rules in each are about:
 - `gateway-tools.md`: the tools a program offers its model, at a chat completion, and at a message in Anthropic's form.
 - `plans-and-limits.md`: the files in `config/`, the limit on how often something is tried (`Limits`), and how a script that counts in Valkey is tested, the hourly comparison of the usage counters with the ledger, and which plan an account has.
 - `proxy.md`: what the proxy does on the API's routes: a body too large, its own 502, what it compresses, a connection nothing is asked on, and the paths it never sends the API, `/metrics` among them.
-- `documents.md`: documents: the upload, whose body is the file itself and whose name is a header, its order and its bound in three places, a file's kind and its name, the count under the account's row, no database connection while a body is read, and the bytes, which one function reads; a document's state, the job that reads it, the reading in a process of its own, and the passages.
+- `documents.md`: documents: the upload, whose body is the file itself and whose name is a header, its order and its bound in three places, a file's kind and its name, the count under the account's row, no database connection while a body is read, and the bytes, which one function reads; a document's state, the job that reads it, the reading in a process of its own, and the passages; the job that embeds them, what is embedded, and a passage's vector and words.
 
 ## Conventions
 
@@ -116,4 +116,7 @@ The files, and what the rules in each are about:
   - a document says where its reading is, and why it failed (ADR 0056): **More in `documents.md`**;
   - a document is read by a job, `read-document` (`documents.READ`), deferred where it is kept … **More in `documents.md`**;
   - a file is read in a process of its own, one for each document … **More in `documents.md`**;
-  - a document's text is cut into passages by one rule for every kind, `reading.cut` … **More in `documents.md`**.
+  - a document's text is cut into passages by one rule for every kind, `reading.cut` … **More in `documents.md`**;
+  - a document's passages are embedded by a job, `embed-document` (`embedding.EMBED`), a batch a run … **More in `documents.md`**;
+  - what is embedded of a passage, or of a question, is one function's, `embedding.as_embedded` … **More in `documents.md`**;
+  - a passage's vector is `Passage.embedding`, pgvector's `vector` of `models.VECTOR_LENGTH`, 1,024 numbers, null until it is embedded … **More in `documents.md`**.

@@ -9,12 +9,13 @@ Most jobs need only the database, and one Valkey. The one that writes a conversa
 title asks a model, so the worker has the models on offer too (`actio.catalog`): its
 own in the worker role, the API's in the API's process, where a title waits at the same
 gate as the answers. The one that reads a document has each file read in a process of
-its own (`actio.knowledge.reading`).
+its own (`actio.knowledge.reading`), and the one that embeds a document's passages asks
+the model that embeds texts (`Catalog.embedder`), past no gate.
 
 This is a top layer, like `actio.api`: it reads the clock, and passes the time to the
 functions it calls as `now`. Except to the queue's own upkeep (`look_after_the_queue`),
-which goes by the database's clock, as the queue's books do, and to the reading of a
-document, which dates nothing.
+which goes by the database's clock, as the queue's books do, and to the reading and the
+embedding of a document, which date nothing.
 """
 
 import asyncio
@@ -33,7 +34,8 @@ from actio.core import alive, jobs, schema
 from actio.core.resources import Resources, open_resources
 from actio.core.settings import Settings
 from actio.identity import sessions
-from actio.knowledge import documents
+from actio.knowledge import documents, embedding
+from actio.knowledge.embedding import EmbedsTexts
 from actio.usage import drift, missed
 
 logger = logging.getLogger(__name__)
@@ -96,8 +98,8 @@ class NotMigratedError(Exception):
 
 
 def listed(resources: Resources, catalog: Catalog, *, clock: Clock) -> list[jobs.Job]:
-    """Every job a worker runs, each with what it needs, and, for the one job that has
-    any, the errors of its own that are worth another try."""
+    """Every job a worker runs, each with what it needs, and, for the jobs that have any,
+    the errors of their own that are worth another try."""
     return [
         jobs.Job(SWEEP, partial(sweep_expired, resources, clock), every="*/10 * * * *"),
         jobs.Job(GIVE_UP, partial(give_up_on_stale_turns, resources, clock), every="*/10 * * * *"),
@@ -119,6 +121,15 @@ def listed(resources: Resources, catalog: Catalog, *, clock: Clock) -> list[jobs
         # Deferred once for a document, where it is kept. No error of it is worth another
         # try: a file that can't be read now can't be read later either.
         jobs.Job(documents.READ, partial(read_document, resources)),
+        # Deferred where a document's reading settles it, then by each run while passages
+        # are left. A batch its model couldn't embed for now is embedded again, later.
+        jobs.Job(
+            embedding.EMBED,
+            partial(embed_document, resources, catalog.embedder),
+            again=jobs.Again(
+                errors=(embedding.NotEmbeddedError,), waits=embedding.EMBEDDED_AGAIN_AFTER
+            ),
+        ),
     ]
 
 
@@ -350,6 +361,16 @@ async def read_document(resources: Resources, *, document_id: str) -> None:
     """Read the document, in a process of its own, and write its passages, or why it
     wasn't read: see `documents.read`, which also says in the log how it ended."""
     await documents.read(resources.database, uuid.UUID(document_id))
+
+
+async def embed_document(
+    resources: Resources, embedder: EmbedsTexts | None, *, document_id: str
+) -> None:
+    """Embed the next batch of the document's passages, and write their vectors: see
+    `embedding.embed`, which also says in the log how it ended. It raises
+    `embedding.NotEmbeddedError` when the model couldn't embed for now, and the queue
+    runs the job again, after the wait `listed` gives."""
+    await embedding.embed(resources.database, uuid.UUID(document_id), embedder=embedder)
 
 
 async def look_after_the_queue(queue: jobs.Queue, *, kept_for: timedelta) -> None:

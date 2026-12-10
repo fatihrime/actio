@@ -15,8 +15,9 @@ account's row, so that two uploads of one account are counted one after the othe
 
 A document kept is `waiting`, and `keep` defers the job that reads it, `READ`, in the
 same transaction. The worker runs `read`, which has the file read in a process of its
-own (`actio.knowledge.reading`) and writes its passages, `ready`, or why it wasn't read,
-`failed`: once, whatever runs it again or beside it.
+own (`actio.knowledge.reading`) and writes its passages, `embedding`, with the job that
+embeds them deferred (`actio.knowledge.embedding`), or why it wasn't read, `failed`:
+once, whatever runs it again or beside it.
 
 Every lookup takes the id of the account that is asking, and finds only what belongs to
 it: someone else's document and one that doesn't exist look the same. Like the rest of
@@ -39,7 +40,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from actio.core import jobs
 from actio.core.text import storable
 from actio.identity.models import User
-from actio.knowledge import reading
+from actio.knowledge import embedding, reading
 from actio.knowledge.models import Document, DocumentContent, FailedFor, Kind, Passage
 
 logger = logging.getLogger(__name__)
@@ -275,9 +276,9 @@ async def read(
     *,
     reader: Reader = reading.read,
 ) -> None:
-    """Read the document `document_id`, and write its passages, `ready`, or why it
-    wasn't read, `failed`. The job `READ` runs this, in transactions of its own from
-    `open_session`, in three steps:
+    """Read the document `document_id`, and write its passages, `embedding`, with the job
+    that embeds them, or why it wasn't read, `failed`. The job `READ` runs this, in
+    transactions of its own from `open_session`, in three steps:
 
     1. the document's row, held: one that is gone, or no longer `waiting`, ends this,
        nothing done; one whose readings began `TRIES_AT_MOST` times already is made
@@ -286,7 +287,10 @@ async def read(
     2. holding no database connection, `reader` reads the file;
     3. the row, held again: gone meanwhile, deleted or with its guest swept, or no longer
        `waiting`, as when another run ended beside this one, nothing is written. Else
-       its passages are, and `ready`, or `failed` with the reason.
+       its passages are, the document is `embedding`, its tries back to 0, and the job
+       that embeds them, `embedding.EMBED`, is deferred, in this transaction, never in a
+       savepoint; or it is `failed` with the reason, `no_text` for a reading that gave
+       no passage.
 
     So it is safe to repeat, and to run beside itself: a document is settled once, and
     has one set of passages. A cancellation, as when the worker is told to stop, goes
@@ -309,6 +313,8 @@ async def read(
             passages = await reader(content, kind=kind, name=name)
         except reading.NotReadError as error:
             passages, failed_for = [], error.reason
+        if not passages and failed_for is None:  # nothing to embed, nor to answer from
+            failed_for = "no_text"
         written = await _settled(open_session, document_id, passages, failed_for)
     except Exception as error:
         await _failed_by(open_session, document_id, kind, error)
@@ -364,29 +370,32 @@ async def _settled(
     passages: Sequence[reading.Passage],
     failed_for: FailedFor | None,
 ) -> bool:
-    """The last step of `read`: `passages` written, and the document `ready`, or, with
-    `failed_for`, `failed`. Whether it was written: not when the document is gone, or no
-    longer `waiting`."""
+    """The last step of `read`: `passages` written, the document `embedding`, its tries
+    back to 0, and the job that embeds them deferred; or, with `failed_for`, `failed`.
+    Whether it was written: not when the document is gone, or no longer `waiting`."""
     async with open_session() as db:
         document = await _held(db, document_id)
         if document is None or document.state != "waiting":
             return False
         if failed_for is None:
-            document.state = "ready"
-            if passages:
-                await db.execute(
-                    insert(Passage),
-                    [
-                        {
-                            "document_id": document_id,
-                            "position": passage.position,
-                            "page": passage.page,
-                            "heading": passage.heading,
-                            "text": passage.text,
-                        }
-                        for passage in passages
-                    ],
-                )
+            # From now on `tries` counts the embedding's tries, a batch at a time.
+            document.state, document.tries = "embedding", 0
+            await db.execute(
+                insert(Passage),
+                [
+                    {
+                        "document_id": document_id,
+                        "position": passage.position,
+                        "page": passage.page,
+                        "heading": passage.heading,
+                        "text": passage.text,
+                    }
+                    for passage in passages
+                ],
+            )
+            # Never in a savepoint: a document whose passages nothing would embed is
+            # never `embedding`.
+            await jobs.defer(db, embedding.EMBED, document_id=str(document_id))
         else:
             document.state, document.failed_for = "failed", failed_for
         await db.commit()
