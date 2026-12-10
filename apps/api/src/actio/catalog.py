@@ -42,6 +42,8 @@ what to call it at its provider, its limits, and the client to stream an answer 
 - `Catalog.load_ahead` has a model's server load it into memory before the first
   question to it, where the server can be asked to (ADR 0026): the model itself, never
   one that stands in for it.
+- `Catalog.embedder` turns texts into vectors, with the model the file's `[embeddings]`
+  names, or is `None` when it names none (`Embedder`, ADR 0054).
 
 A server writes only so many answers at once: a local one, such as Ollama, one. Each
 provider that has such a limit gets a `Gate`, shared by every model it runs, at which
@@ -94,6 +96,7 @@ from actio_llm import (
     ChatProvider,
     ChatRequest,
     ConnectionFailedError,
+    Embeds,
     Failing,
     Finish,
     LLMError,
@@ -101,6 +104,7 @@ from actio_llm import (
     ModelNotFoundError,
     Ollama,
     OpenAICompatible,
+    ProviderError,
     RateLimitedError,
     ReasoningDelta,
     StreamEvent,
@@ -113,6 +117,7 @@ from actio_llm import (
     tokens_in,
 )
 from actio_llm.breaker import Closed, Opened, OpenedAgain
+from actio_llm.embedding import to_embed
 from actio_llm.openai_compatible import OWN_MEMBERS
 from actio_llm.router import WAITS_AT_MOST_S
 
@@ -342,6 +347,19 @@ class ModelEntry(BaseModel):
         return self
 
 
+class EmbeddingsEntry(BaseModel):
+    """The `[embeddings]` table: the model that turns texts into vectors (ADR 0054). Not
+    one of `[models]`, which are asked questions: it has no price, window or title, and
+    is offered to nobody."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    provider: Name
+    """One of the file's providers, of either kind."""
+    model: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+    """The model's name on that server, such as `bge-m3`."""
+
+
 class CatalogFile(BaseModel):
     """The whole file."""
 
@@ -351,6 +369,9 @@ class CatalogFile(BaseModel):
     titles: Name | None = None
     """The model that names a conversation after its first answer (`actio.chat.titles`).
     Left out, none does, and a conversation keeps its first question's first line."""
+    embeddings: EmbeddingsEntry | None = None
+    """The model that turns passages and questions into vectors, so that a passage is
+    found by its meaning (`Catalog.embedder`). Left out, none does."""
     providers: dict[Name, ProviderEntry] = Field(min_length=1)
     models: dict[Name, ModelEntry] = Field(min_length=1)
 
@@ -360,6 +381,10 @@ class CatalogFile(BaseModel):
             raise ValueError(f'default = "{self.default}" is not one of the models')
         if self.titles is not None and self.titles not in self.models:
             raise ValueError(f'titles = "{self.titles}" is not one of the models')
+        if self.embeddings is not None and self.embeddings.provider not in self.providers:
+            raise ValueError(
+                f'embeddings: provider = "{self.embeddings.provider}" is not one of the providers'
+            )
         for name, model in self.models.items():
             provider = self.providers.get(model.provider)
             if provider is None:
@@ -1245,6 +1270,61 @@ def _moved(
     )
 
 
+TEXTS_AT_ONCE = 16
+"""How many texts an `Embedder` sends in one request. Measured on Ollama 0.40.16 with
+`bge-m3` on a MacBook Pro (M1 Pro), 16 passages of 490 tokens took 1.82 to 1.89 s alone,
+and 3.25 to 3.31 s beside an answer being written: far inside the 90 s a request is given
+unless its provider says otherwise, also on a machine ten times slower. More at once
+gained nothing there, 8.8 passages a second at 8, 16, 32 and 64 a request, and would
+keep one request on the server longer, beside the answers (ADR 0054)."""
+
+
+class Embedder:
+    """The model that turns texts into vectors, as the models file's `[embeddings]` table
+    names it (ADR 0054): `await embedder.embed(texts)`. `model` is its name on its
+    server, `provider` the name of its server in the file, and `client` the adapter it is
+    asked through: on an Ollama, the provider's one client, which its chat models use,
+    so that its connections and its check of the server's version are shared.
+
+    A call sends `TEXTS_AT_ONCE` texts a request, one request after another, in the
+    texts' order, never two of its own at once: they share the model's server with the
+    answers. Two calls at once each send their own. Each text is checked before the
+    first request (`actio_llm.embedding.to_embed`), so that one that says nothing is
+    refused before anything is sent, by its place in the call. All the vectors of one
+    call have one length: a later request answered with another is a `ProviderError`.
+    An adapter's error passes through as it is.
+
+    It passes no gate, and is counted by no budget, breaker or provider's wait. On
+    Ollama an embedding doesn't wait for an answer under way: a short text was embedded
+    in 147, 35, 31 and 40 ms while the chat model wrote one, so behind the gate of one
+    answer at a time an embedding would wait for nothing. The price is that an answer
+    written beside a batch is slower: one took 18.4 s where it took 15.3 s alone, beside
+    32 passages. A provider's limits on embeddings are not counted (ADR 0054, "What it
+    leaves"). Its time is its provider's own: as long as a load ahead, the shorter of
+    the time to begin an answer and the time for a whole one, from the moment a request
+    is sent. Nothing of it is logged, and an error's text is never to be: a server's own
+    words in it may quote what it was sent, as a chat's may."""
+
+    def __init__(self, client: Embeds, *, provider: str, model: str) -> None:
+        self.client = client
+        self.provider = provider
+        self.model = model
+
+    async def embed(self, texts: Sequence[str]) -> list[list[float]]:
+        """The vectors of `texts`, one for each, in their order."""
+        sending = to_embed(texts)
+        vectors: list[list[float]] = []
+        for start in range(0, len(sending), TEXTS_AT_ONCE):
+            embedded = await self.client.embed(self.model, sending[start : start + TEXTS_AT_ONCE])
+            if vectors and len(embedded.vectors[0]) != len(vectors[0]):
+                raise ProviderError(
+                    f"{self.provider} answered vectors of {len(embedded.vectors[0])} numbers"
+                    f" for texts {start} and after, and of {len(vectors[0])} before them"
+                )
+            vectors.extend(embedded.vectors)
+        return vectors
+
+
 class UnknownModelError(Exception):
     """No model on offer has this name."""
 
@@ -1288,6 +1368,7 @@ class Catalog:
         default: str,
         thinking: Mapping[str, bool],
         titles: str | None = None,
+        embedder: Embedder | None = None,
     ) -> None:
         self._models = dict(models)
         self._declared_thinking = dict(thinking)
@@ -1303,6 +1384,9 @@ class Catalog:
         self.default = default
         self.titles = titles
         """The name of the model that names conversations. `None`: none does."""
+        self.embedder = embedder
+        """What turns texts into vectors, the only way in Actio to have them turned
+        (ADR 0054). `None`: the models file names no model for it."""
 
     def __iter__(self) -> Iterator[OfferedModel]:
         return iter(self._models.values())
@@ -1953,11 +2037,37 @@ async def build(
             for name, entry in file.models.items()
         }
         declared = {name: bool(entry.thinking) for name, entry in file.models.items()}
-        catalog = Catalog(models, default=file.default, thinking=declared, titles=file.titles)
+        catalog = Catalog(
+            models,
+            default=file.default,
+            thinking=declared,
+            titles=file.titles,
+            embedder=_embedder_of(file, ollamas, clients),
+        )
         # After the clients, so it is done before they are closed: a load or an ask about
         # a status under way is given up on while its connection is still there.
         stack.push_async_callback(catalog.stop_tasks)
         yield catalog
+
+
+def _embedder_of(
+    file: CatalogFile, ollamas: Mapping[str, Ollama], clients: Mapping[str, httpx2.AsyncClient]
+) -> Embedder | None:
+    """The `Embedder` of the model the file's `[embeddings]` names, or `None`. On an
+    Ollama, its provider's one client, which its chat models use. On a server that speaks
+    OpenAI's API, a client of its own over its provider's HTTP client, with the
+    provider's times and nothing about reasoning."""
+    if file.embeddings is None:
+        return None
+    named = file.embeddings.provider
+    client: Embeds
+    if named in ollamas:
+        client = ollamas[named]
+    else:
+        client = OpenAICompatible(
+            clients[named], provider=named, timeouts=file.providers[named].timeouts
+        )
+    return Embedder(client, provider=named, model=file.embeddings.model)
 
 
 @asynccontextmanager

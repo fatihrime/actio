@@ -60,6 +60,7 @@ from actio.core.budget import Bucket, Budgets, BudgetsUnavailableError
 from actio_fakellm.app import DEFAULT_MODELS as FAKE_MODELS
 from actio_fakellm.app import QUIET
 from actio_fakellm.app import create_app as create_fake_llm
+from actio_fakellm.app import vector_of as fake_vector
 from actio_llm import (
     Assistant,
     ChatProvider,
@@ -200,6 +201,9 @@ def test_the_file_in_the_repository_is_valid() -> None:
     # as many requests as come: it has no budget.
     assert [model.tokens_a_minute for model in file.models.values()] == [None]
     assert [model.stated for model in file.models.values()] == [dict.fromkeys(LIMITS)]
+    # No model embeds texts: nothing reads documents yet, and a first start asks for no
+    # download that nothing uses. The file shows the table commented out (ADR 0054).
+    assert file.embeddings is None
 
 
 def test_the_file_of_the_end_to_end_stack_offers_the_fake_under_the_same_name() -> None:
@@ -979,6 +983,58 @@ MISTAKES = {
         "thinking = true\ntokens_a_minute = -8000",
         "models.big.tokens_a_minute",
     ),
+    # The model that embeds texts, a table of its own (ADR 0054).
+    "a model to embed with on a provider that isn't there": (
+        'default = "standard"',
+        'default = "standard"\n\n[embeddings]\nprovider = "cloud"\nmodel = "bge-m3"',
+        'embeddings: provider = "cloud" is not one of the providers',
+    ),
+    "a model to embed with and no provider": (
+        'default = "standard"',
+        'default = "standard"\n\n[embeddings]\nmodel = "bge-m3"',
+        "embeddings.provider: Field required",
+    ),
+    "a provider to embed with and no model": (
+        'default = "standard"',
+        'default = "standard"\n\n[embeddings]\nprovider = "ollama"',
+        "embeddings.model: Field required",
+    ),
+    "an empty model to embed with": (
+        'default = "standard"',
+        'default = "standard"\n\n[embeddings]\nprovider = "ollama"\nmodel = ""',
+        "embeddings.model",
+    ),
+    "a model to embed with of white space alone": (
+        'default = "standard"',
+        'default = "standard"\n\n[embeddings]\nprovider = "ollama"\nmodel = "  "',
+        "embeddings.model",
+    ),
+    "a model to embed with that isn't a string": (
+        'default = "standard"',
+        'default = "standard"\n\n[embeddings]\nprovider = "ollama"\nmodel = 3',
+        "embeddings.model: Input should be a valid string",
+    ),
+    "a provider to embed with that isn't a name": (
+        'default = "standard"',
+        'default = "standard"\n\n[embeddings]\nprovider = 3\nmodel = "bge-m3"',
+        "embeddings.provider: Input should be a valid string",
+    ),
+    "a model to embed with whose name is too long": (
+        'default = "standard"',
+        'default = "standard"\n\n[embeddings]\nprovider = "ollama"\nmodel = "' + "m" * 201 + '"',
+        "embeddings.model: String should have at most 200 characters",
+    ),
+    "a key of the model to embed with that nobody wrote": (
+        'default = "standard"',
+        'default = "standard"\n\n[embeddings]\nprovider = "ollama"\nmodel = "bge-m3"\n'
+        "dimensions = 1024",
+        "embeddings.dimensions",
+    ),
+    "the model to embed with as a string, not a table": (
+        'default = "standard"',
+        'default = "standard"\nembeddings = "bge-m3"',
+        "embeddings: Input should be a valid dictionary",
+    ),
 }
 # The three other limits of a model's budget, each with the same six mistakes, on a model
 # of either kind of server.
@@ -1028,6 +1084,7 @@ def test_a_mistake_in_the_file_is_named(tmp_path: Path, mistake: str) -> None:
 
     assert str(path) in str(failure.value)
     assert fault in str(failure.value)
+    assert "\n" not in str(failure.value)
 
 
 def test_a_mistake_in_toml_says_where_in_the_file_it_is(tmp_path: Path) -> None:
@@ -3699,6 +3756,258 @@ async def test_a_server_still_writing_after_its_own_time_for_an_answer_is_cut(
 
     [body] = server.bodies
     assert body.closed
+
+
+# --- The model that embeds texts ------------------------------------------------------
+
+EMBEDS_ON_LAB = GOOD + '\n[embeddings]\nprovider = "lab"\nmodel = "fake-chat"\n'
+"""The good file, its server that speaks OpenAI's API naming the model that embeds: the
+fake's, which embeds under every name it serves."""
+EMBEDS_ON_OLLAMA = GOOD + '\n[embeddings]\nprovider = "ollama"\nmodel = "bge-m3"\n'
+PASSAGES = [f"Passage {number} of the Velora Cycles manual." for number in range(33)]
+
+
+def test_a_file_may_name_the_model_that_embeds_texts_or_none() -> None:
+    file = parsed(EMBEDS_ON_OLLAMA)
+
+    assert file.embeddings is not None
+    assert (file.embeddings.provider, file.embeddings.model) == ("ollama", "bge-m3")
+    assert parsed(GOOD).embeddings is None
+
+
+async def test_a_file_that_names_none_has_no_embedder() -> None:
+    async with catalogs.build(parsed(GOOD), ollama_url="http://ollama") as catalog:
+        assert catalog.embedder is None
+
+
+async def test_texts_are_embedded_through_a_server_that_speaks_openais_api() -> None:
+    """Its client is a model's own, over the provider's HTTP client, with the provider's
+    times."""
+    lab = httpx2.ASGITransport(app=create_fake_llm())
+    async with catalogs.build(
+        parsed(EMBEDS_ON_LAB), ollama_url="http://ollama", transports={"lab": lab}
+    ) as catalog:
+        embedder = catalog.embedder
+        assert embedder is not None
+        vectors = await embedder.embed(PASSAGES[:2])
+
+    assert vectors == [fake_vector(text) for text in PASSAGES[:2]]
+    assert (embedder.provider, embedder.model) == ("lab", "fake-chat")
+    assert isinstance(embedder.client, OpenAICompatible)
+    assert embedder.client.timeouts == parsed(GOOD).providers["lab"].timeouts
+
+
+class OllamaThatEmbeds(httpx2.AsyncBaseTransport):
+    """An Ollama whose every model embeds: its version, what a model can do, and each
+    text a vector of two numbers. Remembers the paths it was asked, in order."""
+
+    def __init__(self) -> None:
+        self.asked: list[str] = []
+
+    async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+        self.asked.append(request.url.path)
+        if request.url.path == "/api/version":
+            return httpx2.Response(200, json={"version": "0.40.16"})
+        if request.url.path == "/api/show":
+            return httpx2.Response(200, json={"capabilities": ["embedding"]})
+        texts = json.loads(request.content)["input"]
+        return httpx2.Response(
+            200,
+            json={"embeddings": [[0.6, 0.8]] * len(texts), "prompt_eval_count": len(texts)},
+        )
+
+
+async def test_texts_are_embedded_through_the_ollama_whose_client_its_chat_models_use() -> None:
+    """One client for an Ollama, so that its connections are shared, and its version is
+    asked once, whichever asks first."""
+    ollama = OllamaThatEmbeds()
+    async with catalogs.build(
+        parsed(EMBEDS_ON_OLLAMA), ollama_url="http://ollama", transports={"ollama": ollama}
+    ) as catalog:
+        embedder = catalog.embedder
+        assert embedder is not None
+        vectors = await embedder.embed(["one", "two"])
+        chat = catalog.get("standard").chat
+
+    assert vectors == [[0.6, 0.8], [0.6, 0.8]]
+    assert isinstance(chat, Ollama)
+    assert embedder.client is chat
+    assert embedder.model == "bge-m3"
+    assert ollama.asked == ["/api/version", "/api/show", "/api/embed"]
+
+
+async def test_a_provider_only_the_embeddings_name_gets_its_client() -> None:
+    file = parsed(
+        GOOD
+        + '\n[providers.library]\nkind = "openai-compatible"\nurl = "http://library:8000/v1"\n'
+        + '\n[embeddings]\nprovider = "library"\nmodel = "fake-chat"\n'
+    )
+    library = httpx2.ASGITransport(app=create_fake_llm())
+
+    async with catalogs.build(
+        file, ollama_url="http://ollama", transports={"library": library}
+    ) as catalog:
+        assert catalog.embedder is not None
+        assert await catalog.embedder.embed(["one"]) == [fake_vector("one")]
+
+
+class Counting(httpx2.AsyncBaseTransport):
+    """Passes each request on to `inner`, a moment later, and remembers the texts each
+    asked, in the order the requests came, and the most that were under way at once."""
+
+    def __init__(self, inner: httpx2.AsyncBaseTransport) -> None:
+        self._inner = inner
+        self.batches: list[list[str]] = []
+        self._under_way = 0
+        self.most = 0
+
+    async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+        self._under_way += 1
+        self.most = max(self.most, self._under_way)
+        try:
+            self.batches.append(json.loads(request.content)["input"])
+            await asyncio.sleep(0.01)  # long enough for another request to come meanwhile
+            return await self._inner.handle_async_request(request)
+        finally:
+            self._under_way -= 1
+
+
+async def test_texts_go_sixteen_a_request_one_request_after_another_in_order() -> None:
+    lab = Counting(httpx2.ASGITransport(app=create_fake_llm()))
+    async with (
+        asyncio.timeout(5),
+        catalogs.build(
+            parsed(EMBEDS_ON_LAB), ollama_url="http://ollama", transports={"lab": lab}
+        ) as catalog,
+    ):
+        assert catalog.embedder is not None
+        vectors = await catalog.embedder.embed(PASSAGES)
+
+    assert catalogs.TEXTS_AT_ONCE == 16
+    assert [len(batch) for batch in lab.batches] == [16, 16, 1]
+    assert [text for batch in lab.batches for text in batch] == PASSAGES
+    assert lab.most == 1
+    assert vectors == [fake_vector(text) for text in PASSAGES]
+
+
+@pytest.mark.parametrize(
+    ("texts", "requests"),
+    [(0, []), (1, [1]), (16, [16]), (17, [16, 1]), (32, [16, 16])],
+    ids=["none", "one", "a request full", "one more", "two requests full"],
+)
+async def test_no_request_is_sent_empty_whatever_the_count_of_texts(
+    texts: int, requests: list[int]
+) -> None:
+    """At the edges of a request: no texts send nothing, and a count that fills its last
+    request sends none after it."""
+    lab = Counting(httpx2.ASGITransport(app=create_fake_llm()))
+    async with (
+        asyncio.timeout(5),
+        catalogs.build(
+            parsed(EMBEDS_ON_LAB), ollama_url="http://ollama", transports={"lab": lab}
+        ) as catalog,
+    ):
+        assert catalog.embedder is not None
+        vectors = await catalog.embedder.embed(PASSAGES[:texts])
+
+    assert [len(batch) for batch in lab.batches] == requests
+    assert vectors == [fake_vector(text) for text in PASSAGES[:texts]]
+
+
+async def test_a_text_that_says_nothing_is_refused_by_its_place_before_anything_is_sent() -> None:
+    """Its place in the call, not in the request it would have gone in: the first 16
+    aren't sent either."""
+    lab = Counting(httpx2.ASGITransport(app=create_fake_llm()))
+    async with catalogs.build(
+        parsed(EMBEDS_ON_LAB), ollama_url="http://ollama", transports={"lab": lab}
+    ) as catalog:
+        assert catalog.embedder is not None
+        with pytest.raises(ValueError, match=r"^text 20 is empty") as caught:
+            await catalog.embedder.embed([*PASSAGES[:20], " ", *PASSAGES[21:]])
+
+    assert lab.batches == []
+    assert "Passage" not in str(caught.value)
+
+
+async def test_a_later_request_answered_with_vectors_of_another_length_is_refused() -> None:
+    def answer(request: httpx2.Request) -> httpx2.Response:
+        texts = json.loads(request.content)["input"]
+        length = 2 if len(texts) == catalogs.TEXTS_AT_ONCE else 3
+        data = [{"index": place, "embedding": [0.5] * length} for place in range(len(texts))]
+        return httpx2.Response(200, json={"data": data})
+
+    async with catalogs.build(
+        parsed(EMBEDS_ON_LAB),
+        ollama_url="http://ollama",
+        transports={"lab": httpx2.MockTransport(answer)},
+    ) as catalog:
+        assert catalog.embedder is not None
+        with pytest.raises(ProviderError) as caught:
+            await catalog.embedder.embed(PASSAGES[:17])
+
+    assert type(caught.value) is ProviderError
+    assert str(caught.value) == (
+        "lab answered vectors of 3 numbers for texts 16 and after, and of 2 before them"
+    )
+
+
+async def test_an_adapters_error_passes_through_as_it_is() -> None:
+    lab = httpx2.ASGITransport(app=create_fake_llm())
+    file = parsed(EMBEDS_ON_LAB.replace('model = "fake-chat"\n', 'model = "text-embedding-9"\n'))
+    async with catalogs.build(file, ollama_url="http://ollama", transports={"lab": lab}) as catalog:
+        assert catalog.embedder is not None
+        with pytest.raises(ModelNotFoundError) as caught:
+            await catalog.embedder.embed(["one"])
+
+    assert caught.value.model == "text-embedding-9"
+
+
+async def test_texts_pass_no_gate() -> None:
+    """The Ollama's one place is held by an answer, and the texts are embedded all the
+    same: an embedding doesn't wait for an answer under way there. The time limit fails
+    a test whose texts wait at the gate."""
+    ollama = OllamaThatEmbeds()
+    async with catalogs.build(
+        parsed(EMBEDS_ON_OLLAMA), ollama_url="http://ollama", transports={"ollama": ollama}
+    ) as catalog:
+        gate = catalog.get("standard").gate
+        assert gate is not None
+        assert catalog.embedder is not None
+        async with gate.passing("someone"), asyncio.timeout(1):
+            assert gate.full
+            assert await catalog.embedder.embed(["one"]) == [[0.6, 0.8]]
+
+
+class EmbedsNever(httpx2.AsyncBaseTransport):
+    """An Ollama whose every model embeds, which takes texts and never answers them."""
+
+    async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+        if request.url.path == "/api/version":
+            return httpx2.Response(200, json={"version": "0.40.16"})
+        if request.url.path == "/api/show":
+            return httpx2.Response(200, json={"capabilities": ["embedding"]})
+        await asyncio.Event().wait()  # nothing sets it: only a cancellation ends this
+        return httpx2.Response(500)
+
+
+@pytest.mark.parametrize("key", ["begins_within_seconds", "answers_within_seconds"])
+async def test_texts_are_given_their_providers_own_time(key: str) -> None:
+    """The shorter of its time to begin an answer and its time for a whole one, as a load
+    ahead: a twentieth of a second here. The time limit fails a test that waits the
+    client's own 90 seconds."""
+    file = parsed(EMBEDS_ON_OLLAMA.replace('kind = "ollama"', f'kind = "ollama"\n{key} = 0.05'))
+
+    async with (
+        asyncio.timeout(1),
+        catalogs.build(
+            file, ollama_url="http://ollama", transports={"ollama": EmbedsNever()}
+        ) as catalog,
+    ):
+        assert catalog.embedder is not None
+        with pytest.raises(
+            ProviderUnavailableError, match=r"didn't answer /api/embed within 0\.05 s"
+        ):
+            await catalog.embedder.embed(["one"])
 
 
 # --- The gate by itself ---------------------------------------------------------------

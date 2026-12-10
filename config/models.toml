@@ -17,6 +17,23 @@ default = "standard"
 # question's first line. See docs/adr/0025-titles-written-by-a-model.md.
 titles = "standard"
 
+# The model that turns passages and questions into vectors, so that a passage is found
+# by its meaning and not only by its words. It is not one of the models below: nobody
+# chats with it, and it has no price. It runs on one of the providers below, of either
+# kind, by its name there. On an Ollama a text goes to it whole, never cut: one longer
+# than the model takes is refused, and bge-m3 takes 2,048 tokens of one text on Ollama
+# 0.40.16. A server that speaks OpenAI's API can't be told so, and refuses or cuts such
+# a text as it does by itself. Left out, no model does. Nothing reads documents yet, so
+# it is left out here. To try it, get it with `ollama pull bge-m3` (1.2 GB): on a
+# MacBook Pro (M1 Pro) it took 689 MB of memory beside the model below, and neither
+# pushed the other out. Then `uv run actio-llm embed bge-m3 "one text" "another"` says
+# how near the two are. See
+# docs/adr/0054-texts-are-embedded-by-a-model-the-models-file-names.md:
+#
+# [embeddings]
+# provider = "ollama"
+# model = "bge-m3"
+
 # --- Where models run -------------------------------------------------------------------
 #
 # kind = "ollama": an Ollama server. Its address is ACTIO_OLLAMA_URL, which defaults to
