@@ -218,3 +218,9 @@ On 2026-12-10, on the development machine, by scripts outside the repository.
 - Ten files at once took 151 MB: about 15 MB for each file of 10 MB under way.
 - The memory didn't come back between the runs: after the first twenty the container stood at 461 MB, where it had stood at 178 MB before them.
 - At the limit, with sixty at once, the container wasn't killed, and every request was answered, 3 kept and 57 refused: its cgroup counted no kill and 19,846 times at its limit, and had 461 MB in swap afterwards, of the 512 MiB of swap it was allowed on this machine's Docker Desktop. The API answered its health check afterwards.
+
+## Revisions
+
+### 2026-12-10: a document has a state, and is read
+
+A document is read now, by the worker, in a process of its own, and its text cut into passages ([ADR 0056](0056-a-document-is-read-in-a-process-of-its-own-and-cut-into-passages.md)). Its row has a state, `waiting`, `ready` or `failed`, why it failed, and how many times its reading began, which "No state, no hash and no conversation", under "The tables", said this step wouldn't add; its upload defers the job that reads it, in the transaction that keeps it; and a document's answer says its state and why it failed. "Nothing reads a document's content yet", in the decision, and "nothing reads a document yet", under "What it leaves", no longer hold. The rest of this record stands.
