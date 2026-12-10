@@ -82,6 +82,22 @@ curl --no-buffer --cookie "$jar" --header 'Content-Type: application/json' \
 
 The first command starts a guest session. The second starts a conversation, under an id made on the spot, and streams the answer as events. See [ADR 0014](adr/0014-turns-streamed-in-the-ai-sdks-format.md) for what they mean.
 
+A question can bring documents of yours, and is then answered from them. The page has no way to attach one yet, so for now this is the API's alone. With the session above: upload a file, a PDF, a Word file or plain text, ask where it is until it says `ready`, and name it with the question:
+
+```sh
+printf '# Chain\n\nOil the chain every month with a dry lubricant.\n' > handbook.md
+made=$(curl --silent --cookie "$jar" --header 'Document-Name: handbook.md' \
+  --header 'Content-Type: application/octet-stream' --data-binary @handbook.md \
+  http://localhost:8080/api/documents)
+document=$(echo "$made" | sed -E 's/.*"id":"([^"]+)".*/\1/')
+curl --silent --write-out '\n' --cookie "$jar" "http://localhost:8080/api/documents/$document"
+curl --no-buffer --cookie "$jar" --header 'Content-Type: application/json' \
+  --data "{\"message\": {\"id\": \"$(uuidgen)\", \"parts\": [{\"type\": \"text\", \"text\": \"How often do I oil the chain?\"}], \"documents\": [\"$document\"]}}" \
+  "http://localhost:8080/api/conversations/$(uuidgen)/turns"
+```
+
+The file is the upload's body, as it is, and its name a header. The second-last command says the document's `state`: `waiting`, then `embedding`, then `ready`, a second or two after the upload of a short file. A question that names a document before it is `ready` is answered 409: send it again. The passages of the documents that best fit the question, by its meaning and by its words, six at the most, are shown to the model before the question, and so they are for every later question of the same branch of the conversation, which needs to name no document again. The model is told to say which passages it used, by their numbers, as `[1]`. See [ADR 0058](adr/0058-a-turn-answers-from-the-documents-attached-on-its-branch.md).
+
 Which models are offered is in `config/models.toml`: the file explains itself. To offer another model, or one on LM Studio or any other server that speaks OpenAI's API, edit it and run `make up` or `make dev` again. A mistake in the file stops the API from starting, with a line that says what is wrong. See [ADR 0013](adr/0013-the-models-on-offer-are-a-file.md).
 
 A server that writes several answers at the same time is told so in the same file, under its provider. Ollama started with `OLLAMA_NUM_PARALLEL=4`, for example:
