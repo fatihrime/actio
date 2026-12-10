@@ -82,6 +82,7 @@ nav = [
     { "0051. The API counts what it answers, at /metrics" = "adr/0051-the-api-counts-what-it-answers-and-says-it-at-metrics.md" },
     { "0052. A response is asked and streamed as a chat completion is" = "adr/0052-a-response-is-asked-and-streamed-as-a-chat-completion-is.md" },
     { "0053. Coding agents are scored by the files they leave" = "adr/0053-coding-agents-are-scored-by-the-files-they-leave.md" },
+    { "0054. Texts are embedded by a model the models file names" = "adr/0054-texts-are-embedded-by-a-model-the-models-file-names.md" },
     { "Template" = "adr/0000-template.md" },
   ] },
 ]
