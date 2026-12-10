@@ -116,7 +116,9 @@ async function anAnswerWithCodeAndADiagram(chat: Chat): Promise<void> {
 }
 
 /** What the page looks like once its code is in `setting`'s colours and its diagram is
- * drawn: drawn anew, where it was drawn as `before` until now. */
+ * drawn: drawn anew, where it was drawn as `before` until now. A fill of nothing is no
+ * look to keep: it is the old drawing's node, read in the instant it left the page for
+ * the new one, and a page compared with it later never matches. */
 async function settledIn(
   chat: Chat,
   setting: Setting,
@@ -127,6 +129,7 @@ async function settledIn(
     .poll(async () => {
       seen = await looksOf(chat);
       return seen.keyword.shown === seen.keyword[setting] &&
+        seen.diagram !== "" &&
         seen.diagram !== before
         ? "settled"
         : seen;
