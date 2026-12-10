@@ -2,7 +2,7 @@
 
 Actio's own code is [MIT-licensed](LICENSE). Its dependencies are declared in the `pyproject.toml` files and `uv.lock` (Python), and in the `package.json` files and `pnpm-lock.yaml` (JavaScript). They are installed from the package registries: none of their code is copied into this repository.
 
-This file records what Actio's three container images ship: the API's, the web app's, and the proxy's. The API image was checked on 2026-11-11, on 2026-11-14 for the one package it gained since (`tzdata`), and on 2026-11-18 for the seven that came with the job queue, and on 2026-12-06 for the one that came with the counts at `/metrics` (`prometheus-client`); the web image on 2026-11-14, and on 2026-11-21 for the one package it lost (`@streamdown/code`, whose work a plugin written here does, with Shiki, which the image had already); the proxy image on 2026-11-18. Each check read the installed packages' own metadata, inside the built image.
+This file records what Actio's three container images ship: the API's, the web app's, and the proxy's. The API image was checked on 2026-11-11, on 2026-11-14 for the one package it gained since (`tzdata`), and on 2026-11-18 for the seven that came with the job queue, and on 2026-12-06 for the one that came with the counts at `/metrics` (`prometheus-client`), and on 2026-12-10 for the one that came with the reading of documents (`pypdfium2`); the web image on 2026-11-14, and on 2026-11-21 for the one package it lost (`@streamdown/code`, whose work a plugin written here does, with Shiki, which the image had already); the proxy image on 2026-11-18. Each check read the installed packages' own metadata, inside the built image.
 
 ## Components under the LGPL
 
@@ -22,7 +22,7 @@ Actio allows LGPL libraries that are used unmodified, as separate libraries ([AD
 
 ## Everything else the images ship
 
-**The API image** (Python, 47 packages besides Actio's own three): MIT, BSD-3-Clause, Apache-2.0, BSD-2-Clause, ISC and PSF-2.0 licenses, and one public-domain dedication.
+**The API image** (Python, 48 packages besides Actio's own three): MIT, BSD-3-Clause, Apache-2.0, BSD-2-Clause, ISC and PSF-2.0 licenses, and one public-domain dedication.
 
 | License | Packages |
 |---|---|
@@ -34,9 +34,12 @@ Actio allows LGPL libraries that are used unmodified, as separate libraries ([AD
 | Apache-2.0 | opentelemetry-api, tzdata |
 | Apache-2.0 or BSD-2-Clause | packaging |
 | Apache-2.0 and BSD-2-Clause | prometheus-client |
+| BSD-3-Clause, Apache-2.0, dependency licenses | pypdfium2 |
 | ISC | dnspython |
 | PSF-2.0 | typing-extensions |
 | The Unlicense (public domain) | email-validator |
+
+`pypdfium2` bundles PDFium (159.0.8149.0, BSD-3-Clause and Apache-2.0) with the libraries PDFium is built from, each under a permissive license of its own, whose texts the package carries beside its metadata (`licenses/BUILD_LICENSES`): the Apache-2.0, MIT, BSD, Boost, Unicode, zlib, libpng, libtiff, FreeType and IJG licenses among them. Two of those ask to be named where their code is shipped without its source. Portions of this software are copyright © The FreeType Project (<https://www.freetype.org>). All rights reserved. This software is based in part on the work of the Independent JPEG Group.
 
 **The web image** (JavaScript, production dependencies only) ships its server's packages, and the scripts it serves to browsers, which are built from the same dependencies. Those are about 330 packages, most of them brought in by what shows answers as markdown ([ADR 0016](docs/adr/0016-answers-shown-as-markdown.md)):
 

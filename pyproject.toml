@@ -153,6 +153,12 @@ exclude = ["^evals/agents/tasks/"]
 explicit_package_bases = true
 mypy_path = ["apps/api/src", "packages/fakellm/src", "packages/llm/src", "packages/quota/src"]
 
+[[tool.mypy.overrides]]
+# pypdfium2 ships no types (no `py.typed`): what it gives is taken as `Any`, in the one
+# module that imports it, `actio.knowledge.reading`.
+module = "pypdfium2.*"
+ignore_missing_imports = true
+
 [tool.pydantic-mypy]
 init_forbid_extra = true
 init_typed = true
@@ -244,3 +250,12 @@ source_modules = ["actio", "actio_fakellm", "actio_llm", "actio_quota"]
 forbidden_modules = ["prometheus_client"]
 ignore_imports = ["actio.api.metrics -> prometheus_client"]
 broken_contract_guidance = "Count what the API answers in actio.api.metrics, and read it at GET /metrics. Keeping the library behind one module keeps it replaceable (ADR 0051)."
+
+[[tool.importlinter.contracts]]
+id = "pdfium-only-in-reading"
+name = "Only actio.knowledge.reading imports pypdfium2"
+type = "forbidden"
+source_modules = ["actio", "actio_fakellm", "actio_llm", "actio_quota"]
+forbidden_modules = ["pypdfium2"]
+ignore_imports = ["actio.knowledge.reading -> pypdfium2"]
+broken_contract_guidance = "Read a PDF through actio.knowledge.reading, in the process of its own it starts for each document: PDFium is native code, which a hostile file can crash (ADR 0056)."

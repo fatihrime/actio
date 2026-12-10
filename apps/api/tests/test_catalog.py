@@ -201,7 +201,7 @@ def test_the_file_in_the_repository_is_valid() -> None:
     # as many requests as come: it has no budget.
     assert [model.tokens_a_minute for model in file.models.values()] == [None]
     assert [model.stated for model in file.models.values()] == [dict.fromkeys(LIMITS)]
-    # No model embeds texts: nothing reads documents yet, and a first start asks for no
+    # No model embeds texts: nothing embeds documents yet, and a first start asks for no
     # download that nothing uses. The file shows the table commented out (ADR 0054).
     assert file.embeddings is None
 

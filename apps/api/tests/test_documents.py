@@ -8,14 +8,16 @@ import re
 import uuid
 import zipfile
 from datetime import UTC, datetime, timedelta
-from typing import get_args
+from typing import Any, get_args
 
+import psycopg
 import pytest
-from sqlalchemy import func, select, text
+from sqlalchemy import func, insert, select, text, update
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from actio.chat import conversations
+from actio.core import jobs
 from actio.core.database import create_engine, create_session_factory
 from actio.core.ids import new_id
 from actio.identity import sessions
@@ -23,7 +25,7 @@ from actio.identity.models import User
 from actio.identity.sessions import GUEST_LIFETIME
 from actio.knowledge import documents
 from actio.knowledge.documents import CHECKED_BY, MAX_BYTES, NAME_MAX, PDF_WITHIN
-from actio.knowledge.models import Document, DocumentContent, Kind
+from actio.knowledge.models import Document, DocumentContent, FailedFor, Kind, Passage, State
 
 pytestmark = pytest.mark.anyio
 
@@ -411,11 +413,177 @@ async def test_the_database_holds_a_documents_kind_and_its_length(
     with pytest.raises(IntegrityError, match=constraint):
         await db.execute(
             text(
-                "INSERT INTO documents (id, user_id, name, kind, byte_count, uploaded_at)"
-                " VALUES (:id, :user_id, 'manual.txt', :kind, :byte_count, :now)"
+                "INSERT INTO documents (id, user_id, name, kind, byte_count, uploaded_at, state)"
+                " VALUES (:id, :user_id, 'manual.txt', :kind, :byte_count, :now, 'waiting')"
             ),
             {"id": new_id(), "user_id": deniz, "now": NOON, **row},
         )
+
+
+@pytest.mark.parametrize(
+    ("literal", "constraint"),
+    [(State, "ck_documents_state_is_known"), (FailedFor, "ck_documents_failed_for_is_known")],
+    ids=["states", "reasons"],
+)
+async def test_the_database_takes_the_states_and_the_reasons_the_code_names_and_no_other(
+    db: AsyncSession, literal: object, constraint: str
+) -> None:
+    definition = await db.scalar(
+        text("SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = :name"),
+        {"name": constraint},
+    )
+
+    assert definition is not None
+    assert re.findall(r"'(\w+)'", definition) == list(get_args(literal))
+
+
+@pytest.mark.parametrize(
+    ("values", "constraint"),
+    [
+        ({"state": "reading"}, "ck_documents_state_is_known"),
+        ({"state": "failed", "failed_for": "boredom"}, "ck_documents_failed_for_is_known"),
+        ({"state": "failed"}, "ck_documents_failed_for_a_reason"),
+        ({"state": "ready", "failed_for": "locked"}, "ck_documents_failed_for_a_reason"),
+        ({"state": "waiting", "failed_for": "error"}, "ck_documents_failed_for_a_reason"),
+        ({"tries": -1}, "ck_documents_tries_from_0"),
+    ],
+    ids=[
+        "a state nobody has",
+        "a reason nobody has",
+        "failed for no reason",
+        "ready for a reason",
+        "waiting for a reason",
+        "tries below 0",
+    ],
+)
+async def test_the_database_holds_a_documents_state_its_reason_and_its_tries(
+    db: AsyncSession, values: dict[str, object], constraint: str
+) -> None:
+    document = await kept(db, await an_account(db))
+    await db.commit()
+
+    with pytest.raises(IntegrityError, match=constraint):
+        await db.execute(update(Document).where(Document.id == document.id).values(**values))
+
+
+@pytest.mark.parametrize(
+    ("values", "constraint"),
+    [
+        ({"position": -1}, "ck_passages_position_from_0"),
+        ({"page": 0}, "ck_passages_page_from_1"),
+        ({"text": ""}, "ck_passages_has_text"),
+    ],
+    ids=["a position below 0", "a page 0", "no text"],
+)
+async def test_the_database_holds_a_passages_position_its_page_and_its_text(
+    db: AsyncSession, values: dict[str, object], constraint: str
+) -> None:
+    document = await kept(db, await an_account(db))
+    await db.commit()
+    passage = {"document_id": document.id, "position": 0, "page": 1, "text": "Velora"}
+
+    with pytest.raises(IntegrityError, match=constraint):
+        await db.execute(insert(Passage).values(passage | values))
+
+
+# --- Read later --------------------------------------------------------------------------
+
+
+async def queued(migrated: str) -> list[tuple[str, Any]]:
+    """The jobs in the queue as another connection sees them, oldest first: each one's
+    name and arguments."""
+    async with await psycopg.AsyncConnection.connect(migrated) as connection:
+        cursor = await connection.execute(
+            "SELECT task_name, args FROM procrastinate_jobs ORDER BY id"
+        )
+        return [(name, args) for name, args in await cursor.fetchall()]
+
+
+async def test_a_document_kept_waits_to_be_read_and_the_job_that_reads_it_is_deferred(
+    db: AsyncSession, migrated: str
+) -> None:
+    """In the same transaction: by the name the worker lists, with the document's id, and
+    nothing else, since the queue writes a job's arguments in its log."""
+    document = await kept(db, await an_account(db), name="Velora private notes.md")
+    assert await queued(migrated) == []  # not before it is committed
+    await db.commit()
+
+    assert (document.state, document.failed_for, document.tries) == ("waiting", None, 0)
+    assert await queued(migrated) == [("read-document", {"document_id": str(document.id)})]
+    assert documents.READ == "read-document"
+
+
+async def test_a_document_whose_job_the_queue_refuses_is_not_kept(
+    db: AsyncSession, migrated: str
+) -> None:
+    """Never in a savepoint: a document nothing would read is no document. The queue
+    refuses here by a trigger of the test's own, as when the database is lost in that
+    moment."""
+    deniz = await an_account(db)
+    await db.commit()
+    async with await psycopg.AsyncConnection.connect(migrated) as connection:
+        await connection.execute(
+            "CREATE FUNCTION refuse_every_job() RETURNS trigger LANGUAGE plpgsql"
+            " AS $$ BEGIN RAISE EXCEPTION 'no jobs today'; END $$"
+        )
+        await connection.execute(
+            "CREATE TRIGGER refuse_every_job BEFORE INSERT ON procrastinate_jobs"
+            " FOR EACH ROW EXECUTE FUNCTION refuse_every_job()"
+        )
+
+    with pytest.raises(jobs.DeferError, match="no jobs today"):
+        await kept(db, deniz)
+    await db.rollback()
+
+    assert await rows(db) == (0, 0)
+
+
+async def passages_written(db: AsyncSession, document_id: uuid.UUID, *texts: str) -> None:
+    """These passages of the document, as its reading writes them."""
+    await db.execute(
+        insert(Passage),
+        [
+            {"document_id": document_id, "position": position, "text": said}
+            for position, said in enumerate(texts)
+        ],
+    )
+    await db.commit()
+
+
+async def passages_of(db: AsyncSession, document_id: uuid.UUID) -> list[str]:
+    found = await db.scalars(
+        select(Passage.text).where(Passage.document_id == document_id).order_by(Passage.position)
+    )
+    texts = list(found.all())
+    await db.commit()
+    return texts
+
+
+async def test_deleting_a_document_deletes_its_passages_and_no_others(db: AsyncSession) -> None:
+    deniz = await an_account(db)
+    mine, other = await kept(db, deniz), await kept(db, deniz)
+    await db.commit()
+    await passages_written(db, mine.id, "Velora", "Cycles")
+    await passages_written(db, other.id, "Saddle")
+
+    assert await documents.delete_one(db, document_id=mine.id, user_id=deniz)
+    await db.commit()
+
+    assert await passages_of(db, mine.id) == []
+    assert await passages_of(db, other.id) == ["Saddle"]
+
+
+async def test_a_guests_documents_keep_their_passages_at_its_login(db: AsyncSession) -> None:
+    _, guest = await sessions.start_guest_session(db, now=NOON)
+    deniz = await an_account(db)
+    document = await kept(db, guest.user_id)
+    await db.commit()
+    await passages_written(db, document.id, "Velora", "Cycles")
+
+    await documents.move_all(db, from_user=guest.user_id, to_user=deniz)
+    await db.commit()
+
+    assert await passages_of(db, document.id) == ["Velora", "Cycles"]
 
 
 async def test_the_largest_file_is_kept_whole(db: AsyncSession) -> None:

@@ -40,6 +40,7 @@ from actio.identity import accounts, sessions
 from actio.identity.models import BrowserSession, User
 from actio.identity.passwords import Passwords
 from actio.identity.sessions import ACCOUNT_IDLE_LIFETIME, GUEST_LIFETIME
+from actio.knowledge import documents
 from actio.usage import drift, ledger
 from actio.usage.limits import Account, Reserved, UsageLimits, to_ms
 from actio.usage.missed import COUNTED_WITHIN
@@ -134,14 +135,16 @@ async def a_turn(db: AsyncSession, *, heard_from: datetime) -> Turn:
     return begun.turn
 
 
-async def test_the_worker_runs_four_jobs_every_ten_minutes_one_every_hour_and_writes_titles_when_told_to(
+async def test_the_worker_runs_four_jobs_every_ten_minutes_one_every_hour_and_two_when_told_to(
     settings: Settings, clock: Any
 ) -> None:
     """The fourth looks after the queue itself, and is given it. The fifth compares the
     usage counters with the ledger, at five past each hour: off the ten-minute marks.
     The sixth has no schedule: a turn defers it, once for a conversation. It is the one
     job run again after an error of its own, a title its model couldn't give for now:
-    asked for again after half a minute, two minutes, then ten."""
+    asked for again after half a minute, two minutes, then ten. The seventh has none
+    either: an upload defers it, once for a document, and no error of it is worth
+    another try."""
     async with open_resources(settings) as resources:
         listed = worker.listed(resources, NO_MODELS, clock=lambda: clock.now)
 
@@ -156,8 +159,10 @@ async def test_the_worker_runs_four_jobs_every_ten_minutes_one_every_hour_and_wr
         (worker.LOOK_AFTER_QUEUE, "*/10 * * * *", True, None),
         (worker.COMPARE_USAGE, "5 * * * *", False, None),
         ("write-title", None, False, asked_again),
+        ("read-document", None, False, None),
     ]
     assert titles.WRITE_TITLE == "write-title"
+    assert documents.READ == "read-document"
 
 
 async def test_the_worker_keeps_a_job_that_ended_without_succeeding_for_a_week(

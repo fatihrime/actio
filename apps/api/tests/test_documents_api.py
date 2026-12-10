@@ -18,6 +18,7 @@ import httpx
 import pytest
 from apps.api.tests.test_cli import logging_put_back
 from apps.api.tests.test_documents import other_zip
+from apps.api.tests.test_reading_job import queued, the_reading_job
 from prometheus_client.parser import text_string_to_metric_families
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -40,8 +41,8 @@ from actio.core.database import create_engine, create_session_factory
 from actio.core.rate_limit import Rate
 from actio.core.resources import Resources, open_resources
 from actio.core.settings import Settings
-from actio.knowledge.documents import MAX_BYTES
-from actio.knowledge.models import Document, DocumentContent
+from actio.knowledge.documents import MAX_BYTES, READ
+from actio.knowledge.models import Document, DocumentContent, Passage
 
 pytestmark = pytest.mark.anyio
 
@@ -161,6 +162,8 @@ async def test_a_document_is_uploaded_listed_read_and_deleted(
         "kind": "pdf",
         "byte_count": len(PDF),
         "uploaded_at": "2026-11-10T12:00:00Z",
+        "state": "waiting",
+        "failed_for": None,
     }
     assert made.json() == document
     assert listed.json() == {"documents": [document], "at_most": 3, "bytes_at_most": MAX_BYTES}
@@ -202,6 +205,51 @@ async def test_the_kind_is_told_by_the_bytes_whatever_the_name_or_the_type(
 
     assert made.status_code == 201, made.text
     assert (made.json()["name"], made.json()["kind"]) == (named, kind)
+
+
+async def test_an_upload_is_read_by_the_worker_and_its_document_says_so(
+    uploads: Any, settings: Settings, migrated: str, work_through: Any, db: AsyncSession
+) -> None:
+    """Each upload defers the job that reads it, with the document's id. A worker of the
+    test runs the job as the worker lists it, with the real reader: the Markdown file is
+    `ready`, with its passage under its heading, and the file that begins as a PDF and
+    isn't one is `failed`, `unreadable`."""
+    browser = await uploads()
+    manual = (await uploading(browser, MANUAL, "Velora manual.md")).json()
+    broken = (await uploading(browser, PDF, "Velora broken.pdf")).json()
+    assert [(made["state"], made["failed_for"]) for made in (manual, broken)] == [
+        ("waiting", None)
+    ] * 2
+    assert await queued(migrated) == [
+        (READ, {"document_id": manual["id"]}),
+        (READ, {"document_id": broken["id"]}),
+    ]
+
+    async with open_resources(settings) as resources:
+        await work_through(the_reading_job(resources))
+
+    read = (await browser.get(f"{PATH}/{manual['id']}")).json()
+    failed = (await browser.get(f"{PATH}/{broken['id']}")).json()
+    assert read == manual | {"state": "ready"}
+    assert failed == broken | {"state": "failed", "failed_for": "unreadable"}
+    assert (await browser.get(PATH)).json()["documents"] == [failed, read]
+    found = await db.execute(
+        select(Passage.position, Passage.heading, Passage.text).where(
+            Passage.document_id == uuid.UUID(manual["id"])
+        )
+    )
+    assert [tuple(row) for row in found] == [(0, "Velora Cycles", "The saddle clamp takes 5 Nm.")]
+    assert await queued(migrated) == []  # both succeeded, and were deleted
+
+
+async def test_an_upload_refused_defers_nothing(uploads: Any, migrated: str) -> None:
+    browser = await uploads(1)
+    assert (await uploading(browser)).status_code == 201
+
+    refused = [(await uploading(browser, content)).status_code for content in (MANUAL, UTF_16, b"")]
+
+    assert refused == [409, 415, 422]
+    assert [name for name, _ in await queued(migrated)] == [READ]
 
 
 async def test_the_bytes_are_kept_exactly_as_they_came(
@@ -834,6 +882,12 @@ async def test_the_routes_and_the_body_of_an_upload_are_in_the_api_description(
     assert "0 for a plan that allows none" in said(listed["at_most"])
     document = schemas["DocumentOut"]
     assert document["properties"]["kind"]["enum"] == ["pdf", "docx", "text"]
+    assert document["properties"]["state"]["enum"] == ["waiting", "ready", "failed"]
+    assert [option.get("enum") for option in document["properties"]["failed_for"]["anyOf"]] == [
+        ["locked", "unreadable", "no_text", "too_long", "too_slow", "error"],
+        None,
+    ]
+    assert "delete it, and upload the file again" in said(document["properties"]["state"])
     assert "content" not in document["properties"]
     for member, about in document["properties"].items():
         if member != "uploaded_at":

@@ -509,7 +509,8 @@ export interface paths {
         /**
          * Upload Document
          * @description Upload a document, a PDF, a Word file (.docx), Markdown or plain text, as the
-         *     request's body, with its name in `Document-Name`. Nothing reads what it holds yet.
+         *     request's body, with its name in `Document-Name`. It is `waiting` to be read: its
+         *     `state` says when its text has been.
          *
          *     In this order: 422 for a name that can't be read or kept, which counts no attempt;
          *     403 when your plan allows no documents, which counts none either; then the attempt is
@@ -2085,6 +2086,26 @@ export interface components {
              * Format: date-time
              */
             uploaded_at: string;
+            /**
+             * State
+             * @description Whether its text has been read: `waiting` from its upload, until Actio has read it;
+             *     then `ready`, read and cut into passages; or `failed`, not read, which `failed_for`
+             *     says why. A failed document is never read again: delete it, and upload the file
+             *     again, or another.
+             * @enum {string}
+             */
+            state: "waiting" | "ready" | "failed";
+            /**
+             * Failed For
+             * @description Why a `failed` document wasn't read, and nothing for any other: `locked`, a PDF
+             *     that needs a password to open; `unreadable`, a file that couldn't be read as its
+             *     kind, damaged or not what it began as; `no_text`, read, and no text was found in it,
+             *     as in a scan, whose pages are pictures; `too_long`, more than 2,000,000 characters of
+             *     text, or more than 10,000 passages, of which nothing is kept; `too_slow`, not read
+             *     within a minute; `error`, a fault of Actio's own, after which uploading it again may
+             *     help.
+             */
+            failed_for: ("locked" | "unreadable" | "no_text" | "too_long" | "too_slow" | "error") | null;
         };
         /** Health */
         Health: {

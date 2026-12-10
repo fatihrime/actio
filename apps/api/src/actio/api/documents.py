@@ -47,7 +47,7 @@ from actio.api.problems import Problem
 from actio.api.rate_limits import Limits
 from actio.knowledge import documents
 from actio.knowledge.documents import MAX_BYTES, NAME_MAX
-from actio.knowledge.models import Document, Kind
+from actio.knowledge.models import Document, FailedFor, Kind, State
 from actio.usage.plans import Plan
 
 PATH = "/api/documents"
@@ -117,6 +117,19 @@ class DocumentOut(Described):
     byte_count: int
     """How long the file is, in bytes."""
     uploaded_at: datetime
+    state: State
+    """Whether its text has been read: `waiting` from its upload, until Actio has read it;
+    then `ready`, read and cut into passages; or `failed`, not read, which `failed_for`
+    says why. A failed document is never read again: delete it, and upload the file
+    again, or another."""
+    failed_for: FailedFor | None
+    """Why a `failed` document wasn't read, and nothing for any other: `locked`, a PDF
+    that needs a password to open; `unreadable`, a file that couldn't be read as its
+    kind, damaged or not what it began as; `no_text`, read, and no text was found in it,
+    as in a scan, whose pages are pictures; `too_long`, more than 2,000,000 characters of
+    text, or more than 10,000 passages, of which nothing is kept; `too_slow`, not read
+    within a minute; `error`, a fault of Actio's own, after which uploading it again may
+    help."""
 
     @classmethod
     def of(cls, document: Document) -> "DocumentOut":
@@ -126,6 +139,8 @@ class DocumentOut(Described):
             kind=document.kind,
             byte_count=document.byte_count,
             uploaded_at=document.uploaded_at,
+            state=document.state,
+            failed_for=document.failed_for,
         )
 
 
@@ -203,7 +218,8 @@ async def upload_document(
     new_id: NewId,
 ) -> DocumentOut | Response:
     """Upload a document, a PDF, a Word file (.docx), Markdown or plain text, as the
-    request's body, with its name in `Document-Name`. Nothing reads what it holds yet.
+    request's body, with its name in `Document-Name`. It is `waiting` to be read: its
+    `state` says when its text has been.
 
     In this order: 422 for a name that can't be read or kept, which counts no attempt;
     403 when your plan allows no documents, which counts none either; then the attempt is

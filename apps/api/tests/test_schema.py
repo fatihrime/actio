@@ -14,13 +14,17 @@ import psycopg
 import pytest
 from alembic.config import Config
 from alembic.script import ScriptDirectory
+from apps.api.tests.test_reading_job import the_reading_job
 from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from actio.core import schema
+from actio.core import jobs, schema
 from actio.core.database import create_engine, create_session_factory
+from actio.core.resources import open_resources
+from actio.core.settings import Settings
 from actio.identity import keys
+from actio.knowledge import documents
 
 VALKEY = "valkey://127.0.0.1:1/0"  # required by the settings; a migrator never connects to it
 
@@ -321,6 +325,137 @@ def test_a_revoked_keys_row_is_kept_and_going_back_deletes_it(database_url: str)
         with pytest.raises(psycopg.errors.CheckViolation, match="hash_until_revoked"):
             connection.execute("UPDATE api_keys SET key_hash = NULL")
         connection.rollback()
+
+
+KEPT_BEFORE = {
+    uuid.UUID("01900000-0000-7000-8000-000000000012"): (
+        "chain.md",
+        "2026-12-09T10:00:00Z",
+        b"# Chain\n\nOil it monthly.",
+    ),
+    uuid.UUID("01900000-0000-7000-8000-000000000011"): (
+        "saddle.txt",
+        "2026-12-09T09:00:00Z",
+        b"Velora Cycles: the saddle clamp takes 5 Nm.",
+    ),
+}
+"""Two documents kept before anything read them, by their ids: each one's name, when it
+was uploaded, and its bytes. The one with the larger id is the older."""
+
+QUEUED = (
+    "SELECT queue_name, task_name, priority, lock, queueing_lock, scheduled_at, status::text,"
+    " attempts, args FROM procrastinate_jobs ORDER BY id"
+)
+"""Every job in the queue, oldest first: what was written of it, and its arguments last."""
+
+STATE_AND_PASSAGES = (
+    "SELECT to_regclass('passages') IS NOT NULL, count(*) FROM information_schema.columns"
+    " WHERE table_name = 'documents' AND column_name IN ('state', 'failed_for', 'tries')"
+)
+"""Whether the passages' table is there, and how many of the documents' three columns."""
+
+
+async def read_by_a_worker(settings: Settings) -> list[tuple[object, ...]]:
+    """Keep a third document, as the code keeps one, which defers its job through the
+    queue's own code, and run a worker of the test over the job that reads documents, as
+    the worker lists it, until nothing is left. The queue as it was before the worker
+    ran."""
+    engine = create_engine(settings.database_url.get_secret_value())
+    try:
+        async with create_session_factory(engine)() as db:
+            await documents.keep(
+                db,
+                user_id=DENIZ_ID,
+                name="bell.txt",
+                kind="text",
+                content=b"Ring the bell twice.",
+                at_most=10,
+                document_id=uuid.UUID("01900000-0000-7000-8000-000000000013"),
+                now=datetime(2026, 12, 10, 12, tzinfo=UTC),
+            )
+            await db.commit()
+    finally:
+        await engine.dispose()
+    with psycopg.connect(settings.database_url.get_secret_value()) as connection:
+        before = connection.execute(QUEUED).fetchall()
+    async with open_resources(settings) as resources, asyncio.timeout(30):
+        await jobs.work(
+            [the_reading_job(resources)],
+            database_url=settings.database_url.get_secret_value(),
+            grace=1,
+            until_idle=True,
+            on_signals=False,
+        )
+    return before
+
+
+def test_the_documents_there_were_are_read_after_the_migration_that_reads_documents(
+    database_url: str, settings: Settings
+) -> None:
+    """Migration 0021 makes each document `waiting`, and defers the job that reads it,
+    oldest first, by SQL of its own: as the queue's own code defers it, as a document the
+    code keeps shows. Going back deletes those jobs, that haven't run, and none other,
+    and the table and the columns; going forward again defers them again, and a worker
+    of the test reads every document."""
+    schema.upgrade(database_url)
+    schema.downgrade(database_url, "0020")
+    with psycopg.connect(database_url) as connection:
+        connection.execute(
+            "INSERT INTO users (id, is_guest, created_at, email, password_hash)"
+            " VALUES (%s, false, now(), 'deniz@example.com', 'a hash')",
+            (DENIZ_ID,),
+        )
+        for document_id, (name, uploaded_at, content) in KEPT_BEFORE.items():
+            connection.execute(
+                "INSERT INTO documents (id, user_id, name, kind, byte_count, uploaded_at)"
+                " VALUES (%s, %s, %s, 'text', %s, %s)",
+                (document_id, DENIZ_ID, name, len(content), uploaded_at),
+            )
+            connection.execute(
+                "INSERT INTO document_contents (document_id, content) VALUES (%s, %s)",
+                (document_id, content),
+            )
+        connection.execute(
+            "INSERT INTO procrastinate_jobs (queue_name, task_name, args)"
+            " VALUES ('default', 'write-title', '{}')"
+        )
+    oldest_first = [str(document_id) for document_id in reversed(KEPT_BEFORE)]
+
+    schema.upgrade(database_url)
+
+    with psycopg.connect(database_url) as connection:
+        assert connection.execute(
+            "SELECT name, state, failed_for, tries FROM documents ORDER BY uploaded_at"
+        ).fetchall() == [("saddle.txt", "waiting", None, 0), ("chain.md", "waiting", None, 0)]
+        assert [(row[1], row[-1]) for row in connection.execute(QUEUED).fetchall()] == [
+            ("write-title", {})
+        ] + [("read-document", {"document_id": document_id}) for document_id in oldest_first]
+    schema.downgrade(database_url, "0020")
+    with psycopg.connect(database_url) as connection:
+        assert [row[1] for row in connection.execute(QUEUED).fetchall()] == ["write-title"]
+        assert connection.execute(STATE_AND_PASSAGES).fetchone() == (False, 0)
+        connection.execute("DELETE FROM procrastinate_jobs")
+    assert schema.upgrade(database_url) == schema.head()
+
+    before = asyncio.run(read_by_a_worker(settings))
+
+    *migrated, kept = before
+    assert [row[-1] for row in before] == [
+        {"document_id": document_id}
+        for document_id in [*oldest_first, "01900000-0000-7000-8000-000000000013"]
+    ]
+    assert [row[:-1] for row in migrated] == [kept[:-1]] * 2
+    assert kept[:-1] == ("default", "read-document", 0, None, None, None, "todo", 0)
+    with psycopg.connect(database_url) as connection:
+        assert connection.execute(
+            "SELECT d.name, d.state, p.heading, p.text FROM documents d"
+            " JOIN passages p ON p.document_id = d.id ORDER BY d.uploaded_at, p.position"
+        ).fetchall() == [
+            ("saddle.txt", "ready", None, "Velora Cycles: the saddle clamp takes 5 Nm."),
+            ("chain.md", "ready", "Chain", "Oil it monthly."),
+            ("bell.txt", "ready", None, "Ring the bell twice."),
+        ]
+        assert connection.execute(QUEUED).fetchall() == []
 
 
 ALEMBIC_INI = Path(__file__).resolve().parents[1] / "alembic.ini"

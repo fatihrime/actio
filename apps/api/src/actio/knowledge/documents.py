@@ -1,5 +1,5 @@
 """Documents: what kind a file is, its name, and keeping, listing, reading and deleting
-one, each an account's own.
+one, each an account's own, and the job that reads what one holds.
 
 A file's kind is told by its bytes alone (`kind_of`), never by its name or by what its
 sender said it was: a sniff, which chooses who reads the file later. Whether a PDF
@@ -13,23 +13,47 @@ A document's row says what it is; its bytes are a row of their own, which nothin
 may keep is its plan's to say, which the caller asks: `keep` counts them under the
 account's row, so that two uploads of one account are counted one after the other.
 
+A document kept is `waiting`, and `keep` defers the job that reads it, `READ`, in the
+same transaction. The worker runs `read`, which has the file read in a process of its
+own (`actio.knowledge.reading`) and writes its passages, `ready`, or why it wasn't read,
+`failed`: once, whatever runs it again or beside it.
+
 Every lookup takes the id of the account that is asking, and finds only what belongs to
 it: someone else's document and one that doesn't exist look the same. Like the rest of
-the domain modules, these functions never commit, and take the time as `now`.
+the domain modules, these functions never commit, and take the time as `now`: all but
+`read`, the job's, which works in transactions of its own, and dates nothing.
 """
 
 import codecs
+import logging
 import re
 import unicodedata
 import uuid
+from collections.abc import Awaitable, Sequence
 from datetime import datetime
+from typing import Protocol
 
 from sqlalchemy import delete, func, insert, select, update
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from actio.core import jobs
 from actio.core.text import storable
 from actio.identity.models import User
-from actio.knowledge.models import Document, DocumentContent, Kind
+from actio.knowledge import reading
+from actio.knowledge.models import Document, DocumentContent, FailedFor, Kind, Passage
+
+logger = logging.getLogger(__name__)
+
+READ = "read-document"
+"""The job that reads a document and cuts its text into passages: deferred once for a
+document, where it is kept, with the document's id."""
+
+TRIES_AT_MOST = 3
+"""How many readings of one document may begin: one that a stop or a worker that died
+cut off counts too. The run that finds them used up makes the document `failed`, for
+`error`, without reading it. At most `jobs.RUNS_AGAIN`: the queue runs a job once and
+that many times again, so its last run finds the tries used up, and a document never
+waits for ever."""
 
 MAX_BYTES = 10_000_000
 """The largest file an installation takes, in bytes: 10 MB, as the proxy counts `10MB`,
@@ -146,9 +170,14 @@ async def keep(
     now: datetime,
 ) -> Document:
     """Keep the file `content`, of the kind `kind`, under `name` for the account
-    `user_id`, which may keep `at_most` documents. Returns the document's row. Raises
+    `user_id`, which may keep `at_most` documents, `waiting` to be read, and defer the job
+    that reads it, `READ`, with its id. Returns the document's row. Raises
     `TooManyDocumentsError` when the account has `at_most` documents already, or more,
     and `AccountGoneError` when the account isn't there: nothing is kept then.
+
+    The job is deferred in the transaction itself, never in a savepoint: a job the queue
+    refuses raises `jobs.DeferError`, as any failed statement does, and the document
+    isn't kept, since nothing would read it.
 
     The account's row is held until the transaction ends, before its documents are
     counted: two uploads of one account are counted one after the other, and the second
@@ -172,12 +201,16 @@ async def keep(
         kind=kind,
         byte_count=len(content),
         uploaded_at=now,
+        state="waiting",
+        failed_for=None,
+        tries=0,
     )
     db.add(document)
     await db.flush()  # the document first: its bytes' row points at it
     # A statement of its own, never an object of the session's: the session would hold
     # the file for as long as it lives.
     await db.execute(insert(DocumentContent).values(document_id=document_id, content=content))
+    await jobs.defer(db, READ, document_id=str(document_id))
     return document
 
 
@@ -225,3 +258,160 @@ async def move_all(db: AsyncSession, *, from_user: uuid.UUID, to_user: uuid.UUID
     guest turned out to have. Nothing is refused for the number the account may keep,
     which refuses only a new upload."""
     await db.execute(update(Document).where(Document.user_id == from_user).values(user_id=to_user))
+
+
+class Reader(Protocol):
+    """What reads a document's file: `reading.read`, or a test's stand-in. Raises
+    `reading.NotReadError` when it isn't read."""
+
+    def __call__(
+        self, content: bytes, *, kind: Kind, name: str
+    ) -> Awaitable[list[reading.Passage]]: ...
+
+
+async def read(
+    open_session: async_sessionmaker[AsyncSession],
+    document_id: uuid.UUID,
+    *,
+    reader: Reader = reading.read,
+) -> None:
+    """Read the document `document_id`, and write its passages, `ready`, or why it
+    wasn't read, `failed`. The job `READ` runs this, in transactions of its own from
+    `open_session`, in three steps:
+
+    1. the document's row, held: one that is gone, or no longer `waiting`, ends this,
+       nothing done; one whose readings began `TRIES_AT_MOST` times already is made
+       `failed`, for `error`, without being read. Else the try is counted, and its bytes
+       read (`content_of`);
+    2. holding no database connection, `reader` reads the file;
+    3. the row, held again: gone meanwhile, deleted or with its guest swept, or no longer
+       `waiting`, as when another run ended beside this one, nothing is written. Else
+       its passages are, and `ready`, or `failed` with the reason.
+
+    So it is safe to repeat, and to run beside itself: a document is settled once, and
+    has one set of passages. A cancellation, as when the worker is told to stop, goes
+    out as it came, the document `waiting` with its try counted, and the queue runs the
+    job again. An error nobody expected, in the second step or the third, makes the
+    document `failed`, for `error`, in a transaction of its own, and is raised on as it
+    was, so that the job fails with its trace in the log; if even that can't be written,
+    the first error goes on all the same.
+
+    The log has one line for each ending, `info` for a document read and `warning` for
+    one that isn't, with its id, its kind, and how many passages or why: never its name,
+    nor a word of its text."""
+    taken = await _taken(open_session, document_id)
+    if taken is None:
+        return
+    content, kind, name = taken
+    try:
+        failed_for: FailedFor | None = None
+        try:
+            passages = await reader(content, kind=kind, name=name)
+        except reading.NotReadError as error:
+            passages, failed_for = [], error.reason
+        written = await _settled(open_session, document_id, passages, failed_for)
+    except Exception as error:
+        await _failed_by(open_session, document_id, kind, error)
+        raise
+    if not written:
+        return
+    if failed_for is None:
+        logger.info("document %s (%s): read, %d passages", document_id, kind, len(passages))
+    else:
+        logger.warning("document %s (%s): not read (%s)", document_id, kind, failed_for)
+
+
+async def _held(db: AsyncSession, document_id: uuid.UUID) -> Document | None:
+    """The document's row, held until the transaction ends, or `None` when it is gone.
+    Held `FOR NO KEY UPDATE`, as a change of its columns but its id holds it: two runs
+    of its job wait for each other, and nothing that points at it does."""
+    return await db.scalar(
+        select(Document).where(Document.id == document_id).with_for_update(key_share=True)
+    )
+
+
+async def _taken(
+    open_session: async_sessionmaker[AsyncSession], document_id: uuid.UUID
+) -> tuple[bytes, Kind, str] | None:
+    """The first step of `read`: the document's bytes, kind and name, its try counted
+    and committed, or `None` when it isn't to be read now."""
+    async with open_session() as db:
+        document = await _held(db, document_id)
+        if document is None or document.state != "waiting":
+            return None
+        if document.tries >= TRIES_AT_MOST:
+            document.state, document.failed_for = "failed", "error"
+            await db.commit()
+            logger.warning(
+                "document %s (%s): not read (error), its reading was cut off %d times",
+                document_id,
+                document.kind,
+                document.tries,
+            )
+            return None
+        content = await content_of(db, document_id)
+        if content is None:  # its bytes go with it, and it is held
+            return None
+        document.tries += 1
+        kind, name = document.kind, document.name
+        await db.commit()
+    return content, kind, name
+
+
+async def _settled(
+    open_session: async_sessionmaker[AsyncSession],
+    document_id: uuid.UUID,
+    passages: Sequence[reading.Passage],
+    failed_for: FailedFor | None,
+) -> bool:
+    """The last step of `read`: `passages` written, and the document `ready`, or, with
+    `failed_for`, `failed`. Whether it was written: not when the document is gone, or no
+    longer `waiting`."""
+    async with open_session() as db:
+        document = await _held(db, document_id)
+        if document is None or document.state != "waiting":
+            return False
+        if failed_for is None:
+            document.state = "ready"
+            if passages:
+                await db.execute(
+                    insert(Passage),
+                    [
+                        {
+                            "document_id": document_id,
+                            "position": passage.position,
+                            "page": passage.page,
+                            "heading": passage.heading,
+                            "text": passage.text,
+                        }
+                        for passage in passages
+                    ],
+                )
+        else:
+            document.state, document.failed_for = "failed", failed_for
+        await db.commit()
+    return True
+
+
+async def _failed_by(
+    open_session: async_sessionmaker[AsyncSession],
+    document_id: uuid.UUID,
+    kind: Kind,
+    error: Exception,
+) -> None:
+    """Make the document `failed`, for `error`, after `error`, which nobody expected, and
+    say so: by its kind alone. When even that can't be written, the log says it, with
+    its trace, and nothing else is done."""
+    try:
+        written = await _settled(open_session, document_id, [], "error")
+    except Exception:
+        logger.exception(
+            "document %s (%s): not read, and its failure couldn't be written either",
+            document_id,
+            kind,
+        )
+        return
+    if written:
+        logger.warning(
+            "document %s (%s): not read (error), %s", document_id, kind, type(error).__name__
+        )
