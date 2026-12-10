@@ -1,0 +1,10 @@
+{
+  "method": "POST",
+  "path": "/api/show",
+  "request": {
+    "model": "bge-m3"
+  },
+  "status": 200,
+  "content_type": "application/json; charset=utf-8",
+  "body": "{\"details\": {\"format\": \"gguf\", \"family\": \"bert\", \"families\": [\"bert\"], \"parameter_size\": \"566.70M\", \"quantization_level\": \"F16\"}, \"model_info\": {\"bert.attention.causal\": false, \"bert.attention.head_count\": 16, \"bert.attention.layer_norm_epsilon\": 1e-05, \"bert.block_count\": 24, \"bert.context_length\": 8192, \"bert.embedding_length\": 1024, \"bert.feed_forward_length\": 4096, \"bert.pooling_type\": 2, \"general.architecture\": \"bert\", \"general.file_type\": 1, \"general.license\": \"mit\", \"general.parameter_count\": 566703104, \"general.quantization_version\": 2, \"general.size_label\": \"567M\", \"general.tags\": [\"sentence-transformers\", \"feature-extraction\", \"sentence-similarity\", \"sentence-similarity\"], \"general.type\": \"model\", \"tokenizer.ggml.add_bos_token\": true, \"tokenizer.ggml.add_eos_token\": true, \"tokenizer.ggml.add_space_prefix\": true, \"tokenizer.ggml.bos_token_id\": 0, \"tokenizer.ggml.cls_token_id\": 0, \"tokenizer.ggml.eos_token_id\": 2, \"tokenizer.ggml.mask_token_id\": 250001, \"tokenizer.ggml.model\": \"t5\", \"tokenizer.ggml.padding_token_id\": 1, \"tokenizer.ggml.pre\": \"default\", \"tokenizer.ggml.precompiled_charsmap\": [], \"tokenizer.ggml.remove_extra_whitespaces\": true, \"tokenizer.ggml.scores\": [], \"tokenizer.ggml.seperator_token_id\": 2, \"tokenizer.ggml.token_type\": [], \"tokenizer.ggml.token_type_count\": 1, \"tokenizer.ggml.tokens\": [], \"tokenizer.ggml.unknown_token_id\": 3}, \"capabilities\": [\"embedding\"]}"
+}

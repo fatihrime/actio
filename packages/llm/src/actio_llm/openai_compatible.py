@@ -62,6 +62,9 @@ differ, it reads leniently and sends explicitly:
   API writes it, while its chat takes `<name>`. Another server may name a model so and
   take exactly that, as vLLM started with a path does: so the list holds both
   spellings of such an id.
+- **Texts are embedded** at `/embeddings`, their vectors asked for as numbers
+  (`"encoding_format": "float"`), and put in the texts' order by each entry's `index`,
+  which a server may answer in any order (`embed`).
 
 This is not the adapter for Ollama: its OpenAI-compatible endpoint can't set the context
 window, and cuts long prompts silently. See `actio_llm.ollama` and ADR 0007. The shapes
@@ -72,7 +75,7 @@ import copy
 import json
 import math
 import re
-from collections.abc import AsyncGenerator, Mapping
+from collections.abc import AsyncGenerator, Mapping, Sequence
 from contextlib import aclosing
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -98,6 +101,7 @@ from actio_llm.chat import (
     User,
     as_sent,
 )
+from actio_llm.embedding import Embedded, counted, embedding_time, to_embed, vectors_of
 from actio_llm.errors import (
     ContextOverflowError,
     LLMError,
@@ -243,6 +247,41 @@ class OpenAICompatible:
             ids[written] = None
             ids[written.removeprefix("models/")] = None
         return list(ids)
+
+    async def embed(self, model: str, texts: Sequence[str]) -> Embedded:
+        """The vectors `model` gives `texts`, one for each, in their order, by the rules
+        of `actio_llm.embedding`: no texts send nothing, and one `str`, or a text that
+        says nothing, is refused before anything is sent.
+
+        The request is `model`, the texts, and their vectors asked for as numbers, and
+        nothing of what the model is told about reasoning or signatures. The answer's
+        entries are put in the texts' order by their `index`: every place from 0 to the
+        last text's, each once, or the answer is a `ProviderError`. A refusal is read as
+        a chat's is. It is given as long as a load ahead (`embedding_time`).
+
+        Nothing here can tell the server not to cut a text that is too long for the
+        model, nor learn whether the model embeds: OpenAI's API has no member for the
+        one, and no answer to the other. Such a server refuses or cuts as it does by
+        itself, and is sent the texts whatever model is named."""
+        sending = to_embed(texts)
+        if not sending:
+            return Embedded([], 0)
+        data = await request_json(
+            self._client,
+            "POST",
+            "/embeddings",
+            body={"model": model, "input": sending, "encoding_format": "float"},
+            provider=self._provider,
+            timeouts=self._timeouts,
+            rejection=lambda response, text: self._rejection(response, text, model),
+            within_s=embedding_time(self._timeouts),
+        )
+        count = len(sending)
+        usage = data.get("usage")
+        return Embedded(
+            vectors_of(self._provider, _in_order(self._provider, data.get("data"), count), count),
+            counted(usage.get("prompt_tokens")) if isinstance(usage, dict) else None,
+        )
 
     def _body(self, request: ChatRequest) -> dict[str, Any]:
         body: dict[str, Any] = {
@@ -556,6 +595,26 @@ def _message(message: Message, *, signed: bool) -> dict[str, Any]:
             return {"role": "assistant", "content": message.content or None, "tool_calls": calls}
         case ToolResult():
             return {"role": "tool", "tool_call_id": message.call_id, "content": message.content}
+
+
+def _in_order(provider: str, data: object, count: int) -> list[object]:
+    """The `embedding` of each entry of an answer's `data`, put in the texts' order by the
+    entry's `index`: `count` entries, whose places are every one from 0 to `count - 1`,
+    each once, or a `ProviderError`, said by counts. What each holds is checked after
+    (`vectors_of`)."""
+    if not isinstance(data, list):
+        raise ProviderError(f"{provider} sent no list of embeddings")
+    if len(data) != count:
+        raise ProviderError(f"{provider} sent {len(data)} embeddings for {count} texts")
+    placed: dict[int, object] = {}
+    for entry in data:
+        index = entry.get("index") if isinstance(entry, dict) else None
+        if not isinstance(entry, dict) or not _whole(index) or not 0 <= index < count:
+            raise ProviderError(f"{provider} sent an embedding with no place from 0 to {count - 1}")
+        if index in placed:
+            raise ProviderError(f"{provider} sent two embeddings for the place {index}")
+        placed[index] = entry.get("embedding")
+    return [placed[place] for place in range(count)]
 
 
 def _whole(value: object) -> TypeGuard[int]:

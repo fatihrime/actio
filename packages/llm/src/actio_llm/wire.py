@@ -252,23 +252,40 @@ async def request_json(
     timeouts: Timeouts,
     rejection: Rejection,
     body: dict[str, Any] | None = None,
+    within_s: float | None = None,
 ) -> dict[str, Any]:
     """One of the small calls: send a request and return the JSON object it answers with.
     No connection, known at once, is a `ConnectionFailedError`, as for `stream_lines`. A
     request that a kept connection lost before any of its answer came is sent once more
-    first (`_sent`), with the small call's time again."""
+    first (`_sent`), with the small call's time again.
+
+    `within_s`, for a call that takes longer than a small one, such as texts embedded:
+    the whole call is given that long, by the clock, from the moment it is sent to its
+    answer read whole, a second send included, in the place of the small call's time for
+    each read (`timeouts.request_s`). Over, it is a `ProviderUnavailableError`."""
+    if within_s is None:
+        timeout = httpx2.Timeout(timeouts.request_s, connect=timeouts.connect_s)
+    else:
+        # As `stream_lines` has it: no read timeout from the HTTP client, whose time
+        # would start again at each read. The time limit around the call bounds it.
+        timeout = httpx2.Timeout(
+            connect=timeouts.connect_s, read=None, write=timeouts.request_s, pool=timeouts.connect_s
+        )
 
     async def send(trace: _Trace) -> httpx2.Response:
         return await client.request(
-            method,
-            path,
-            json=body,
-            timeout=httpx2.Timeout(timeouts.request_s, connect=timeouts.connect_s),
-            extensions={"trace": trace},
+            method, path, json=body, timeout=timeout, extensions={"trace": trace}
         )
 
     try:
-        response = await _sent(send)
+        async with asyncio.timeout(within_s):
+            response = await _sent(send)
+    except TimeoutError as error:
+        if within_s is None:
+            raise
+        raise ProviderUnavailableError(
+            f"{provider} didn't answer {path} within {within_s:g} s"
+        ) from error
     except httpx2.ConnectError as error:
         raise ConnectionFailedError(f"can't reach {provider}: {error!r}") from error
     except httpx2.TransportError as error:

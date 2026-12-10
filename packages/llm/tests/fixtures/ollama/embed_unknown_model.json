@@ -1,0 +1,10 @@
+{
+  "method": "POST",
+  "path": "/api/show",
+  "request": {
+    "model": "no-such-model:1b"
+  },
+  "status": 404,
+  "content_type": "application/json; charset=utf-8",
+  "body": "{\"error\":\"model 'no-such-model:1b' not found\"}"
+}

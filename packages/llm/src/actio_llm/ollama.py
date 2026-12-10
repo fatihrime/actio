@@ -36,11 +36,20 @@ call with none. So a request that offers tools is given its answer's time alone
 (`Timeouts.answer_s`), and neither the first line's time nor the time between two lines
 ends it sooner (`_timed_for_whole_calls`, ADR 0028, revision of 2026-12-07). A request
 that offers none, and a load ahead, are given all three.
+
+Texts are embedded through `/api/embed`, which can be told not to cut a text that is too
+long for the model: `"truncate": false`, and the server refuses the text instead. Its
+default cuts the text without a word, as the chat's does a prompt; its OpenAI-compatible
+route cut one all the same when told not to (ADR 0054). A model is asked what it can do
+before it is first sent texts: one that can't embed is never sent any, since Ollama
+0.40.16 answered a chat model's name there with an error, and had the model loaded with
+a window of 4,096 afterwards in the place of the 8,192 it was loaded with: the next
+question's load took 1.37 s, where the one before it took 4 ms.
 """
 
 import json
 import re
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Sequence
 from contextlib import aclosing
 from dataclasses import dataclass, replace
 from typing import Any
@@ -64,6 +73,7 @@ from actio_llm.chat import (
     User,
     as_sent,
 )
+from actio_llm.embedding import Embedded, counted, embedding_time, to_embed, vectors_of
 from actio_llm.errors import (
     ContextOverflowError,
     LLMError,
@@ -88,6 +98,9 @@ reasoning model, left to its defaults, was measured thinking for 7,297 tokens (t
 minutes) before saying hello."""
 
 _OVERFLOW = re.compile(r"\((\d+) tokens\) exceeds the available context size \((\d+) tokens\)")
+_OVERFLOWS = ("exceeds the available context size", "exceeds the context length")
+"""What Ollama's refusal of a request too long for its model says: a chat's, and a text's
+to embed."""
 _VERSION = re.compile(r"\d+(?:\.\d+)*")
 
 
@@ -154,6 +167,9 @@ class Ollama:
         self._keep_alive = keep_alive
         self._timeouts = timeouts or Timeouts()
         self._version_ok = not check_version
+        self._embedders: set[str] = set()
+        """The models the server said can embed, each until the server refuses a request
+        of its texts, or fails at one (`embed`)."""
 
     @property
     def timeouts(self) -> Timeouts:
@@ -232,6 +248,68 @@ class Ollama:
                     await read_to_end(lines, timeouts=self._timeouts)
                     return
         raise StreamInterruptedError("Ollama's answer ended before it said the model was loaded")
+
+    # --- Embedding texts -------------------------------------------------------------
+
+    async def embed(self, model: str, texts: Sequence[str]) -> Embedded:
+        """The vectors `model` gives `texts`, one for each, in their order, by the rules
+        of `actio_llm.embedding`: no texts send nothing, and one `str`, or a text that
+        says nothing, is refused before anything is sent.
+
+        Before `model` is first sent texts, the server is asked what it can do: a model
+        without `embedding` among its capabilities is an `UnsupportedFeatureError`, and
+        is sent none. Measured on Ollama 0.40.16, a chat model asked to embed answered
+        HTTP 501, and was loaded with a window of 4,096 afterwards, in the place of the
+        8,192 it had: the next question to it waited 1.37 s for its load. The models
+        that can are remembered while the server takes their texts: one whose request
+        the server refused or failed is asked about again before its next texts, as one
+        that couldn't is. A model the server hasn't got is the `ModelNotFoundError` of
+        `describe`.
+
+        The request sends the texts whole: `"truncate": false`, by which a text too long
+        for the model is refused, a `ContextOverflowError`, where the server's default
+        would cut it without a word. It sends no `options`: a request that named a
+        window loaded the model anew with it, and the model so loaded was let go when
+        the chat model was next loaded. Nor `dimensions`: the vectors' length is the
+        model's own. It is given as long as a load ahead (`embedding_time`)."""
+        sending = to_embed(texts)
+        if not sending:
+            return Embedded([], 0)
+        await self._ensure_supported()
+        if model not in self._embedders:
+            if not (await self.describe(model)).can("embedding"):
+                raise UnsupportedFeatureError(
+                    f"model {model!r} on Ollama can't embed texts: it has no `embedding`"
+                    " among its capabilities"
+                )
+            self._embedders.add(model)
+        try:
+            data = await request_json(
+                self._client,
+                "POST",
+                "/api/embed",
+                body={
+                    "model": model,
+                    "input": sending,
+                    "truncate": False,
+                    "keep_alive": self._keep_alive,
+                },
+                provider="Ollama",
+                timeouts=self._timeouts,
+                rejection=lambda response, text: _rejection(response.status_code, text, model),
+                within_s=embedding_time(self._timeouts),
+            )
+        except ContextOverflowError:
+            raise  # the text's fault, which says nothing of the model
+        except (RequestRejectedError, ProviderError):
+            # The server refused the request, or failed at it: the name may be another
+            # model's by now, so it is asked about again before it is sent more.
+            self._embedders.discard(model)
+            raise
+        return Embedded(
+            vectors_of("Ollama", data.get("embeddings"), len(sending)),
+            counted(data.get("prompt_eval_count")),
+        )
 
     # --- The server and its models ---------------------------------------------------
 
@@ -485,7 +563,10 @@ def _rejection(status: int, body: str, model: str) -> LLMError:
         )
     if status >= 500:
         return ProviderError(f"Ollama failed (HTTP {status}): {detail}")
-    if "exceeds the available context size" in detail:
+    # A chat's prompt that doesn't fit, which names both sizes, and a text to embed too
+    # long for its model, which names neither: Ollama 0.40.16 refused that one with 413
+    # for some texts, and with 400 for longer ones.
+    if any(words in detail for words in _OVERFLOWS):
         sizes = _OVERFLOW.search(detail)
         return ContextOverflowError(
             detail,

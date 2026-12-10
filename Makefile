@@ -101,8 +101,9 @@ test: ## Run the Python and web tests (needs Docker); fails below 90% coverage o
 	ACTIO_REQUIRE_DOCKER=1 uv run pytest --cov
 	pnpm --dir apps/web run test
 
-# Not part of `make check`: CI has no Ollama. Pull the model first: ollama pull granite4:micro
-test-live: ## Run the model-client tests against a real Ollama server, with granite4:micro
+# Not part of `make check`: CI has no Ollama. Pull the models first: ollama pull
+# granite4:micro, and ollama pull bge-m3 for the texts embedded.
+test-live: ## Run the model-client tests against a real Ollama server, with granite4:micro and bge-m3
 	ACTIO_TEST_OLLAMA_URL=$${ACTIO_TEST_OLLAMA_URL:-http://127.0.0.1:11434} uv run pytest packages/llm
 
 # Not part of `make check`: it sends the requests of the cassettes in

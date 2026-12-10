@@ -7,6 +7,7 @@ Actio's model clients: one neutral chat format, and two adapters that speak it.
 - **The OpenAI-compatible adapter** (`OpenAICompatible`) serves every server that speaks OpenAI's Chat Completions API: [fakellm](https://fatihrime.github.io/actio/reference/fakellm/) in tests, Groq and the Gemini API, and vLLM or any other.
 - **The walk down a chain of models** (`Walk`) asks one model, and when it can't answer before its first word, the next, in order.
 - **A circuit breaker** (`Breaker`) says, from the tries of a model that ended, whether it keeps failing, so that its caller asks it after the others for a while.
+- **Texts turned into vectors** (`embed`), by either adapter, with a model that embeds, so that texts that mean alike can be found by their vectors.
 - **A command-line tool** (`actio-llm`) to try the Ollama adapter from a terminal.
 
 The design and its trade-offs are in [ADR 0007](https://fatihrime.github.io/actio/adr/0007-local-models-through-ollamas-native-api/).
@@ -81,6 +82,45 @@ await Ollama(client).load("granite4:micro", context_window=4096)
 - **`isinstance(provider, LoadsAhead)` says whether a provider can do this.** The OpenAI-compatible adapter can't: that API has no such call.
 
 Why, and what Actio does with it: [ADR 0026](https://fatihrime.github.io/actio/adr/0026-models-loaded-ahead-of-the-first-question/).
+
+## Embedding texts
+
+A model that embeds turns a text into a vector, a list of numbers, so that two texts that mean alike have vectors that point alike: their cosine is near 1. Both adapters can, with such a model (`isinstance(provider, Embeds)`):
+
+```python
+embedded = await Ollama(client).embed("bge-m3", ["Velora Cycles opens at nine.", "Ne zaman açılıyor?"])
+embedded.vectors  # one list of floats for each text, in their order, all of one length
+embedded.input_tokens  # what the server counted for the request, or None
+```
+
+From a terminal, with `ollama pull bge-m3` (1.2 GB) done first:
+
+```sh
+uv run actio-llm embed bge-m3 "Velora Cycles opens at nine." "Dükkan saat dokuzda açılıyor."
+```
+
+It prints a line for each text, with its place and its vector's length, from the second text on its cosine to the first, and last what the server counted. A failure is one line, as for `chat`. On Ollama 0.40.16, on 2026-12-09:
+
+```text
+text 1: 1,024 numbers
+text 2: 1,024 numbers, cosine to text 1: 0.777
+the server counted 23 tokens
+```
+
+The rules both adapters keep (`actio_llm.embedding`):
+
+- **No texts send nothing,** and get no vectors. One `str` in the place of the texts, which would be sent letter by letter, is a `TypeError`, and a text that is empty or white space alone a `ValueError`, named by its place and never quoted: both before anything is sent.
+- **Nothing else goes with the texts:** no window, no length of the vectors, and nothing of what a model is told about reasoning. A server that speaks OpenAI's API is asked for numbers, `"encoding_format": "float"`, and its answer is put in the texts' order by each entry's `index`.
+- **The answer is checked:** one vector of finite numbers for each text, all of one length, or a `ProviderError`, which says what is wrong by counts and places, never by a text or a number.
+- **A request is given as long as a load ahead:** the shorter of `Timeouts.first_event_s` and `Timeouts.answer_s`, from the moment it is sent, not the few seconds of a small call. Many texts at once take seconds: 64 passages of 490 tokens took 7.3 s on Ollama, measured. Past it, a `ProviderUnavailableError`.
+- **No error the adapters write themselves holds a text that was sent.** A refusal is said in the server's own words, as a chat's is, and those may quote what the server was sent: log an error's kind, not its text.
+
+Two more that the Ollama adapter keeps, and the other can't:
+
+- **A text goes whole, or not at all.** Ollama is sent `"truncate": false`, by which a text longer than the model takes is refused, a `ContextOverflowError`, where by default it would be cut without a word: `bge-m3` takes 2,048 tokens of one text on Ollama 0.40.16. OpenAI's API has no way to say so: a server that speaks it refuses such a text or cuts it, as it does by itself. Ollama's own route of that form, `/v1/embeddings`, cut one without a word, also when told not to, which is why the Ollama adapter uses the native one, `/api/embed`. So cut a long text first, whatever the server.
+- **A model that can't embed is never sent texts.** The Ollama adapter asks the server what a model can do before the model is first sent texts, and one without `embedding` among its capabilities is an `UnsupportedFeatureError`: measured on Ollama 0.40.16, a chat model asked to embed answered an error, and was loaded with another window afterwards, so that its next question waited 1.37 s for a load. The models that can are remembered until the server refuses a request of their texts, or fails at one. A server that speaks OpenAI's API doesn't say what a model can do, and is sent the texts whatever model is named.
+
+What Actio does with it: [ADR 0054](https://fatihrime.github.io/actio/adr/0054-texts-are-embedded-by-a-model-the-models-file-names/).
 
 ## What the Ollama adapter guarantees
 
@@ -162,8 +202,8 @@ Every failure is an `LLMError`. The subclasses answer what a caller has to decid
 | `StreamInterruptedError` | The answer started, then broke off or went silent | Keep what arrived; retry only if nothing was shown |
 | `TookTooLongError` | The answer started, and wasn't over when the time for a whole answer was (`Timeouts.answer_s`). A kind of `StreamInterruptedError` | Keep what arrived: it is an answer cut at its time; another provider only if nothing was shown |
 | `ToolUseFailedError` | The model wrote, and the provider then refused the answer for what it did with the request's tools: no call where one was required, a call where none was offered, or one the tool's schema doesn't take. No `Finish` follows. Not in `FOR_NOW`: whoever sends the request can bring it about | Keep what arrived; another provider only if nothing was shown. Sent again, it may end otherwise |
-| `ContextOverflowError` | The prompt doesn't fit the context window, or is larger than the provider takes from the account in one request | Shorten the history, or use a larger window |
-| `UnsupportedFeatureError` | The model can't reason, or can't call tools | Ask `describe()` first |
+| `ContextOverflowError` | The prompt doesn't fit the context window, or is larger than the provider takes from the account in one request, or a text to embed is longer than the model takes | Shorten the history, or use a larger window; cut a text to embed |
+| `UnsupportedFeatureError` | The model can't reason, can't call tools, or can't embed texts | Ask `describe()` first |
 | `ModelNotFoundError` | The server doesn't have the model | Pull it |
 | `RequestRejectedError` | The server refused the request for another reason | Fix the request: retrying won't help |
 | `ProviderError` | The server failed, refused Actio's credentials, or didn't speak its own protocol | Report it; another provider may work |
@@ -278,8 +318,8 @@ make test-live                  # the same requests, sent to a real Ollama serve
 make test-cloud                 # those of Groq and the Gemini API, sent to the real servers
 ```
 
-- **Recorded exchanges.** `tests/fixtures/ollama/` holds real responses from an Ollama server, one file per request. The tests replay them, and fail if the adapter no longer sends exactly the recorded request.
-- **Live mode.** `make test-live` needs `granite4:micro` on the server. It also runs what a recording can't show: that closing a stream frees the server, that a model loaded ahead isn't loaded again by the next question, and that the guess at a prompt's tokens stays near the server's count. That test unloads `granite4:micro` first.
+- **Recorded exchanges.** `tests/fixtures/ollama/` holds real responses from an Ollama server, one file per request. The tests replay them, and fail if the adapter no longer sends exactly the recorded request. A text embedded is asked after what its model can do: that question is answered from a cassette of its own, `embed_show.json`, as the check of the server's version is from `version.json`, and its request is held too.
+- **Live mode.** `make test-live` needs `granite4:micro` on the server, and `bge-m3` for the texts embedded. It also runs what a recording can't show: that closing a stream frees the server, that a model loaded ahead isn't loaded again by the next question, and that the guess at a prompt's tokens stays near the server's count. That test unloads `granite4:micro` first.
     - Set `ACTIO_TEST_OLLAMA_THINKING_MODEL` to a model that can reason, to test reasoning against it too.
     - Set `ACTIO_TEST_OLLAMA_MLX_MODEL` to a model that runs on the MLX engine, to pin that engine's behaviour. On an Apple Silicon Mac, `qwen3.5:4b` serves for both.
     - Add `ACTIO_RECORD_OLLAMA=1` to save the server's answers as the new recordings, after an Ollama upgrade.

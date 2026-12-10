@@ -1,12 +1,15 @@
 """Command-line entry point: ``actio-llm chat granite4:micro "Hello"``.
 
 A way to try the Ollama adapter without the rest of Actio: it streams one answer to the
-terminal and prints what the adapter learned about it (tokens, speed, load time).
+terminal and prints what the adapter learned about it (tokens, speed, load time). Or,
+with ``actio-llm embed bge-m3 "one" "two"``, has a model embed texts, and says how near
+each is to the first.
 """
 
 import argparse
 import asyncio
 import json
+import math
 import os
 import sys
 from collections.abc import Sequence
@@ -64,6 +67,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         default=None,
         help="turn the model's reasoning on or off (default: the model's own choice)",
     )
+    embed = commands.add_parser(
+        "embed", help="turn texts into vectors, and say how near each is to the first"
+    )
+    embed.add_argument("model", help="a model on the server that embeds, such as bge-m3")
+    embed.add_argument("texts", nargs="+", type=_text, metavar="TEXT")
     args = parser.parse_args(argv)
 
     try:
@@ -80,11 +88,19 @@ def _positive(text: str) -> int:
     return value
 
 
+def _text(text: str) -> str:
+    if not text.strip():
+        raise argparse.ArgumentTypeError("a text to embed must say something")
+    return text
+
+
 async def _run(args: argparse.Namespace) -> None:
     async with make_client(args.url) as client:
         ollama = Ollama(client)
         if args.command == "models":
             await _models(ollama)
+        elif args.command == "embed":
+            await _embed(ollama, args.model, args.texts)
         else:
             await _chat(ollama, args)
 
@@ -135,6 +151,32 @@ async def _chat(ollama: Ollama, args: argparse.Namespace) -> None:
                     out.flush()  # so the answer is on screen before the statistics
                     sys.stderr.write(_stats(event) + "\n")
             out.flush()
+
+
+async def _embed(ollama: Ollama, model: str, texts: Sequence[str]) -> None:
+    """A line for each text, its place, its vector's length, and from the second on its
+    cosine to the first; then what the server counted."""
+    embedded = await ollama.embed(model, texts)
+    first = embedded.vectors[0]  # one text at the least, by the command line
+    for place, vector in enumerate(embedded.vectors, start=1):
+        line = f"text {place}: {len(vector):,} numbers"
+        if place > 1:
+            near = _cosine(vector, first)
+            line += f", cosine to text 1: {'none' if near is None else f'{near:.3f}'}"
+        sys.stdout.write(line + "\n")
+    if embedded.input_tokens is None:
+        sys.stdout.write("token count not reported\n")
+    else:
+        sys.stdout.write(f"the server counted {embedded.input_tokens:,} tokens\n")
+
+
+def _cosine(one: Sequence[float], other: Sequence[float]) -> float | None:
+    """How alike two vectors point: 1 alike, 0 at right angles. `None` when one has no
+    length, as no model's vector should."""
+    lengths = math.hypot(*one) * math.hypot(*other)
+    if lengths == 0:
+        return None
+    return sum(a * b for a, b in zip(one, other, strict=True)) / lengths
 
 
 def _stats(finish: Finish) -> str:

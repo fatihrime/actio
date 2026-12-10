@@ -6,8 +6,8 @@ exactly the recorded request. They have three homes in `fixtures/`:
 
 - `ollama/`, an Ollama server's. `ACTIO_TEST_OLLAMA_URL=http://127.0.0.1:11434` sends
   the same requests to a real server instead (`make test-live`). The server needs the
-  tests' model, granite4:micro. With `ACTIO_RECORD_OLLAMA=1` as well, the server's
-  answers become the new cassettes.
+  tests' models: granite4:micro, and bge-m3 for the texts embedded. With
+  `ACTIO_RECORD_OLLAMA=1` as well, the server's answers become the new cassettes.
 - `groq/` and `gemini/`, the cloud providers' OpenAI-compatible layers.
   `ACTIO_TEST_CLOUD=1` sends the same requests to the real servers instead, with the
   keys in `GROQ_API_KEY` and `GEMINI_API_KEY` (`make test-cloud`): a provider without a
@@ -128,7 +128,13 @@ class Tape(httpx2.AsyncBaseTransport):
     """Answers one request from a cassette, or passes it to a real server.
 
     `server` and `folder`, for a test of the tape itself: it asks `server` as it asks a
-    real one live, and records its exchange in `folder`."""
+    real one live, and records its exchange in `folder`.
+
+    `shown`, for an exchange of Ollama's that asks `/api/show` before it, as an
+    embedding does: the name of the cassette of that question, which answers it as the
+    version's cassette answers the version check, the request it holds checked too, and
+    which live passes it to the server, unrecorded. The exchange under test is the one
+    after it, recorded and replayed as every other."""
 
     def __init__(
         self,
@@ -137,9 +143,11 @@ class Tape(httpx2.AsyncBaseTransport):
         *,
         server: httpx2.AsyncBaseTransport | None = None,
         folder: Path | None = None,
+        shown: str | None = None,
     ) -> None:
         self.name = name
         self._home = home
+        self._shown = shown
         self._path = (folder or FIXTURES / home) / f"{name}.json"
         live = bool(LIVE_URL) if home == "ollama" else CLOUD
         self._record = RECORD if home == "ollama" else RECORD_CLOUD
@@ -161,6 +169,19 @@ class Tape(httpx2.AsyncBaseTransport):
                 return await self._server.handle_async_request(request)
             recorded = json.loads((FIXTURES / "ollama" / "version.json").read_text())
             return httpx2.Response(200, content=recorded["body"].encode())
+        if self._shown is not None and path == "/api/show":
+            # What the model can do, asked before the exchange under test.
+            if self._server is not None:
+                return await self._server.handle_async_request(request)
+            shown = json.loads((FIXTURES / "ollama" / f"{self._shown}.json").read_text())
+            assert json.loads(request.content) == shown["request"], (
+                f"the adapter no longer asks what was recorded in {self._shown}.json"
+            )
+            return httpx2.Response(
+                shown["status"],
+                headers={"content-type": shown["content_type"]},
+                content=shown["body"].encode(),
+            )
 
         sent = json.loads(request.content) if request.content else None
         if self._server is not None:
@@ -257,11 +278,14 @@ def anyio_backend() -> str:
 
 @pytest.fixture
 async def ollama_with() -> AsyncIterator[Start]:
-    """Call with a cassette's name to get an adapter that plays it, and the tape."""
+    """Call with a cassette's name to get an adapter that plays it, and the tape. `shown`
+    names the cassette of the `/api/show` asked before it, where one is."""
     clients: list[httpx2.AsyncClient] = []
 
-    def start(name: str, *, timeouts: Timeouts | None = None) -> tuple[Ollama, Tape]:
-        tape = Tape(name)
+    def start(
+        name: str, *, timeouts: Timeouts | None = None, shown: str | None = None
+    ) -> tuple[Ollama, Tape]:
+        tape = Tape(name, shown=shown)
         client = httpx2.AsyncClient(base_url=LIVE_URL or "http://ollama.test", transport=tape)
         clients.append(client)
         return Ollama(client, timeouts=timeouts), tape

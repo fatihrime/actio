@@ -19,12 +19,13 @@ from typing import Any
 import httpx2
 import pytest
 
-from actio_fakellm.app import create_app
+from actio_fakellm.app import create_app, vector_of
 from actio_llm import (
     Assistant,
     ChatRequest,
     ConnectionFailedError,
     ContextOverflowError,
+    Embedded,
     Finish,
     FinishReason,
     LLMError,
@@ -251,6 +252,24 @@ async def test_a_server_that_is_too_slow_to_start_is_unavailable(fake: Fake) -> 
 
 async def test_models_lists_what_the_server_offers(fake: Fake) -> None:
     assert await fake().models() == ["fake-chat", "fake-quiet"]
+
+
+TEXTS = ["Velora Cycles opens at nine.", "Zincir yağı kasanın yanında satılır."]
+
+
+async def test_texts_are_embedded_one_vector_each_in_their_order(fake: Fake) -> None:
+    """fakellm makes a text's vector from its words, and counts them as tokens."""
+    embedded = await fake().embed("fake-chat", TEXTS)
+
+    assert embedded == Embedded([vector_of(text) for text in TEXTS], 5 + 5)
+    assert [len(vector) for vector in embedded.vectors] == [1024, 1024]
+
+
+async def test_embedding_with_a_model_the_server_hasnt_got_says_so(fake: Fake) -> None:
+    with pytest.raises(ModelNotFoundError, match="does not exist") as caught:
+        await fake().embed("text-embedding-9", TEXTS)
+
+    assert caught.value.model == "text-embedding-9"
 
 
 # --- Responses written here ----------------------------------------------------------
@@ -1907,6 +1926,289 @@ async def test_an_answer_that_goes_on_past_its_time_is_cut_there(
     else:
         assert received == []
     assert adapter.timeouts == timeouts
+
+
+# --- Embedding texts, answers written here --------------------------------------------
+
+SECRET = "MARKER 0.4242"
+"""A text sent, which no error's text may quote."""
+
+
+def embeddings(*entries: dict[str, Any] | str, **more: Any) -> bytes:
+    """An answer of `/embeddings`: `entries` as its `data`, each written as JSON, or as it
+    is when it is text, and `more` beside it."""
+    data = ", ".join(each if isinstance(each, str) else json.dumps(each) for each in entries)
+    written = ", ".join(f'"{name}": {json.dumps(value)}' for name, value in more.items())
+    return f'{{"object": "list", "data": [{data}]{", " if written else ""}{written}}}'.encode()
+
+
+def at(index: Any, embedding: Any) -> dict[str, Any]:
+    return {"object": "embedding", "index": index, "embedding": embedding}
+
+
+async def test_texts_are_sent_whole_as_numbers_asked_for_and_nothing_else(serve: Serve) -> None:
+    """Nothing of what the model is told about reasoning or signatures goes with them."""
+    sent: list[tuple[str, dict[str, Any]]] = []
+
+    def answer(request: httpx2.Request) -> httpx2.Response:
+        sent.append((str(request.url), json.loads(request.content)))
+        return httpx2.Response(200, content=embeddings(at(0, [0.6, 0.8]), at(1, [0.8, 0.6])))
+
+    adapter = serve(
+        answer,
+        thinking_off={"reasoning_effort": "low"},
+        thinking_on={"reasoning_effort": "high"},
+        thought_signatures=True,
+    )
+    await adapter.embed("some-model", TEXTS)
+
+    assert sent == [
+        (
+            "http://provider.test/v1/embeddings",
+            {"model": "some-model", "input": TEXTS, "encoding_format": "float"},
+        )
+    ]
+
+
+async def test_vectors_answered_in_any_order_come_in_the_texts_order(serve: Serve) -> None:
+    body = embeddings(at(2, [0.0, 1.0]), at(0, [1.0, 0.0]), at(1, [0.6, 0.8]))
+    embedded = await serve(body).embed("some-model", ["one", "two", "three"])
+
+    assert embedded.vectors == [[1.0, 0.0], [0.6, 0.8], [0.0, 1.0]]
+
+
+@pytest.mark.parametrize(
+    ("usage", "tokens"),
+    [({"prompt_tokens": 7, "total_tokens": 7}, 7), ({"prompt_tokens": 0}, 0)]
+    + [({"prompt_tokens": wrong}, None) for wrong in (True, -1, 2.5, "7", None)]
+    + [({}, None), ("seven", None)],
+)
+async def test_what_the_server_counted_is_said_when_it_is_a_count(
+    serve: Serve, usage: Any, tokens: int | None
+) -> None:
+    embedded = await serve(embeddings(at(0, [0.6, 0.8]), usage=usage)).embed("m", ["one"])
+
+    assert embedded.input_tokens == tokens
+
+
+async def test_an_answer_that_counts_nothing_says_none(serve: Serve) -> None:
+    embedded = await serve(embeddings(at(0, [0.6, 0.8]))).embed("m", ["one"])
+
+    assert embedded.input_tokens is None
+
+
+WRONG_EMBEDDINGS = {
+    "data that is no list": (
+        b'{"object": "list", "data": {"0": [0.4242]}}',
+        "Example sent no list of embeddings",
+    ),
+    "no data": (b'{"object": "list"}', "Example sent no list of embeddings"),
+    "a vector missing": (embeddings(at(0, [0.4242])), "Example sent 1 embeddings for 2 texts"),
+    "a vector too many": (
+        embeddings(at(0, [0.4242]), at(1, [0.4242]), at(2, [0.4242])),
+        "Example sent 3 embeddings for 2 texts",
+    ),
+    "a place twice": (
+        embeddings(at(1, [0.4242]), at(1, [0.4242])),
+        "Example sent two embeddings for the place 1",
+    ),
+    "a place past the last text": (
+        embeddings(at(0, [0.4242]), at(2, [0.4242])),
+        "Example sent an embedding with no place from 0 to 1",
+    ),
+    "a place below the first": (
+        embeddings(at(0, [0.4242]), at(-1, [0.4242])),
+        "with no place from 0 to 1",
+    ),
+    "no place": (
+        embeddings(at(0, [0.4242]), {"embedding": [0.4242]}),
+        "with no place from 0 to 1",
+    ),
+    "a place that is a yes": (
+        embeddings(at(0, [0.4242]), at(True, [0.4242])),
+        "with no place from 0 to 1",
+    ),
+    "a place in quotes": (
+        embeddings(at(0, [0.4242]), at("1", [0.4242])),
+        "with no place from 0 to 1",
+    ),
+    "an entry that is no object": (
+        embeddings(at(0, [0.4242]), "[0.4242]"),
+        "with no place from 0 to 1",
+    ),
+    "a vector that is null": (
+        embeddings(at(0, [0.4242]), at(1, None)),
+        "Example sent vector 1 as no list of numbers",
+    ),
+    "a vector that is a string": (
+        embeddings(at(0, [0.4242]), at(1, "AAAAPw==")),
+        "Example sent vector 1 as no list of numbers",
+    ),
+    "a vector with no number": (
+        embeddings(at(0, []), at(1, [0.4242])),
+        "Example sent vector 0 as no list of numbers",
+    ),
+    "a string among the numbers": (
+        embeddings(at(0, [0.4242, "0.5"]), at(1, [0.4242, 0.5])),
+        "Example sent vector 0 with 1 of its 2 values no finite number",
+    ),
+    "NaN written bare": (
+        embeddings(at(0, [0.4242, 0.5]), '{"index": 1, "embedding": [NaN, 0.4242]}'),
+        "Example sent vector 1 with 1 of its 2 values no finite number",
+    ),
+    "vectors of two lengths": (
+        embeddings(at(0, [0.4242, 0.5]), at(1, [0.4242])),
+        "Example sent vector 1 of 1 numbers, and vector 0 of 2",
+    ),
+}
+
+
+@pytest.mark.parametrize("wrong", WRONG_EMBEDDINGS)
+async def test_an_answer_that_isnt_one_vector_of_numbers_for_each_text_is_the_providers_error(
+    serve: Serve, wrong: str
+) -> None:
+    """Said by counts and places: never a text sent, nor a number of a vector."""
+    body, said = WRONG_EMBEDDINGS[wrong]
+    with pytest.raises(ProviderError) as caught:
+        await serve(body).embed("some-model", [SECRET, "MARKER two"])
+
+    assert type(caught.value) is ProviderError
+    assert said in str(caught.value)
+    assert "MARKER" not in str(caught.value)
+    assert "4242" not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("texts", "error", "said"),
+    [
+        ([SECRET, " \t\n"], ValueError, "text 1 is empty, or white space alone: nothing to embed"),
+        ("Velora Cycles", TypeError, "the texts are one str, which would be embedded letter by"),
+        ([SECRET, None], TypeError, "text 1 is no str"),
+    ],
+    ids=["white space alone", "one str", "something else among them"],
+)
+async def test_texts_that_cant_be_embedded_are_refused_before_anything_is_sent(
+    serve: Serve, texts: Any, error: type[Exception], said: str
+) -> None:
+    def fail(request: httpx2.Request) -> httpx2.Response:
+        raise AssertionError(f"the adapter asked {request.url.path}")
+
+    with pytest.raises(error) as caught:
+        await serve(fail).embed("some-model", texts)
+
+    assert str(caught.value).startswith(said)
+    assert "MARKER" not in str(caught.value)
+
+
+async def test_no_texts_send_nothing_and_get_nothing(serve: Serve) -> None:
+    def fail(request: httpx2.Request) -> httpx2.Response:
+        raise AssertionError(f"the adapter asked {request.url.path}")
+
+    assert await serve(fail).embed("some-model", []) == Embedded([], 0)
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "error"),
+    [
+        (
+            400,
+            {
+                "error": {
+                    "message": "This model's maximum context length is 8192 tokens.",
+                    "code": "context_length_exceeded",
+                }
+            },
+            ContextOverflowError,
+        ),
+        (
+            404,
+            {"error": {"message": "model not found", "code": "model_not_found"}},
+            ModelNotFoundError,
+        ),
+        (503, {"error": {"message": "overloaded"}}, ProviderUnavailableError),
+        (401, {"error": {"message": "invalid key"}}, ProviderError),
+        (400, {"error": {"message": "invalid input"}}, RequestRejectedError),
+    ],
+)
+async def test_a_refusal_is_read_as_a_chats(
+    serve: Serve, status: int, body: dict[str, Any], error: type[LLMError]
+) -> None:
+    adapter = serve(lambda _request: httpx2.Response(status, json=body))
+    with pytest.raises(error) as caught:
+        await adapter.embed("some-model", [SECRET])
+
+    assert type(caught.value) is error
+    assert "MARKER" not in str(caught.value)
+
+
+async def test_a_refusal_for_now_says_how_long_to_wait(serve: Serve) -> None:
+    refused = httpx2.Response(429, headers={"retry-after": "12"}, json={"error": {"message": "x"}})
+    with pytest.raises(RateLimitedError) as caught:
+        await serve(lambda _request: refused).embed("some-model", ["one"])
+
+    assert caught.value.retry_after_s == 12.0
+
+
+async def test_texts_are_waited_for_longer_than_a_small_call() -> None:
+    """Many texts take seconds, where the catalog gives a small call 3. Here the server
+    takes longer than the small calls' time, and less than the texts' own. A real
+    connection: only the HTTP client's own transport keeps its read timeout."""
+
+    async def answer(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        head = (await reader.readuntil(b"\r\n\r\n")).lower()
+        await reader.readexactly(int(head.split(b"content-length: ")[1].split(b"\r\n")[0]))
+        await asyncio.sleep(0.3)  # embedding
+        body = embeddings(at(0, [0.6, 0.8]), usage={"prompt_tokens": 3, "total_tokens": 3})
+        writer.write(
+            b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n"
+            b"content-length: %d\r\n\r\n%b" % (len(body), body)
+        )
+        await writer.drain()
+        writer.close()
+        await writer.wait_closed()
+
+    server = await asyncio.start_server(answer, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    patience = Timeouts(request_s=0.05, first_event_s=1.0)
+    async with (
+        asyncio.timeout(5),
+        server,
+        httpx2.AsyncClient(base_url=f"http://127.0.0.1:{port}/v1") as client,
+    ):
+        embedded = await OpenAICompatible(client, timeouts=patience).embed("m", ["one"])
+
+    assert embedded == Embedded([[0.6, 0.8]], 3)
+
+
+@pytest.mark.parametrize(
+    "timeouts",
+    [Timeouts(request_s=0.05, first_event_s=0.2), Timeouts(first_event_s=5.0, answer_s=0.2)],
+    ids=["the time to begin is the shorter", "the time for an answer is the shorter"],
+)
+async def test_texts_are_given_as_long_as_a_load_ahead_and_no_longer(timeouts: Timeouts) -> None:
+    """The shorter of the time to begin an answer and the time for a whole one, from the
+    moment they are sent: a server still silent then is away, and the test bounds when
+    it is said, which is never the other time, three seconds and more here."""
+
+    async def silent(_request: httpx2.Request) -> httpx2.Response:
+        await asyncio.Event().wait()  # nothing sets it: only a cancellation ends this
+        return httpx2.Response(500)
+
+    loop = asyncio.get_running_loop()
+    async with httpx2.AsyncClient(
+        base_url="http://provider.test/v1", transport=httpx2.MockTransport(silent)
+    ) as client:
+        adapter = OpenAICompatible(client, provider="Example", timeouts=timeouts)
+        began = loop.time()
+        with pytest.raises(
+            ProviderUnavailableError, match=r"Example didn't answer /embeddings within 0\.2 s"
+        ) as caught:
+            async with asyncio.timeout(PATIENCE_S):
+                await adapter.embed("some-model", [SECRET])
+
+    assert type(caught.value) is ProviderUnavailableError
+    assert 0.2 <= loop.time() - began < 1.0
+    assert "MARKER" not in str(caught.value)
 
 
 async def test_closing_the_stream_closes_the_connection(serve: Serve) -> None:

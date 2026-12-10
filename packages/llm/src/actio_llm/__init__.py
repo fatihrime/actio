@@ -4,6 +4,8 @@
   its caller asks it after the others of its chain for a while.
 - `chat`: the neutral chat format every adapter speaks, and `LoadsAhead`, for those
   whose server can load a model before it is asked anything.
+- `embedding`: texts turned into vectors, `Embedded`, and `Embeds`, for the adapters
+  whose server can, with the rules both keep.
 - `errors`: why a model call failed.
 - `estimate`: a guess at a text's tokens, for when no provider has counted them.
 - `ollama`: the adapter for Ollama's native API.
@@ -12,7 +14,8 @@
   it that couldn't answer, before the first word, and `hands_on`, what counts as that
   word.
 - `wire`: reading a streamed answer under deadlines, shared by the adapters.
-- `cli`: `actio-llm`, to chat with a local model from the terminal.
+- `cli`: `actio-llm`, to chat with a local model, or have it embed texts, from the
+  terminal.
 """
 
 from actio_llm.breaker import Breaker, Call, Change, Failing
@@ -36,6 +39,7 @@ from actio_llm.chat import (
     Usage,
     User,
 )
+from actio_llm.embedding import Embedded, Embeds
 from actio_llm.errors import (
     FOR_NOW,
     ConnectionFailedError,
@@ -68,6 +72,8 @@ __all__ = [
     "ChatRequest",
     "ConnectionFailedError",
     "ContextOverflowError",
+    "Embedded",
+    "Embeds",
     "Failing",
     "Finish",
     "FinishReason",

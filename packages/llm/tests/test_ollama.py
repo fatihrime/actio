@@ -12,6 +12,7 @@ import zlib
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from contextlib import aclosing
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 import httpx2
@@ -22,8 +23,11 @@ from actio_llm import (
     ChatRequest,
     ConnectionFailedError,
     ContextOverflowError,
+    Embedded,
+    Embeds,
     Finish,
     FinishReason,
+    LLMError,
     LoadsAhead,
     ModelNotFoundError,
     MustCall,
@@ -239,6 +243,65 @@ async def test_loading_a_model_the_server_has_not_got_says_so(ollama_with: Any) 
         await ollama.load("no-such-model:1b", context_window=CONTEXT)
 
     assert caught.value.model == "no-such-model:1b"
+
+
+EMBEDDER = "bge-m3"  # the embedding cassettes' model: many languages, 1,024 numbers a text
+TEXTS = ["Velora Cycles opens at nine.", "Zincir yağı kasanın yanında satılır."]
+LONG_TEXT = " ".join(
+    f"Passage {number}: the quick brown fox jumps over the lazy dog." for number in range(200)
+)
+"""Some 2,800 tokens, where bge-m3 holds 2,048 of one text on Ollama 0.40.16."""
+
+
+async def test_describe_says_a_model_that_embeds_can(ollama_with: Any) -> None:
+    ollama, _ = ollama_with("embed_show")
+    info = await ollama.describe(EMBEDDER)
+
+    assert info.can("embedding")
+    assert not info.can("completion")
+    assert info.context_length == 8192
+
+
+async def test_texts_are_embedded_whole_one_vector_each_in_their_order(ollama_with: Any) -> None:
+    """The model is asked what it can do first, from its own cassette, and then sent the
+    texts. The request is the cassette's: the texts whole, `"truncate": false`, by which
+    the server refuses a text too long where it would cut it, and neither `options` nor
+    `dimensions`."""
+    ollama, tape = ollama_with("embed", shown="embed_show")
+    embedded = await ollama.embed(EMBEDDER, TEXTS)
+
+    assert embedded.vectors == tape.body["embeddings"]
+    assert [len(vector) for vector in embedded.vectors] == [1024, 1024]
+    assert embedded.input_tokens == tape.body["prompt_eval_count"]
+    assert tape.saved["request"] == {
+        "model": EMBEDDER,
+        "input": TEXTS,
+        "truncate": False,
+        "keep_alive": "5m",
+    }
+
+
+async def test_a_text_too_long_for_the_model_is_refused_not_cut(ollama_with: Any) -> None:
+    """By default Ollama would embed its first 2,048 tokens, and answer 200."""
+    ollama, tape = ollama_with("embed_too_long", shown="embed_show")
+    with pytest.raises(ContextOverflowError, match="exceeds the context length") as caught:
+        await ollama.embed(EMBEDDER, ["A short one.", LONG_TEXT])
+
+    assert tape.saved["status"] in (400, 413)
+    assert tape.saved["request"]["truncate"] is False
+    assert (caught.value.prompt_tokens, caught.value.context_window) == (None, None)
+    assert "Passage" not in str(caught.value)
+
+
+async def test_embedding_with_a_model_the_server_has_not_got_says_so(ollama_with: Any) -> None:
+    """What the model can do is asked first, and the server's 404 ends it there: no text
+    is sent."""
+    ollama, tape = ollama_with("embed_unknown_model")
+    with pytest.raises(ModelNotFoundError, match="not found") as caught:
+        await ollama.embed("no-such-model:1b", TEXTS)
+
+    assert caught.value.model == "no-such-model:1b"
+    assert tape.saved["path"] == "/api/show"
 
 
 # --- Responses written here ----------------------------------------------------------
@@ -975,6 +1038,370 @@ async def test_an_old_server_is_refused_before_a_load_is_sent(serve: Serve) -> N
     with pytest.raises(UnsupportedServerError):
         await serve(chat, version="0.31.2").load(MODEL, context_window=CONTEXT)
     assert asked == []
+
+
+# --- Embedding texts -----------------------------------------------------------------
+
+SHOWN_EMBEDDER: dict[str, Any] = {
+    "capabilities": ["embedding"],
+    "model_info": {"bert.context_length": 8192, "bert.embedding_length": 1024},
+}
+"""What Ollama 0.40.16 said bge-m3 can do, but what the adapter doesn't read."""
+SHOWN_CHAT_MODEL = json.loads((Path(__file__).parent / "fixtures/ollama/show.json").read_text())
+"""What the server said granite4:micro can do, recorded: no `embedding`."""
+SECRET = "MARKER 0.4242"
+"""A text sent, which no error's text may quote."""
+
+
+def embedding(answer: Handler, asked: list[str] | None = None) -> Handler:
+    """A server whose models embed: `/api/show` says so, and `answer` answers the rest.
+    Each path asked goes into `asked`."""
+
+    def route(request: httpx2.Request) -> httpx2.Response:
+        if asked is not None:
+            asked.append(request.url.path)
+        if request.url.path == "/api/show":
+            return httpx2.Response(200, json=SHOWN_EMBEDDER)
+        return answer(request)
+
+    return route
+
+
+def vectors(*given: Any, **more: Any) -> Handler:
+    """Answers `/api/embed` with `given` as its embeddings, and `more` beside them."""
+    return lambda _request: httpx2.Response(
+        200, json={"model": EMBEDDER, "embeddings": list(given), **more}
+    )
+
+
+async def test_both_adapters_can_embed() -> None:
+    async with httpx2.AsyncClient(base_url="http://ollama.test") as client:
+        assert isinstance(Ollama(client), Embeds)
+        assert isinstance(OpenAICompatible(client, provider="Lab"), Embeds)
+
+
+async def test_a_model_that_cant_embed_is_never_sent_texts(serve: Serve) -> None:
+    """Measured on Ollama 0.40.16: a chat model's name at `/api/embed` was answered 501,
+    and the model was loaded with another window afterwards, so that the next question's
+    load took 1.37 s. So it is asked what it can do, and each time: it may be another
+    model by the next."""
+    asked: list[str] = []
+
+    def route(request: httpx2.Request) -> httpx2.Response:
+        asked.append(request.url.path)
+        if request.url.path == "/api/show":
+            return httpx2.Response(200, content=SHOWN_CHAT_MODEL["body"].encode())
+        raise AssertionError(f"the adapter asked {request.url.path}")
+
+    ollama = serve(route)
+    for _ in range(2):
+        with pytest.raises(
+            UnsupportedFeatureError, match="'granite4:micro' on Ollama can't embed texts"
+        ):
+            await ollama.embed(MODEL, TEXTS)
+
+    assert asked == ["/api/show", "/api/show"]
+
+
+async def test_a_model_that_embeds_is_asked_about_once_while_its_texts_are_taken(
+    serve: Serve,
+) -> None:
+    asked: list[str] = []
+    ollama = serve(embedding(vectors([0.6, 0.8]), asked))
+
+    await ollama.embed(EMBEDDER, ["one"])
+    await ollama.embed(EMBEDDER, ["two"])
+
+    assert asked == ["/api/show", "/api/embed", "/api/embed"]
+
+
+@pytest.mark.parametrize(
+    ("status", "error"),
+    [(501, ProviderError), (404, ModelNotFoundError), (400, RequestRejectedError)],
+    ids=["the server failed at it", "the model is gone", "the server refused it"],
+)
+async def test_a_model_whose_texts_the_server_refused_is_asked_about_again(
+    serve: Serve, status: int, error: type[LLMError]
+) -> None:
+    """The name may be another model's by now, a chat model's among them, which one
+    request of texts loads anew: so it isn't sent more on what was known of it."""
+    asked: list[str] = []
+    ollama = serve(embedding(lambda _request: httpx2.Response(status, json={"error": "no"}), asked))
+
+    for _ in range(2):
+        with pytest.raises(error):
+            await ollama.embed(EMBEDDER, ["one"])
+
+    assert asked == ["/api/show", "/api/embed", "/api/show", "/api/embed"]
+
+
+@pytest.mark.parametrize(
+    ("status", "said", "error"),
+    [
+        (413, "the input length exceeds the context length", ContextOverflowError),
+        (503, "busy", ProviderUnavailableError),
+    ],
+    ids=["a text too long", "the server too busy"],
+)
+async def test_a_model_stays_known_after_what_says_nothing_of_it(
+    serve: Serve, status: int, said: str, error: type[LLMError]
+) -> None:
+    """A text too long is the text's fault, and a server too busy says nothing of its
+    models: neither costs the next texts a question about the model."""
+    asked: list[str] = []
+    ollama = serve(embedding(lambda _request: httpx2.Response(status, json={"error": said}), asked))
+
+    for _ in range(2):
+        with pytest.raises(error):
+            await ollama.embed(EMBEDDER, ["one"])
+
+    assert asked == ["/api/show", "/api/embed", "/api/embed"]
+
+
+async def test_an_old_server_is_refused_before_texts_or_a_question_about_the_model(
+    serve: Serve,
+) -> None:
+    """An older Ollama may ignore `"truncate": false`, which would bring the cut without
+    a word back: so its version is asked first, as before a chat."""
+    asked: list[str] = []
+    ollama = serve(embedding(vectors([0.6, 0.8]), asked), version="0.31.2")
+
+    with pytest.raises(UnsupportedServerError, match=r"0\.31\.2 is older than 0\.40\.0"):
+        await ollama.embed(EMBEDDER, ["one"])
+
+    assert asked == []
+
+
+async def test_the_request_is_the_texts_whole_and_nothing_else(serve: Serve) -> None:
+    """No `options`: a request that named a window loaded the model anew with it, which
+    the chat model's next load let go. No `dimensions`: the model's own length."""
+    sent: list[dict[str, Any]] = []
+
+    def answer(request: httpx2.Request) -> httpx2.Response:
+        sent.append(json.loads(request.content))
+        return httpx2.Response(200, json={"embeddings": [[0.6, 0.8], [0.8, 0.6]]})
+
+    await serve(embedding(answer), keep_alive="30m").embed(EMBEDDER, TEXTS)
+
+    assert sent == [{"model": EMBEDDER, "input": TEXTS, "truncate": False, "keep_alive": "30m"}]
+
+
+@pytest.mark.parametrize(
+    ("texts", "error", "said"),
+    [
+        ([SECRET, " \t\n"], ValueError, "text 1 is empty, or white space alone: nothing to embed"),
+        ([SECRET, ""], ValueError, "text 1 is empty, or white space alone: nothing to embed"),
+        ("Velora Cycles", TypeError, "the texts are one str, which would be embedded letter by"),
+        ([SECRET, 7], TypeError, "text 1 is no str"),
+    ],
+    ids=["white space alone", "an empty text", "one str", "a number among them"],
+)
+async def test_texts_that_cant_be_embedded_are_refused_before_anything_is_sent(
+    texts: Any, error: type[Exception], said: str
+) -> None:
+    """Not even the version check: whatever is asked fails the test. A text is named by
+    its place, and never quoted."""
+
+    def fail(request: httpx2.Request) -> httpx2.Response:
+        raise AssertionError(f"the adapter asked {request.url.path}")
+
+    async with httpx2.AsyncClient(
+        base_url="http://ollama.test", transport=httpx2.MockTransport(fail)
+    ) as client:
+        with pytest.raises(error) as caught:
+            await Ollama(client).embed(EMBEDDER, texts)
+
+    assert str(caught.value).startswith(said)
+    assert "MARKER" not in str(caught.value)
+
+
+async def test_no_texts_send_nothing_and_get_nothing() -> None:
+    def fail(request: httpx2.Request) -> httpx2.Response:
+        raise AssertionError(f"the adapter asked {request.url.path}")
+
+    async with httpx2.AsyncClient(
+        base_url="http://ollama.test", transport=httpx2.MockTransport(fail)
+    ) as client:
+        assert await Ollama(client).embed(EMBEDDER, []) == Embedded([], 0)
+
+
+@pytest.mark.parametrize("status", [413, 400])
+async def test_a_text_too_long_is_refused_whichever_status_says_so(
+    serve: Serve, status: int
+) -> None:
+    """Ollama 0.40.16 answered 413 for texts of about 2,080 and 2,450 tokens, and 400
+    with the same words for texts of 4,900 to 9,800. A chat's refusal of a prompt that
+    doesn't fit is as it was (`test_a_prompt_that_does_not_fit_is_refused_not_cut`)."""
+    refused = '{"error":"the input length exceeds the context length"}'
+    ollama = serve(embedding(lambda _request: httpx2.Response(status, content=refused.encode())))
+
+    with pytest.raises(ContextOverflowError) as caught:
+        await ollama.embed(EMBEDDER, [SECRET])
+
+    assert (caught.value.prompt_tokens, caught.value.context_window) == (None, None)
+    assert "MARKER" not in str(caught.value)
+
+
+WRONG_ANSWERS = {
+    "no embeddings": (b'{"model": "bge-m3"}', "Ollama sent no list of vectors"),
+    "embeddings that are no list": (b'{"embeddings": "0.4242"}', "Ollama sent no list of vectors"),
+    "one vector for two texts": (b'{"embeddings": [[0.4242, 0.5]]}', "1 vectors for 2 texts"),
+    "three vectors for two texts": (
+        b'{"embeddings": [[0.4242], [0.4242], [0.4242]]}',
+        "3 vectors for 2 texts",
+    ),
+    "a vector with no number": (
+        b'{"embeddings": [[0.4242], []]}',
+        "vector 1 as no list of numbers",
+    ),
+    "a vector that is a string": (
+        b'{"embeddings": [[0.4242], "0.4242"]}',
+        "vector 1 as no list of numbers",
+    ),
+    "a vector that is null": (b'{"embeddings": [null, [0.4242]]}', "vector 0 as no list"),
+    "a string among the numbers": (
+        b'{"embeddings": [[0.4242, "0.5"], [0.4242, 0.5]]}',
+        "vector 0 with 1 of its 2 values no finite number",
+    ),
+    "a yes among the numbers": (
+        b'{"embeddings": [[0.4242, 0.5], [true, 0.5]]}',
+        "vector 1 with 1 of its 2 values",
+    ),
+    "a null among the numbers": (
+        b'{"embeddings": [[0.4242, null], [0.4242, 0.5]]}',
+        "vector 0 with 1 of its 2 values",
+    ),
+    "NaN written bare": (
+        b'{"embeddings": [[0.4242, NaN], [0.4242, 0.5]]}',
+        "vector 0 with 1 of its 2 values",
+    ),
+    "an infinity written bare": (
+        b'{"embeddings": [[0.4242, 0.5], [-Infinity, Infinity]]}',
+        "vector 1 with 2 of its 2 values",
+    ),
+    "a whole number too large for a float": (
+        b'{"embeddings": [[0.4242, 1' + b"0" * 400 + b"], [0.4242, 0.5]]}",
+        "vector 0 with 1 of its 2 values",
+    ),
+    "vectors of two lengths": (
+        b'{"embeddings": [[0.4242, 0.5], [0.4242, 0.5, 0.25]]}',
+        "vector 1 of 3 numbers, and vector 0 of 2",
+    ),
+}
+
+
+@pytest.mark.parametrize("wrong", WRONG_ANSWERS)
+async def test_an_answer_that_isnt_one_vector_of_numbers_for_each_text_is_the_providers_error(
+    serve: Serve, wrong: str
+) -> None:
+    """Said by counts and places: never a text sent, nor a number of a vector."""
+    body, said = WRONG_ANSWERS[wrong]
+    ollama = serve(embedding(lambda _request: httpx2.Response(200, content=body)))
+
+    with pytest.raises(ProviderError) as caught:
+        await ollama.embed(EMBEDDER, [SECRET, "MARKER two"])
+
+    assert type(caught.value) is ProviderError
+    assert str(caught.value).startswith("Ollama sent ")
+    assert said in str(caught.value)
+    assert "MARKER" not in str(caught.value)
+    assert "4242" not in str(caught.value)
+
+
+async def test_whole_numbers_a_server_writes_come_out_as_floats(serve: Serve) -> None:
+    embedded = await serve(embedding(vectors([1, 0], [0, -1]))).embed(EMBEDDER, ["one", "two"])
+
+    assert embedded.vectors == [[1.0, 0.0], [0.0, -1.0]]
+    assert {type(number) for vector in embedded.vectors for number in vector} == {float}
+
+
+@pytest.mark.parametrize(
+    ("counted", "tokens"),
+    [({"prompt_eval_count": 7}, 7), ({"prompt_eval_count": 0}, 0), ({}, None)]
+    + [({"prompt_eval_count": wrong}, None) for wrong in (True, -1, 2.5, "7", None)],
+)
+async def test_what_the_server_counted_is_said_when_it_is_a_count(
+    serve: Serve, counted: dict[str, Any], tokens: int | None
+) -> None:
+    embedded = await serve(embedding(vectors([0.6, 0.8], **counted))).embed(EMBEDDER, ["one"])
+
+    assert embedded.input_tokens == tokens
+
+
+async def test_texts_are_waited_for_longer_than_a_small_call() -> None:
+    """Many texts take seconds: 64 passages took 7.3 s, measured, where the catalog gives
+    a small call 3. Here the server takes longer than the small calls' time, and less
+    than the texts' own. A real connection: only the HTTP client's own transport keeps
+    its read timeout."""
+
+    async def answer(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        while True:
+            try:
+                head = (await reader.readuntil(b"\r\n\r\n")).lower()
+            except asyncio.IncompleteReadError:
+                break  # the client closed the connection
+            await reader.readexactly(int(head.split(b"content-length: ")[1].split(b"\r\n")[0]))
+            if head.startswith(b"post /api/embed "):
+                await asyncio.sleep(0.4)  # embedding
+                body = json.dumps({"embeddings": [[0.6, 0.8]], "prompt_eval_count": 3}).encode()
+            else:
+                body = json.dumps(SHOWN_EMBEDDER).encode()
+            writer.write(
+                b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n"
+                b"content-length: %d\r\n\r\n%b" % (len(body), body)
+            )
+            await writer.drain()
+        writer.close()
+        await writer.wait_closed()
+
+    server = await asyncio.start_server(answer, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    # A tenth of a second for the small call before it, what the model can do, which a
+    # busy machine answers late; the texts' answer comes after four times that.
+    patience = Timeouts(request_s=0.1, first_event_s=3.0)
+    async with (
+        asyncio.timeout(5),
+        server,
+        httpx2.AsyncClient(base_url=f"http://127.0.0.1:{port}") as client,
+    ):
+        embedded = await Ollama(client, timeouts=patience, check_version=False).embed(
+            EMBEDDER, ["one"]
+        )
+
+    assert embedded == Embedded([[0.6, 0.8]], 3)
+
+
+@pytest.mark.parametrize(
+    "timeouts",
+    [Timeouts(request_s=0.05, first_event_s=0.2), Timeouts(first_event_s=5.0, answer_s=0.2)],
+    ids=["the time to begin is the shorter", "the time for an answer is the shorter"],
+)
+async def test_texts_are_given_as_long_as_a_load_ahead_and_no_longer(timeouts: Timeouts) -> None:
+    """The shorter of the time to begin an answer and the time for a whole one, from the
+    moment they are sent: a server still silent then is away, and the test bounds when
+    it is said, which is never the other time, three seconds and more here."""
+
+    async def route(request: httpx2.Request) -> httpx2.Response:
+        if request.url.path == "/api/show":
+            return httpx2.Response(200, json=SHOWN_EMBEDDER)
+        await asyncio.Event().wait()  # nothing sets it: only a cancellation ends this
+        return httpx2.Response(500)
+
+    loop = asyncio.get_running_loop()
+    async with httpx2.AsyncClient(
+        base_url="http://ollama.test", transport=httpx2.MockTransport(route)
+    ) as client:
+        ollama = Ollama(client, timeouts=timeouts, check_version=False)
+        began = loop.time()
+        with pytest.raises(
+            ProviderUnavailableError, match=r"Ollama didn't answer /api/embed within 0\.2 s"
+        ) as caught:
+            async with asyncio.timeout(PATIENCE_S):
+                await ollama.embed(EMBEDDER, [SECRET])
+
+    assert type(caught.value) is ProviderUnavailableError
+    assert 0.2 <= loop.time() - began < 1.0
+    assert "MARKER" not in str(caught.value)
 
 
 # --- Time ----------------------------------------------------------------------------
