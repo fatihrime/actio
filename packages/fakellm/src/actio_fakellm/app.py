@@ -1,4 +1,5 @@
-"""The fakellm app: OpenAI's Chat Completions API with predictable answers.
+"""The fakellm app: OpenAI's Chat Completions API with predictable answers, and its
+Embeddings API with predictable vectors.
 
 Every reply of `fake-chat` echoes the last user message as "Echo: <text>". Each word,
 with the whitespace after it, counts as one token. A test can therefore predict every
@@ -47,13 +48,33 @@ call a tool therefore gets a plain answer on its next step, instead of the same 
 call again. When the request's earlier answers send calls back with their thoughts'
 signatures, the echo names them after the result, in order: "Echo: 18 degrees Signed:
 c2ln". So a test sees what a client sent back, from the reply alone.
+
+`POST /v1/embeddings` gives each text a vector made of its words alone (`vector_of`), the
+same in every process and on every machine: the words are the text's runs of word
+characters, Unicode's, so that Turkish words count, each lower-cased, with Turkish's
+dotted and dotless i as one letter and a letter and its accent as one character,
+however they were typed (`words_of`); each word adds 1 or -1 at eight places of the
+vector, places and signs taken from the SHA-256 digest of the word, never from Python's
+`hash`, which differs from process to process; and the sum is scaled to length 1. A text
+without a word, or whose words cancel out, gets one fixed vector of length 1. So the same
+text always gives the same vector, the order of its words and their case change nothing,
+"İZMİR" and "izmir" included, and two texts that share words are nearer by cosine
+than two that share none, but where the places of two words meet, which at 1,024 numbers
+is rare: a test of a search can say beforehand which text is nearest. Every name the
+fake serves embeds; no directive applies to a text, which is only words. A text's tokens
+are counted as a message's are.
 """
 
 import asyncio
+import base64
+import hashlib
 import itertools
 import json
+import math
 import re
+import struct
 import time
+import unicodedata
 from collections.abc import AsyncIterator, Callable, Collection, Iterable
 from dataclasses import dataclass, field
 
@@ -71,6 +92,10 @@ from actio_fakellm.schemas import (
     Choice,
     ChunkChoice,
     Delta,
+    Embedding,
+    EmbeddingList,
+    EmbeddingRequest,
+    EmbeddingUsage,
     ErrorDetail,
     ErrorResponse,
     ExtraContent,
@@ -104,6 +129,13 @@ _CODE = re.compile(r"[\w-]+")
 """An error's code: one word."""
 _FRAGMENT = 12
 """How many characters of a tool call's arguments each stream chunk carries."""
+_WORD = re.compile(r"\w+")
+"""A word of a text to embed: a run of word characters, Unicode's."""
+_PLACES = 8
+"""How many places of a vector each word adds to: the digest's 32 bytes, 4 a place."""
+_DOT_ABOVE = "̇"
+"""The dot Python's `lower` writes after the "i" it makes of Turkish's dotted capital
+"İ": taken out, so that the word is the one typed in small letters (`words_of`)."""
 
 
 class ScriptError(ValueError):
@@ -251,7 +283,62 @@ def create_app(
             chunks.append(chunk())
         return _stream(chunks, script, finished=True)
 
+    @app.post("/v1/embeddings", response_model=None)
+    async def embeddings(request: EmbeddingRequest) -> EmbeddingList | JSONResponse:
+        if request.model not in served:
+            message = f"The model `{request.model}` does not exist."
+            return _error(404, message, param="model", code="model_not_found")
+        texts = [request.input] if isinstance(request.input, str) else request.input
+        vectors = [vector_of(text, request.dimensions) for text in texts]
+        tokens = sum(_count_tokens(text) for text in texts)
+        return EmbeddingList(
+            data=[
+                Embedding(index=index, embedding=_encoded(vector, request.encoding_format))
+                for index, vector in enumerate(vectors)
+            ],
+            model=request.model,
+            usage=EmbeddingUsage(prompt_tokens=tokens, total_tokens=tokens),
+        )
+
     return app
+
+
+def words_of(text: str) -> list[str]:
+    """The words of a text to embed, each as it counts: the runs of word characters of
+    the text with each letter and its accent as one character (Unicode's form NFC, so
+    that "café" is one word however it was typed), lower-cased, and with Turkish's two
+    letters i folded into one. Python's `lower` knows no language: it leaves the dotless
+    "ı" as it is, and makes of the dotted capital "İ" an "i" and a dot above of its own.
+    Without the folding, "İZMİR", "İzmir", "izmir" and "IZMIR" would be four words."""
+    composed = unicodedata.normalize("NFC", text)
+    return [
+        word.lower().replace(_DOT_ABOVE, "").replace("ı", "i") for word in _WORD.findall(composed)
+    ]
+
+
+def vector_of(text: str, dimensions: int = 1024) -> list[float]:
+    """The vector of `text`, of `dimensions` numbers, from its words alone (`words_of`):
+    each word adds 1 or -1 at `_PLACES` places, each place and sign from 4 bytes of the
+    word's SHA-256 digest, and the sum is scaled to length 1. A text without a word, or
+    whose words cancel out, is the first place alone."""
+    sums = [0] * dimensions
+    for word in words_of(text):
+        digest = hashlib.sha256(word.encode()).digest()
+        for start in range(0, 4 * _PLACES, 4):
+            drawn = int.from_bytes(digest[start : start + 4], "little")
+            sums[(drawn >> 1) % dimensions] += 1 if drawn & 1 else -1
+    length = math.sqrt(sum(value * value for value in sums))
+    if length == 0:
+        return [1.0] + [0.0] * (dimensions - 1)
+    return [value / length for value in sums]
+
+
+def _encoded(vector: list[float], encoding: str) -> list[float] | str:
+    """A vector as an answer writes it: its numbers, or with `base64`, the base64 of its
+    numbers as little-endian 32-bit floats, as OpenAI's API writes them."""
+    if encoding == "float":
+        return vector
+    return base64.b64encode(struct.pack(f"<{len(vector)}f", *vector)).decode("ascii")
 
 
 def read_script(request: ChatCompletionRequest, *, served: Collection[str]) -> Script:

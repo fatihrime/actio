@@ -1,4 +1,5 @@
-"""The part of OpenAI's Chat Completions wire format that fakellm speaks.
+"""The part of OpenAI's Chat Completions wire format that fakellm speaks, and of its
+Embeddings API.
 
 Requests accept and ignore fields the fake doesn't use (temperature, tools, ...), as
 OpenAI-compatible servers do. Responses send unset fields as explicit nulls, except the
@@ -6,7 +7,7 @@ ones marked `_OMITTED`: reasoning, tool calls and a call's thought signature app
 in replies that have them, as on real servers.
 """
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -153,6 +154,41 @@ class Model(BaseModel):
 class ModelList(BaseModel):
     object: Literal["list"] = "list"
     data: list[Model]
+
+
+type Text = Annotated[str, Field(min_length=1)]
+"""A text to embed: an empty one is refused, as OpenAI's API refuses it."""
+
+
+class EmbeddingRequest(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    model: str
+    input: Text | Annotated[list[Text], Field(min_length=1)]
+    """One text, or a list of them, one at the least."""
+    encoding_format: Literal["float", "base64"] = "float"
+    dimensions: int = Field(default=1024, ge=1, le=4096, strict=True)
+    """How many numbers each vector has: 1,024 unless asked, as `bge-m3` gives."""
+
+
+class Embedding(BaseModel):
+    object: Literal["embedding"] = "embedding"
+    index: int
+    embedding: list[float] | str
+    """The numbers, or with `"encoding_format": "base64"` their base64, as little-endian
+    32-bit floats."""
+
+
+class EmbeddingUsage(BaseModel):
+    prompt_tokens: int
+    total_tokens: int
+
+
+class EmbeddingList(BaseModel):
+    object: Literal["list"] = "list"
+    data: list[Embedding]
+    model: str
+    usage: EmbeddingUsage
 
 
 class ErrorDetail(BaseModel):

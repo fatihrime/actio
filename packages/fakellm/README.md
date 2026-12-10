@@ -22,8 +22,12 @@ Point any OpenAI-compatible client at `http://127.0.0.1:8100/v1`. To try it in a
 - `max_completion_tokens` (or the older `max_tokens`) cuts the reply short and sets `finish_reason` to `length`.
 - Unknown models get a 404 and invalid requests a 400, both in OpenAI's error format.
 - `GET /v1/models` lists the served models, and `GET /healthz` reports `ok`.
+- **`POST /v1/embeddings` turns texts into vectors,** under every name the fake serves, in OpenAI's form: `input`, one text or a list of them, none empty; `encoding_format`, `float` unless it says `base64`, the numbers as little-endian 32-bit floats; and `dimensions`, how many numbers a vector has, from 1 to 4,096, 1,024 unless asked, as `bge-m3` gives. `usage` counts the texts' tokens as a chat's are counted.
+    - **A vector is made of the text's words alone,** the same in every process and on every machine. The words are the text's runs of word characters, Unicode's, so Turkish words count, each lower-cased, with Turkish's dotted and dotless i as one letter, which Python's `lower` alone keeps apart, and a letter and its accent as one character, however they were typed: `İZMİR`, `IZMIR` and `ızmır` are the word `izmir`. Each word adds 1 or -1 at eight places of the vector, the places and the signs taken from the SHA-256 digest of the word, never from Python's own `hash`, which differs from process to process; the sum is scaled to length 1. A text without a word, or whose words cancel out, gets one fixed vector of length 1, its first number 1.
+    - **So a test of a search can say beforehand which text is nearest:** the same text always gives the same vector; the order of its words and their case change nothing; and two texts that share words are nearer by cosine than two that share none, but where the places of two words meet, which at 1,024 numbers is rare.
+    - **No directive applies to a text:** `[[fail: 503]] hello` is embedded as the words `fail 503 hello`.
 
-The official `openai` SDK is tested against it, including its tool calls, a call's thought signature handed back, its rate-limit error and the error a stream ends with.
+The official `openai` SDK is tested against it, including its tool calls, a call's thought signature handed back, its rate-limit error, the error a stream ends with, and its embeddings, which it asks for as `base64` unless told otherwise.
 
 ## Scripting a reply
 
