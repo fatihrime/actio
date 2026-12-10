@@ -622,6 +622,80 @@ def test_the_documents_read_before_are_embedded_after_the_migration_that_embeds_
         assert connection.execute(QUEUED).fetchall() == []
 
 
+CONVERSATION_ID = "01900000-0000-7000-8000-000000000031"
+QUESTION_ID = "01900000-0000-7000-8000-000000000032"
+DOCUMENT_ID = "01900000-0000-7000-8000-000000000033"
+
+ATTACH = (
+    "INSERT INTO attachments (conversation_id, message_id, document_id, position)"
+    " VALUES (%s, %s, %s, %s)"
+)
+
+KEPT_AT_0022 = (
+    "SELECT (SELECT count(*) FROM documents), (SELECT count(*) FROM conversations),"
+    " (SELECT count(*) FROM messages)"
+)
+"""How many documents, conversations and messages there are."""
+
+
+def test_attachments_come_with_their_migration_and_go_with_it(database_url: str) -> None:
+    """Migration 0023 makes `attachments`, empty: nothing was attached before. An
+    attachment's question is a message of the conversation it names, and its position
+    is from 0; it goes with its document and with its message. Going back drops the
+    table, its rows with it, and keeps the documents, the conversations and their
+    messages; going forward again makes it, empty."""
+    schema.upgrade(database_url)
+    schema.downgrade(database_url, "0022")
+    with psycopg.connect(database_url) as connection:
+        connection.execute(
+            "INSERT INTO users (id, is_guest, created_at, email, password_hash)"
+            " VALUES (%s, false, now(), 'deniz@example.com', 'a hash')",
+            (DENIZ_ID,),
+        )
+        connection.execute(
+            "INSERT INTO documents (id, user_id, name, kind, byte_count, uploaded_at, state)"
+            " VALUES (%s, %s, 'handbook.md', 'text', 5, now(), 'ready')",
+            (DOCUMENT_ID, DENIZ_ID),
+        )
+        connection.execute(
+            "INSERT INTO conversations (id, user_id, title, title_by, created_at,"
+            " last_active_at) VALUES (%s, %s, 'Chain', 'question', now(), now())",
+            (CONVERSATION_ID, DENIZ_ID),
+        )
+        connection.execute(
+            "INSERT INTO messages (id, conversation_id, role, parts, created_at)"
+            """ VALUES (%s, %s, 'user', '[{"type": "text", "text": "Chain?"}]', now())""",
+            (QUESTION_ID, CONVERSATION_ID),
+        )
+
+    schema.upgrade(database_url)
+
+    with psycopg.connect(database_url) as connection:
+        assert connection.execute("SELECT count(*) FROM attachments").fetchone() == (0,)
+        with pytest.raises(psycopg.errors.CheckViolation, match="position_from_0"):
+            connection.execute(ATTACH, (CONVERSATION_ID, QUESTION_ID, DOCUMENT_ID, -1))
+        connection.rollback()
+        with pytest.raises(psycopg.errors.ForeignKeyViolation, match="messages"):
+            connection.execute(ATTACH, (str(uuid.uuid4()), QUESTION_ID, DOCUMENT_ID, 0))
+        connection.rollback()
+        connection.execute(ATTACH, (CONVERSATION_ID, QUESTION_ID, DOCUMENT_ID, 0))
+        connection.commit()
+        connection.execute("DELETE FROM documents")
+        assert connection.execute("SELECT count(*) FROM attachments").fetchone() == (0,)
+        connection.rollback()
+        connection.execute("DELETE FROM messages")
+        assert connection.execute("SELECT count(*) FROM attachments").fetchone() == (0,)
+        connection.rollback()
+    schema.downgrade(database_url, "0022")
+    with psycopg.connect(database_url) as connection:
+        assert connection.execute("SELECT to_regclass('attachments')").fetchone() == (None,)
+        assert connection.execute(KEPT_AT_0022).fetchone() == (1, 1, 1)
+    assert schema.upgrade(database_url) == schema.head()
+    with psycopg.connect(database_url) as connection:
+        assert connection.execute("SELECT count(*) FROM attachments").fetchone() == (0,)
+        assert connection.execute(KEPT_AT_0022).fetchone() == (1, 1, 1)
+
+
 ALEMBIC_INI = Path(__file__).resolve().parents[1] / "alembic.ini"
 """The configuration `make migration` writes a new migration through."""
 

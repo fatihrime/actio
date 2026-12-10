@@ -197,7 +197,7 @@ containers = ["actio"]
 # `chat` is above `identity` because a conversation belongs to an account: its table
 # points at theirs. It is above `usage` because a turn is paid for: recording one writes
 # the ledger too. It is above `knowledge`, the documents an account uploads, because a
-# turn will answer from a conversation's documents; `knowledge` is above `identity`
+# turn answers from the documents attached on its branch; `knowledge` is above `identity`
 # because a document belongs to an account: its table points at theirs. `catalog`, the
 # models on offer, `identity` and `usage` have nothing to do with each other, which `|`
 # says: none imports another.

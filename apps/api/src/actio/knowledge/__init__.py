@@ -7,7 +7,9 @@
   back, and the job that reads what it holds;
 - `reading`: a file read in a process of its own, and its text cut into passages;
 - `embedding`: what is embedded of a passage, and the job that embeds a document's
-  passages, a batch a run.
+  passages, a batch a run;
+- `search`: the passages of some documents a question is about, ranked by their vectors
+  and by their words, and the two rankings fused.
 
 Nothing here knows about HTTP: the routes are in `actio.api.documents`. Of accounts it
 knows one thing: a document belongs to one, so its table points at theirs.

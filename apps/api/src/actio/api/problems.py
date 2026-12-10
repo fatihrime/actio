@@ -212,7 +212,11 @@ class ProblemDocument(Described):
     models that cost nothing), `at_once` (429: how many answers the plan allows to be
     written at once), `model` and `model_status` (503: the model that can't answer),
     `model` alone (429: the model asked, when no model that could answer can take the
-    message right now), `turn_id` and `turn_status` (409: the turn in the way)."""
+    message right now), `turn_id` and `turn_status` (409: the turn in the way),
+    `document_id` (404 and 409: the document a message brings that is wrong) and with it
+    `document_state` (409: where that document is), and `passages` and
+    `passages_at_most` (409: how many passages the documents of a message's branch
+    have, with those it brings, and how many one answer is searched among at the most)."""
 
     model_config = ConfigDict(title="Problem", extra="allow")
 

@@ -1,5 +1,5 @@
-"""The tables behind conversations: the conversations, their messages, and the turns
-in which a model answered."""
+"""The tables behind conversations: the conversations, their messages, the turns in
+which a model answered, and the documents a question brought."""
 
 import uuid
 from datetime import datetime
@@ -21,6 +21,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from actio.core.database import Base
 from actio.identity.models import User
+from actio.knowledge.models import Document
 
 Role = Literal["user", "assistant"]
 TurnStatus = Literal["running", "completed", "stopped", "failed", "interrupted"]
@@ -205,3 +206,41 @@ class Turn(Base):
     server said no count with its first piece, wherever `first_word_at` is empty, and
     for the turns recorded before it was kept."""
     finished_at: Mapped[datetime | None]
+
+
+class Attachment(Base):
+    """A document a question brought (ADR 0058): the question, by its conversation and
+    its id, the document, and where it stands among those the question brought. A turn
+    answers from the documents attached to any message of its branch, the question's
+    own included, and from none beside it.
+
+    It goes with its message, and so with its conversation, and with its document:
+    nothing else of a search is kept, no vector of a question and no passage shown."""
+
+    __tablename__ = "attachments"
+    __table_args__ = (
+        # The question is a message of the conversation named beside it.
+        ForeignKeyConstraint(
+            ["conversation_id", "message_id"],
+            ["messages.conversation_id", "messages.id"],
+            ondelete="CASCADE",
+        ),
+        CheckConstraint("position >= 0", name="position_from_0"),
+        # For a document's delete, which takes its attachments, and for the
+        # conversations that hold a document.
+        Index(None, "document_id"),
+        # For the look before a turn: whether a conversation has any.
+        Index(None, "conversation_id"),
+    )
+
+    conversation_id: Mapped[uuid.UUID]
+    message_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    """The question that brought the document."""
+    # The documents' table is named through its class, not as the text "documents.id":
+    # so loading this module loads that one.
+    document_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey(Document.id, ondelete="CASCADE"), primary_key=True
+    )
+    position: Mapped[int]
+    """Where the document stands among those its question brought, in the question's
+    order, from 0."""

@@ -984,7 +984,7 @@
           "conversations"
         ],
         "summary": "Start Turn",
-        "description": "Ask a model something, and stream its answer.\n\nWhen the model can't answer before its first word, a model asked in its place does,\nas `GET /api/models` lists them (`then`). The turn is the asked model's all the\nsame, and costs what a question to it costs: its `answered_by` says which model\nwrote the answer.\n\nThe answer is written whether or not this response is read to its end. To stop it,\ncancel the turn: closing the connection doesn't.",
+        "description": "Ask a model something, and stream its answer.\n\nWhen the model can't answer before its first word, a model asked in its place does,\nas `GET /api/models` lists them (`then`). The turn is the asked model's all the\nsame, and costs what a question to it costs: its `answered_by` says which model\nwrote the answer.\n\nThe answer is written whether or not this response is read to its end. To stop it,\ncancel the turn: closing the connection doesn't.\n\nA question may bring documents of yours (`documents`). The answer to it, and to\nevery later question of its branch, is then written from passages of the documents\nthe branch's questions brought, found for each question by its meaning and by its\nwords, which the model is shown before the question. A question answered again is\nsearched for in the documents of its branch.",
         "operationId": "start_turn",
         "parameters": [
           {
@@ -1025,8 +1025,18 @@
               }
             }
           },
+          "403": {
+            "description": "This installation can't answer from documents, having no model that embeds texts, and the message brings documents, or the conversation has some. Nothing is kept.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "404": {
-            "description": "No such conversation, or no such message in it.",
+            "description": "No such conversation, or no such message in it; or no document of yours that the message brings, which `document_id` names. Nothing is kept.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1036,7 +1046,7 @@
             }
           },
           "409": {
-            "description": "The message was sent before, or an answer is still being written.",
+            "description": "The message was sent before, or an answer is still being written. Or a document the message brings isn't ready, still being read or never to be read: `document_id` names it and `document_state` says where it is. Or the documents of the message's branch, with those it brings, have more passages than one answer is searched among: `passages` says how many they have, and `passages_at_most` how many at the most. Nothing is kept.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1056,7 +1066,7 @@
             }
           },
           "503": {
-            "description": "The model can't answer right now, nor can any model asked in its place: `model_status` says why the model itself can't. Or messages, or usage, can't be counted right now, or an answer couldn't be read along with.",
+            "description": "The model can't answer right now, nor can any model asked in its place: `model_status` says why the model itself can't. Or messages, or usage, can't be counted right now, or an answer couldn't be read along with. Or the conversation's documents can't be searched for the message right now, and it isn't answered without them.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4822,6 +4832,16 @@
             "maxItems": 16,
             "minItems": 1,
             "title": "Parts"
+          },
+          "documents": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "maxItems": 10,
+            "title": "Documents",
+            "description": "The ids of documents of yours the question brings, from `GET /api/documents`, at\nmost 10, each once and each `ready`. The answer to it is found in their passages and\nin those of the documents earlier questions of its branch brought, and so are the\nanswers to the later questions of the branch. Left out: none."
           }
         },
         "additionalProperties": false,
@@ -6600,7 +6620,7 @@
       },
       "Problem": {
         "additionalProperties": true,
-        "description": "An error, as RFC 9457 problem details. Every error this API answers looks like\nthis, but under `/v1/`, where it is OpenAI's (`OpenAIErrorResponse`), and on\n`/v1/messages` and below it, where it is Anthropic's (`AnthropicErrorResponse`). Some\ncarry more members: `errors` (422: what is wrong with the request, and where; and 403, a\npassword that is wrong, by the member that holds it),\n`retry_after` (429: seconds to wait), `window`, `resets_at` and `alternatives`\n(429: the usage limit that is reached, when it starts over, and the\nmodels that cost nothing), `at_once` (429: how many answers the plan allows to be\nwritten at once), `model` and `model_status` (503: the model that can't answer),\n`model` alone (429: the model asked, when no model that could answer can take the\nmessage right now), `turn_id` and `turn_status` (409: the turn in the way).",
+        "description": "An error, as RFC 9457 problem details. Every error this API answers looks like\nthis, but under `/v1/`, where it is OpenAI's (`OpenAIErrorResponse`), and on\n`/v1/messages` and below it, where it is Anthropic's (`AnthropicErrorResponse`). Some\ncarry more members: `errors` (422: what is wrong with the request, and where; and 403, a\npassword that is wrong, by the member that holds it),\n`retry_after` (429: seconds to wait), `window`, `resets_at` and `alternatives`\n(429: the usage limit that is reached, when it starts over, and the\nmodels that cost nothing), `at_once` (429: how many answers the plan allows to be\nwritten at once), `model` and `model_status` (503: the model that can't answer),\n`model` alone (429: the model asked, when no model that could answer can take the\nmessage right now), `turn_id` and `turn_status` (409: the turn in the way),\n`document_id` (404 and 409: the document a message brings that is wrong) and with it\n`document_state` (409: where that document is), and `passages` and\n`passages_at_most` (409: how many passages the documents of a message's branch\nhave, with those it brings, and how many one answer is searched among at the most).",
         "properties": {
           "type": {
             "description": "Always `about:blank`: the status says what kind of problem it is.",

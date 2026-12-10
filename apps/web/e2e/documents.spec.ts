@@ -5,11 +5,16 @@
 // gateway.spec.ts hold that), and refuses past it in the API's own words, before any of
 // it reaches the API. Then the stack's worker reads it, in a process of its own, and the
 // document says so (ADR 0056): `embedding`, while the fake model embeds its passages, a
-// batch a job, then `ready` (ADR 0057); or `failed` and why. Asked as a program would,
-// with this test's own guest session: no page reads documents yet. What each route
-// answers, case by case, is the API's tests' (apps/api/tests/test_documents_api.py), how
+// batch a job, then `ready` (ADR 0057); or `failed` and why. A question that brings a
+// document is answered from its passages, and so is the next question of its branch,
+// until the document is deleted (ADR 0058): the fake model echoes the question, and so
+// what it was shown before it. Asked as a program would, with this test's own guest
+// session: no page reads documents yet. What each route answers, case by case, is the
+// API's tests' (apps/api/tests/test_documents_api.py, test_turns_documents_api.py), how
 // a file is read theirs too (test_reading.py), and what the proxy answers, spelling by
 // spelling, deploy/tests/test_proxy.py's.
+import { randomUUID } from "node:crypto";
+
 import type { APIRequestContext } from "@playwright/test";
 
 import { expect, test } from "./chat";
@@ -201,4 +206,112 @@ test("a file that begins as a PDF and is none is read by the stack's worker, and
     state: "failed",
     failed_for: "unreadable",
   });
+});
+
+/** A turn's stream, as a page reads it: the answer's id, from its first event, and its
+ * words, its text's pieces joined. */
+interface Answered {
+  id: string;
+  said: string;
+}
+
+/** Ask `question` in the conversation `conversation`, after the answer `after`, or as
+ * its first question, bringing `documents`, as a program would; and read the turn's
+ * whole stream. */
+async function asked(
+  request: APIRequestContext,
+  conversation: string,
+  question: string,
+  {
+    after = null,
+    documents = [],
+  }: { after?: string | null; documents?: string[] },
+): Promise<Answered> {
+  const response = await request.post(
+    `/api/conversations/${conversation}/turns`,
+    {
+      data: {
+        message: {
+          id: randomUUID(),
+          parts: [{ type: "text", text: question }],
+          ...(documents.length > 0 ? { documents } : {}),
+        },
+        parent_id: after,
+      },
+    },
+  );
+  expect(response.status()).toBe(200);
+  const events = (await response.text())
+    .split("\n\n")
+    .filter((event) => event.startsWith("data: {"))
+    .map(
+      (event) =>
+        JSON.parse(event.slice("data: ".length)) as {
+          type: string;
+          messageId?: string;
+          delta?: string;
+        },
+    );
+  const id = events.find((event) => event.type === "start")?.messageId;
+  if (id === undefined) {
+    throw new Error("the turn's stream has no start");
+  }
+  const said = events
+    .filter((event) => event.type === "text-delta")
+    .map((event) => event.delta ?? "")
+    .join("");
+  return { id, said };
+}
+
+test("a question that brings a document is answered from its passages, and so is the next of its branch, until the document is deleted", async ({
+  request,
+}) => {
+  expect((await request.post("/api/session/guest")).status()).toBe(201);
+  // Two sections, a passage each: the question shares its words with the second alone.
+  const made = await request.post("/api/documents", {
+    data: Buffer.from(
+      "# Saddle\n\nThe saddle clamp of the Tern takes five newton metres.\n\n" +
+        "# Chain\n\nOil the chain of the Tern every month with a dry lubricant.\n",
+    ),
+    headers: sent("Velora Tern care.md"),
+  });
+  expect(made.status()).toBe(201);
+  const document = (await made.json()) as { id: string };
+  expect(await readingOf(request, document.id)).toEqual({
+    state: "ready",
+    failed_for: null,
+  });
+  const conversation = randomUUID();
+  // Both passages are found, by their vectors: the one that shares the question's
+  // words, found by them too, first.
+  const shown =
+    '<passage number="1" document="Velora Tern care.md" under="Chain">\n' +
+    "Oil the chain of the Tern every month with a dry lubricant.\n" +
+    "</passage>\n\n" +
+    '<passage number="2" document="Velora Tern care.md" under="Saddle">\n' +
+    "The saddle clamp of the Tern takes five newton metres.\n" +
+    "</passage>";
+
+  // The fake echoes what it was shown last: the blocks, a blank line, the question.
+  const first = await asked(
+    request,
+    conversation,
+    "How often must I oil my chain?",
+    { documents: [document.id] },
+  );
+  expect(first.said).toBe(`Echo: ${shown}\n\nHow often must I oil my chain?`);
+
+  // The next question of its branch brings none, and is shown them too.
+  const second = await asked(request, conversation, "And my chain in winter?", {
+    after: first.id,
+  });
+  expect(second.said).toBe(`Echo: ${shown}\n\nAnd my chain in winter?`);
+
+  // Deleted, the document takes its attachments with it: nothing is shown.
+  const deleted = await request.delete(`/api/documents/${document.id}`);
+  expect(deleted.status()).toBe(204);
+  const third = await asked(request, conversation, "And my chain now?", {
+    after: second.id,
+  });
+  expect(third.said).toBe("Echo: And my chain now?");
 });

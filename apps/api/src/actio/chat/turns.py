@@ -4,10 +4,12 @@ A turn is one attempt to answer a question. Starting it writes everything that m
 exist before a model is asked anything, in one transaction:
 
 - the conversation, if this is its first question;
-- the question, unless an existing one is being answered again;
+- the question, unless an existing one is being answered again, with the documents it
+  brings attached to it (`actio.chat.attachments`);
 - the turn itself, marked `running`.
 
-So a question never exists without the turn that is answering it. Finishing a turn
+So a question never exists without the turn that is answering it. A turn answers from
+the documents attached on its branch, which it is begun with. Finishing a turn
 writes the answer, if the model produced anything, and how the turn ended. The first
 turn of a conversation that completes also asks a model for the conversation's title,
 when a model is named for that (`actio.chat.titles`).
@@ -29,6 +31,7 @@ These functions never commit, and take the time as `now`.
 
 import logging
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Literal
@@ -38,10 +41,11 @@ from sqlalchemy import BigInteger, ColumnElement, and_, func, literal, not_, sel
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from actio.chat import conversations, titles, tree
+from actio.chat import attachments, conversations, titles, tree
 from actio.chat.models import Conversation, Message, Turn
 from actio.chat.parts import Part, from_stored
 from actio.core import jobs
+from actio.knowledge.models import Document
 from actio_llm import Timings, Usage
 
 logger = logging.getLogger(__name__)
@@ -112,6 +116,10 @@ class Begun:
     shown. Nothing from the branches beside it."""
     earlier_answers: list[uuid.UUID]
     """The answers the question already has, oldest first."""
+    documents: list[Document]
+    """The documents attached to the messages of `history`, the question's own included,
+    in the order they were attached, each once: what the turn answers from. Empty for a
+    turn whose branch has none."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -174,16 +182,20 @@ async def ask(
     turn_id: uuid.UUID,
     now: datetime,
     answers_at_once: int | None = None,
+    documents: Sequence[uuid.UUID] = (),
 ) -> Begun:
     """Add a question to a conversation and start the turn that answers it.
 
     The conversation and the question get the ids their sender chose. A conversation
     that doesn't exist yet is created by its first question, one with no `parent_id`.
+    The documents the question brings, `documents`, the account's own, are attached to
+    it, in their order (`attachments.attach`).
 
     Raises `AlreadyAskedError` when this message was sent before, so that sending a
-    request twice never asks twice. Raises `TooManyAnswersError` when the account
-    already has `answers_at_once` answers being written, the most its plan allows;
-    `None`: the plan has no such limit.
+    request twice never asks twice, nor attaches anything again. Raises
+    `TooManyAnswersError` when the account already has `answers_at_once` answers being
+    written, the most its plan allows; `None`: the plan has no such limit. Raises what
+    `attachments.attach` raises for a document that can't be attached.
     """
     conversation = await conversations.get(db, conversation_id, user_id=user_id, to_change=True)
     if conversation is None:
@@ -211,7 +223,9 @@ async def ask(
         parts=parts,
         now=now,
     )
-    return await _begin(db, conversation, question, model, thinking, turn_id, now)
+    return await _begin(
+        db, conversation, question, model, thinking, turn_id, now, attaching=documents
+    )
 
 
 async def answer_again(
@@ -230,7 +244,7 @@ async def answer_again(
 
     The new answer will stand beside the earlier ones, as another version. Meanwhile
     the conversation shows the branch that ends at the question. `answers_at_once` is
-    as for `ask`.
+    as for `ask`. It brings no document: it answers from those of the question's branch.
     """
     conversation = await conversations.get(db, conversation_id, user_id=user_id, to_change=True)
     if conversation is None:
@@ -451,6 +465,26 @@ async def answer_of(db: AsyncSession, turn: Turn) -> list[Part] | None:
         return None
     stored: list[dict[str, Any]] | None = await db.scalar(
         select(Message.parts).where(Message.id == turn.answer_id)
+    )
+    return None if stored is None else from_stored(stored)
+
+
+async def question_of(
+    db: AsyncSession, conversation_id: uuid.UUID, question_id: uuid.UUID, *, user_id: uuid.UUID
+) -> list[Part] | None:
+    """The parts of the question `question_id` of the conversation `conversation_id`, the
+    account `user_id`'s own, as it was asked: `None` when the account has no such
+    question there. Holding nothing: for what a turn that answers it again asks with,
+    before the turn begins."""
+    stored: list[dict[str, Any]] | None = await db.scalar(
+        select(Message.parts)
+        .join(Conversation, Conversation.id == Message.conversation_id)
+        .where(
+            Message.id == question_id,
+            Message.conversation_id == conversation_id,
+            Message.role == "user",
+            Conversation.user_id == user_id,
+        )
     )
     return None if stored is None else from_stored(stored)
 
@@ -678,8 +712,18 @@ async def _begin(
     thinking: bool,
     turn_id: uuid.UUID,
     now: datetime,
+    *,
+    attaching: Sequence[uuid.UUID] = (),
 ) -> Begun:
+    """Start the turn that answers `question`, a question of `conversation`, attaching
+    to it first the documents of `attaching`, which a new question brings."""
     history = await tree.branch_to(db, conversation, question.id)
+    if attaching:
+        documents = await attachments.attach(
+            db, question, attaching, branch=history, user_id=conversation.user_id
+        )
+    else:
+        documents = await attachments.of_branch(db, history)
     earlier_answers = await db.scalars(
         select(Message.id)
         .where(Message.conversation_id == conversation.id, Message.parent_id == question.id)
@@ -697,4 +741,4 @@ async def _begin(
     )
     db.add(turn)
     await db.flush()
-    return Begun(conversation, turn, history, list(earlier_answers.all()))
+    return Begun(conversation, turn, history, list(earlier_answers.all()), documents)

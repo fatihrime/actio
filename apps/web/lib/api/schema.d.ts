@@ -365,6 +365,12 @@ export interface paths {
          *
          *     The answer is written whether or not this response is read to its end. To stop it,
          *     cancel the turn: closing the connection doesn't.
+         *
+         *     A question may bring documents of yours (`documents`). The answer to it, and to
+         *     every later question of its branch, is then written from passages of the documents
+         *     the branch's questions brought, found for each question by its meaning and by its
+         *     words, which the model is shown before the question. A question answered again is
+         *     searched for in the documents of its branch.
          */
         post: operations["start_turn"];
         delete?: never;
@@ -2555,6 +2561,14 @@ export interface components {
             id: string;
             /** Parts */
             parts: components["schemas"]["TextPart"][];
+            /**
+             * Documents
+             * @description The ids of documents of yours the question brings, from `GET /api/documents`, at
+             *     most 10, each once and each `ready`. The answer to it is found in their passages and
+             *     in those of the documents earlier questions of its branch brought, and so are the
+             *     answers to the later questions of the branch. Left out: none.
+             */
+            documents?: string[];
         };
         /**
          * OpenAIModel
@@ -3682,7 +3696,11 @@ export interface components {
          *     models that cost nothing), `at_once` (429: how many answers the plan allows to be
          *     written at once), `model` and `model_status` (503: the model that can't answer),
          *     `model` alone (429: the model asked, when no model that could answer can take the
-         *     message right now), `turn_id` and `turn_status` (409: the turn in the way).
+         *     message right now), `turn_id` and `turn_status` (409: the turn in the way),
+         *     `document_id` (404 and 409: the document a message brings that is wrong) and with it
+         *     `document_state` (409: where that document is), and `passages` and
+         *     `passages_at_most` (409: how many passages the documents of a message's branch
+         *     have, with those it brings, and how many one answer is searched among at the most).
          */
         Problem: {
             /**
@@ -5359,7 +5377,16 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description No such conversation, or no such message in it. */
+            /** @description This installation can't answer from documents, having no model that embeds texts, and the message brings documents, or the conversation has some. Nothing is kept. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No such conversation, or no such message in it; or no document of yours that the message brings, which `document_id` names. Nothing is kept. */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -5368,7 +5395,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description The message was sent before, or an answer is still being written. */
+            /** @description The message was sent before, or an answer is still being written. Or a document the message brings isn't ready, still being read or never to be read: `document_id` names it and `document_state` says where it is. Or the documents of the message's branch, with those it brings, have more passages than one answer is searched among: `passages` says how many they have, and `passages_at_most` how many at the most. Nothing is kept. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -5395,7 +5422,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description The model can't answer right now, nor can any model asked in its place: `model_status` says why the model itself can't. Or messages, or usage, can't be counted right now, or an answer couldn't be read along with. */
+            /** @description The model can't answer right now, nor can any model asked in its place: `model_status` says why the model itself can't. Or messages, or usage, can't be counted right now, or an answer couldn't be read along with. Or the conversation's documents can't be searched for the message right now, and it isn't answered without them. */
             503: {
                 headers: {
                     [name: string]: unknown;

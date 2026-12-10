@@ -7,9 +7,16 @@
   question is the same request, with the `parent_id` of the message it should follow;
 - with `answer_to`: answers a question that is already there once more.
 
-What goes wrong before a model is asked is an ordinary error: 404, 409, 422, 429, 503.
-Once the turn has started the answer is `200`, and everything else, the model's own
+What goes wrong before a model is asked is an ordinary error: 403, 404, 409, 422, 429,
+503. Once the turn has started the answer is `200`, and everything else, the model's own
 failures included, comes in the stream (`actio.api.ui_stream`).
+
+A new question may bring documents of the account's (`message.documents`), which are
+attached to it. A turn answers from the documents attached on its branch (ADR 0058):
+before the turn begins, its question is embedded, holding no database connection, and
+the passages of those documents are searched for it (`actio.knowledge.search`), which
+the model is shown before the question (`actio.chat.context`). A turn whose question
+can't be embedded is refused, never answered without its documents.
 
 The turn runs apart from that request (`actio.chat.running`). The request only reads
 along: what the turn writes goes to a stream of events that is kept while it runs
@@ -43,17 +50,19 @@ browser does before it has heard from the server. The question's id also makes a
 repeated request harmless: the same message is never asked twice.
 """
 
+import asyncio
 import logging
 import math
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import aclosing, suppress
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Self
 
 from fastapi import APIRouter, Response
 from fastapi.responses import StreamingResponse
-from pydantic import ConfigDict, Field, model_validator
+from pydantic import ConfigDict, Field, field_validator, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.types import Receive, Scope, Send
 
@@ -79,8 +88,8 @@ from actio.api.described import Described
 from actio.api.problems import Problem
 from actio.api.rate_limits import Limits, in_words
 from actio.api.usage import UNAVAILABLE
-from actio.catalog import OfferedModel, Spent, UnknownModelError
-from actio.chat import answering, context, tree, turns
+from actio.catalog import Embedder, OfferedModel, Spent, UnknownModelError
+from actio.chat import answering, attachments, context, tree, turns
 from actio.chat.answering import Ended, Halt
 from actio.chat.events import EventsLostError, EventsUnavailableError, TurnEvents
 from actio.chat.parts import TextPart
@@ -88,6 +97,8 @@ from actio.chat.readers import Reader, TooManyReadersError
 from actio.chat.turns import Begun
 from actio.core.budget import Budgets, BudgetsUnavailableError
 from actio.identity.sessions import Principal
+from actio.knowledge import search
+from actio.knowledge.models import VECTOR_LENGTH
 from actio.usage.limits import (
     Account,
     LimitReachedError,
@@ -95,7 +106,7 @@ from actio.usage.limits import (
     UsageLimits,
     UsageUnavailableError,
 )
-from actio_llm import ChatRequest, prompt_tokens
+from actio_llm import ChatRequest, LLMError, prompt_tokens
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["conversations"], responses=NO_SESSION)
@@ -113,6 +124,45 @@ CANT_BE_READ = "Answers can't be written right now. Try again in a moment."
 """For the 503 when Valkey doesn't take what a turn streams: an answer nobody could
 read along with isn't started."""
 
+ATTACHED_AT_MOST = 10
+"""How many documents one question may bring."""
+
+SEARCHED_WITHIN = timedelta(seconds=15)
+"""How long a turn's question is given to be embedded, before the turn is refused. Its
+own, shorter than its provider's time for the model that embeds, 90 s unless the models
+file says otherwise: a person waits for it. A question of 16 tokens took 48 ms on the
+development machine (ADR 0057, "Measured")."""
+
+NOT_SEARCHED_HERE = (
+    "This installation can't answer from documents: it has no model that embeds texts."
+)
+"""For the 403 of a turn that has documents where the models file names no model that
+embeds texts: its question can't be embedded, and the turn would answer without them."""
+
+CANT_BE_SEARCHED = (
+    "The documents of this conversation can't be searched right now. Try again in a moment."
+)
+"""For the 503 of a turn that has documents and whose question couldn't be embedded: it
+is refused, never answered without them."""
+
+NO_SUCH_DOCUMENT = "No such document."
+"""For the 404 of a question that brings a document the account hasn't got."""
+
+STILL_READ = "This document is still being read. Send the message again once it is ready."
+"""For the 409 of a question that brings a document that is `waiting` or `embedding`."""
+
+NOT_READ = (
+    "This document couldn't be read, so no answer can rest on it. Take it out of the message."
+)
+"""For the 409 of a question that brings a document that `failed`."""
+
+TOO_MANY_PASSAGES = (
+    "This conversation's documents are more than can be searched for one answer. Start a"
+    " new conversation for this document."
+)
+"""For the 409 of a question whose branch's documents, with those it brings, have more
+passages than one answer is searched among (`search.PASSAGES_AT_MOST`)."""
+
 NO_SUCH_TURN: dict[int | str, dict[str, Any]] = {
     404: {"description": "No such conversation, or no such turn in it."}
 }
@@ -128,6 +178,18 @@ class NewMessage(Described):
     id: uuid.UUID
     """Chosen by the sender. Sending the same message again doesn't ask twice."""
     parts: list[TextPart] = Field(min_length=1, max_length=16)
+    documents: list[uuid.UUID] = Field(default_factory=list, max_length=ATTACHED_AT_MOST)
+    """The ids of documents of yours the question brings, from `GET /api/documents`, at
+    most 10, each once and each `ready`. The answer to it is found in their passages and
+    in those of the documents earlier questions of its branch brought, and so are the
+    answers to the later questions of the branch. Left out: none."""
+
+    @field_validator("documents")
+    @classmethod
+    def _each_once(cls, documents: list[uuid.UUID]) -> list[uuid.UUID]:
+        if len(set(documents)) != len(documents):
+            raise ValueError("a message names each document once")
+        return documents
 
     @model_validator(mode="after")
     def _says_something(self) -> Self:
@@ -173,8 +235,23 @@ class TurnRequest(Body):
             "description": "The answer, as the AI SDK's UI message stream, version 1.",
             "content": {ui_stream.MEDIA_TYPE: {}},
         },
-        404: {"description": "No such conversation, or no such message in it."},
-        409: {"description": "The message was sent before, or an answer is still being written."},
+        403: {
+            "description": "This installation can't answer from documents, having no model"
+            " that embeds texts, and the message brings documents, or the conversation has"
+            " some. Nothing is kept."
+        },
+        404: {
+            "description": "No such conversation, or no such message in it; or no document"
+            " of yours that the message brings, which `document_id` names. Nothing is kept."
+        },
+        409: {
+            "description": "The message was sent before, or an answer is still being"
+            " written. Or a document the message brings isn't ready, still being read or"
+            " never to be read: `document_id` names it and `document_state` says where it"
+            " is. Or the documents of the message's branch, with those it brings, have more"
+            " passages than one answer is searched among: `passages` says how many they"
+            " have, and `passages_at_most` how many at the most. Nothing is kept."
+        },
         429: {
             "description": "Too many messages in a short time, or a usage limit is "
             "reached, or no model that could answer can take the message right now, the "
@@ -190,7 +267,8 @@ class TurnRequest(Body):
             "description": "The model can't answer right now, nor can any model asked "
             "in its place: `model_status` says why the model itself can't. Or messages, "
             "or usage, can't be counted right now, or an answer couldn't be read along "
-            "with."
+            "with. Or the conversation's documents can't be searched for the message right"
+            " now, and it isn't answered without them."
         },
     },
 )
@@ -218,7 +296,13 @@ async def start_turn(
     wrote the answer.
 
     The answer is written whether or not this response is read to its end. To stop it,
-    cancel the turn: closing the connection doesn't."""
+    cancel the turn: closing the connection doesn't.
+
+    A question may bring documents of yours (`documents`). The answer to it, and to
+    every later question of its branch, is then written from passages of the documents
+    the branch's questions brought, found for each question by its meaning and by its
+    words, which the model is shown before the question. A question answered again is
+    searched for in the documents of its branch."""
     try:
         offered = catalog.get(body.model)
     except UnknownModelError:
@@ -238,10 +322,21 @@ async def start_turn(
         raise Problem(422, "This model can't reason before it answers.", model=offered.name)
 
     plan = usage.plans.plan_for(is_guest=principal.is_guest, own_plan=principal.own_plan)
+    # Whether the turn has documents, by what is known before it begins, holding nothing;
+    # then the transaction is ended, so that no database connection is held while its
+    # question is embedded: the pool's connections are every request's.
+    words = await _words_searched(db, body, conversation_id, principal.user_id)
+    await db.commit()
+    searching = None
+    if words is not None:
+        if catalog.embedder is None:
+            raise Problem(403, NOT_SEARCHED_HERE)
+        searching = await _embedded(catalog.embedder, words, conversation_id)
     begun = await _begin(
         db, body, conversation_id, principal.user_id, offered, new_id(), now, plan.answers_at_once
     )
-    messages = context.for_model(begun.history, now=now)
+    found = await found_for(db, begun, searching)
+    messages = context.for_model(begun.history, now=now, found=found)
     # Actio's guess at the prompt: what the credits are held by, what each model's room
     # is held against, and what a request is first counted as in a model's budget.
     tokens = prompt_tokens(messages)
@@ -507,10 +602,24 @@ async def _begin(
                 message_id=body.message.id,
                 parent_id=body.parent_id,
                 parts=list(body.message.parts),
+                documents=body.message.documents,
                 **shared,
             )
         assert body.answer_to is not None  # noqa: S101 - the request model requires one of the two
         return await turns.answer_again(db, question_id=body.answer_to, **shared)
+    except attachments.NoSuchDocumentError as error:
+        raise Problem(404, NO_SUCH_DOCUMENT, document_id=str(error.document_id)) from None
+    except attachments.NotReadyError as error:
+        raise Problem(
+            409,
+            NOT_READ if error.state == "failed" else STILL_READ,
+            document_id=str(error.document_id),
+            document_state=error.state,
+        ) from None
+    except attachments.TooManyPassagesError as error:
+        raise Problem(
+            409, TOO_MANY_PASSAGES, passages=error.passages, passages_at_most=error.at_most
+        ) from None
     except turns.NoSuchConversationError:
         raise Problem(404, "No such conversation.") from None
     except tree.NoSuchMessageError:
@@ -538,6 +647,90 @@ async def _begin(
         raise Problem(409, "This id is already in use. Choose another.") from None
     except turns.TooManyAnswersError as error:
         raise _too_many_answers(error.running, error.at_once) from None
+
+
+@dataclass(frozen=True, slots=True)
+class Searching:
+    """What a turn's search asks with (`search.asked_with`), and its vector."""
+
+    text: str
+    vector: list[float]
+
+
+async def _words_searched(
+    db: AsyncSession, body: TurnRequest, conversation_id: uuid.UUID, user_id: uuid.UUID
+) -> str | None:
+    """The question's words, when the turn has documents by what is known before it
+    begins, holding nothing; else `None`. It has when the message brings some, or when
+    the conversation, the account's own, has a document attached on any branch, one
+    statement; for a question answered again, its words are read then too. A question
+    that isn't there is `None`, and `_begin` says so."""
+    if body.message is not None:
+        if body.message.documents or await attachments.attached_in(
+            db, conversation_id, user_id=user_id
+        ):
+            return context.asked_in(body.message.parts)
+        return None
+    assert body.answer_to is not None  # noqa: S101 - the request model requires one of the two
+    if not await attachments.attached_in(db, conversation_id, user_id=user_id):
+        return None
+    parts = await turns.question_of(db, conversation_id, body.answer_to, user_id=user_id)
+    return None if parts is None else context.asked_in(parts)
+
+
+async def _embedded(embedder: Embedder, question: str, conversation_id: uuid.UUID) -> Searching:
+    """What a search asks with of `question`, and its vector, which `embedder` makes:
+    one text, given `SEARCHED_WITHIN` of its own. Its model's error, the time over, or a
+    vector of another length than a passage's, is the 503 of `CANT_BE_SEARCHED`, with
+    one warning, the conversation's id and the error's kind or the two lengths: never
+    the error's text, which a server may write the question into, nor the question."""
+    text = search.asked_with(question)
+    try:
+        async with asyncio.timeout(SEARCHED_WITHIN.total_seconds()):
+            vectors = await embedder.embed([text])
+    except (LLMError, TimeoutError) as error:
+        logger.warning(
+            "conversation %s: its question couldn't be embedded (%s), and is refused",
+            conversation_id,
+            type(error).__name__,
+        )
+        raise Problem(503, CANT_BE_SEARCHED) from None
+    vector = vectors[0]
+    if len(vector) != VECTOR_LENGTH:
+        logger.warning(
+            "conversation %s: its question was embedded as %d numbers, where a passage's"
+            " vector has %d, and is refused",
+            conversation_id,
+            len(vector),
+            VECTOR_LENGTH,
+        )
+        raise Problem(503, CANT_BE_SEARCHED)
+    return Searching(text, vector)
+
+
+async def found_for(
+    db: AsyncSession, begun: Begun, searching: Searching | None
+) -> list[search.Found]:
+    """The passages of the turn's documents found for its question, by what its search
+    asks with, `searching`: none for a turn whose branch has no documents. A turn that
+    turns out to have documents and no vector, its look having found none before they
+    were attached meanwhile, is refused, the 503 of `CANT_BE_SEARCHED`: never searched by
+    its words alone, and never embedded while its conversation is held."""
+    if not begun.documents:
+        return []
+    if searching is None:
+        logger.warning(
+            "conversation %s: documents were attached before its turn began, its question"
+            " wasn't embedded, and is refused",
+            begun.conversation.id,
+        )
+        raise Problem(503, CANT_BE_SEARCHED)
+    return await search.find(
+        db,
+        [document.id for document in begun.documents],
+        asked=searching.text,
+        vector=searching.vector,
+    )
 
 
 def _too_many_answers(running: int, at_once: int) -> Problem:

@@ -167,10 +167,11 @@ class Passage(Base):
     once it is embedded (`actio.knowledge.embedding`) and its words, which Postgres
     makes. They go with their document.
 
-    No index on the vectors: a search compares every passage of a conversation's
-    documents, found by the primary key's `document_id`, which is exact, and costs about
-    10 ms a thousand passages; an HNSW index made every write slower, and gave fewer rows
-    than asked under a document's filter (ADR 0057). The words have a GIN index."""
+    No index on the vectors: a search compares every passage of the documents it is
+    given, those attached on a turn's branch (`actio.knowledge.search`), found by the
+    primary key's `document_id`, which is exact, and costs about 10 ms a thousand
+    passages; an HNSW index made every write slower, and gave fewer rows than asked under
+    a document's filter (ADR 0057). The words have a GIN index."""
 
     __tablename__ = "passages"
     __table_args__ = (
