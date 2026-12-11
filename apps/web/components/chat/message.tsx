@@ -20,6 +20,7 @@ import { waitingBehind, waitsBehind } from "@/lib/chat/waits";
 // Its type alone: the code comes apart from the page, below.
 import type Markdown from "./markdown";
 import { usePaced } from "./paced";
+import { Passage } from "./passage";
 import { useSettled } from "./settled";
 
 // What turns markdown into headings, tables, code and formulas is large, so it is a
@@ -378,12 +379,15 @@ function Took({
  * is read for them (`passagesOf`). One quiet line under the answer that says how many,
  * folded, which opens to the list of them, in the record's order, each by its number as
  * the answer writes it, its document's name and where in the document it is from. A
- * document deleted since is named as the record names it.
+ * document deleted since is named as the record names it. Each item is a folded line of
+ * its own, which opens to its passage's text (`Passage`, ADR 0063): opening this line
+ * asks for none of them.
  *
  * Folded at first, and opened and closed by the browser alone: no state of the page's,
  * and no `open` that a render writes, so that drawing this again leaves it as the reader
- * left it. Opening it changes what is inside it alone. Its line takes the keyboard as
- * the browser gives it, and shows it as the page's other controls do.
+ * left it. Opening it changes what is inside it alone. It has no `onToggle`: React hands
+ * an item's toggle up to it, which it would take for its own. Its line takes the keyboard
+ * as the browser gives it, and shows it as the page's other controls do.
  *
  * It is the answer's next sibling in the log, before what the answer took, and is
  * brought close under its answer as that line is (`Figures`). A name or a heading wider
@@ -408,10 +412,7 @@ function Passages({ said }: { said: PassagesSaid }) {
         className="mt-1 flex flex-col gap-0.5"
       >
         {said.items.map((item) => (
-          <li key={item.number} className="wrap-anywhere">
-            <span className="font-medium">{item.number}</span> {item.name},{" "}
-            {item.from}
-          </li>
+          <Passage key={item.number} item={item} />
         ))}
       </ul>
     </details>

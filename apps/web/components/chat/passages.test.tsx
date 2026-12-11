@@ -1,28 +1,49 @@
 // Under an answer whose model was shown passages of documents, one folded line says how
 // many, and opens to the list of them: each by its number, as the answer names it, its
 // document's name and where in the document it is from, as the turn's record says them
-// (ADR 0062). The words are lib/chat/passages.ts's, and tested there; here, when the
-// line is on the page, where, and how a person and a screen reader find it. When what
-// the answer took comes, which the line comes with, is figures.test.tsx's.
+// (ADR 0062). Each item is a folded line of its own, which opens to its passage's text,
+// read from the API when it is opened (ADR 0063). The words are lib/chat/passages.ts's,
+// and tested there; here, when the line is on the page, where, how a person and a
+// screen reader find it, and what an item opened asks and says. When what the answer
+// took comes, which the line comes with, is figures.test.tsx's.
 import { act, screen, waitFor, within } from "@testing-library/react";
+import type { UserEvent } from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 
-import type { Conversation, StoredMessage, Turn } from "@/lib/api/client";
+import type {
+  Conversation,
+  DocumentPassage,
+  StoredMessage,
+  Turn,
+} from "@/lib/api/client";
+import {
+  PASSAGE_GONE,
+  PASSAGE_NOT_READ,
+  READING_PASSAGE,
+} from "@/lib/chat/passages";
 import {
   answer,
   conversation,
   fakeApi,
+  freeModel,
   json,
+  later,
+  model,
+  problem,
   question,
   sentByHand,
   turn,
+  unanswered,
 } from "@/tests/fake-api";
+import type { Answer, FakeApi } from "@/tests/fake-api";
 import { holdFrames } from "@/tests/frames";
 import { ask, open } from "@/tests/open";
 import { recorded, RECORDED } from "@/tests/recorded";
 
 const TURNS = "POST /api/conversations/*/turns";
 const CONVERSATION = "GET /api/conversations/*";
+const MODELS = "GET /api/models";
+const PASSAGE = "GET /api/documents/*/passages/*";
 
 /** What the list is called, for a screen reader, and what its line says. */
 const LIST = "Passages shown to the model";
@@ -72,8 +93,8 @@ function recordedTurn(): Turn {
   return turned;
 }
 
-/** The folded line, whatever it says: the one `details` on the page, since no answer
- * here thought before it answered. */
+/** The folded line, whatever it says: the first `details` on the page, since no answer
+ * here thought before it answered, and the items' own stand inside it. */
 function folded(): HTMLDetailsElement | null {
   return document.querySelector("details");
 }
@@ -94,6 +115,82 @@ async function afterAMoment(): Promise<void> {
         setTimeout(resolve, 100);
       }),
   );
+}
+
+/** The text of the manual's first passage, the recorded turn's [1], as the fake API
+ * answers its read: words of its own, a line break and a blank line among them, which
+ * the answer's echo doesn't hold. */
+const CHAIN_CARE =
+  "Clean the chain before you oil it.\nWipe off what is left.\n\nOnce a month is enough.";
+
+/** What the API answers a read of the passage the call names, with `text`: where the
+ * recorded turn says that passage is from. */
+function readAs(text: string): Answer {
+  return ({ path }) => {
+    // /api/documents/{document_id}/passages/{position}
+    const parts = path.split("/");
+    const documentId = parts[3] ?? "";
+    const position = Number(parts[5]);
+    const shown = recordedTurn().passages.find(
+      (passage) =>
+        passage.document_id === documentId && passage.position === position,
+    );
+    const read: DocumentPassage = {
+      document_id: documentId,
+      position,
+      page: shown?.page ?? null,
+      heading: shown?.heading ?? null,
+      text,
+    };
+    return json(200, read);
+  };
+}
+
+/** The address a passage's text is read at. */
+function passageAt(documentId: string, position: number): string {
+  return `/api/documents/${documentId}/passages/${String(position)}`;
+}
+
+/** The passages the page has asked the API for, in the order it asked. */
+function asked(api: FakeApi): string[] {
+  return api.to(PASSAGE).map(({ path }) => path);
+}
+
+/** Open the line under the recorded answer, and hand back its items. */
+async function openTheLine(user: UserEvent): Promise<HTMLElement[]> {
+  await user.click(await screen.findByText(THREE));
+  return items();
+}
+
+/** The items of the opened line's list. */
+function items(): HTMLElement[] {
+  return within(screen.getByRole("list", { name: LIST })).getAllByRole(
+    "listitem",
+  );
+}
+
+/** An item's own folded line: the `details` it holds, and nothing else. */
+function lineOf(item: HTMLElement): HTMLDetailsElement {
+  const [line, ...more] = Array.from(item.children);
+  if (!(line instanceof HTMLDetailsElement) || more.length > 0) {
+    throw new Error("an item is no folded line of its own");
+  }
+  return line;
+}
+
+/** What an item's own line says, which opens and closes it. */
+function summaryOf(item: HTMLElement): HTMLElement {
+  const summary = lineOf(item).firstElementChild;
+  if (!(summary instanceof HTMLElement) || summary.tagName !== "SUMMARY") {
+    throw new Error("an item's line has no summary first");
+  }
+  return summary;
+}
+
+/** What stands under an item's line, in its text's place: nothing for an item never
+ * opened. */
+function underLine(item: HTMLElement): Element | null {
+  return summaryOf(item).nextElementSibling;
 }
 
 describe("the passages an answer's model was shown", () => {
@@ -346,5 +443,393 @@ describe("the passages of an answer that arrives", () => {
     expect(details?.nextElementSibling).toBe(
       screen.getByRole("list", { name: TOOK }),
     );
+  });
+
+  it("open to their texts once its line is there, as a stored answer's do", async () => {
+    const answering = sentByHand("passages.sse");
+    const api = fakeApi()
+      .on(TURNS, answering.answer)
+      .on(PASSAGE, readAs(CHAIN_CARE));
+    const user = open();
+    await ask(user, QUESTION);
+    answering.end();
+
+    const [first] = await openTheLine(user);
+    if (first === undefined) {
+      throw new Error("the line has no item");
+    }
+    await user.click(summaryOf(first));
+
+    await waitFor(() => {
+      expect(underLine(first)?.textContent).toBe(CHAIN_CARE);
+    });
+    expect(asked(api)).toEqual([passageAt(RECORDED.manual, 0)]);
+  });
+});
+
+describe("a passage under an answer", () => {
+  it("is an item that is a folded line of its own, closed, which says what the item says, and nothing is read before it is opened", async () => {
+    const api = fakeApi()
+      .on(CONVERSATION, () => json(200, withDocuments()))
+      .on(PASSAGE, readAs(CHAIN_CARE));
+    const user = open(`/c/${RECORDED.conversation}`);
+
+    const opened = await openTheLine(user);
+
+    expect(opened).toHaveLength(3);
+    for (const [at, item] of opened.entries()) {
+      // Its open state is the browser's alone, as the line around it is.
+      expect(lineOf(item)).not.toHaveAttribute("open");
+      expect(summaryOf(item).textContent).toBe(SHOWN[at]);
+      // Never opened, it draws nothing beyond its line: its whole text is its line.
+      expect(underLine(item)).toBeNull();
+      expect(item.textContent).toBe(SHOWN[at]);
+    }
+    await afterAMoment();
+    expect(asked(api)).toEqual([]);
+  });
+
+  it("opened, asks for its own passage once, says that it is being read until the answer comes, and then shows its text", async () => {
+    // In React's StrictMode, which draws everything twice and runs an effect twice when
+    // its component comes onto the page: one opening is one request all the same, and
+    // none is made by a draw. That the toggle's handler asks, and no effect, a review
+    // reads for: an item comes onto the page closed, so the mode can't tell the two apart.
+    const reading = later(readAs(CHAIN_CARE));
+    const api = fakeApi()
+      .on(CONVERSATION, () => json(200, withDocuments()))
+      .on(PASSAGE, reading.answer);
+    const user = open(`/c/${RECORDED.conversation}`, { strict: true });
+    const [first] = await openTheLine(user);
+    if (first === undefined) {
+      throw new Error("the line has no item");
+    }
+    expect(lineOf(first)).not.toHaveAttribute("open");
+
+    await user.click(summaryOf(first));
+
+    expect(lineOf(first)).toHaveAttribute("open");
+    expect(await within(first).findByText(READING_PASSAGE)).toBeVisible();
+    expect(asked(api)).toEqual([passageAt(RECORDED.manual, 0)]);
+
+    reading.release();
+
+    await waitFor(() => {
+      expect(underLine(first)?.textContent).toBe(CHAIN_CARE);
+    });
+    expect(within(first).queryByText(READING_PASSAGE)).not.toBeInTheDocument();
+    expect(asked(api)).toEqual([passageAt(RECORDED.manual, 0)]);
+  });
+
+  it("shows its text as written, never as markdown or HTML", async () => {
+    const written =
+      "Torque **five** newton metres, <b>no more</b>.\nSee [the guide](https://example.com).";
+    fakeApi()
+      .on(CONVERSATION, () => json(200, withDocuments()))
+      .on(PASSAGE, readAs(written));
+    const user = open(`/c/${RECORDED.conversation}`);
+    const [first] = await openTheLine(user);
+    if (first === undefined) {
+      throw new Error("the line has no item");
+    }
+
+    await user.click(summaryOf(first));
+
+    await waitFor(() => {
+      expect(underLine(first)?.textContent).toBe(written);
+    });
+    expect(first.querySelector("strong, b, a, em")).toBeNull();
+  });
+
+  it("keeps its text, folded and opened again, and drawn again by the models' arrival, and never asks twice", async () => {
+    // The models come after the text, two of them: what the answer took then names its
+    // model, which draws the line and its items again.
+    const models = later(() =>
+      json(200, { default: "standard", models: [model(), freeModel()] }),
+    );
+    const api = fakeApi()
+      .on(MODELS, models.answer)
+      .on(CONVERSATION, () => json(200, withDocuments()))
+      .on(PASSAGE, readAs(CHAIN_CARE));
+    const user = open(`/c/${RECORDED.conversation}`);
+    const [first] = await openTheLine(user);
+    if (first === undefined) {
+      throw new Error("the line has no item");
+    }
+    await user.click(summaryOf(first));
+    await waitFor(() => {
+      expect(underLine(first)?.textContent).toBe(CHAIN_CARE);
+    });
+
+    await user.click(summaryOf(first));
+    await waitFor(() => {
+      expect(lineOf(first)).not.toHaveAttribute("open");
+    });
+    await user.click(summaryOf(first));
+    await afterAMoment();
+
+    expect(lineOf(first)).toHaveAttribute("open");
+    expect(underLine(first)?.textContent).toBe(CHAIN_CARE);
+
+    models.release();
+
+    expect(
+      await screen.findByText("answered by Qwen 3.5 4B"),
+    ).toBeInTheDocument();
+    expect(items()[0]).toBe(first);
+    expect(underLine(first)?.textContent).toBe(CHAIN_CARE);
+    await afterAMoment();
+    expect(asked(api)).toEqual([passageAt(RECORDED.manual, 0)]);
+  });
+
+  it("folded and opened again while its text is still being read asks once, and shows the text when it comes", async () => {
+    const reading = later(readAs(CHAIN_CARE));
+    const api = fakeApi()
+      .on(CONVERSATION, () => json(200, withDocuments()))
+      .on(PASSAGE, reading.answer);
+    const user = open(`/c/${RECORDED.conversation}`);
+    const [first] = await openTheLine(user);
+    if (first === undefined) {
+      throw new Error("the line has no item");
+    }
+    await user.click(summaryOf(first));
+    expect(await within(first).findByText(READING_PASSAGE)).toBeVisible();
+
+    // Folded, with its read under way, and nothing asked by the fold.
+    await user.click(summaryOf(first));
+    await waitFor(() => {
+      expect(lineOf(first)).not.toHaveAttribute("open");
+    });
+    await afterAMoment();
+    expect(asked(api)).toHaveLength(1);
+    // Opened again: the read under way is the one it waits for.
+    await user.click(summaryOf(first));
+    await afterAMoment();
+
+    expect(lineOf(first)).toHaveAttribute("open");
+    expect(asked(api)).toEqual([passageAt(RECORDED.manual, 0)]);
+
+    reading.release();
+
+    await waitFor(() => {
+      expect(underLine(first)?.textContent).toBe(CHAIN_CARE);
+    });
+    expect(asked(api)).toEqual([passageAt(RECORDED.manual, 0)]);
+  });
+
+  it("keeps its text, open, when the conversation is read again, as after a question the server refused", async () => {
+    const api = fakeApi()
+      .on(CONVERSATION, () => json(200, withDocuments()))
+      .on(PASSAGE, readAs(CHAIN_CARE))
+      .on(TURNS, () =>
+        problem(
+          500,
+          "Something went wrong on the server. Its log says what happened.",
+        ),
+      );
+    const user = open(`/c/${RECORDED.conversation}`);
+    const [first] = await openTheLine(user);
+    if (first === undefined) {
+      throw new Error("the line has no item");
+    }
+    await user.click(summaryOf(first));
+    await waitFor(() => {
+      expect(underLine(first)?.textContent).toBe(CHAIN_CARE);
+    });
+
+    // A question that isn't taken: the page reads the conversation again, and every
+    // message of it is the read's anew.
+    await ask(user, "And how tight is the saddle clamp?");
+    await waitFor(() => {
+      expect(api.to(CONVERSATION)).toHaveLength(2);
+    });
+    await afterAMoment();
+
+    expect(items()[0]).toBe(first);
+    expect(lineOf(first)).toHaveAttribute("open");
+    expect(underLine(first)?.textContent).toBe(CHAIN_CARE);
+    expect(asked(api)).toEqual([passageAt(RECORDED.manual, 0)]);
+  });
+
+  it("of one document is asked for by its own position, and neither opening another item nor the line around them asks anything more", async () => {
+    const api = fakeApi()
+      .on(CONVERSATION, () => json(200, withDocuments()))
+      .on(PASSAGE, readAs(CHAIN_CARE));
+    const user = open(`/c/${RECORDED.conversation}`);
+    const [first, , third] = await openTheLine(user);
+    if (first === undefined || third === undefined) {
+      throw new Error("the line has no three items");
+    }
+    const line = screen.getByText(THREE);
+
+    // The line around them closed and opened again, with no item read.
+    await user.click(line);
+    await user.click(line);
+    await afterAMoment();
+    expect(asked(api)).toEqual([]);
+
+    await user.click(summaryOf(first));
+    await waitFor(() => {
+      expect(underLine(first)?.textContent).toBe(CHAIN_CARE);
+    });
+    expect(asked(api)).toEqual([passageAt(RECORDED.manual, 0)]);
+
+    // And with one read.
+    await user.click(line);
+    await user.click(line);
+    await afterAMoment();
+    expect(asked(api)).toEqual([passageAt(RECORDED.manual, 0)]);
+
+    await user.click(summaryOf(third));
+
+    await waitFor(() => {
+      expect(underLine(third)?.textContent).toBe(CHAIN_CARE);
+    });
+    expect(asked(api)).toEqual([
+      passageAt(RECORDED.manual, 0),
+      passageAt(RECORDED.manual, 1),
+    ]);
+    // The second item, never opened, read nothing and says nothing more.
+    expect(underLine(items()[1] ?? first)).toBeNull();
+  });
+
+  it("whose file was deleted says so, and opened again asks again", async () => {
+    const api = fakeApi()
+      .on(CONVERSATION, () => json(200, withDocuments()))
+      .on(PASSAGE, () =>
+        problem(
+          404,
+          "You have no document with this id, or it has no passage at this position.",
+        ),
+      );
+    const user = open(`/c/${RECORDED.conversation}`);
+    const [first] = await openTheLine(user);
+    if (first === undefined) {
+      throw new Error("the line has no item");
+    }
+
+    await user.click(summaryOf(first));
+
+    expect(await within(first).findByText(PASSAGE_GONE)).toBeVisible();
+    expect(asked(api)).toHaveLength(1);
+    // No button: folding the item and opening it again is how it is asked again.
+    expect(within(first).queryByRole("button")).not.toBeInTheDocument();
+
+    // Folded, it asks nothing.
+    await user.click(summaryOf(first));
+    await waitFor(() => {
+      expect(lineOf(first)).not.toHaveAttribute("open");
+    });
+    await afterAMoment();
+    expect(asked(api)).toHaveLength(1);
+
+    // Opened again, it asks again.
+    await user.click(summaryOf(first));
+
+    await waitFor(() => {
+      expect(asked(api)).toHaveLength(2);
+    });
+    expect(await within(first).findByText(PASSAGE_GONE)).toBeVisible();
+  });
+
+  it("that couldn't be read, with no answer at all or a fault of the server's, says so, and opened again asks again until it has its text", async () => {
+    const api = fakeApi()
+      .on(CONVERSATION, () => json(200, withDocuments()))
+      .on(
+        PASSAGE,
+        () => {
+          throw new TypeError("Failed to fetch");
+        },
+        () =>
+          problem(
+            500,
+            "Something went wrong on the server. Its log says what happened.",
+          ),
+        readAs(CHAIN_CARE),
+      );
+    const user = open(`/c/${RECORDED.conversation}`);
+    const [first] = await openTheLine(user);
+    if (first === undefined) {
+      throw new Error("the line has no item");
+    }
+
+    await user.click(summaryOf(first));
+    expect(await within(first).findByText(PASSAGE_NOT_READ)).toBeVisible();
+    expect(within(first).queryByRole("button")).not.toBeInTheDocument();
+
+    for (const times of [2, 3]) {
+      await user.click(summaryOf(first));
+      await user.click(summaryOf(first));
+      await waitFor(() => {
+        expect(asked(api)).toHaveLength(times);
+      });
+    }
+
+    await waitFor(() => {
+      expect(underLine(first)?.textContent).toBe(CHAIN_CARE);
+    });
+    expect(within(first).queryByText(PASSAGE_NOT_READ)).not.toBeInTheDocument();
+    expect(asked(api)).toEqual(
+      Array.from({ length: 3 }, () => passageAt(RECORDED.manual, 0)),
+    );
+  });
+
+  it("being read when its conversation leaves the page is given up, and nothing is said after", async () => {
+    const api = fakeApi()
+      .on(CONVERSATION, () => json(200, withDocuments()))
+      .on(PASSAGE, unanswered());
+    const user = open(`/c/${RECORDED.conversation}`);
+    const [first] = await openTheLine(user);
+    if (first === undefined) {
+      throw new Error("the line has no item");
+    }
+    await user.click(summaryOf(first));
+    await waitFor(() => {
+      expect(asked(api)).toHaveLength(1);
+    });
+    const [reading] = api.to(PASSAGE);
+    expect(reading?.signal?.aborted).toBe(false);
+
+    await user.click(screen.getByRole("button", { name: "New chat" }));
+
+    await waitFor(() => {
+      expect(reading?.signal?.aborted).toBe(true);
+    });
+    await afterAMoment();
+    expect(screen.queryByText(PASSAGE_NOT_READ)).not.toBeInTheDocument();
+    expect(screen.queryByText(READING_PASSAGE)).not.toBeInTheDocument();
+    expect(asked(api)).toHaveLength(1);
+  });
+
+  it("opened and read is no part of the answer's article, and what the answer took is still the line's next sibling", async () => {
+    fakeApi()
+      .on(CONVERSATION, () => json(200, withDocuments()))
+      .on(PASSAGE, readAs(CHAIN_CARE));
+    const user = open(`/c/${RECORDED.conversation}`);
+    const shown = await screen.findByRole("article", { name: "Actio" });
+    const words = shown.textContent;
+    const [first] = await openTheLine(user);
+    if (first === undefined) {
+      throw new Error("the line has no item");
+    }
+
+    await user.click(summaryOf(first));
+    await waitFor(() => {
+      expect(underLine(first)?.textContent).toBe(CHAIN_CARE);
+    });
+
+    const details = screen.getByText(THREE).closest("details");
+    expect(shown.textContent).toBe(words);
+    expect(shown.textContent).not.toContain(
+      "Clean the chain before you oil it.",
+    );
+    expect(shown).not.toContainElement(first);
+    expect(shown.nextElementSibling).toBe(details);
+    expect(details?.nextElementSibling).toBe(
+      screen.getByRole("list", { name: TOOK }),
+    );
+    // The line around the items says nothing to a screen reader of what is added in
+    // it, and no item has a live region of its own.
+    expect(details).toHaveAttribute("aria-live", "off");
+    expect(first.querySelector("[aria-live], [role='status']")).toBeNull();
   });
 });

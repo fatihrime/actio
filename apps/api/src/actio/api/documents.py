@@ -5,11 +5,14 @@
 - `GET /api/documents`: your documents, newest first, how many your plan lets you keep,
   and the largest file taken;
 - `GET /api/documents/{document_id}`: one;
-- `DELETE /api/documents/{document_id}`: delete one, and its bytes with it.
+- `DELETE /api/documents/{document_id}`: delete one, and its bytes with it;
+- `GET /api/documents/{document_id}/passages/{position}`: one passage of one, with its
+  text, as a turn's model is shown it (ADR 0063).
 
 Each takes a session, a guest's included, and sees only the caller's own documents:
 someone else's answers 404, like one that doesn't exist. No route gives a file's bytes
-back: whoever reads them asks `documents.content_of`.
+back: whoever reads them asks `documents.content_of`. The passage's route gives one
+passage's text, as its reading cut it, and nothing more of the file.
 
 An installation whose models file names no model that embeds texts (`Catalog.embedder`)
 keeps no documents: an upload is refused, and the list says that none may be kept. A
@@ -35,7 +38,7 @@ from datetime import datetime
 from typing import Annotated, Any
 from urllib.parse import unquote
 
-from fastapi import APIRouter, Header, Request, Response
+from fastapi import APIRouter, Header, Path, Request, Response
 from starlette.requests import ClientDisconnect
 
 from actio.api.dependencies import (
@@ -51,9 +54,9 @@ from actio.api.dependencies import (
 from actio.api.described import Described
 from actio.api.problems import Problem
 from actio.api.rate_limits import Limits
-from actio.knowledge import documents
+from actio.knowledge import documents, reading
 from actio.knowledge.documents import MAX_BYTES, NAME_MAX
-from actio.knowledge.models import Document, FailedFor, Kind, State
+from actio.knowledge.models import Document, FailedFor, Kind, Passage, State
 from actio.usage.plans import Plan
 
 PATH = "/api/documents"
@@ -110,6 +113,13 @@ NOT_YOURS: dict[int | str, dict[str, Any]] = {
     404: {"description": "You have no document with this id."}
 }
 
+NO_PASSAGE = "You have no document with this id, or it has no passage at this position."
+"""Why a passage isn't read, in one sentence whichever it was: a document the account
+hasn't got, another account's, one deleted, or one of its own with no passage there.
+Nothing asks which."""
+
+NO_PASSAGE_HERE: dict[int | str, dict[str, Any]] = {404: {"description": NO_PASSAGE}}
+
 
 class DocumentOut(Described):
     """A document you uploaded: what it is, never what it holds."""
@@ -153,6 +163,37 @@ class DocumentOut(Described):
             uploaded_at=document.uploaded_at,
             state=document.state,
             failed_for=document.failed_for,
+        )
+
+
+class PassageOut(Described):
+    """A passage of one of your documents, with its text: a part of the document's text,
+    as Actio cut it when it read the file, and as a turn's model is shown it."""
+
+    document_id: uuid.UUID
+    """The document's id."""
+    position: int
+    """Which of the document's passages it is, in the document's order, from 0: as a
+    turn's record names a passage its model was shown."""
+    page: int | None
+    """The page of a PDF its first character is on, from 1; nothing for a Word file or a
+    text."""
+    heading: str | None
+    """The headings above it, outermost first, joined by ` > `; nothing for a passage
+    under none."""
+    text: str
+    """Its text, as it was read from the file, its white space tidied: a line break where
+    the file had one, and a blank line between paragraphs. Plain text, never markdown or
+    HTML made into anything: show it as it is."""
+
+    @classmethod
+    def of(cls, passage: Passage) -> "PassageOut":
+        return cls(
+            document_id=passage.document_id,
+            position=passage.position,
+            page=passage.page,
+            heading=passage.heading,
+            text=passage.text,
         )
 
 
@@ -329,6 +370,36 @@ async def delete_document(
     if not await documents.delete_one(db, document_id=document_id, user_id=principal.user_id):
         raise Problem(404, "You have no document with this id.")
     await db.commit()
+
+
+@router.get("/{document_id}/passages/{position}", responses=NO_PASSAGE_HERE)
+async def get_passage(
+    document_id: uuid.UUID,
+    position: Annotated[
+        int,
+        # A document is cut into `PASSAGES_AT_MOST` passages at the most: no position is
+        # that or more, and a number the database's integer can't hold never reaches it.
+        Path(
+            ge=0,
+            lt=reading.PASSAGES_AT_MOST,
+            description="Which of the document's passages, from 0, in the document's order:"
+            " the `position` a turn's record names it by.",
+        ),
+    ],
+    principal: CurrentPrincipal,
+    db: Database,
+) -> PassageOut:
+    """One passage of one of your documents, with its text, as a turn's model is shown
+    it: whatever state the document is in, once its reading has cut it into passages.
+    404 for a document you haven't got, or that is gone, and for a passage it hasn't
+    got, in the same words: a turn's record goes on naming a passage of a document
+    deleted since, which can't be read any more."""
+    found = await documents.passage(
+        db, document_id=document_id, position=position, user_id=principal.user_id
+    )
+    if found is None:
+        raise Problem(404, NO_PASSAGE)
+    return PassageOut.of(found)
 
 
 def no_documents_on(plan: Plan) -> str:

@@ -1,10 +1,17 @@
 import { describe, expect, it } from "vitest";
 
+import { ApiProblem } from "@/lib/api/client";
 import type { ShownPassage } from "@/lib/api/client";
 import { turn } from "@/tests/fake-api";
 import { RECORDED } from "@/tests/recorded";
 
-import { passagesOf } from "./passages";
+import {
+  PASSAGE_GONE,
+  PASSAGE_NOT_READ,
+  passagesOf,
+  READING_PASSAGE,
+  whyUnread,
+} from "./passages";
 
 /** A passage of a PDF, the first a turn's model was shown, of which `changes` says what
  * differs. */
@@ -62,15 +69,47 @@ describe("passagesOf", () => {
           number: "[1]",
           name: "Tern 3 manual.pdf",
           from: "page 3, Tern 3 > Chain care",
+          documentId: RECORDED.manual,
+          position: 0,
         },
-        { number: "[2]", name: "notes.md", from: "passage 1" },
+        {
+          number: "[2]",
+          name: "notes.md",
+          from: "passage 1",
+          documentId: RECORDED.notes,
+          position: 0,
+        },
         {
           number: "[3]",
           name: "Tern 3 manual.pdf",
           from: "page 4, Tern 3 > Saddle",
+          documentId: RECORDED.manual,
+          position: 1,
         },
       ],
     });
+  });
+
+  it("holds what an item's text is read by, its document's id and its position, as the record has them, also of a document deleted since", () => {
+    // A document no question lists any more: the record names it by the id it had, and
+    // the item asks by it, to be told that it is gone (ADR 0063).
+    const deleted = "01900000-0000-7000-8000-0000000000d9";
+
+    const said = passagesOf(
+      turn({
+        passages: [
+          passage({ document_id: deleted, position: 41, page: 12 }),
+          passage({ number: 2, position: 7 }),
+        ],
+      }),
+    );
+
+    expect(
+      said?.items.map(({ documentId, position }) => [documentId, position]),
+    ).toEqual([
+      [deleted, 41],
+      [RECORDED.manual, 7],
+    ]);
   });
 
   it("says one passage as one", () => {
@@ -131,6 +170,30 @@ describe("passagesOf", () => {
     ).toEqual([
       '[1] Velora <draft> "2027".pdf, page 3, Tern 3 > Gears > 1 > 2 shifts',
     ]);
+  });
+
+  it("says why a passage's text isn't there: its file deleted at the API's 404, and that it couldn't be read at anything else", () => {
+    const refused = (status: number) =>
+      new ApiProblem({ type: "about:blank", title: "", status, detail: "No." });
+
+    expect(whyUnread(refused(404))).toBe(PASSAGE_GONE);
+    // A fault of the server's, the session's end, and no answer at all.
+    for (const error of [
+      refused(500),
+      refused(502),
+      refused(401),
+      refused(422),
+      new TypeError("fetch failed"),
+    ]) {
+      expect(whyUnread(error)).toBe(PASSAGE_NOT_READ);
+    }
+    expect(PASSAGE_GONE).toBe(
+      "This passage can’t be read any more: its file was deleted.",
+    );
+    expect(PASSAGE_NOT_READ).toBe(
+      "This passage couldn’t be read. Close it and open it again to try once more.",
+    );
+    expect(READING_PASSAGE).toBe("Reading the passage…");
   });
 
   it("says nothing of a turn shown none, and of one still being written", () => {

@@ -47,6 +47,9 @@ export type UploadedDocument = Schemas["DocumentOut"];
 /** The account's documents, newest first, how many its plan lets it keep at once, and
  * the largest file taken, in bytes. */
 export type DocumentList = Schemas["DocumentList"];
+/** A passage of a document the session's account has, with its text: as its reading
+ * cut it, and as a turn's model is shown it. */
+export type DocumentPassage = Schemas["PassageOut"];
 export type Problem = Schemas["Problem"];
 
 /** The API refused a request. Carries the problem document it answered with. */
@@ -324,6 +327,22 @@ export async function deleteDocument(
     await api().DELETE("/api/documents/{document_id}", {
       params: { path: { document_id: id } },
       keepalive: outlives,
+    }),
+  );
+}
+
+/** One passage of a document, with its text: the one at `position`, from 0, as a turn's
+ * record names it. Refused 404 for a document the account no longer has, as one deleted
+ * since its turn, and for a passage it hasn't got. `stop` gives the read up. */
+export async function readPassage(
+  documentId: string,
+  position: number,
+  stop: AbortSignal,
+): Promise<DocumentPassage> {
+  return answered(
+    await api().GET("/api/documents/{document_id}/passages/{position}", {
+      params: { path: { document_id: documentId, position } },
+      signal: stop,
     }),
   );
 }

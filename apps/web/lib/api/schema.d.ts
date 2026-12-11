@@ -573,6 +573,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/documents/{document_id}/passages/{position}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Passage
+         * @description One passage of one of your documents, with its text, as a turn's model is shown
+         *     it: whatever state the document is in, once its reading has cut it into passages.
+         *     404 for a document you haven't got, or that is gone, and for a passage it hasn't
+         *     got, in the same words: a turn's record goes on naming a passage of a document
+         *     deleted since, which can't be read any more.
+         */
+        get: operations["get_passage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/models": {
         parameters: {
             query?: never;
@@ -3334,6 +3358,44 @@ export interface components {
             total_tokens: number;
         };
         Part: components["schemas"]["TextPart"] | components["schemas"]["ReasoningPart"];
+        /**
+         * PassageOut
+         * @description A passage of one of your documents, with its text: a part of the document's text,
+         *     as Actio cut it when it read the file, and as a turn's model is shown it.
+         */
+        PassageOut: {
+            /**
+             * Document Id
+             * Format: uuid
+             * @description The document's id.
+             */
+            document_id: string;
+            /**
+             * Position
+             * @description Which of the document's passages it is, in the document's order, from 0: as a
+             *     turn's record names a passage its model was shown.
+             */
+            position: number;
+            /**
+             * Page
+             * @description The page of a PDF its first character is on, from 1; nothing for a Word file or a
+             *     text.
+             */
+            page: number | null;
+            /**
+             * Heading
+             * @description The headings above it, outermost first, joined by ` > `; nothing for a passage
+             *     under none.
+             */
+            heading: string | null;
+            /**
+             * Text
+             * @description Its text, as it was read from the file, its white space tidied: a line break where
+             *     the file had one, and a blank line between paragraphs. Plain text, never markdown or
+             *     HTML made into anything: show it as it is.
+             */
+            text: string;
+        };
         /** PasswordChange */
         PasswordChange: {
             /** Current Password */
@@ -5978,6 +6040,57 @@ export interface operations {
                 };
             };
             /** @description You have no document with this id. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request doesn't have the expected form. `errors` lists what is wrong, and where. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_passage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                document_id: string;
+                /** @description Which of the document's passages, from 0, in the document's order: the `position` a turn's record names it by. */
+                position: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PassageOut"];
+                };
+            };
+            /** @description No session, or it has ended. Start one with `POST /api/session/guest`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description You have no document with this id, or it has no passage at this position. */
             404: {
                 headers: {
                     [name: string]: unknown;

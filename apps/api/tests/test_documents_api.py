@@ -33,6 +33,7 @@ from actio.api.documents import (
     NAME_RULE,
     NAME_SENT,
     NAME_SENT_MAX,
+    NO_PASSAGE,
     NOT_A_KIND,
     NOT_READ_HERE,
     PATH,
@@ -47,6 +48,7 @@ from actio.core.settings import Settings
 from actio.knowledge.documents import MAX_BYTES, READ
 from actio.knowledge.embedding import EMBED, as_embedded
 from actio.knowledge.models import Document, DocumentContent, Passage
+from actio.knowledge.reading import PASSAGES_AT_MOST
 from actio_fakellm.app import vector_of
 
 pytestmark = pytest.mark.anyio
@@ -888,9 +890,10 @@ async def test_every_route_needs_a_session(client: httpx.AsyncClient) -> None:
         await client.get(PATH),
         await client.get(f"{PATH}/{some}"),
         await client.delete(f"{PATH}/{some}"),
+        await client.get(f"{PATH}/{some}/passages/0"),
     ]
 
-    assert [response.status_code for response in asked] == [401] * 4
+    assert [response.status_code for response in asked] == [401] * 5
 
 
 # --- A client that hangs up -------------------------------------------------------------
@@ -961,6 +964,7 @@ async def test_the_routes_and_the_body_of_an_upload_are_in_the_api_description(
         (PATH, "get"): "list_documents",
         (f"{PATH}/{{document_id}}", "get"): "get_document",
         (f"{PATH}/{{document_id}}", "delete"): "delete_document",
+        (f"{PATH}/{{document_id}}/passages/{{position}}", "get"): "get_passage",
     }
     # The file is the body, as it is: no JSON and no form.
     assert upload["requestBody"]["required"] is True
@@ -1000,3 +1004,19 @@ async def test_the_routes_and_the_body_of_an_upload_are_in_the_api_description(
     for member, about in document["properties"].items():
         if member != "uploaded_at":
             assert about.get("description"), member
+    # One passage, with its text, and nothing else of the document: no vector, no words.
+    passage = paths[f"{PATH}/{{document_id}}/passages/{{position}}"]["get"]
+    assert said(passage["responses"]["404"]) == NO_PASSAGE
+    assert passage["responses"]["200"]["content"]["application/json"]["schema"] == {
+        "$ref": "#/components/schemas/PassageOut"
+    }
+    position = next(found for found in passage["parameters"] if found["name"] == "position")
+    assert (position["in"], position["required"]) == ("path", True)
+    assert position["schema"]["minimum"] == 0
+    assert position["schema"]["exclusiveMaximum"] == PASSAGES_AT_MOST
+    assert "the `position` a turn's record names it by" in said(position)
+    shown = schemas["PassageOut"]
+    members = {"document_id", "position", "page", "heading", "text"}
+    assert set(shown["properties"]) == set(shown["required"]) == members
+    assert [member for member, about in shown["properties"].items() if not said(about)] == []
+    assert "never markdown or HTML made into anything" in said(shown["properties"]["text"])

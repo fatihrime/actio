@@ -8,10 +8,11 @@
 // the deletes is components/chat/attached.test.tsx's. Then what the page shows of them
 // once they are sent (ADR 0062): the file under its question and the passages its
 // answer's model was shown under the answer, as the stack's turn recorded them, and read
-// again after a reload; and a question that takes the place of one stopped before its
-// first word, which names that one's file again. The other cases of those are
-// components/chat/attached.test.tsx's and components/chat/passages.test.tsx's. Each
-// test is a guest of its own, whom the stack lets keep 3 documents.
+// again after a reload, each of which the keyboard opens to its text, read from the API,
+// until the file is deleted (ADR 0063); and a question that takes the place of one
+// stopped before its first word, which names that one's file again. The other cases of
+// those are components/chat/attached.test.tsx's and components/chat/passages.test.tsx's.
+// Each test is a guest of its own, whom the stack lets keep 3 documents.
 import type { Locator } from "@playwright/test";
 
 import { expect, test } from "./chat";
@@ -66,7 +67,7 @@ async function kept(chat: Chat): Promise<number> {
   return listed.documents.length;
 }
 
-test("a file attached in the page is read, sent with the question, and its answer is written from it, the file under the question and the passages under the answer, also after a reload", async ({
+test("a file attached in the page is read, sent with the question, and its answer is written from it, the file under the question and the passages under the answer, each of which opens to its text, also after a reload, until the file is deleted", async ({
   chat,
 }) => {
   await chat.open();
@@ -120,7 +121,38 @@ test("a file attached in the page is read, sent with the question, and its answe
       "[1] Velora Tern care.md, Chain",
       "[2] Velora Tern care.md, Saddle",
     ]);
+
+    // An item is a folded line of its own, which the keyboard opens: under it, the
+    // passage's text, the section's own sentence, read from the API (ADR 0063).
+    const chain = passages.filter({ hasText: "Chain" });
+    await chain.locator("summary").focus();
+    await chat.page.keyboard.press("Enter");
+
+    await expect(chain).toContainText(
+      "Oil the chain of the Tern every month with a dry lubricant.",
+    );
+    // Nothing moved the keyboard: it is on the line that opened the passage still.
+    await expect(chain.locator("summary")).toBeFocused();
   }
+
+  // The file deleted, by the page's own session as a program would: a passage of it not
+  // opened before can't be read, and says so.
+  const listed = (await (
+    await chat.page.request.get("/api/documents")
+  ).json()) as { documents: { id: string }[] };
+  const [file] = listed.documents;
+  expect(
+    (
+      await chat.page.request.delete(`/api/documents/${String(file?.id)}`)
+    ).status(),
+  ).toBe(204);
+  const saddle = passages.filter({ hasText: "Saddle" });
+
+  await saddle.locator("summary").click();
+
+  await expect(saddle).toContainText(
+    "This passage can’t be read any more: its file was deleted.",
+  );
 });
 
 test("a question with a file stopped before its first word keeps the file under it, and the question that takes its place names it again, and is answered from it", async ({

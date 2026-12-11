@@ -1674,6 +1674,83 @@
         }
       }
     },
+    "/api/documents/{document_id}/passages/{position}": {
+      "get": {
+        "tags": [
+          "documents"
+        ],
+        "summary": "Get Passage",
+        "description": "One passage of one of your documents, with its text, as a turn's model is shown\nit: whatever state the document is in, once its reading has cut it into passages.\n404 for a document you haven't got, or that is gone, and for a passage it hasn't\ngot, in the same words: a turn's record goes on naming a passage of a document\ndeleted since, which can't be read any more.",
+        "operationId": "get_passage",
+        "parameters": [
+          {
+            "name": "document_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Document Id"
+            }
+          },
+          {
+            "name": "position",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "exclusiveMaximum": 10000,
+              "description": "Which of the document's passages, from 0, in the document's order: the `position` a turn's record names it by.",
+              "title": "Position"
+            },
+            "description": "Which of the document's passages, from 0, in the document's order: the `position` a turn's record names it by."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PassageOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session, or it has ended. Start one with `POST /api/session/guest`.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "You have no document with this id, or it has no passage at this position.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request doesn't have the expected form. `errors` lists what is wrong, and where.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/models": {
       "get": {
         "tags": [
@@ -5970,6 +6047,60 @@
             "text": "#/components/schemas/TextPart"
           }
         }
+      },
+      "PassageOut": {
+        "properties": {
+          "document_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Document Id",
+            "description": "The document's id."
+          },
+          "position": {
+            "type": "integer",
+            "title": "Position",
+            "description": "Which of the document's passages it is, in the document's order, from 0: as a\nturn's record names a passage its model was shown."
+          },
+          "page": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page",
+            "description": "The page of a PDF its first character is on, from 1; nothing for a Word file or a\ntext."
+          },
+          "heading": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Heading",
+            "description": "The headings above it, outermost first, joined by ` > `; nothing for a passage\nunder none."
+          },
+          "text": {
+            "type": "string",
+            "title": "Text",
+            "description": "Its text, as it was read from the file, its white space tidied: a line break where\nthe file had one, and a blank line between paragraphs. Plain text, never markdown or\nHTML made into anything: show it as it is."
+          }
+        },
+        "type": "object",
+        "required": [
+          "document_id",
+          "position",
+          "page",
+          "heading",
+          "text"
+        ],
+        "title": "PassageOut",
+        "description": "A passage of one of your documents, with its text: a part of the document's text,\nas Actio cut it when it read the file, and as a turn's model is shown it."
       },
       "PasswordChange": {
         "properties": {

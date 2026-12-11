@@ -1,5 +1,5 @@
 """Documents: what kind a file is, its name, and keeping, listing, reading and deleting
-one, each an account's own, and the job that reads what one holds.
+one, each an account's own, one passage of one, and the job that reads what one holds.
 
 A file's kind is told by its bytes alone (`kind_of`), never by its name or by what its
 sender said it was: a sniff, which chooses who reads the file later. Whether a PDF
@@ -230,6 +230,26 @@ async def one(db: AsyncSession, *, document_id: uuid.UUID, user_id: uuid.UUID) -
     """The document, if it exists and belongs to `user_id`, without its bytes."""
     return await db.scalar(
         select(Document).where(Document.id == document_id, Document.user_id == user_id)
+    )
+
+
+async def passage(
+    db: AsyncSession, *, document_id: uuid.UUID, position: int, user_id: uuid.UUID
+) -> Passage | None:
+    """The passage at `position` of the document `document_id`, if the document exists,
+    belongs to `user_id` and has a passage there, whatever state it is in: one statement,
+    the passage joined with its document, by the account's id in the statement itself.
+    Never its vector or its words, which a read that doesn't name them doesn't load.
+    `None` says no more than that there is none: whether the document is another
+    account's, gone, or has no passage there is never asked."""
+    return await db.scalar(
+        select(Passage)
+        .join(Document, Document.id == Passage.document_id)
+        .where(
+            Passage.document_id == document_id,
+            Passage.position == position,
+            Document.user_id == user_id,
+        )
     )
 
 
