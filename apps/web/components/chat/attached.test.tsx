@@ -14,6 +14,8 @@ import { describe, expect, it, vi } from "vitest";
 import type { UploadedDocument } from "@/lib/api/client";
 import { LOOK_EVERY_MS } from "@/lib/chat/attached";
 import { NOT_KEPT } from "@/lib/chat/outcomes";
+import { GIVEN_UP_AFTER_MS } from "@/lib/chat/turns";
+import { SECOND } from "@/tests/clock";
 import {
   conversation,
   documentList,
@@ -30,13 +32,14 @@ import {
   unanswered,
   uploaded,
 } from "@/tests/fake-api";
-import type { Answer, FakeApi } from "@/tests/fake-api";
+import type { Answer, Call, FakeApi } from "@/tests/fake-api";
 import { ask, open } from "@/tests/open";
 
 const DOCUMENTS = "GET /api/documents";
 const UPLOAD = "POST /api/documents";
 const DELETE = "DELETE /api/documents/*";
 const TURNS = "POST /api/conversations/*/turns";
+const CANCEL = "POST /api/conversations/*/turns/*/cancel";
 const CONVERSATION = "GET /api/conversations/*";
 const MODELS = "GET /api/models";
 
@@ -1052,12 +1055,103 @@ describe("a question with files", () => {
     });
   });
 
-  // The server stores and answers a question whose request was given up before its
-  // answer began, and one whose answer never reached the page, after the page read
-  // that it hadn't got it (ADR 0061, "Measured"): its files are shown again, and are
-  // no longer the page's to delete.
+  // Stop pressed before the server has answered the question's request: the page gives
+  // the request up only once the server has answered it (ADR 0022, revision "a
+  // question's request is given up only once the server has answered it").
+  it("stopped before the server answered its request is stopped there, and none of its files comes back, or is deleted", async () => {
+    const answering = later(() => streamed("answer.sse"));
+    const { api, user } = await bothReady(answering.answer);
+    const withItsTurn = (status: "running" | "stopped") => (call: Call) =>
+      json(
+        200,
+        conversation(
+          call.path.split("/")[3] ?? "",
+          [
+            question(
+              (api.to(TURNS)[0]?.body as { message: { id: string } }).message
+                .id,
+              QUESTION,
+            ),
+          ],
+          turn({ status, finish_reason: null, credits: null }),
+        ),
+      );
+    api
+      .on(CONVERSATION, withItsTurn("running"), withItsTurn("stopped"))
+      .on(CANCEL, () =>
+        json(200, turn({ status: "stopped", finish_reason: null })),
+      );
+    await ask(user, QUESTION);
+    await user.click(await screen.findByRole("button", { name: "Stop" }));
+
+    expect(await screen.findByText("Stopping…")).toBeInTheDocument();
+    await settled();
+    expect(api.to(TURNS)[0]?.signal?.aborted).toBe(false);
+    expect(api.to(CONVERSATION)).toHaveLength(0);
+    expect(rows()).toEqual([]);
+    expect(box()).toHaveValue("");
+
+    answering.release();
+
+    expect(
+      await screen.findByText(
+        "This answer was stopped before it was finished.",
+      ),
+    ).toBeInTheDocument();
+    expect(api.to(CANCEL)).toHaveLength(1);
+    expect(rows()).toEqual([]);
+    expect(box()).toHaveValue("");
+
+    await user.click(screen.getByRole("button", { name: "New chat" }));
+    await screen.findByText("What would you like to know?");
+    await settled();
+
+    // No delete is set up: one made would fail the test too.
+    expect(api.to(DELETE)).toHaveLength(0);
+  });
+
+  it("stopped before the server answered its request, and then refused, comes back with its files, the page's again", async () => {
+    const answering = later(() => problem(429, TOO_MANY, { retry_after: 40 }));
+    const { api, user } = await bothReady(answering.answer, () =>
+      problem(404, "No such conversation."),
+    );
+    await ask(user, QUESTION);
+    await user.click(await screen.findByRole("button", { name: "Stop" }));
+    await screen.findByText("Stopping…");
+    await settled();
+    expect(api.to(TURNS)[0]?.signal?.aborted).toBe(false);
+    expect(rows()).toEqual([]);
+
+    answering.release();
+
+    expect(await screen.findByText(TOO_MANY)).toBeInTheDocument();
+    await waitFor(() => {
+      expect(rows()).toEqual([
+        ["a.md", "Ready"],
+        ["b.md", "Ready"],
+      ]);
+    });
+    expect(box()).toHaveValue(QUESTION);
+    expect(api.to(DELETE)).toHaveLength(0);
+    api.on(DELETE, () => nothing());
+
+    await user.click(screen.getByRole("button", { name: "Remove a.md" }));
+
+    await waitFor(() => {
+      expect(deleted(api)).toEqual([A]);
+    });
+  });
+
+  // The server may store and answer a question whose request got no answer, after the
+  // page read that it hadn't got it (ADR 0061, "Measured"): one the page gave up
+  // `GIVEN_UP_AFTER_MS` after a Stop, the server still silent, and one whose answer
+  // never reached the page. Its files are shown again, and are no longer the page's to
+  // delete.
   it.each([
-    { how: "was stopped before its answer began", answers: unanswered() },
+    {
+      how: "got no answer within 20 seconds of a Stop",
+      answers: unanswered(),
+    },
     {
       how: "got no answer",
       answers: (): Response => {
@@ -1074,8 +1168,24 @@ describe("a question with files", () => {
       await waitFor(() => {
         expect(api.to(TURNS)).toHaveLength(1);
       });
-      if (how.startsWith("was stopped")) {
+      if (how.endsWith("of a Stop")) {
         await user.click(await screen.findByRole("button", { name: "Stop" }));
+        await screen.findByText("Stopping…");
+        // The page's timers are the test's, and go on with the time that passes too:
+        // a second short of the bound, which that time doesn't make up.
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(GIVEN_UP_AFTER_MS - SECOND);
+        });
+        expect(api.to(TURNS)[0]?.signal?.aborted).toBe(false);
+        expect(api.to(CONVERSATION)).toHaveLength(0);
+        expect(rows()).toEqual([]);
+        expect(box()).toHaveValue("");
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(SECOND);
+        });
+
+        expect(api.to(TURNS)[0]?.signal?.aborted).toBe(true);
       }
 
       await waitFor(() => {

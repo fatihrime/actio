@@ -1,13 +1,15 @@
 // The ways an answer can end other than well, through the whole stack: stopped by the
-// reader, refused by the model's server, broken off half-way. After each, the page
-// shows what the server kept, and a reload shows the same. And the one thing that
-// doesn't end an answer: its reader going away. Whoever comes back reads along.
+// reader, also before the server had answered its question's request, refused by the
+// model's server, broken off half-way. After each, the page shows what the server kept,
+// and a reload shows the same. And the one thing that doesn't end an answer: its reader
+// going away. Whoever comes back reads along.
 //
 // Then what is refused before an answer begins: one answer more than a guest may have
 // written at once, and a request too large for the proxy in front of the API.
 import { randomUUID } from "node:crypto";
 
 import { Chat, expect, test } from "./chat";
+import { stored } from "./turns";
 
 /** Twenty words: at half a second each, an answer still on its way after a reload
  * or a second window, with seconds to spare. */
@@ -50,6 +52,74 @@ test("Stop ends an answer, and what was written is kept", async ({
   await page.reload();
   await expect(chat.answers).toHaveText(kept);
   await expect(stopped).toBeVisible();
+});
+
+test("Stop pressed before the server has answered a question stops it there, its file kept with it", async ({
+  chat,
+  page,
+}) => {
+  await chat.open();
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "Attach files" }).click();
+  await (
+    await chooser
+  ).setFiles({
+    name: "Velora chain.md",
+    mimeType: "text/markdown",
+    buffer: Buffer.from("# Chain\n\nOil the chain every month.\n"),
+  });
+  const files = page
+    .getByRole("list", { name: "Files attached" })
+    .getByRole("listitem");
+  // A short file is read in a second or two, once the stack's worker takes its job.
+  await expect(files).toContainText("Ready", { timeout: 20_000 });
+  // The question's request is held back on its way to the server until the test has
+  // seen the page say that it is stopping, so that Stop is pressed before the server has
+  // answered whatever the machine's pace: the page gives the request up only once the
+  // server has answered it (ADR 0022, revision "a question's request is given up only
+  // once the server has answered it").
+  let letThrough: () => void = () => undefined;
+  const seenStopping = new Promise<void>((resolve) => {
+    letThrough = resolve;
+  });
+  await page.route("**/api/conversations/*/turns", async (route) => {
+    if (route.request().method() === "POST") {
+      await seenStopping;
+    }
+    await route.continue();
+  });
+
+  // The model waits five seconds before it writes: the stop reaches its turn first.
+  await chat.ask("[[delay: 5]] How often must I oil the chain?");
+  await chat.stop.click();
+
+  await expect(page.getByText("Stopping…")).toBeVisible();
+  // Nothing has come back meanwhile: the question waits for the server's word.
+  await expect(chat.box).toHaveValue("");
+  await expect(files).toHaveCount(0);
+  letThrough();
+
+  await expect(
+    page.getByText("This answer was stopped before it was finished."),
+  ).toBeVisible();
+  await expect(chat.questions).toContainText("How often must I oil the chain?");
+  await expect(chat.answers).toHaveCount(0);
+  await expect(chat.box).toHaveValue("");
+  await expect(files).toHaveCount(0);
+  // As the API says it: the question's turn stopped, no answer, the file kept.
+  const conversation = await stored(page);
+  expect(conversation.unanswered?.status).toBe("stopped");
+  expect(conversation.messages.map((message) => message.role)).toEqual([
+    "user",
+  ]);
+  const documents = (await (
+    await page.request.get("/api/documents")
+  ).json()) as {
+    documents: { name: string }[];
+  };
+  expect(documents.documents.map((document) => document.name)).toEqual([
+    "Velora chain.md",
+  ]);
 });
 
 test("an answer is written to its end when the page that asked is gone", async ({

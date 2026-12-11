@@ -334,8 +334,9 @@ export function Chat({
   // the refusal said the server no longer has, by its document's id (`gone`). From the
   // send on, the files are the server's: the page deletes none of them, unless they
   // come back, and then only where the server was heard to refuse the question
-  // (`refused`): one that was stopped before its answer began, or that got no answer,
-  // the server may store after the page read that it hadn't.
+  // (`refused`): one whose request got no answer, none at all, a 500, a proxy's 502, or
+  // none within `GIVEN_UP_AFTER_MS` of a Stop (`lib/chat/turns.ts`), the server may store
+  // after the page read that it hadn't.
   const sent = useRef<{
     id: string;
     text: string;
@@ -358,6 +359,10 @@ export function Chat({
   // library reports the same end of reading when this conversation leaves the page,
   // and then the answer is to go on.
   const stopping = useRef(false);
+  // Whether a Stop waits for the library to have given the question's request up: that
+  // is once the server has answered it, or `GIVEN_UP_AFTER_MS` after the press
+  // (`turnTransport`). The line that waits for the model says so meanwhile.
+  const [halting, setHalting] = useState(false);
   // The try at reading along that the library is making, and whether it got to read
   // the turn's stream: then the library says how that ended, as for any answer.
   const trying = useRef<{ read: boolean } | null>(null);
@@ -468,7 +473,67 @@ export function Chat({
     };
   }, [nextAboveDrawn, from, untilStill, standing, addedAbove]);
 
-  const transport = useMemo(() => turnTransport(id), [id]);
+  // What went wrong with this page's request for an answer. It comes by two ways: what
+  // the library reports (`onError`), and a refusal that came once the request had been
+  // asked to be given up, which the library reports to nobody (`turnTransport`, and
+  // `onFinish` below). One function for both.
+  function wentWrong(error: unknown): void {
+    // Reading along says nothing of what went wrong with it. The conversation, read
+    // next, says what is wrong if anything is.
+    if (trying.current !== null) {
+      return;
+    }
+    // The server refused the question, and kept nothing of it: its files are the
+    // page's again when they come back (`resync`). A usage limit's refusal too.
+    if (keptNothing(error) && sent.current !== null) {
+      sent.current = { ...sent.current, refused: true };
+    }
+    // A refusal, or no connection. What a model's own failure was is part of the
+    // turn, and shown with it. A refusal at a usage limit is not this question's
+    // problem alone: it holds for every question until the limit starts over.
+    if (
+      (error instanceof ApiProblem || error instanceof TypeError) &&
+      !usage.refused(error)
+    ) {
+      setProblem(error);
+      reported.current = error;
+      // A question that brought a document the server no longer has: that file is
+      // said to be gone when the files come back (`resync`).
+      if (
+        error instanceof ApiProblem &&
+        error.status === 404 &&
+        typeof error.problem.document_id === "string" &&
+        sent.current !== null
+      ) {
+        sent.current = { ...sent.current, gone: error.problem.document_id };
+      }
+      // A refusal for now names the model it refused, and says how long to wait,
+      // counted from now, the moment it arrived. The newer wait takes the place of an
+      // older one.
+      const refused = refusedForNow(error, Date.now());
+      if (refused !== null) {
+        setWait({ of: error, ...refused });
+      }
+      // A question refused because its model can't answer: the models as the page
+      // last read them may say otherwise, and they are read again at once, so that
+      // the notice of a model that isn't ready, and the reads that look until it is,
+      // follow the API's word. It is the 503 that names the model's status; no other
+      // does.
+      if (
+        error instanceof ApiProblem &&
+        error.status === 503 &&
+        typeof error.problem.model_status === "string"
+      ) {
+        readModels();
+      }
+    }
+  }
+  // The library's connection to this conversation's turns, made once for it. A refusal
+  // that the library reports to nobody is kept with it (`unheard`), and asked for when
+  // the library says that the reading ended (`onFinish`), which it does right after,
+  // with this component's newest closures, also once the conversation has left the
+  // page: so the refusal is said with the newest usage and state.
+  const { transport, unheard } = useMemo(() => turnTransport(id), [id]);
   const {
     messages,
     setMessages,
@@ -482,63 +547,19 @@ export function Chat({
     messages: initial,
     generateId: newId,
     transport,
-    onError: (error) => {
-      // Reading along says nothing of what went wrong with it. The conversation,
-      // read next, says what is wrong if anything is.
-      if (trying.current !== null) {
-        return;
-      }
-      // The server refused the question, and kept nothing of it: its files are the
-      // page's again when they come back (`resync`). A usage limit's refusal too.
-      if (keptNothing(error) && sent.current !== null) {
-        sent.current = { ...sent.current, refused: true };
-      }
-      // A refusal, or no connection. What a model's own failure was is part of the
-      // turn, and shown with it. A refusal at a usage limit is not this question's
-      // problem alone: it holds for every question until the limit starts over.
-      if (
-        (error instanceof ApiProblem || error instanceof TypeError) &&
-        !usage.refused(error)
-      ) {
-        setProblem(error);
-        reported.current = error;
-        // A question that brought a document the server no longer has: that file is
-        // said to be gone when the files come back (`resync`).
-        if (
-          error instanceof ApiProblem &&
-          error.status === 404 &&
-          typeof error.problem.document_id === "string" &&
-          sent.current !== null
-        ) {
-          sent.current = { ...sent.current, gone: error.problem.document_id };
-        }
-        // A refusal for now names the model it refused, and says how long to wait,
-        // counted from now, the moment it arrived. The newer wait takes the place of an
-        // older one.
-        const refused = refusedForNow(error, Date.now());
-        if (refused !== null) {
-          setWait({ of: error, ...refused });
-        }
-        // A question refused because its model can't answer: the models as the page
-        // last read them may say otherwise, and they are read again at once, so that
-        // the notice of a model that isn't ready, and the reads that look until it is,
-        // follow the API's word. It is the 503 that names the model's status; no other
-        // does.
-        if (
-          error instanceof ApiProblem &&
-          error.status === 503 &&
-          typeof error.problem.model_status === "string"
-        ) {
-          readModels();
-        }
-      }
-    },
+    onError: wentWrong,
     onData: (part) => {
       if (part.type === "data-usage-warning") {
         usage.pass(part.data);
       }
     },
     onFinish: ({ message, isAbort, isError }) => {
+      // A refusal that came once the request had been asked to be given up: said as
+      // one the library reports is, before the conversation is read.
+      const refusal = unheard();
+      if (refusal !== null) {
+        wentWrong(refusal);
+      }
       if (trying.current !== null) {
         trying.current.read = true;
         // A join that got to read: the notice of the break goes (`brokeOff`).
@@ -982,7 +1003,7 @@ export function Chat({
             {/* What is said of the conversation's last message stands under it: not
                 under what is shown while that message is held back below. */}
             {endShown && (answering || joining) && last?.role === "user" && (
-              <Waiting />
+              <Waiting stopping={halting} />
             )}
             {endShown && elsewhere && (
               <Notice>
@@ -1147,14 +1168,19 @@ export function Chat({
             }}
             onSend={send}
             onStop={() => {
-              // The page stops reading at once. When the library has said so, the turn
-              // is stopped at the server (`onFinish`, `resync`).
+              // The page stops reading: at once where the server has answered the
+              // question's request, and otherwise once it has, the library waiting for
+              // that answer while the page says that it is stopping (`halting`). When
+              // the library has said that the reading ended, the turn is stopped at the
+              // server (`onFinish`, `resync`). A second press asks nothing more of it.
               stopping.current = true;
+              setHalting(true);
               void stop().finally(() => {
                 // If the answer had just ended by itself, nothing was there to stop,
                 // and nobody took the note. It must not wait for the next answer: that
                 // one would be stopped by merely leaving its conversation.
                 stopping.current = false;
+                setHalting(false);
               });
             }}
             answering={answering}

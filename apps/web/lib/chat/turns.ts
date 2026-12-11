@@ -6,7 +6,12 @@
 // new: the question, and the message it follows. See ADR 0014.
 import { DefaultChatTransport } from "ai";
 
-import { fetchStream, turnStreamUrl, turnsUrl } from "@/lib/api/client";
+import {
+  ApiProblem,
+  fetchStream,
+  turnStreamUrl,
+  turnsUrl,
+} from "@/lib/api/client";
 import type { TurnRequest } from "@/lib/api/client";
 
 import type { ChatMessage } from "./messages";
@@ -78,13 +83,105 @@ export interface JoinOptions {
   turn: string;
 }
 
-/** The library's connection to one conversation's turns. */
-export function turnTransport(
-  conversationId: string,
-): DefaultChatTransport<ChatMessage> {
-  return new DefaultChatTransport<ChatMessage>({
+/** How long a request that asks for an answer, asked to be given up before the server
+ * answered it, is still waited for, counted from that moment: then it is given up as it
+ * is, and the server may still store its question. Above the 15 s the API gives a
+ * question to be embedded before it refuses it (`SEARCHED_WITHIN` in
+ * `apps/api/src/actio/api/turns.py`). Without a bound, a Stop on a connection that died
+ * would wait for as long as the browser does. */
+export const GIVEN_UP_AFTER_MS = 20_000;
+
+/** `fetch` for a conversation's turns. The request that asks for an answer, the
+ * library's `POST`, is given up only once the server has answered it, whoever asks for
+ * it to be given up: Stop, or the conversation leaving the page, at which the library
+ * gives it up too (ADR 0022, revision "a question's request is given up only once the
+ * server has answered it"). Given up at once, as it was before, the server stored and
+ * answered a question whose request had gone before its answer began, unseen: the read
+ * of the conversation that a Stop makes didn't find it yet.
+ *
+ * So the library's signal never reaches the browser's request, which has one of its
+ * own. Asked to be given up before the server answered, the request goes on, and:
+ *
+ * - answered with the stream, its turn is committed, by the API's own order: the
+ *   request is given up then, nothing of the stream read, and it fails as an aborted
+ *   `fetch` does. Whoever pressed Stop then finds the turn running, and stops it;
+ * - refused, nothing of it was kept: the refusal is handed to `unheard`, and thrown on.
+ *   The library, which asked for the request to be given up, takes whatever comes for
+ *   that end, and reports no error of it;
+ * - with no answer within `GIVEN_UP_AFTER_MS`, it is given up as it is.
+ *
+ * Once the server has answered, a request asked to be given up is given up at once,
+ * as the stream being read breaks off. The request that joins a turn's stream, the
+ * library's `GET`, is given up at once whenever it is asked to: its turn exists
+ * already. */
+async function fetchTurn(
+  input: RequestInfo | URL,
+  init: RequestInit | undefined,
+  unheard: (refusal: ApiProblem) => void,
+): Promise<Response> {
+  const asked = init?.signal;
+  if (init?.method !== "POST" || asked === undefined || asked === null) {
+    return fetchStream(input, init);
+  }
+  // Given up before it was sent: it is never sent.
+  asked.throwIfAborted();
+  const own = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const bounded = () => {
+    timer = setTimeout(() => {
+      own.abort(asked.reason);
+    }, GIVEN_UP_AFTER_MS);
+  };
+  asked.addEventListener("abort", bounded, { once: true });
+  let response: Response;
+  try {
+    response = await fetchStream(input, { ...init, signal: own.signal });
+  } catch (error) {
+    if (asked.aborted && error instanceof ApiProblem) {
+      unheard(error);
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    asked.removeEventListener("abort", bounded);
+  }
+  if (asked.aborted) {
+    // The turn is the server's now. The connection closes, and the API's reader
+    // leaves: nothing of the stream is read.
+    own.abort(asked.reason);
+    asked.throwIfAborted();
+  }
+  asked.addEventListener(
+    "abort",
+    () => {
+      own.abort(asked.reason);
+    },
+    { once: true },
+  );
+  return response;
+}
+
+/** One conversation's turns, as the chat library reaches them. */
+export interface Turns {
+  /** The library's connection to them. */
+  transport: DefaultChatTransport<ChatMessage>;
+  /** The refusal of a request for an answer that came once the request had been asked
+   * to be given up, which the library reports to nobody (`fetchTurn`), if one came
+   * since this was last asked: handed back once. The library says that the reading
+   * ended right after it came (`onFinish`), which is where it is asked for. */
+  unheard: () => ApiProblem | null;
+}
+
+/** One conversation's turns: the library's connection to them, and the refusal it
+ * reports to nobody. */
+export function turnTransport(conversationId: string): Turns {
+  let unheard: ApiProblem | null = null;
+  const transport = new DefaultChatTransport<ChatMessage>({
     api: turnsUrl(conversationId),
-    fetch: fetchStream,
+    fetch: (input, init) =>
+      fetchTurn(input, init, (refusal) => {
+        unheard = refusal;
+      }),
     prepareSendMessagesRequest: ({ messages, trigger, body }) => {
       const options = body as Partial<TurnOptions> | undefined;
       return {
@@ -110,4 +207,12 @@ export function turnTransport(
       return { api: turnStreamUrl(conversationId, turn) };
     },
   });
+  return {
+    transport,
+    unheard: () => {
+      const taken = unheard;
+      unheard = null;
+      return taken;
+    },
+  };
 }

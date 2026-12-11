@@ -32,9 +32,10 @@ export const NOT_KEPT =
 /** Whether the server was heard to refuse a question, with nothing of it kept: by its
  * rules, a 4xx, or because something it needs is away, a 503, each of which it answers
  * before it stores the question. Anything else may have come after the question was
- * stored, or before it is: no answer at all, a 500, a proxy's 502, and a question
- * stopped before its answer began, which the server stores and answers all the same
- * (ADR 0061, "Measured"). */
+ * stored, or before it is: no answer at all, a 500, a proxy's 502, and none within
+ * `GIVEN_UP_AFTER_MS` of a Stop (`lib/chat/turns.ts`), which the server may store and
+ * answer all the same (ADR 0061, "Measured"; ADR 0022, revision "a question's request
+ * is given up only once the server has answered it"). */
 export function keptNothing(error: unknown): boolean {
   return (
     error instanceof ApiProblem && (error.status < 500 || error.status === 503)

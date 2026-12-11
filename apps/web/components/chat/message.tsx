@@ -477,16 +477,28 @@ function Reasoning({ text, writing }: { text: string; writing: boolean }) {
  * one whose words wait for the renderer.
  *
  * Given `behind`, 1 or more, it says how many other answers this one waits behind at its
- * model's gate, in its place (`waitingBehind`). One element whose words change: a
- * screen reader is told of each change, which comes when an answer ends, or somebody
- * comes or leaves, and never by the clock. */
-export function Waiting({ behind = 0 }: { behind?: number }) {
+ * model's gate, in its place (`waitingBehind`). Given `stopping`, it says "Stopping…"
+ * instead: a Stop that waits for the server to have answered the question's request
+ * (`Chat`). One element whose words change: a screen reader is told of each change,
+ * which comes when an answer ends, somebody comes or leaves, or Stop is pressed, and
+ * never by the clock. */
+export function Waiting({
+  behind = 0,
+  stopping = false,
+}: {
+  behind?: number;
+  stopping?: boolean;
+}) {
   return (
     <p
       role="status"
       className="animate-pulse text-sm text-muted-foreground motion-reduce:animate-none"
     >
-      {behind > 0 ? waitingBehind(behind) : "Waiting for the model…"}
+      {stopping
+        ? "Stopping…"
+        : behind > 0
+          ? waitingBehind(behind)
+          : "Waiting for the model…"}
     </p>
   );
 }

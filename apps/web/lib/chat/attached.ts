@@ -69,10 +69,11 @@ export interface Attached {
   name: string;
   stage: Stage;
   /** Whether the server may hold it for a question: it came back from a question that
-   * the server was not heard to refuse, one stopped before its answer began or one that
-   * got no answer, which the server may store after the page read that it hadn't
-   * (ADR 0061, "Measured"). The page never deletes such a file: taken off or left, it
-   * goes with its question's conversation, or with the hour. */
+   * the server was not heard to refuse, one whose request got no answer, none at all, a
+   * 500, a proxy's 502, or none within `GIVEN_UP_AFTER_MS` of a Stop
+   * (`lib/chat/turns.ts`), which the server may store after the page read that it
+   * hadn't (ADR 0061, "Measured"). The page never deletes such a file: taken off or
+   * left, it goes with its question's conversation, or with the hour. */
   maybeSent?: boolean;
 }
 

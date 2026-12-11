@@ -10,6 +10,7 @@ import type {
   Turn,
 } from "@/lib/api/client";
 import { isId } from "@/lib/ids";
+import { clockAt } from "@/tests/clock";
 import {
   answer,
   brokenAfter,
@@ -24,6 +25,7 @@ import {
   nothing,
   problem,
   question,
+  refused,
   streamed,
   turn,
 } from "@/tests/fake-api";
@@ -1399,6 +1401,335 @@ describe("an answer that doesn't arrive whole", () => {
       ).toBeInTheDocument();
     });
     expect(screen.queryByText(/too busy/)).not.toBeInTheDocument();
+  });
+});
+
+// Stop pressed before the server has answered the request that asks for an answer:
+// the page gives the request up only once the server has answered it, and then stops
+// the turn the server has, or says the refusal (ADR 0022, revision "a question's
+// request is given up only once the server has answered it"). The files of such a
+// question are components/chat/attached.test.tsx's.
+describe("a Stop before the server has answered the question", () => {
+  /** The turn the server began for the question, which the page hasn't heard of. */
+  const RUNNING = "01900000-0000-7000-8000-0000000000f1";
+  const STOPPED = "This answer was stopped before it was finished.";
+  const TOO_MANY =
+    "Too many messages in a short time. Try again in 40 seconds.";
+
+  /** The page's reads of a conversation and its stops of a turn, in the order it made
+   * them. */
+  function readsAndStops(api: FakeApi): string[] {
+    return api.calls.flatMap((call) =>
+      call.method === "POST" && call.path.endsWith("/cancel")
+        ? ["cancel"]
+        : call.method === "GET" &&
+            /^\/api\/conversations\/[^/]+$/.test(call.path)
+          ? ["read"]
+          : [],
+    );
+  }
+
+  /** The conversation of the question the page sent first, with the turn the server
+   * began for it, `running` or `stopped`, which wrote nothing. */
+  function withItsTurn(
+    api: FakeApi,
+    status: "running" | "stopped",
+  ): (call: Call) => Response {
+    return (call) =>
+      json(
+        200,
+        conversation(
+          conversationOf(call),
+          [question(sentQuestion(api), "Why is the sky blue?")],
+          turn({ id: RUNNING, status, finish_reason: null, credits: null }),
+        ),
+      );
+  }
+
+  /** A fake API whose answer to the question's request waits for `release`, and whose
+   * server then has the question, its turn running until it is stopped. */
+  function heldAndRunning(): { api: FakeApi; release: () => void } {
+    const answering = later(() => streamed("answer.sse"));
+    const api = fakeApi();
+    api
+      .on(TURNS, answering.answer)
+      .on(
+        CONVERSATION,
+        withItsTurn(api, "running"),
+        withItsTurn(api, "stopped"),
+      )
+      .on(CANCEL, () =>
+        json(
+          200,
+          turn({ id: RUNNING, status: "stopped", finish_reason: null }),
+        ),
+      );
+    return { api, release: answering.release };
+  }
+
+  it("waits for the server's answer, saying that it is stopping, and then stops the turn the server has", async () => {
+    const { api, release } = heldAndRunning();
+    const user = open();
+    await ask(user, "Why is the sky blue?");
+    const line = await screen.findByText("Waiting for the model…");
+
+    await user.click(screen.getByRole("button", { name: "Stop" }));
+
+    // One element whose words change, which a screen reader is told of once: the line
+    // that waited says this, and nothing else.
+    await waitFor(() => {
+      expect(line).toHaveTextContent(/^Stopping…$/);
+    });
+    expect(line).toHaveAttribute("role", "status");
+    await afterAMoment();
+    // The request is not given up, and nothing is read or stopped meanwhile.
+    expect(api.to(TURNS)[0]?.signal?.aborted).toBe(false);
+    expect(readsAndStops(api)).toEqual([]);
+    expect(line).toHaveTextContent("Stopping…");
+    expect(screen.getByLabelText("Message")).toHaveValue("");
+    // The button stays Stop, where the keyboard is.
+    expect(screen.getByRole("button", { name: "Stop" })).toHaveFocus();
+
+    release();
+
+    expect(await screen.findByText(STOPPED)).toBeInTheDocument();
+    expect(api.to(TURNS)[0]?.signal?.aborted).toBe(true);
+    expect(readsAndStops(api)).toEqual(["read", "cancel", "read"]);
+    expect(api.to(CANCEL).map((call) => call.path.split("/")[5])).toEqual([
+      RUNNING,
+    ]);
+    expect(screen.getByRole("article", { name: "You" })).toHaveTextContent(
+      "Why is the sky blue?",
+    );
+    expect(screen.queryByRole("article", { name: "Actio" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
+    expect(screen.getByLabelText("Message")).toHaveValue("");
+    expect(screen.queryByText("Stopping…")).not.toBeInTheDocument();
+  });
+
+  it("says that it waits for the model again under the next answer asked for", async () => {
+    const stopped = later(() => streamed("answer.sse"));
+    const next = later(() => streamed("answer.sse"));
+    const api = fakeApi();
+    api
+      .on(TURNS, stopped.answer, next.answer)
+      .on(
+        CONVERSATION,
+        withItsTurn(api, "running"),
+        withItsTurn(api, "stopped"),
+      )
+      .on(CANCEL, () =>
+        json(
+          200,
+          turn({ id: RUNNING, status: "stopped", finish_reason: null }),
+        ),
+      );
+    const user = open();
+    await ask(user, "Why is the sky blue?");
+    await user.click(await screen.findByRole("button", { name: "Stop" }));
+    await screen.findByText("Stopping…");
+    stopped.release();
+    await screen.findByText(STOPPED);
+
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+
+    // The Stop is over with its request: the line waits for the model, as under any
+    // answer asked for.
+    expect(
+      await screen.findByText("Waiting for the model…"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Stopping…")).not.toBeInTheDocument();
+
+    next.release();
+
+    expect(
+      await screen.findByRole("article", { name: "Actio" }),
+    ).toBeInTheDocument();
+  });
+
+  it("asks nothing more of the server when it is pressed again", async () => {
+    const { api, release } = heldAndRunning();
+    const user = open();
+    await ask(user, "Why is the sky blue?");
+    await user.click(await screen.findByRole("button", { name: "Stop" }));
+    await screen.findByText("Stopping…");
+
+    await user.click(screen.getByRole("button", { name: "Stop" }));
+    await afterAMoment();
+    expect(api.to(TURNS)[0]?.signal?.aborted).toBe(false);
+    expect(readsAndStops(api)).toEqual([]);
+    release();
+
+    expect(await screen.findByText(STOPPED)).toBeInTheDocument();
+    await afterAMoment();
+    expect(readsAndStops(api)).toEqual(["read", "cancel", "read"]);
+  });
+
+  it("stops another answer asked for by “Try again” the same way", async () => {
+    const stored = "01900000-0000-7000-8000-0000000000c1";
+    const asked = "01900000-0000-7000-8000-0000000000c2";
+    const answering = later(() => streamed("answer.sse"));
+    const withTurn = (by: Turn) => () =>
+      json(
+        200,
+        conversation(stored, [question(asked, "Why is the sky blue?")], by),
+      );
+    const api = fakeApi()
+      .on(
+        CONVERSATION,
+        withTurn(turn({ status: "failed", error: "model_too_slow" })),
+        withTurn(
+          turn({
+            id: RUNNING,
+            status: "running",
+            finish_reason: null,
+            credits: null,
+          }),
+        ),
+        withTurn(
+          turn({
+            id: RUNNING,
+            status: "stopped",
+            finish_reason: null,
+            credits: null,
+          }),
+        ),
+      )
+      .on(TURNS, answering.answer)
+      .on(CANCEL, () =>
+        json(
+          200,
+          turn({ id: RUNNING, status: "stopped", finish_reason: null }),
+        ),
+      );
+    const user = open(`/c/${stored}`);
+    await user.click(await screen.findByRole("button", { name: "Try again" }));
+
+    await user.click(await screen.findByRole("button", { name: "Stop" }));
+
+    expect(await screen.findByText("Stopping…")).toBeInTheDocument();
+    await afterAMoment();
+    expect(api.to(TURNS)[0]?.body).toMatchObject({ answer_to: asked });
+    expect(api.to(TURNS)[0]?.signal?.aborted).toBe(false);
+    // The conversation as it was opened, and nothing since.
+    expect(readsAndStops(api)).toEqual(["read"]);
+
+    answering.release();
+
+    expect(await screen.findByText(STOPPED)).toBeInTheDocument();
+    expect(api.to(TURNS)[0]?.signal?.aborted).toBe(true);
+    expect(readsAndStops(api)).toEqual(["read", "read", "cancel", "read"]);
+    expect(api.to(CANCEL).map((call) => call.path.split("/")[5])).toEqual([
+      RUNNING,
+    ]);
+    expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
+  });
+
+  it("says the refusal that comes instead, as without a Stop, and puts the question back", async () => {
+    const answering = later(() => problem(429, TOO_MANY, { retry_after: 40 }));
+    const api = fakeApi()
+      .on(TURNS, answering.answer)
+      .on(CONVERSATION, () => problem(404, "No such conversation."));
+    const user = open();
+    await ask(user, "Why is the sky blue?");
+    await user.click(await screen.findByRole("button", { name: "Stop" }));
+    await screen.findByText("Stopping…");
+    await afterAMoment();
+    expect(api.to(TURNS)[0]?.signal?.aborted).toBe(false);
+    expect(readsAndStops(api)).toEqual([]);
+    expect(screen.getByLabelText("Message")).toHaveValue("");
+
+    answering.release();
+
+    expect(await screen.findByText(TOO_MANY)).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByLabelText("Message")).toHaveValue(
+        "Why is the sky blue?",
+      );
+    });
+    expect(screen.queryByRole("article")).not.toBeInTheDocument();
+    expect(readsAndStops(api)).toEqual(["read"]);
+    expect(screen.queryByText("Stopping…")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Dismiss" })).toBeEnabled();
+  });
+
+  it("hands a usage limit's refusal that comes instead to the usage limits, as without a Stop", async () => {
+    clockAt();
+    const answering = later(() => refused("limit_reached.json"));
+    const api = fakeApi()
+      .on(TURNS, answering.answer)
+      .on(CONVERSATION, () => problem(404, "No such conversation."));
+    const user = open();
+    await ask(user, "Why is the sky blue?");
+    await user.click(await screen.findByRole("button", { name: "Stop" }));
+    await screen.findByText("Stopping…");
+    expect(api.to(TURNS)[0]?.signal?.aborted).toBe(false);
+
+    answering.release();
+
+    expect(
+      await screen.findByText(
+        "You’ve reached your usage limit for this session.",
+      ),
+    ).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByLabelText("Message")).toHaveValue(
+        "Why is the sky blue?",
+      );
+    });
+    expect(screen.getByRole("button", { name: "Send" })).toHaveAttribute(
+      "title",
+      "You’ve reached your usage limit.",
+    );
+  });
+
+  it("stops the turn all the same when the conversation was left before the server answered", async () => {
+    const { api, release } = heldAndRunning();
+    const user = open();
+    await ask(user, "Why is the sky blue?");
+    await user.click(await screen.findByRole("button", { name: "Stop" }));
+    await screen.findByText("Stopping…");
+
+    await user.click(screen.getByRole("button", { name: "New chat" }));
+    await screen.findByText("What would you like to know?");
+    await afterAMoment();
+    expect(api.to(TURNS)[0]?.signal?.aborted).toBe(false);
+    expect(readsAndStops(api)).toEqual([]);
+
+    release();
+
+    await waitFor(() => {
+      expect(readsAndStops(api)).toEqual(["read", "cancel", "read"]);
+    });
+    expect(api.to(CANCEL)[0]?.path).toBe(
+      `/api/conversations/${conversationOf(api.to(TURNS)[0])}/turns/${RUNNING}/cancel`,
+    );
+    // The new chat shows nothing of it.
+    expect(screen.queryByRole("article")).toBeNull();
+  });
+
+  it("is no stop when the conversation is left without one: the request is given up once answered, and nothing is stopped", async () => {
+    // Nothing is set up to read the conversation, or to stop its turn: either would
+    // fail the test.
+    const answering = later(() => streamed("answer.sse"));
+    const api = fakeApi().on(TURNS, answering.answer);
+    const user = open();
+    await ask(user, "Why is the sky blue?");
+    await screen.findByText("Waiting for the model…");
+
+    await user.click(screen.getByRole("button", { name: "New chat" }));
+    await screen.findByText("What would you like to know?");
+    await afterAMoment();
+    expect(api.to(TURNS)[0]?.signal?.aborted).toBe(false);
+
+    answering.release();
+
+    await waitFor(() => {
+      expect(api.to(TURNS)[0]?.signal?.aborted).toBe(true);
+    });
+    await afterAMoment();
+    expect(readsAndStops(api)).toEqual([]);
+    expect(screen.queryByRole("article")).toBeNull();
   });
 });
 

@@ -32,13 +32,15 @@ export interface Turn {
 
 /** What the API says of a conversation, as far as these tests read it. */
 interface Stored {
-  messages: { metadata: { turn?: Turn | null } }[];
+  /** The branch it shows, oldest first: each a question (`user`) or an answer
+   * (`assistant`). */
+  messages: { role: string; metadata: { turn?: Turn | null } }[];
   /** When its last message is a question: the turn that last tried to answer it. */
   unanswered: Turn | null;
 }
 
 /** The conversation on the page, as the API says it: read with this page's session. */
-async function stored(page: Page): Promise<Stored> {
+export async function stored(page: Page): Promise<Stored> {
   await expect(page).toHaveURL(/\/c\//);
   const path = new URL(page.url()).pathname.replace(
     /^\/c\//,
