@@ -86,6 +86,16 @@ export function ChevronDownIcon() {
   );
 }
 
+/** A paper clip, standing: files attached. One wire, down, round, up, round, down,
+ * round and up again. */
+export function PaperclipIcon() {
+  return (
+    <Icon>
+      <path d="M6.75 5.25v5a1.5 1.5 0 0 0 3 0V4a2.5 2.5 0 0 0-5 0v7a3.5 3.5 0 0 0 7 0V5.5" />
+    </Icon>
+  );
+}
+
 /** A bin: delete. */
 export function BinIcon() {
   return (

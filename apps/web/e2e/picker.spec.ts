@@ -116,13 +116,15 @@ test("the picker is used with the keys alone, and the keyboard is put on a row o
 
   // Tab closes the menu, and the keyboard goes on from where its row was, a row that
   // is hidden by then: to what follows the picker, which for a model that can't reason
-  // is Send, and with Shift back to the picker's button.
+  // is "Attach files", right before Send, and with Shift back to the picker's button.
   await page.keyboard.press("Enter");
   await expect(picker.row("Local")).toBeFocused();
   await page.keyboard.press("Tab");
 
   await expect(picker.menu).toBeHidden();
-  await expect(chat.send).toBeFocused();
+  await expect(
+    page.getByRole("button", { name: "Attach files" }),
+  ).toBeFocused();
 
   await page.keyboard.press("Shift+Tab");
   await expect(picker.button).toBeFocused();

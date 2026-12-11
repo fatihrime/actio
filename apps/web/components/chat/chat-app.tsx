@@ -24,6 +24,8 @@ import { useConversations } from "@/lib/chat/list";
 import { explain } from "@/lib/chat/outcomes";
 import { holdPlacesFor } from "@/lib/chat/places";
 import { warmUp } from "@/lib/chat/warm-up";
+import { useDocuments } from "@/lib/documents";
+import type { Documents } from "@/lib/documents";
 import { LIST_HIDDEN_KEY, markListAway } from "@/lib/frame";
 import { newId } from "@/lib/ids";
 import { keyboardTo } from "@/lib/keyboard";
@@ -473,6 +475,9 @@ function Current({
   const [chosen, choose] = useChosen();
   const { list: models, readAgain } = useModels(holder, usage.standIn, chosen);
   const { model: answers, named } = answering(models, usage.standIn, chosen);
+  // The documents, read once with the session, here above every conversation, as the
+  // models are: what a file attached to a question is held to, and looked at again by.
+  const documents = useDocuments(holder);
   // The model that answers is loaded at its server ahead of the first question, once
   // the page knows it and it is ready: also when it becomes ready, and when another
   // model answers. Nothing on the page waits for it, or says so (ADR 0026). By its id
@@ -523,6 +528,7 @@ function Current({
       (free) => models?.models.find((model) => model.id === free) ?? [],
     ),
     usage,
+    documents,
     onExists,
     onActivity,
     onStartOver,
@@ -552,6 +558,7 @@ function StoredChat({
   readModels,
   offers,
   usage,
+  documents,
   onExists,
   onActivity,
   onStartNew,
@@ -567,6 +574,7 @@ function StoredChat({
   readModels: () => void;
   offers: Model[];
   usage: UsageLimits;
+  documents: Documents;
   onExists: () => void;
   onActivity: () => void;
   onStartNew: () => void;
@@ -639,6 +647,7 @@ function StoredChat({
       readModels={readModels}
       offers={offers}
       usage={usage}
+      documents={documents}
       onExists={onExists}
       onActivity={onActivity}
       onStartOver={onStartOver}

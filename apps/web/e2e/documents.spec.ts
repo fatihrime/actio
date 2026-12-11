@@ -13,7 +13,8 @@
 // brought, and where each passage its answer's model was shown is from, which stays when
 // the document is deleted (ADR 0059). A conversation's delete takes the documents its
 // questions brought that no other conversation holds (ADR 0060). Asked as a program
-// would, with this test's own guest session: no page reads documents yet. What each route
+// would, with this test's own guest session: what the page does with documents, files
+// attached to a question in its box, is attach.spec.ts's (ADR 0061). What each route
 // answers, case by case, is the API's tests' (apps/api/tests/test_documents_api.py,
 // test_turns_documents_api.py, test_documents_end.py), how a file is read theirs too
 // (test_reading.py), and what the proxy answers, spelling by spelling,

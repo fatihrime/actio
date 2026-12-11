@@ -13,6 +13,7 @@ import {
   PASSWORD_MAX,
   PASSWORD_MIN,
 } from "@/lib/account";
+import { ATTACHED_AT_MOST } from "@/lib/chat/attached";
 import { MODEL_ID_MAX } from "@/lib/chat/chosen";
 
 import { API_DESCRIPTION } from "../recorded";
@@ -23,6 +24,7 @@ interface Field {
   type?: string;
   minLength?: number;
   maxLength?: number;
+  maxItems?: number;
   anyOf?: Field[];
 }
 
@@ -76,6 +78,12 @@ it("lets the password a key is made with be as long as the API does, and asks no
 it("lets an email address be as long as the API does", () => {
   expect(EMAIL_MAX).toBe(field("SignUp", "email").maxLength);
   expect(EMAIL_MAX).toBe(field("LogIn", "email").maxLength);
+});
+
+it("lets a question bring as many files as the API does", () => {
+  const documents = field("NewMessage", "documents");
+  expect(documents.type).toBe("array");
+  expect(ATTACHED_AT_MOST).toBe(documents.maxItems);
 });
 
 it("believes no kept choice of a model longer than a question may name", () => {

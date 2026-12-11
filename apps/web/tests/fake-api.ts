@@ -10,6 +10,7 @@ import type {
   Conversation,
   ConversationList,
   ConversationSummary,
+  DocumentList,
   KeyList,
   Me,
   Model,
@@ -20,6 +21,7 @@ import type {
   RevokedKey,
   StoredMessage,
   Turn,
+  UploadedDocument,
   Usage,
   UsageWindow,
 } from "@/lib/api/client";
@@ -32,13 +34,18 @@ export interface Call {
   path: string;
   /** What followed the path's question mark, such as a list's `cursor`. */
   query: Record<string, string>;
-  /** The JSON it sent, if any. */
+  /** Its headers, as it sent them. */
+  headers: Headers;
+  /** The JSON it sent, if any. A body of another kind is left unread: a file's. */
   body: unknown;
   /** Aborted when the page gave up on the request. */
   signal: AbortSignal | undefined;
+  /** Whether it was to go on after the page is gone (`keepalive`). */
+  keepalive: boolean;
 }
 
-type Answer = (call: Call) => Response | Promise<Response>;
+/** What the fake API answers a request with. */
+export type Answer = (call: Call) => Response | Promise<Response>;
 
 const STREAM_HEADERS = {
   "content-type": "text/event-stream; charset=utf-8",
@@ -74,8 +81,14 @@ export class FakeApi {
       input instanceof Request ? input.url : input,
       window.location.origin,
     );
-    const text =
-      request !== null
+    const headers = request?.headers ?? new Headers(init?.headers);
+    // A file's bytes can't be read here: a `File` of the simulated page reaches Node's
+    // `Request` as the 13 bytes "[object File]", its headers as they were written. The
+    // end-to-end tests hold that a file's bytes arrive (e2e/attach.spec.ts).
+    const json = headers.get("content-type")?.includes("json") ?? true;
+    const text = !json
+      ? ""
+      : request !== null
         ? await request.text()
         : typeof init?.body === "string"
           ? init.body
@@ -84,8 +97,10 @@ export class FakeApi {
       method: (request?.method ?? init?.method ?? "GET").toUpperCase(),
       path: url.pathname,
       query: Object.fromEntries(url.searchParams),
+      headers,
       body: text === "" ? undefined : (JSON.parse(text) as unknown),
       signal: request?.signal ?? init?.signal ?? undefined,
+      keepalive: request?.keepalive ?? init?.keepalive ?? false,
     };
     const route = [...this.answers.keys()].find((key) => matches(key, call));
     const answers = route === undefined ? [] : (this.answers.get(route) ?? []);
@@ -122,8 +137,9 @@ function matches(route: string, call: Call): boolean {
  * session, one model that is ready and can reason, no conversations, and nothing used
  * of the usage limits: what a working installation answers a first visit. A model the
  * page asks to have loaded ahead has nothing to load. An account has no API keys, and
- * its plan allows none, as the shipped plans give accounts. A request the test didn't
- * set up fails the test. */
+ * its plan allows none, as the shipped plans give accounts. The guest keeps no
+ * documents, and may keep 3, as the shipped plans give guests. A request the test
+ * didn't set up fails the test. */
 export function fakeApi(): FakeApi {
   const api = new FakeApi()
     .on("POST /api/session/guest", () => json(201, GUEST))
@@ -131,7 +147,8 @@ export function fakeApi(): FakeApi {
     .on("GET /api/conversations", () => json(200, listed([])))
     .on("GET /api/usage", () => json(200, usage()))
     .on("POST /api/models/*/warm-up", () => nothing())
-    .on("GET /api/keys", () => json(200, keyList()));
+    .on("GET /api/keys", () => json(200, keyList()))
+    .on("GET /api/documents", () => json(200, documentList()));
   vi.stubGlobal("fetch", api.fetch);
   onTestFinished(() => {
     expect(api.unexpected, "requests the test set up no answer for").toEqual(
@@ -232,6 +249,17 @@ export function later(answer: Answer): {
     },
     release,
   };
+}
+
+/** No answer at all, until the page gives up on the request: then it fails, as a
+ * browser's `fetch` does when its request is aborted. */
+export function unanswered(): Answer {
+  return ({ signal }) =>
+    new Promise<Response>((_, fail) => {
+      signal?.addEventListener("abort", () => {
+        fail(new DOMException("Aborted", "AbortError"));
+      });
+    });
 }
 
 /** A recorded turn that sends its first `count` events, and then nothing more until
@@ -627,6 +655,36 @@ export function madeKey(changes: Partial<ApiKey> = {}): NewKey {
     ...("prefix" in changes ? {} : { prefix: key.slice(0, 12) }),
     key,
   };
+}
+
+/** A document as the API says it, uploaded at the fake API's moment: a short text,
+ * `waiting` to be read, as the upload's answer says it. `changes` says how it differs:
+ * its state, why it failed. */
+export function uploaded(
+  id: string,
+  name: string,
+  changes: Partial<UploadedDocument> = {},
+): UploadedDocument {
+  return {
+    id,
+    name,
+    kind: "text",
+    byte_count: 120,
+    uploaded_at: MOMENT,
+    state: "waiting",
+    failed_for: null,
+    ...changes,
+  };
+}
+
+/** What `GET /api/documents` answers: these documents, newest first, and a guest's
+ * plan on the shipped plans, which keeps 3, on an installation that reads documents,
+ * which takes a file of 10,000,000 bytes at the most. `changes` says how it differs. */
+export function documentList(
+  documents: UploadedDocument[] = [],
+  changes: Partial<DocumentList> = {},
+): DocumentList {
+  return { documents, at_most: 3, bytes_at_most: 10_000_000, ...changes };
 }
 
 /** A key that was just made, as the list has it afterwards: without the key itself. */

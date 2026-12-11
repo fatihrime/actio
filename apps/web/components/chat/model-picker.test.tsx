@@ -1020,7 +1020,13 @@ describe("the model picker's rows, of what a question to each model would meet n
       expect(button).toHaveAccessibleName(`Model: ${DEFAULT}`);
       expect(send()).toBeEnabled();
       expect(send()).not.toHaveAttribute("title");
-      expect(screen.queryAllByRole("status")).toEqual([]);
+      // No status says anything: the box's own, of the files attached to a question,
+      // is in it from its first render, and empty.
+      expect(
+        screen
+          .queryAllByRole("status")
+          .filter((line) => line.textContent !== ""),
+      ).toEqual([]);
       expect(screen.queryByRole("timer")).not.toBeInTheDocument();
       // The menu is on the page, hidden, from when its button is.
       expect(

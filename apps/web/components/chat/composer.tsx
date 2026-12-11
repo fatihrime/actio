@@ -1,3 +1,4 @@
+import { useRef } from "react";
 import type {
   KeyboardEvent,
   ReactElement,
@@ -5,7 +6,13 @@ import type {
   SyntheticEvent,
 } from "react";
 
-/** Where a question is written and sent, or the running answer stopped. */
+import { PaperclipIcon } from "@/components/icons";
+import type { Attaching } from "@/lib/chat/attached";
+
+import { AttachedFiles } from "./attached";
+
+/** Where a question is written and sent, or the running answer stopped, and the files
+ * it brings are attached. */
 export function Composer({
   box,
   written,
@@ -16,6 +23,7 @@ export function Composer({
   blocked,
   thinking,
   picker = null,
+  files,
 }: {
   /** The box to write in, for whoever wants to put the keyboard there, and to read
    * what it holds. */
@@ -37,8 +45,13 @@ export function Composer({
    * with the switch for reasoning to its right, so that the switch, which comes and
    * goes with the model, never moves it. */
   picker?: ReactElement | null;
+  /** The files attached to the question, and what can be done with them. */
+  files: Attaching;
 }) {
   const sendable = !answering && blocked === null && written;
+  // The browser's own file chooser, which "Attach files" opens: it has no place on the
+  // page, and the keyboard never goes there.
+  const chooser = useRef<HTMLInputElement>(null);
 
   // Beside the picker the switch keeps to one line, and says less in little room:
   // "Think" alone, until the room the picker leaves it in the row holds all of its
@@ -98,6 +111,21 @@ export function Composer({
       onSubmit={submit}
       className="rounded-2xl border border-input bg-card p-2 shadow-sm focus-within:border-ring"
     >
+      {/* What a screen reader is told of the files, once each: one that became ready,
+          or can't be sent. In the form from its first render, so that what comes into
+          it is said; the rows themselves are said only when they are read. */}
+      <p role="status" className="sr-only">
+        {files.told}
+      </p>
+      <AttachedFiles
+        rows={files.rows}
+        onRemove={(key) => {
+          files.remove(key);
+          // The button goes with its row: the keyboard goes on the box, where the
+          // question is written.
+          box?.current?.focus();
+        }}
+      />
       <textarea
         ref={box}
         aria-label="Message"
@@ -132,27 +160,66 @@ export function Composer({
             )}
           </div>
         )}
-        {answering ? (
+        {/* At the row's end, in one group: a third child of the row would stand in its
+            middle. */}
+        <div className="flex shrink-0 items-center gap-2">
+          {/* In its place from the box's first render, unseen and out of reach until
+              the documents are read and the plan lets the account keep some: nothing
+              else in the row moves when it shows. Usable while an answer is written. */}
           <button
             type="button"
-            onClick={onStop}
-            className="rounded-lg border border-input px-4 py-1.5 text-sm font-medium hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+            disabled={!files.can}
+            aria-hidden={files.can ? undefined : true}
+            onClick={() => {
+              chooser.current?.click();
+            }}
+            aria-label="Attach files"
+            title={files.can ? "Attach files" : undefined}
+            // As high as Send, with the line of Stop.
+            className={`rounded-lg border border-input p-2 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ${files.can ? "" : "invisible"}`}
           >
-            Stop
+            <PaperclipIcon />
           </button>
-        ) : (
-          <button
-            type="submit"
-            disabled={!sendable}
-            title={blocked ?? undefined}
-            // A border as wide as Stop's, which shows as part of the button's own face:
-            // the box is as large with either button in it, so nothing moves when an
-            // answer begins or ends.
-            className="rounded-lg border border-transparent bg-primary px-4 py-1.5 text-sm font-medium text-primary-foreground hover:bg-primary/80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            Send
-          </button>
-        )}
+          {/* Several files at once, and no `accept`: a file's kind is told by its
+              bytes, and any text in UTF-8 is taken (ADR 0055). */}
+          <input
+            ref={chooser}
+            type="file"
+            multiple
+            hidden
+            disabled={!files.can}
+            tabIndex={-1}
+            onChange={(event) => {
+              const input = event.currentTarget;
+              files.choose(Array.from(input.files ?? []));
+              // Emptied, so that the same file can be chosen again.
+              input.value = "";
+              // The keyboard goes on the box, where the question is written.
+              box?.current?.focus();
+            }}
+          />
+          {answering ? (
+            <button
+              type="button"
+              onClick={onStop}
+              className="rounded-lg border border-input px-4 py-1.5 text-sm font-medium hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+            >
+              Stop
+            </button>
+          ) : (
+            <button
+              type="submit"
+              disabled={!sendable}
+              title={blocked ?? undefined}
+              // A border as wide as Stop's, which shows as part of the button's own
+              // face: the box is as large with either button in it, so nothing moves
+              // when an answer begins or ends.
+              className="rounded-lg border border-transparent bg-primary px-4 py-1.5 text-sm font-medium text-primary-foreground hover:bg-primary/80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              Send
+            </button>
+          )}
+        </div>
       </div>
     </form>
   );

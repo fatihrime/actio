@@ -22,6 +22,9 @@ interface Asked {
   thinking: boolean;
   /** The model to ask, by its id. Left out: the installation's default one. */
   model?: string;
+  /** The documents a new question brings, by their ids, in the order of its rows. Left
+   * out, or none: the question brings none, and says nothing of them. */
+  documents?: readonly string[];
 }
 
 /** The body to post to `/api/conversations/{id}/turns`. */
@@ -30,6 +33,7 @@ export function turnRequest({
   trigger,
   thinking,
   model,
+  documents = [],
 }: Asked): TurnRequest {
   const question = messages.at(-1);
   if (question?.role !== "user") {
@@ -50,6 +54,8 @@ export function turnRequest({
       parts: question.parts.flatMap((part) =>
         part.type === "text" ? [{ type: "text", text: part.text }] : [],
       ),
+      // A question that brings none is sent as it was before there were documents.
+      ...(documents.length > 0 ? { documents: [...documents] } : {}),
     },
     // The message before it on the page: the answer it follows, or nothing for a
     // conversation's first question.
@@ -62,6 +68,8 @@ export function turnRequest({
 export interface TurnOptions {
   thinking: boolean;
   model?: string;
+  /** The documents a new question brings: another answer asked for brings none. */
+  documents?: readonly string[];
 }
 
 /** What a caller passes to the library's `resumeStream`, as its `metadata`: the turn
@@ -85,6 +93,7 @@ export function turnTransport(
           trigger,
           thinking: options?.thinking === true,
           model: options?.model,
+          documents: options?.documents,
         }),
       };
     },

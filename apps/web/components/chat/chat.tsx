@@ -18,6 +18,8 @@ import { Notice, NoticeButton } from "@/components/notice";
 import { LimitReached, UsagePassed } from "@/components/usage/limit";
 import { ApiProblem, cancelTurn, getConversation } from "@/lib/api/client";
 import type { Conversation, Model, ModelTitle, Turn } from "@/lib/api/client";
+import { idsOf, useAttached } from "@/lib/chat/attached";
+import type { Attached } from "@/lib/chat/attached";
 import { contextFill } from "@/lib/chat/context";
 import { fromStored, hasContent, hasWords, turnOf } from "@/lib/chat/messages";
 import type { ChatMessage } from "@/lib/chat/messages";
@@ -25,6 +27,7 @@ import {
   canRetry,
   explain,
   isSessionEnd,
+  keptNothing,
   notReady,
   outcomeOf,
   refusedForNow,
@@ -34,6 +37,7 @@ import type { Spot } from "@/lib/chat/places";
 import { turnTransport } from "@/lib/chat/turns";
 import type { JoinOptions, TurnOptions } from "@/lib/chat/turns";
 import { warmUp } from "@/lib/chat/warm-up";
+import type { Documents } from "@/lib/documents";
 import { newId } from "@/lib/ids";
 import { useStoredSwitch } from "@/lib/stored-switch";
 import type { UsageLimits } from "@/lib/usage";
@@ -175,6 +179,11 @@ async function readConversation(id: string): Promise<Conversation | null> {
  * it, is that question's own problem: the page counts its wait down above the box
  * (`RefusedForNow`), and neither keeps a question from being sent meanwhile nor sends
  * one by itself when the wait is over.
+ *
+ * Files are attached to the question in the box (`useAttached`): each is uploaded when
+ * it is chosen, and the question waits until every one is ready, and names them. They
+ * go with the question, as its words do, and come back with them where the server
+ * hasn't got it (ADR 0061).
  */
 export function Chat({
   id,
@@ -187,6 +196,7 @@ export function Chat({
   readModels,
   offers,
   usage,
+  documents,
   onExists,
   onActivity,
   onStartOver,
@@ -220,6 +230,9 @@ export function Chat({
   offers: Model[];
   /** The usage limits of whoever has the session. */
   usage: UsageLimits;
+  /** The documents of whoever has the session: how many their plan lets them keep, the
+   * largest file taken, and a way to look at them again (`useDocuments`). */
+  documents: Documents;
   /** Called once the server has the conversation, so it has an address. */
   onExists: () => void;
   /** Called when the server has taken a question, and when its turn has ended: the
@@ -317,8 +330,27 @@ export function Chat({
   const [thinking, setThinking] = useStoredSwitch(THINKING_KEY);
 
   // The question last sent, until the server is known to have it: a refused
-  // question's words go back into the box.
-  const sent = useRef<{ id: string; text: string } | null>(null);
+  // question's words go back into the box, and its files with them. Of those, the one
+  // the refusal said the server no longer has, by its document's id (`gone`). From the
+  // send on, the files are the server's: the page deletes none of them, unless they
+  // come back, and then only where the server was heard to refuse the question
+  // (`refused`): one that was stopped before its answer began, or that got no answer,
+  // the server may store after the page read that it hadn't.
+  const sent = useRef<{
+    id: string;
+    text: string;
+    files: readonly Attached[];
+    gone: string | null;
+    refused: boolean;
+  } | null>(null);
+  // The files attached to the question in the box. An upload refused because the
+  // session has ended is said as any other request's refusal for that is.
+  const attaching = useAttached({
+    read: documents.read,
+    look: documents.look,
+    onSessionEnd: setProblem,
+  });
+  const { giveBack } = attaching;
   // Counts what the person did. Something the server said about an earlier state is
   // dropped when it arrives after the next action.
   const actions = useRef(0);
@@ -456,6 +488,11 @@ export function Chat({
       if (trying.current !== null) {
         return;
       }
+      // The server refused the question, and kept nothing of it: its files are the
+      // page's again when they come back (`resync`). A usage limit's refusal too.
+      if (keptNothing(error) && sent.current !== null) {
+        sent.current = { ...sent.current, refused: true };
+      }
       // A refusal, or no connection. What a model's own failure was is part of the
       // turn, and shown with it. A refusal at a usage limit is not this question's
       // problem alone: it holds for every question until the limit starts over.
@@ -465,6 +502,16 @@ export function Chat({
       ) {
         setProblem(error);
         reported.current = error;
+        // A question that brought a document the server no longer has: that file is
+        // said to be gone when the files come back (`resync`).
+        if (
+          error instanceof ApiProblem &&
+          error.status === 404 &&
+          typeof error.problem.document_id === "string" &&
+          sent.current !== null
+        ) {
+          sent.current = { ...sent.current, gone: error.problem.document_id };
+        }
         // A refusal for now names the model it refused, and says how long to wait,
         // counted from now, the moment it arrived. The newer wait takes the place of an
         // older one.
@@ -613,9 +660,24 @@ export function Chat({
       if (!arrived && box.current?.value === "") {
         writeBox(last.text);
       }
+      // Its files come back whatever the box holds, before any attached since: left
+      // out, each would hold a place of the plan's number for an hour. Where the server
+      // wasn't heard to refuse the question, it may store it yet, after this read: the
+      // files are shown all the same, and the page deletes none of them from then on.
+      if (!arrived) {
+        giveBack(last.files, last.gone, last.refused);
+      }
       return unanswered?.status === "running";
     },
-    [id, steps.length, setMessages, refreshUsage, onActivity, writeBox],
+    [
+      id,
+      steps.length,
+      setMessages,
+      refreshUsage,
+      onActivity,
+      writeBox,
+      giveBack,
+    ],
   );
 
   /** Go to the conversation's end, and follow it. While its last messages aren't shown,
@@ -653,7 +715,15 @@ export function Chat({
       role: "user" as const,
       parts: [{ type: "text" as const, text: words }],
     };
-    sent.current = { id: question.id, text: words };
+    // Its files go with it, as its words do: every one is ready, or nothing is sent.
+    const files = attaching.take();
+    sent.current = {
+      id: question.id,
+      text: words,
+      files,
+      gone: null,
+      refused: false,
+    };
     actions.current++;
     // It goes after the conversation's last message.
     toTheEnd();
@@ -680,7 +750,8 @@ export function Chat({
     if (before !== messages) {
       setMessages(before);
     }
-    void sendMessage(question, { body: options() });
+    const body: TurnOptions = { ...options(), documents: idsOf(files) };
+    void sendMessage(question, { body });
   }
 
   function retry() {
@@ -1087,13 +1158,17 @@ export function Chat({
               });
             }}
             answering={answering}
-            blocked={blocked}
+            // After the reasons above, the files: one still coming, or one that will
+            // never be sent. They keep the question alone from being sent: "Try again"
+            // asks for another answer to a question already sent, which brings none.
+            blocked={blocked ?? attaching.blocked}
             thinking={
               model?.thinking === true
                 ? { on: thinking, set: setThinking }
                 : null
             }
             picker={picker}
+            files={attaching}
           />
           {/* Under the box, and not in its row, which a narrow window leaves no room
             in. Its place is there from the first render, with a figure or without. */}

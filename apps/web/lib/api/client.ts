@@ -38,6 +38,12 @@ export type KeySpent = Schemas["KeySpent"];
 /** A key its account revoked, as the list says it apart: with when it was revoked. */
 export type RevokedKey = Schemas["RevokedKey"];
 export type KeyList = Schemas["KeyList"];
+/** A document the session's account uploaded: what it is, and where its reading is,
+ * never what it holds. */
+export type UploadedDocument = Schemas["DocumentOut"];
+/** The account's documents, newest first, how many its plan lets it keep at once, and
+ * the largest file taken, in bytes. */
+export type DocumentList = Schemas["DocumentList"];
 export type Problem = Schemas["Problem"];
 
 /** The API refused a request. Carries the problem document it answered with. */
@@ -272,6 +278,49 @@ export async function deleteConversation(id: string): Promise<void> {
   done(
     await api().DELETE("/api/conversations/{conversation_id}", {
       params: { path: { conversation_id: id } },
+    }),
+  );
+}
+
+/** The account's documents, newest first, how many its plan lets it keep at once, 0 for
+ * none, and the largest file taken. */
+export async function listDocuments(): Promise<DocumentList> {
+  return answered(await api().GET("/api/documents"));
+}
+
+/** Upload a file as a document, the `File` itself as the request's body, which the
+ * browser reads from disk as it sends it, and its name in the header `Document-Name`,
+ * as `encodeURIComponent` writes it: a header's value is ASCII (ADR 0055). Answers the
+ * document, `waiting` to be read. `stop` gives the upload up. */
+export async function uploadDocument(
+  file: File,
+  stop: AbortSignal,
+): Promise<UploadedDocument> {
+  return answered(
+    await api().POST("/api/documents", {
+      params: { header: { "document-name": encodeURIComponent(file.name) } },
+      // The generated type says a string for a body of bytes. The file goes as it is:
+      // neither read into the page's memory first, nor written as JSON.
+      body: file as unknown as string,
+      bodySerializer: (body) => body,
+      // Named over the client's own, which would say JSON.
+      headers: { "Content-Type": "application/octet-stream" },
+      signal: stop,
+    }),
+  );
+}
+
+/** Delete a document, and its file with it. There is no way back. `outlives` sends a
+ * request that goes on after the page is gone (`keepalive`), for a page that is being
+ * left. */
+export async function deleteDocument(
+  id: string,
+  { outlives = false }: { outlives?: boolean } = {},
+): Promise<void> {
+  done(
+    await api().DELETE("/api/documents/{document_id}", {
+      params: { path: { document_id: id } },
+      keepalive: outlives,
     }),
   );
 }

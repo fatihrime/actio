@@ -1,0 +1,133 @@
+// Files attached to a question in the page (ADR 0061), through the whole stack: chosen in
+// the browser's own chooser, which "Attach files" opens, uploaded as the file itself,
+// read by the stack's worker, and sent with the question, whose answer is written from
+// them; or taken off, and deleted at the API. What only a real browser and the whole
+// stack show: that the chooser opens, that a file's bytes arrive, which no component
+// test can read (a file of the simulated page reaches its requests as "[object File]"),
+// and that the worker's word reaches the row. Every other case of a row, of Send and of
+// the deletes is components/chat/attached.test.tsx's. Each test is a guest of its own,
+// whom the stack lets keep 3 documents.
+import type { Locator } from "@playwright/test";
+
+import { expect, test } from "./chat";
+import type { Chat } from "./chat";
+
+/** How long a short file takes to be read and embedded, at the most: a second or two,
+ * once the stack's worker takes its job, as e2e/documents.spec.ts waits for it, inside
+ * the 30 seconds Playwright gives a whole test. */
+const READ_WITHIN = { timeout: 20_000 };
+
+/** Press "Attach files", and choose a file of `name` holding `content` in the chooser
+ * it opens. */
+async function attach(
+  chat: Chat,
+  name: string,
+  content: Buffer,
+  mimeType = "text/markdown",
+): Promise<void> {
+  const chooser = chat.page.waitForEvent("filechooser");
+  await chat.page.getByRole("button", { name: "Attach files" }).click();
+  await (await chooser).setFiles({ name, mimeType, buffer: content });
+}
+
+/** The row of the file called `name`, among those attached to the question in the box. */
+function row(chat: Chat, name: string): Locator {
+  return chat.page
+    .getByRole("list", { name: "Files attached" })
+    .getByRole("listitem")
+    .filter({ hasText: name });
+}
+
+/** How many documents this page's guest has, as the API lists them, with the page's own
+ * session. */
+async function kept(chat: Chat): Promise<number> {
+  const listed = (await (
+    await chat.page.request.get("/api/documents")
+  ).json()) as { documents: unknown[] };
+  return listed.documents.length;
+}
+
+test("a file attached in the page is read, sent with the question, and its answer is written from it", async ({
+  chat,
+}) => {
+  await chat.open();
+  // Two sections, a passage each: the question shares its words with the second, whose
+  // sentence it doesn't hold.
+  await attach(
+    chat,
+    "Velora Tern care.md",
+    Buffer.from(
+      "# Saddle\n\nThe saddle clamp of the Tern takes five newton metres.\n\n" +
+        "# Chain\n\nOil the chain of the Tern every month with a dry lubricant.\n",
+    ),
+  );
+  // The keyboard is where the question is written.
+  await expect(chat.box).toBeFocused();
+  await expect(row(chat, "Velora Tern care.md")).toContainText(
+    "Ready",
+    READ_WITHIN,
+  );
+
+  await chat.ask("How often must I oil my chain?");
+
+  // The fake model echoes what it was shown, the passages before the question. Of the
+  // first one's lines the page leaves the passage's own sentence, in words: what its
+  // tags open and close is HTML, which an answer never draws (components/chat/
+  // markdown.tsx).
+  await expect(chat.answers).toContainText(
+    "Oil the chain of the Tern every month with a dry lubricant.",
+  );
+  await expect(chat.answers).toContainText("How often must I oil my chain?");
+  await chat.answered();
+  // The file went with its question.
+  await expect(
+    chat.page.getByRole("list", { name: "Files attached" }),
+  ).toBeHidden();
+});
+
+test("a file taken off is deleted at the API", async ({ chat }) => {
+  await chat.open();
+  await attach(
+    chat,
+    "Velora chain.md",
+    Buffer.from("# Chain\n\nOil the chain every month.\n"),
+  );
+  await expect(row(chat, "Velora chain.md")).toContainText(/Reading…|Ready/);
+  expect(await kept(chat)).toBe(1);
+
+  await chat.page
+    .getByRole("button", { name: "Remove Velora chain.md" })
+    .click();
+
+  await expect(row(chat, "Velora chain.md")).toHaveCount(0);
+  await expect(chat.box).toBeFocused();
+  // Its delete isn't waited for by the page.
+  await expect.poll(() => kept(chat)).toBe(0);
+});
+
+test("a file that begins as a PDF and is none is read by the stack's worker, and its row says it can't be read", async ({
+  chat,
+}) => {
+  await chat.open();
+  const header = Buffer.from(
+    "%PDF-1.7\n% Velora Cycles: the owner's manual\n",
+    "ascii",
+  );
+  await attach(
+    chat,
+    "Velora brochure.pdf",
+    Buffer.concat([header, Buffer.alloc(10_000 - header.length, 0x20)]),
+    "application/pdf",
+  );
+
+  await expect(row(chat, "Velora brochure.pdf")).toContainText(
+    "Can’t be read: the file may be damaged.",
+    READ_WITHIN,
+  );
+  await chat.box.fill("What does the brochure say?");
+  await expect(chat.send).toBeDisabled();
+  await expect(chat.send).toHaveAttribute(
+    "title",
+    "Take off the file that can’t be sent.",
+  );
+});

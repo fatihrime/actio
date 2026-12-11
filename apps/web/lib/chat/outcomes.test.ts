@@ -5,7 +5,15 @@ import type { Model, Problem, Turn } from "@/lib/api/client";
 import { freeModel, model, secondModel, turn } from "@/tests/fake-api";
 import { recorded } from "@/tests/recorded";
 
-import { canRetry, meetsInShort, outcomeOf, refusedForNow } from "./outcomes";
+import {
+  canRetry,
+  explain,
+  keptNothing,
+  meetsInShort,
+  NOT_KEPT,
+  outcomeOf,
+  refusedForNow,
+} from "./outcomes";
 
 const NOW = Date.parse("2026-11-10T12:00:00Z");
 
@@ -33,6 +41,55 @@ function problem(
     ...extra,
   });
 }
+
+describe("explain", () => {
+  it("says in the page's words that a question brought a file no longer kept, where the API names the document", () => {
+    expect(
+      explain(
+        problem(404, "No such document.", {
+          document_id: "01900000-0000-7000-8000-0000000000d1",
+        }),
+      ),
+    ).toBe(
+      "A file of this question is no longer kept: a file waits an hour for its question. Take it off, and attach it again.",
+    );
+    expect(NOT_KEPT).toBe(
+      "A file of this question is no longer kept: a file waits an hour for its question. Take it off, and attach it again.",
+    );
+  });
+
+  it("says any other 404 in the API's words, and a 401 as the session's end", () => {
+    expect(explain(problem(404, "No such conversation."))).toBe(
+      "No such conversation.",
+    );
+    expect(
+      explain(
+        problem(
+          401,
+          "This needs a session. Start one with POST /api/session/guest.",
+        ),
+      ),
+    ).toBe("Your session has ended.");
+  });
+});
+
+describe("keptNothing", () => {
+  it("is so of what the server refuses before it stores a question: by its rules, or with something it needs away", () => {
+    for (const status of [400, 403, 404, 409, 422, 429, 503]) {
+      expect(keptNothing(problem(status, "Refused."))).toBe(true);
+    }
+    expect(keptNothing(refusal("no_budget.json"))).toBe(true);
+  });
+
+  it("is not so of what may come once the question is stored, or before it is: no answer, a fault, a proxy's refusal, nothing at all", () => {
+    for (const status of [500, 502, 504]) {
+      expect(keptNothing(problem(status, "Something went wrong."))).toBe(false);
+    }
+    expect(keptNothing(new TypeError("Failed to fetch"))).toBe(false);
+    expect(keptNothing(new DOMException("Aborted", "AbortError"))).toBe(false);
+    expect(keptNothing(null)).toBe(false);
+  });
+});
 
 describe("refusedForNow", () => {
   it("reads the API's refusal of a question no model has budget left for", () => {

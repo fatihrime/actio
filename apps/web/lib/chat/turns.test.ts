@@ -114,6 +114,52 @@ describe("turnRequest", () => {
     expect(again).toEqual({ answer_to: "q1", thinking: false, model: "local" });
   });
 
+  it("names the documents a new question brings, in their order, and none for another answer", () => {
+    const messages = [message("q1", "user", "How often do I oil the chain?")];
+
+    const asked = turnRequest({
+      messages,
+      trigger: "submit-message",
+      thinking: false,
+      documents: ["d2", "d1"],
+    });
+    const again = turnRequest({
+      messages,
+      trigger: "regenerate-message",
+      thinking: false,
+      documents: ["d2", "d1"],
+    });
+
+    expect(asked).toEqual({
+      message: {
+        id: "q1",
+        parts: [{ type: "text", text: "How often do I oil the chain?" }],
+        documents: ["d2", "d1"],
+      },
+      parent_id: null,
+      thinking: false,
+    });
+    expect(again).toEqual({ answer_to: "q1", thinking: false });
+  });
+
+  it("says nothing of documents for a question that brings none", () => {
+    const request = turnRequest({
+      messages: [message("q1", "user", "Why is the sky blue?")],
+      trigger: "submit-message",
+      thinking: false,
+      documents: [],
+    });
+
+    expect(request).toEqual({
+      message: {
+        id: "q1",
+        parts: [{ type: "text", text: "Why is the sky blue?" }],
+      },
+      parent_id: null,
+      thinking: false,
+    });
+  });
+
   it("refuses to ask for an answer to an answer", () => {
     expect(() =>
       turnRequest({

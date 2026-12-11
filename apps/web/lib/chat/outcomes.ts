@@ -25,6 +25,22 @@ const FAILURES: Record<string, string> = {
   internal_error: "Something went wrong while the answer was being written.",
 };
 
+/** Said of a question refused because a file it brought is no longer kept. */
+export const NOT_KEPT =
+  "A file of this question is no longer kept: a file waits an hour for its question. Take it off, and attach it again.";
+
+/** Whether the server was heard to refuse a question, with nothing of it kept: by its
+ * rules, a 4xx, or because something it needs is away, a 503, each of which it answers
+ * before it stores the question. Anything else may have come after the question was
+ * stored, or before it is: no answer at all, a 500, a proxy's 502, and a question
+ * stopped before its answer began, which the server stores and answers all the same
+ * (ADR 0061, "Measured"). */
+export function keptNothing(error: unknown): boolean {
+  return (
+    error instanceof ApiProblem && (error.status < 500 || error.status === 503)
+  );
+}
+
 /** Said after a failed turn's words when the server counted it all the same, and it
  * cost credits, as it counts a turn whose model tried to use a tool and wrote something
  * (ADR 0037, revision of 2026-12-03). */
@@ -156,6 +172,12 @@ export function explain(error: unknown): string {
   if (error instanceof ApiProblem) {
     if (error.status === 401) {
       return "Your session has ended.";
+    }
+    // A question that brought a file the server no longer has, which a person meets
+    // when it was attached over an hour ago: the API's "No such document." says
+    // neither (ADR 0061).
+    if (error.status === 404 && typeof error.problem.document_id === "string") {
+      return NOT_KEPT;
     }
     // The API writes `detail` for people.
     return error.message;
