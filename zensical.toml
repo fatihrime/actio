@@ -87,6 +87,7 @@ nav = [
     { "0056. A document is read in a process of its own and cut into passages" = "adr/0056-a-document-is-read-in-a-process-of-its-own-and-cut-into-passages.md" },
     { "0057. A document's passages are embedded a batch a job" = "adr/0057-a-documents-passages-are-embedded-a-batch-a-job-and-compared-without-an-index.md" },
     { "0058. A turn answers from the documents attached on its branch" = "adr/0058-a-turn-answers-from-the-documents-attached-on-its-branch.md" },
+    { "0059. A turn's record says the passages its model was shown" = "adr/0059-a-turns-record-says-the-passages-its-model-was-shown.md" },
     { "Template" = "adr/0000-template.md" },
   ] },
 ]
