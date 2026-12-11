@@ -4,7 +4,8 @@ A new question names the documents it brings, and each is attached to it: a row 
 `attachments`, in the question's order. A turn's documents are those attached to any
 message of its branch, the question's own included, and none of the branches beside
 it: a later question of the branch is answered from them too, and a question answered
-again from those of its own branch.
+again from those of its own branch. A conversation's read says the documents each
+question of the branch it shows brought (`by_message`, ADR 0059).
 
 A document is attached only when it is the account's own and `ready`, and only while the
 branch's documents together have no more passages than one answer is searched among
@@ -108,22 +109,37 @@ async def of_branch(db: AsyncSession, branch: Sequence[Message]) -> list[Documen
     """The documents attached to the messages of `branch`, a conversation's branch from
     its first message down, in the order they were attached, by their messages' order
     and then by where each stands among its message's: each once, where it was first
-    attached. One statement."""
+    attached. One statement, `by_message`'s."""
+    brought = await by_message(db, branch)
+    documents: dict[uuid.UUID, Document] = {}
+    for message in branch:
+        for document in brought.get(message.id, ()):
+            documents.setdefault(document.id, document)
+    return list(documents.values())
+
+
+async def by_message(
+    db: AsyncSession, branch: Sequence[Message]
+) -> dict[uuid.UUID, list[Document]]:
+    """The documents each message of `branch`, messages of one conversation, brought,
+    in the message's order (`Attachment.position`), by the message's id: a message that
+    brought none isn't among them. One statement whatever the branch's length, by the
+    attachments' conversation and the messages' ids, none for no messages. A document
+    deleted is no longer among them: its attachments went with it."""
     if not branch:
-        return []
-    at = {message.id: index for index, message in enumerate(branch)}
+        return {}
     found = await db.execute(
         select(Attachment.message_id, Attachment.position, Document)
         .join(Document, Document.id == Attachment.document_id)
         .where(
             Attachment.conversation_id == branch[0].conversation_id,
-            Attachment.message_id.in_(list(at)),
+            Attachment.message_id.in_([message.id for message in branch]),
         )
     )
-    documents: dict[uuid.UUID, Document] = {}
-    for _, _, document in sorted(found.all(), key=lambda row: (at[row[0]], row[1])):
-        documents.setdefault(document.id, document)
-    return list(documents.values())
+    brought: dict[uuid.UUID, list[Document]] = {}
+    for message_id, _, document in sorted(found.all(), key=lambda row: row[1]):
+        brought.setdefault(message_id, []).append(document)
+    return brought
 
 
 async def attached_in(db: AsyncSession, conversation_id: uuid.UUID, *, user_id: uuid.UUID) -> bool:

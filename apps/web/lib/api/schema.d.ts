@@ -369,8 +369,9 @@ export interface paths {
          *     A question may bring documents of yours (`documents`). The answer to it, and to
          *     every later question of its branch, is then written from passages of the documents
          *     the branch's questions brought, found for each question by its meaning and by its
-         *     words, which the model is shown before the question. A question answered again is
-         *     searched for in the documents of its branch.
+         *     words, which the model is shown before the question. The turn's `passages` say which,
+         *     from the stream's first event on. A question answered again is searched for in the
+         *     documents of its branch.
          */
         post: operations["start_turn"];
         delete?: never;
@@ -2368,6 +2369,15 @@ export interface components {
             versions: string[];
             /** @description For an answer: the turn that wrote it. */
             turn?: components["schemas"]["TurnOut"] | null;
+            /**
+             * Documents
+             * @description For a question: the documents of yours it brought, in the order it named them, as
+             *     `GET /api/documents/{document_id}` says each. Empty for an answer, and for a question
+             *     that brought none: a later question of the branch says none, though its answer was
+             *     written from the documents an earlier one brought. A document deleted is no longer
+             *     among them.
+             */
+            documents?: components["schemas"]["DocumentOut"][];
         };
         /**
          * MessageOut
@@ -3463,6 +3473,53 @@ export interface components {
              */
             message_id: string;
         };
+        /**
+         * ShownPassage
+         * @description A passage of a document that a turn's model was shown before the question: where
+         *     it is from, never its text.
+         */
+        ShownPassage: {
+            /**
+             * Number
+             * @description The number the model was shown it under, from 1, which its answer names it by in
+             *     square brackets, as `[1]`. Each turn numbers its passages anew.
+             */
+            number: number;
+            /**
+             * Document Id
+             * Format: uuid
+             * @description The document's id, as `GET /api/documents` lists it. The document may have been
+             *     deleted since: then nothing answers to it any more.
+             */
+            document_id: string;
+            /**
+             * Document Name
+             * @description The document's name when the turn began.
+             */
+            document_name: string;
+            /**
+             * Document Kind
+             * @description What kind of file the document is: `pdf`, `docx` or `text`.
+             * @enum {string}
+             */
+            document_kind: "pdf" | "docx" | "text";
+            /**
+             * Position
+             * @description Which of the document's passages it is, from 0, in the order of its text.
+             */
+            position: number;
+            /**
+             * Page
+             * @description The page of a PDF it begins on, from 1. Empty for the other kinds.
+             */
+            page: number | null;
+            /**
+             * Heading
+             * @description The headings above it in its document, outermost first, joined by ` > `. Empty for
+             *     a passage under none.
+             */
+            heading: string | null;
+        };
         /** SignUp */
         SignUp: {
             /**
@@ -3613,6 +3670,16 @@ export interface components {
             first_word_tokens: number | null;
             /** Finished At */
             finished_at: string | null;
+            /**
+             * Passages
+             * @description The passages of documents the model was shown before the question, in the order
+             *     it was shown them, each with the number its answer names it by: where each is from,
+             *     never its text. Said from the turn's start on, and kept however the turn ended. They
+             *     were found among the documents the questions of its branch brought, and stay as they
+             *     were when a document is deleted. Empty for a turn shown none: one whose branch
+             *     brought no document, and turns recorded before this was kept.
+             */
+            passages: components["schemas"]["ShownPassage"][];
         };
         /** TurnRequest */
         TurnRequest: {

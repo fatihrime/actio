@@ -1,8 +1,9 @@
 """Turns that answer from documents, over HTTP (ADR 0058): the documents a question
 brings, attached to it, and each refusal of them, keeping nothing; the documents of a
-turn's branch; what its model is shown; what the guess at its prompt counts; and the
+turn's branch; what its model is shown; what the guess at its prompt counts; the
 question embedded before the turn begins, each way that fails, with no database
-connection held meanwhile.
+connection held meanwhile; and what the turn's record says its model was shown, and a
+conversation's read the documents each question brought (ADR 0059).
 
 The models are scripted (`lineup`), so that a test reads what its model was asked
 (`ScriptedModel.requests`). The model that embeds is the fake's, the `catalog` fixture's,
@@ -16,6 +17,7 @@ The search itself, its rankings and their fusion, is `test_search.py`'s."""
 
 import asyncio
 import logging
+import re
 import uuid
 from collections.abc import AsyncIterator, Iterable, Sequence
 from contextlib import asynccontextmanager
@@ -24,16 +26,19 @@ from typing import Any, cast
 
 import httpx
 import pytest
+from apps.api.tests.test_conversations import sent
 from apps.api.tests.test_documents import NOON, an_account
 from apps.api.tests.test_documents_api import until_waiting_for_a_lock
 from apps.api.tests.test_search import a_document
 from apps.api.tests.test_turns_api import chunk, count, used_now
-from sqlalchemy import CheckConstraint, Table, delete, select
+from pydantic import ValidationError
+from sqlalchemy import CheckConstraint, Table, case, delete, select, update
 from sqlalchemy import text as sql
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.pool import QueuePool
 
 import actio.app
+from actio.api import conversations as conversation_routes
 from actio.api import turns as turn_routes
 from actio.api.problems import Problem
 from actio.api.turns import (
@@ -1071,6 +1076,617 @@ async def test_a_found_passage_is_found_through_the_search_with_what_the_turn_as
     assert isinstance(found[0], Found)
 
 
+# --- What a turn's record says its model was shown -------------------------------------
+
+BLOCK = re.compile(
+    r'<passage number="(\d+)" document="([^"]*)"(?: page="(\d+)")?(?: under="([^"]*)")?>\n'
+    r"(.*?)\n</passage>",
+    re.DOTALL,
+)
+"""A block a model is shown: its number, its document, its page and its heading, each
+where it has one, and its text."""
+
+
+def blocks_in(said: str) -> list[tuple[int, str, int | None, str | None, str]]:
+    """The blocks of what a model's message says, in their order: each one's number,
+    document, page, heading and text."""
+    return [
+        (int(number), document, int(page) if page else None, under or None, text)
+        for number, document, page, under, text in BLOCK.findall(said)
+    ]
+
+
+async def found_for_question(
+    db: AsyncSession, documents: Sequence[uuid.UUID], question: str
+) -> list[Found]:
+    """What a turn's search finds for `question` among `documents`, as a turn asks it."""
+    asked = search.asked_with(question)
+    found = await search.find(db, documents, asked=asked, vector=vector_of(asked))
+    await db.commit()
+    return found
+
+
+def recorded_of(found: Sequence[Found]) -> list[dict[str, Any]]:
+    """What a turn's record says of the passages `found`, shown numbered from 1 in their
+    order: where each is from, never its text."""
+    return [
+        {
+            "number": number,
+            "document_id": str(passage.document_id),
+            "document_name": passage.name,
+            "document_kind": passage.kind,
+            "position": passage.position,
+            "page": passage.page,
+            "heading": passage.heading,
+        }
+        for number, passage in enumerate(found, start=1)
+    ]
+
+
+def passages_of(response: httpx.Response, kind: str) -> list[dict[str, Any]]:
+    """The passages a stream's chunk of `kind` says its turn's model was shown."""
+    return chunk(response, kind)["messageMetadata"]["turn"]["passages"]  # type: ignore[no-any-return]
+
+
+async def text_of(db: AsyncSession, document_id: str, position: int) -> str:
+    """The text of the passage at `position` of the document `document_id`."""
+    said = await db.scalar(
+        select(Passage.text).where(
+            Passage.document_id == uuid.UUID(document_id), Passage.position == position
+        )
+    )
+    await db.commit()
+    assert said is not None
+    return said
+
+
+async def test_a_turns_record_says_each_passage_its_model_was_shown_as_its_blocks_say_it(
+    guest: Any, lineup: Any, db: AsyncSession
+) -> None:
+    """Every member, in the order shown: a PDF's passage with its page and its heading,
+    a note's with neither. Held to the blocks of the request its model got: each block's
+    number, document, page and heading are its record's, and its text the text of the
+    passage its record names by its document and its position. Never the text itself."""
+    model = lineup.add("standard", TextDelta("An answer."), DONE)
+    browser, me = await guest()
+    manual = await a_document(db, me, *HANDBOOK, name="manual.pdf", kind="pdf", pages=[3, 4])
+    notes = await a_document(db, me, *TYRES, name="notes.md")
+    chat = Chat(browser)
+
+    answered = await chat.ask(CHAIN, documents=[manual, notes])
+
+    assert answered.status_code == 200
+    read = (await browser.get(chat.path)).json()
+    passages = read["messages"][1]["metadata"]["turn"]["passages"]
+    assert passages == recorded_of(await found_for_question(db, [manual, notes], CHAIN))
+    assert len(passages) == 3
+    assert passages[0] == {
+        "number": 1,
+        "document_id": str(manual),
+        "document_name": "manual.pdf",
+        "document_kind": "pdf",
+        "position": 0,
+        "page": 3,
+        "heading": "Chain care",
+    }
+    [note] = [passage for passage in passages if passage["document_id"] == str(notes)]
+    assert {member: said for member, said in note.items() if member != "number"} == {
+        "document_id": str(notes),
+        "document_name": "notes.md",
+        "document_kind": "text",
+        "position": 0,
+        "page": None,
+        "heading": None,
+    }
+    blocks = blocks_in(last_said(model.requests[0]))
+    assert [(number, document, page, under) for number, document, page, under, _ in blocks] == [
+        (passage["number"], passage["document_name"], passage["page"], passage["heading"])
+        for passage in passages
+    ]
+    assert [text for *_, text in blocks] == [
+        await text_of(db, passage["document_id"], passage["position"]) for passage in passages
+    ]
+
+
+async def test_a_turns_record_keeps_a_name_and_a_heading_as_they_are_stored(
+    guest: Any, lineup: Any, db: AsyncSession
+) -> None:
+    """Where the block's opening line has `"` made `'` and `<` made `(`, the record has
+    them as the document has them."""
+    model = lineup.add("standard", TextDelta("An answer."), DONE)
+    browser, me = await guest()
+    odd = await a_document(
+        db, me, ('Tern "3" <new> > Chain', 'Oil it. "Then" <wipe> it.'), name='a"b<c>.md'
+    )
+
+    answered = await Chat(browser).ask(CHAIN, documents=[odd])
+
+    [shown] = passages_of(answered, "start")
+    assert (shown["document_name"], shown["heading"]) == ('a"b<c>.md', 'Tern "3" <new> > Chain')
+    assert last_said(model.requests[0]).startswith(
+        '<passage number="1" document="a\'b(c>.md" under="Tern \'3\' (new> > Chain">\n'
+    )
+
+
+@pytest.mark.parametrize(
+    ("script", "last", "status"),
+    [
+        ((TextDelta("An answer."), DONE), "finish", "completed"),
+        ((TextDelta("Half an "), ProviderUnavailableError("busy")), "message-metadata", "failed"),
+    ],
+    ids=["completed", "failed"],
+)
+async def test_the_stream_says_the_passages_from_its_first_chunk_to_its_last(
+    guest: Any,
+    lineup: Any,
+    db: AsyncSession,
+    script: tuple[Any, ...],
+    last: str,
+    status: str,
+) -> None:
+    """`start`, whose turn is the turn as it begins, says them, and the chunk that says
+    how it ended says the same: `finish`, or the metadata before a failure's error."""
+    lineup.add("standard", *script)
+    browser, me = await guest()
+    handbook = await a_document(db, me, *HANDBOOK)
+
+    answered = await Chat(browser).ask(CHAIN, documents=[handbook])
+
+    expected = recorded_of(await found_for_question(db, [handbook], CHAIN))
+    assert len(expected) == 2
+    assert chunk(answered, "start")["messageMetadata"]["turn"]["status"] == "running"
+    assert passages_of(answered, "start") == passages_of(answered, last) == expected
+    assert chunk(answered, last)["messageMetadata"]["turn"]["status"] == status
+
+
+async def test_a_turn_that_wrote_nothing_says_the_passages_its_model_was_shown(
+    guest: Any, lineup: Any, db: AsyncSession
+) -> None:
+    """Its model failed before a word: no answer is written, as before, and the turn
+    that tried, the read's `unanswered`, says them."""
+    lineup.add("standard", ProviderUnavailableError("busy"))
+    browser, me = await guest()
+    handbook = await a_document(db, me, *HANDBOOK)
+    chat = Chat(browser)
+
+    answered = await chat.ask(CHAIN, documents=[handbook])
+    read = (await browser.get(chat.path)).json()
+
+    assert answered.status_code == 200
+    assert [message["role"] for message in read["messages"]] == ["user"]
+    assert read["unanswered"]["status"] == "failed"
+    assert read["unanswered"]["passages"] == passages_of(answered, "message-metadata")
+    assert read["unanswered"]["passages"] == recorded_of(
+        await found_for_question(db, [handbook], CHAIN)
+    )
+
+
+async def test_a_turn_that_was_stopped_says_its_passages_in_the_stops_answer(
+    guest: Any, lineup: Any, db: AsyncSession
+) -> None:
+    hold = asyncio.Event()
+    model = lineup.add("standard", TextDelta("Half an "), hold, TextDelta("answer."), DONE)
+    browser, me = await guest()
+    handbook = await a_document(db, me, *HANDBOOK)
+    chat = Chat(browser)
+
+    asking_now = asyncio.create_task(chat.ask(CHAIN, documents=[handbook]))
+    try:
+        await asyncio.wait_for(model.waiting.wait(), PATIENCE_S)
+        turn_id = (await browser.get(chat.path)).json()["unanswered"]["id"]
+        stopped = await asyncio.wait_for(
+            browser.post(f"{chat.path}/turns/{turn_id}/cancel"), PATIENCE_S
+        )
+    finally:
+        hold.set()
+    answered = await asking_now
+
+    assert stopped.status_code == 200, stopped.text
+    assert stopped.json()["status"] == "stopped"
+    assert stopped.json()["passages"] == passages_of(answered, "start")
+    assert stopped.json()["passages"] == recorded_of(
+        await found_for_question(db, [handbook], CHAIN)
+    )
+
+
+async def test_a_turn_given_up_on_keeps_the_passages_its_model_was_shown(
+    guest: Any, lineup: Any, db: AsyncSession, clock: Any
+) -> None:
+    """Its process said nothing for a minute, and the conversation's read gave up on it:
+    what giving up records is how the turn ended, and nothing of what it was shown."""
+    hold = asyncio.Event()
+    model = lineup.add("standard", TextDelta("Sorry, "), hold, TextDelta("I'm late."), DONE)
+    browser, me = await guest()
+    handbook = await a_document(db, me, *HANDBOOK)
+    chat = Chat(browser)
+
+    asking_now = asyncio.create_task(chat.ask(CHAIN, documents=[handbook]))
+    try:
+        await asyncio.wait_for(model.waiting.wait(), PATIENCE_S)
+        clock.advance(seconds=60)  # no beat meanwhile: under test they are 15 real seconds apart
+        given_up_on = (await browser.get(chat.path)).json()["unanswered"]
+    finally:
+        hold.set()
+    await asking_now
+
+    assert given_up_on["status"] == "interrupted"
+    assert given_up_on["passages"] == recorded_of(await found_for_question(db, [handbook], CHAIN))
+    assert (await browser.get(chat.path)).json()["unanswered"] == given_up_on
+
+
+async def test_a_turn_shown_no_passage_says_none_and_keeps_nothing(
+    guest: Any, lineup: Any, db: AsyncSession, embedding: Embedding
+) -> None:
+    """A turn of a conversation without documents says none from its stream's first
+    chunk, its row keeps nothing, and nothing is embedded, as before; and so does a turn
+    whose documents were all deleted before it began."""
+    lineup.add("standard", TextDelta("An answer."), DONE)
+    browser, me = await guest()
+    handbook = await a_document(db, me, *HANDBOOK)
+    plain, with_documents = Chat(browser), Chat(browser)
+
+    answered = await plain.ask(CHAIN)
+    first = await with_documents.ask(CHAIN, documents=[handbook])
+    deleted = await browser.delete(f"/api/documents/{handbook}")
+    after = await with_documents.ask("And the saddle?", after=first)
+
+    assert deleted.status_code == 204
+    for response in (answered, after):
+        assert passages_of(response, "start") == passages_of(response, "finish") == []
+    read = (await browser.get(plain.path)).json()
+    assert read["messages"][1]["metadata"]["turn"]["passages"] == []
+    assert len(passages_of(first, "finish")) == 2
+    kept_none = await db.scalars(select(Turn.id).where(Turn.passages.is_(None)))
+    turn_ids = {
+        uuid.UUID(chunk(response, "start")["messageMetadata"]["turn"]["id"])
+        for response in (answered, after)
+    }
+    assert set(kept_none) == turn_ids
+    await db.commit()
+    assert embedding.asked == [[CHAIN]]
+
+
+async def test_a_question_answered_again_says_its_own_turns_passages_and_the_earlier_its_own(
+    guest: Any, lineup: Any, db: AsyncSession
+) -> None:
+    """The earlier answer's model was shown passages of two documents; one of them
+    deleted, the question answered again is shown the other's alone. The new answer says
+    its own, and the earlier one says its own still when its branch is shown again."""
+    lineup.add("standard", TextDelta("An answer."), DONE)
+    browser, me = await guest()
+    handbook = await a_document(db, me, *HANDBOOK)
+    tyres = await a_document(db, me, *TYRES)
+    chat = Chat(browser)
+    body = asking(CHAIN, documents=[handbook, tyres])
+    first = await chat.turn(body)
+    both = recorded_of(await found_for_question(db, [handbook, tyres], CHAIN))
+    assert (await browser.delete(f"/api/documents/{tyres}")).status_code == 204
+
+    again = await chat.turn({"answer_to": body["message"]["id"]})
+    shown = (await browser.get(chat.path)).json()
+    earlier = await browser.put(
+        f"{chat.path}/branch", json={"message_id": chunk(first, "start")["messageId"]}
+    )
+
+    alone = recorded_of(await found_for_question(db, [handbook], CHAIN))
+    assert (len(both), len(alone)) == (3, 2)
+    assert passages_of(first, "finish") == both
+    assert passages_of(again, "finish") == alone
+    assert shown["messages"][1]["metadata"]["turn"]["passages"] == alone
+    assert earlier.status_code == 200, earlier.text
+    assert earlier.json()["messages"][1]["metadata"]["turn"]["passages"] == both
+
+
+async def test_a_document_deleted_after_its_turn_is_named_by_its_passages_and_brought_no_more(
+    guest: Any, lineup: Any, db: AsyncSession
+) -> None:
+    """The record names it by the id and the name it had; its question's attachment went
+    with it."""
+    lineup.add("standard", TextDelta("An answer."), DONE)
+    browser, me = await guest()
+    manual = await a_document(db, me, *HANDBOOK, name="manual.pdf", kind="pdf", pages=[3, 4])
+    chat = Chat(browser)
+    assert (await chat.ask(CHAIN, documents=[manual])).status_code == 200
+    before = (await browser.get(chat.path)).json()
+
+    deleted = await browser.delete(f"/api/documents/{manual}")
+    after = (await browser.get(chat.path)).json()
+
+    assert deleted.status_code == 204
+    assert (await browser.get(f"/api/documents/{manual}")).status_code == 404
+    asked_before, answer_before = before["messages"]
+    asked, answer = after["messages"]
+    assert [document["id"] for document in asked_before["metadata"]["documents"]] == [str(manual)]
+    assert asked["metadata"]["documents"] == []
+    passages = answer["metadata"]["turn"]["passages"]
+    assert passages == answer_before["metadata"]["turn"]["passages"]
+    assert {(passage["document_id"], passage["document_name"]) for passage in passages} == {
+        (str(manual), "manual.pdf")
+    }
+
+
+# --- What a conversation's read says each question brought ------------------------------
+
+
+async def test_a_conversations_read_says_the_documents_each_question_brought(
+    guest: Any, lineup: Any, db: AsyncSession
+) -> None:
+    """A question that brought two says both, in its own order, each as its own route
+    says it; an answer says none, and so does a later question that brought none. A
+    branch beside it, the first question reworded with another document, says its own
+    when it is shown, and the first branch its own when that is shown again."""
+    lineup.add("standard", TextDelta("An answer."), DONE)
+    browser, me = await guest()
+    handbook = await a_document(db, me, *HANDBOOK, name="handbook.md")
+    tyres = await a_document(db, me, *TYRES, name="tyres.md")
+    bell = await a_document(db, me, (None, "The bell is on the left."), name="bell.md")
+    chat = Chat(browser)
+    first_body = asking(CHAIN, documents=[tyres, handbook])
+    first = await chat.turn(first_body)
+    later = await chat.ask("And the saddle?", after=first)
+    reworded_body = asking("Where is the bell?", documents=[bell])
+    reworded = await chat.turn(reworded_body)
+    assert [response.status_code for response in (first, later, reworded)] == [200] * 3
+
+    shown = await browser.get(chat.path)
+    first_branch = await browser.put(
+        f"{chat.path}/branch", json={"message_id": first_body["message"]["id"]}
+    )
+    beside = await browser.put(
+        f"{chat.path}/branch", json={"message_id": reworded_body["message"]["id"]}
+    )
+
+    def brought(read: httpx.Response) -> list[list[dict[str, Any]]]:
+        assert read.status_code == 200, read.text
+        return [message["metadata"]["documents"] for message in read.json()["messages"]]
+
+    said = {
+        document: (await browser.get(f"/api/documents/{document}")).json()
+        for document in (handbook, tyres, bell)
+    }
+    assert brought(shown) == brought(beside) == [[said[bell]], []]
+    assert brought(first_branch) == [[said[tyres], said[handbook]], [], [], []]
+
+
+async def test_a_questions_documents_are_in_its_own_order_whatever_order_their_rows_come_in(
+    guest: Any, lineup: Any, db: AsyncSession
+) -> None:
+    """Their order is the attachments' `position`, put so where they are read, never the
+    order the database gives the rows in. A question's attachments are written in its
+    order, so a read that sorted nothing would say them rightly by chance: here two of
+    the three change places after the question was asked, and the read's order is then
+    neither the one the rows were written in nor the documents' own. The control: asked
+    for in no order, the rows come otherwise."""
+    lineup.add("standard", TextDelta("An answer."), DONE)
+    browser, me = await guest()
+    first = await a_document(db, me, *HANDBOOK, name="first.md")
+    second = await a_document(db, me, *TYRES, name="second.md")
+    third = await a_document(db, me, (None, "The bell is on the left."), name="third.md")
+    chat = Chat(browser)
+    assert (await chat.ask(CHAIN, documents=[second, third, first])).status_code == 200
+    await db.execute(
+        update(Attachment).values(
+            position=case(
+                (Attachment.document_id == second, 1),
+                (Attachment.document_id == third, 0),
+                else_=Attachment.position,
+            )
+        )
+    )
+    await db.commit()
+
+    read = (await browser.get(chat.path)).json()
+    in_no_order = list(await db.scalars(select(Attachment.document_id)))
+    await db.commit()
+
+    brought = [document["id"] for document in read["messages"][0]["metadata"]["documents"]]
+    assert brought == [str(third), str(second), str(first)]
+    assert in_no_order != [third, second, first]
+
+
+async def test_a_guests_questions_say_their_documents_still_once_it_logs_in_to_its_account(
+    guest: Any, lineup: Any, db: AsyncSession
+) -> None:
+    """The guest's conversation and its documents go to its account together: its read
+    says the same, the question's documents and the passages its answer was shown."""
+    lineup.add("standard", TextDelta("An answer."), DONE)
+    account, _ = await guest()
+    account.cookies.clear()
+    assert (await account.post("/api/account", json=DENIZ)).status_code == 201
+    browser, me = await guest()
+    handbook = await a_document(db, me, *HANDBOOK)
+    chat = Chat(browser)
+    assert (await chat.ask(CHAIN, documents=[handbook])).status_code == 200
+    before = (await browser.get(chat.path)).json()
+
+    logged_in = await browser.post("/api/session", json=DENIZ)
+    after = await browser.get(chat.path)
+
+    assert logged_in.status_code == 200, logged_in.text
+    assert after.status_code == 200, after.text
+    asked, answer = after.json()["messages"]
+    assert [document["id"] for document in asked["metadata"]["documents"]] == [str(handbook)]
+    assert len(answer["metadata"]["turn"]["passages"]) == 2
+    assert after.json()["messages"] == before["messages"]
+
+
+async def test_a_conversations_read_takes_as_many_statements_whatever_its_questions_brought(
+    guest: Any, lineup: Any, db: AsyncSession, catalog: Catalog, clock: Any
+) -> None:
+    """The documents of the whole branch are read in one statement, with no question
+    that brought some, with one that brought two, and with several of a longer branch.
+    The read is the routes' own, through this test's session, which nothing else uses
+    meanwhile."""
+    lineup.add("standard", TextDelta("An answer."), DONE)
+    browser, me = await guest()
+    handbook = await a_document(db, me, *HANDBOOK)
+    tyres = await a_document(db, me, *TYRES)
+    without, one, several = Chat(browser), Chat(browser), Chat(browser)
+    assert (await without.ask(CHAIN)).status_code == 200
+    assert (await one.ask(CHAIN, documents=[handbook, tyres])).status_code == 200
+    answered = await several.ask(CHAIN, documents=[handbook])
+    answered = await several.ask("And the tyres?", documents=[tyres], after=answered)
+    assert (await several.ask("And the saddle?", after=answered)).status_code == 200
+
+    counted: list[tuple[int, list[int]]] = []
+    for chat in (without, one, several):
+        conversation = await db.get(Conversation, chat.id)
+        assert conversation is not None
+        await db.commit()
+        with sent(db) as statements:
+            read = await conversation_routes._with_messages(db, conversation, catalog, clock.now)
+        await db.commit()
+        brought = [len(message.metadata.documents) for message in read.messages]
+        counted.append((len(statements), brought))
+
+    statements_a_read = counted[0][0]
+    assert counted == [
+        (statements_a_read, [0, 0]),
+        (statements_a_read, [2, 0]),
+        (statements_a_read, [1, 0, 1, 0, 0, 0]),
+    ]
+
+
+async def test_a_turns_record_that_cant_be_read_says_none_and_the_read_answers(
+    guest: Any, lineup: Any, db: AsyncSession, caplog: pytest.LogCaptureFixture
+) -> None:
+    """As another version of this code might have written it, keeping each passage's
+    text: the read answers, the turn says it was shown none, and the log says so once,
+    by the turn's id, with no word of what was kept."""
+    lineup.add("standard", TextDelta("An answer."), DONE)
+    browser, me = await guest()
+    handbook = await a_document(db, me, *HANDBOOK)
+    chat = Chat(browser)
+    answered = await chat.ask(CHAIN, documents=[handbook])
+    turn_id = chunk(answered, "start")["messageMetadata"]["turn"]["id"]
+    other_version = [
+        {
+            "number": 1,
+            "document_id": str(handbook),
+            "document_name": "Velora plans.md",
+            "document_kind": "text",
+            "position": 0,
+            "page": None,
+            "heading": "Gear ratios",
+            "text": SECRET,
+        }
+    ]
+    await db.execute(
+        update(Turn).where(Turn.id == uuid.UUID(turn_id)).values(passages=other_version)
+    )
+    await db.commit()
+
+    with caplog.at_level(logging.WARNING, logger="actio.chat.turns"):
+        read = await browser.get(chat.path)
+
+    assert read.status_code == 200, read.text
+    assert read.json()["messages"][1]["metadata"]["turn"]["passages"] == []
+    assert [
+        record.getMessage() for record in caplog.records if record.name == "actio.chat.turns"
+    ] == [f"turn {turn_id}: what its model was shown couldn't be read, and none is said"]
+    for word in ("Velora plans", "Gear ratios", SECRET):
+        assert word not in caplog.text
+
+
+async def test_a_turns_row_holds_what_the_record_writes_and_nothing_else(
+    guest: Any, lineup: Any, db: AsyncSession
+) -> None:
+    """Written through the function a turn's start writes it with, and read back from the
+    row: each passage's number, its document's id, name and kind, its position, page and
+    heading, in the order given, and no text; and read back through the record's class.
+    A passage whose shape the record can't take is refused, and nothing of it kept."""
+    lineup.add("standard", TextDelta("An answer."), DONE)
+    browser, _ = await guest()
+    assert (await Chat(browser).ask(CHAIN)).status_code == 200
+    turn = await db.scalar(select(Turn))
+    assert turn is not None
+    assert turn.passages is None
+    manual, notes = new_id(), new_id()
+
+    turn_rules.show(
+        turn,
+        [
+            Found(manual, "manual.pdf", "pdf", 4, 7, "Tern 3 > Chain care", "Oil the chain."),
+            Found(notes, "notes.md", "text", 0, None, None, "Pump the tyres."),
+        ],
+    )
+    await db.commit()
+    stored = await db.scalar(select(Turn.passages).where(Turn.id == turn.id))
+    await db.commit()
+
+    assert stored == [
+        {
+            "number": 1,
+            "document_id": str(manual),
+            "document_name": "manual.pdf",
+            "document_kind": "pdf",
+            "position": 4,
+            "page": 7,
+            "heading": "Tern 3 > Chain care",
+        },
+        {
+            "number": 2,
+            "document_id": str(notes),
+            "document_name": "notes.md",
+            "document_kind": "text",
+            "position": 0,
+            "page": None,
+            "heading": None,
+        },
+    ]
+    assert [shown.model_dump(mode="json") for shown in turn_rules.shown_to(turn)] == stored
+    with pytest.raises(ValidationError):
+        turn_rules.show(turn, [Found(manual, "manual.pdf", "pdf", -1, 0, None, "Oil it.")])
+    assert turn.passages == stored
+
+
+KEPT = {
+    "number": 1,
+    "document_id": "01900000-0000-7000-8000-0000000000d1",
+    "document_name": "handbook.md",
+    "document_kind": "text",
+    "position": 0,
+    "page": None,
+    "heading": None,
+}
+"""What a turn's row keeps of a passage, in its shape."""
+
+
+@pytest.mark.parametrize(
+    ("member", "kept"),
+    [("number", 0), ("position", -1), ("page", 0), ("document_kind", "odt"), ("heading", 7)],
+    ids=[
+        "a number of 0",
+        "a position below 0",
+        "a page of 0",
+        "a kind there isn't",
+        "a heading no text",
+    ],
+)
+def test_a_passage_kept_out_of_its_shape_makes_a_record_that_cant_be_read(
+    member: str, kept: object, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Each bound of the shape by itself: a number from 1, a position from 0, a page from
+    1, a kind there is, a heading that is text. One passage out of it, and the record is
+    one this code can't read: none is said, with the one warning. In its shape, it is
+    read."""
+    in_shape = Turn(id=new_id(), passages=[KEPT, {**KEPT, "number": 2, "page": 1}])
+    out_of_it = Turn(id=new_id(), passages=[KEPT, {**KEPT, "number": 2, member: kept}])
+
+    with caplog.at_level(logging.WARNING, logger="actio.chat.turns"):
+        read = turn_rules.shown_to(in_shape)
+        unread = turn_rules.shown_to(out_of_it)
+
+    assert [(shown.number, shown.position, shown.page) for shown in read] == [
+        (1, 0, None),
+        (2, 0, 1),
+    ]
+    assert unread == []
+    assert [record.getMessage() for record in caplog.records] == [
+        f"turn {out_of_it.id}: what its model was shown couldn't be read, and none is said"
+    ]
+
+
 # --- The API's description -------------------------------------------------------------
 
 
@@ -1094,3 +1710,41 @@ async def test_the_route_says_its_documents_and_their_refusals(api: httpx.AsyncC
     problem = " ".join(schemas["Problem"]["description"].split())
     for member in ("`document_id`", "`document_state`", "`passages`", "`passages_at_most`"):
         assert member in problem
+
+
+SHOWN_MEMBERS = {
+    "number",
+    "document_id",
+    "document_name",
+    "document_kind",
+    "position",
+    "page",
+    "heading",
+}
+"""What a turn's record says of each passage its model was shown."""
+
+
+async def test_the_description_says_a_turns_passages_and_a_questions_documents(
+    api: httpx.AsyncClient,
+) -> None:
+    """Each member described, for a reader of the API: a turn's passages, required, and
+    every member of one, and a message's documents, each as a document is said."""
+    schemas = (await api.get("/api/openapi.json")).json()["components"]["schemas"]
+
+    def said(where: dict[str, Any]) -> str:
+        return " ".join(str(where.get("description", "")).split())
+
+    turn = schemas["TurnOut"]
+    passages = turn["properties"]["passages"]
+    shown = schemas["ShownPassage"]
+    documents = schemas["MessageMetadata"]["properties"]["documents"]
+    assert "passages" in turn["required"]
+    assert passages["items"] == {"$ref": "#/components/schemas/ShownPassage"}
+    assert "never its text" in said(passages)
+    assert set(shown["properties"]) == set(shown["required"]) == SHOWN_MEMBERS
+    assert "never its text" in said(shown)
+    assert [member for member, about in shown["properties"].items() if not said(about)] == []
+    assert "in square brackets" in said(shown["properties"]["number"])
+    assert documents["items"] == {"$ref": "#/components/schemas/DocumentOut"}
+    assert "documents of yours it brought" in said(documents)
+    assert "documents" not in schemas["MessageMetadata"].get("required", [])

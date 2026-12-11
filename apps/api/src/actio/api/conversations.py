@@ -17,6 +17,10 @@ from the first draw"). They are the models file's, as the catalog holds it: no m
 server is asked, and the read waits for none. Whether a model can answer now is
 `GET /api/models`'s to say.
 
+A question says the documents it brought, and a turn's record says where each passage
+its model was shown came from, never its text (ADR 0059): the record from the turn's own
+row, and the documents of the whole branch in one statement.
+
 Messages are added by turns, which have their own routes.
 """
 
@@ -32,11 +36,13 @@ from pydantic import Field, StringConstraints
 from actio.api.body import Body
 from actio.api.dependencies import NO_SESSION, CurrentPrincipal, Database, Models, Now, Runner
 from actio.api.described import Described
+from actio.api.documents import DocumentOut
 from actio.api.problems import Problem
-from actio.chat import context, conversations, titles, tree, turns
+from actio.chat import attachments, context, conversations, titles, tree, turns
 from actio.chat.conversations import TITLE_MAX, Cursor
 from actio.chat.models import Conversation, Message, Role, Turn, TurnStatus
 from actio.chat.parts import Part, from_stored
+from actio.knowledge.models import Document, Kind
 
 router = APIRouter(prefix="/api/conversations", tags=["conversations"], responses=NO_SESSION)
 
@@ -77,6 +83,41 @@ class ConversationList(Described):
     items: list[ConversationSummary]
     next_cursor: str | None
     """Pass it back as `cursor` for the next page. Empty on the last page."""
+
+
+class ShownPassage(Described):
+    """A passage of a document that a turn's model was shown before the question: where
+    it is from, never its text."""
+
+    number: int
+    """The number the model was shown it under, from 1, which its answer names it by in
+    square brackets, as `[1]`. Each turn numbers its passages anew."""
+    document_id: uuid.UUID
+    """The document's id, as `GET /api/documents` lists it. The document may have been
+    deleted since: then nothing answers to it any more."""
+    document_name: str
+    """The document's name when the turn began."""
+    document_kind: Kind
+    """What kind of file the document is: `pdf`, `docx` or `text`."""
+    position: int
+    """Which of the document's passages it is, from 0, in the order of its text."""
+    page: int | None
+    """The page of a PDF it begins on, from 1. Empty for the other kinds."""
+    heading: str | None
+    """The headings above it in its document, outermost first, joined by ` > `. Empty for
+    a passage under none."""
+
+    @classmethod
+    def of(cls, shown: turns.Shown) -> "ShownPassage":
+        return cls(
+            number=shown.number,
+            document_id=shown.document_id,
+            document_name=shown.document_name,
+            document_kind=shown.document_kind,
+            position=shown.position,
+            page=shown.page,
+            heading=shown.heading,
+        )
 
 
 class TurnOut(Described):
@@ -155,12 +196,20 @@ class TurnOut(Described):
     empty, and for turns recorded before this was kept: for those, how fast the model
     wrote can't be told this way."""
     finished_at: datetime | None
+    passages: list[ShownPassage]
+    """The passages of documents the model was shown before the question, in the order
+    it was shown them, each with the number its answer names it by: where each is from,
+    never its text. Said from the turn's start on, and kept however the turn ended. They
+    were found among the documents the questions of its branch brought, and stay as they
+    were when a document is deleted. Empty for a turn shown none: one whose branch
+    brought no document, and turns recorded before this was kept."""
 
     @classmethod
     def of(cls, turn: Turn, *, answer: Sequence[Part] | None) -> "TurnOut":
         """The turn as it is recorded. `answer` is what it wrote, as the parts of its
         answer, or `None` when it wrote nothing, or nothing yet: how much of the window
-        its conversation takes after it follows from that (`context.tokens_after`)."""
+        its conversation takes after it follows from that (`context.tokens_after`). The
+        passages its model was shown are read from its row (`turns.shown_to`)."""
         return cls(
             id=turn.id,
             model=turn.model,
@@ -184,6 +233,7 @@ class TurnOut(Described):
             first_word_at=turn.first_word_at,
             first_word_tokens=turn.first_word_tokens,
             finished_at=turn.finished_at,
+            passages=[ShownPassage.of(shown) for shown in turns.shown_to(turn)],
         )
 
 
@@ -196,6 +246,12 @@ class MessageMetadata(Described):
     that follow the same one. Show another with `PUT …/branch`."""
     turn: TurnOut | None = None
     """For an answer: the turn that wrote it."""
+    documents: list[DocumentOut] = Field(default_factory=list)
+    """For a question: the documents of yours it brought, in the order it named them, as
+    `GET /api/documents/{document_id}` says each. Empty for an answer, and for a question
+    that brought none: a later question of the branch says none, though its answer was
+    written from the documents an earlier one brought. A document deleted is no longer
+    among them."""
 
 
 class MessageOut(Described):
@@ -336,6 +392,8 @@ async def _with_messages(
         raise Problem(404, "No such conversation.")
     branch = await tree.shown_branch(db, conversation)
     versions = await tree.versions(db, conversation, branch)
+    # The documents each question brought: one statement, whatever the branch's length.
+    brought = await attachments.by_message(db, branch)
     answers = [message.id for message in branch if message.role == "assistant"]
     wrote = await turns.that_wrote(db, conversation, answers)
     unanswered = None
@@ -349,7 +407,8 @@ async def _with_messages(
         last_active_at=conversation.last_active_at,
         current_leaf_id=conversation.current_leaf_id,
         messages=[
-            _message(message, versions[message.id], wrote.get(message.id)) for message in branch
+            _message(message, versions[message.id], wrote.get(message.id), brought.get(message.id))
+            for message in branch
         ],
         # A turn that wrote an answer put it after the question, at the end of the branch
         # (`tree.append`): one that leaves the question at the end wrote none.
@@ -360,7 +419,12 @@ async def _with_messages(
     )
 
 
-def _message(message: Message, versions: list[uuid.UUID], turn: Turn | None) -> MessageOut:
+def _message(
+    message: Message,
+    versions: list[uuid.UUID],
+    turn: Turn | None,
+    documents: Sequence[Document] | None,
+) -> MessageOut:
     parts = from_stored(message.parts)  # once: the message's turn reads them too
     return MessageOut(
         id=message.id,
@@ -371,6 +435,7 @@ def _message(message: Message, versions: list[uuid.UUID], turn: Turn | None) -> 
             created_at=message.created_at,
             versions=versions,
             turn=TurnOut.of(turn, answer=parts) if turn else None,
+            documents=[DocumentOut.of(document) for document in documents or ()],
         ),
     )
 

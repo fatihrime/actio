@@ -15,7 +15,8 @@ A new question may bring documents of the account's (`message.documents`), which
 attached to it. A turn answers from the documents attached on its branch (ADR 0058):
 before the turn begins, its question is embedded, holding no database connection, and
 the passages of those documents are searched for it (`actio.knowledge.search`), which
-the model is shown before the question (`actio.chat.context`). A turn whose question
+the model is shown before the question (`actio.chat.context`). The turn's record says
+where each came from, from the stream's first chunk on (ADR 0059). A turn whose question
 can't be embedded is refused, never answered without its documents.
 
 The turn runs apart from that request (`actio.chat.running`). The request only reads
@@ -301,8 +302,9 @@ async def start_turn(
     A question may bring documents of yours (`documents`). The answer to it, and to
     every later question of its branch, is then written from passages of the documents
     the branch's questions brought, found for each question by its meaning and by its
-    words, which the model is shown before the question. A question answered again is
-    searched for in the documents of its branch."""
+    words, which the model is shown before the question. The turn's `passages` say which,
+    from the stream's first event on. A question answered again is searched for in the
+    documents of its branch."""
     try:
         offered = catalog.get(body.model)
     except UnknownModelError:
@@ -336,6 +338,9 @@ async def start_turn(
         db, body, conversation_id, principal.user_id, offered, new_id(), now, plan.answers_at_once
     )
     found = await found_for(db, begun, searching)
+    # Where each passage its model is shown came from, on the turn's row, said from the
+    # stream's first chunk on (ADR 0059).
+    turns.show(begun.turn, found)
     messages = context.for_model(begun.history, now=now, found=found)
     # Actio's guess at the prompt: what the credits are held by, what each model's room
     # is held against, and what a request is first counted as in a model's budget.

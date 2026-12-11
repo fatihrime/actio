@@ -21,7 +21,8 @@
         "versions": [
           "01900000-0000-7000-8000-0000000000a1"
         ],
-        "turn": null
+        "turn": null,
+        "documents": []
       }
     },
     {
@@ -63,8 +64,10 @@
           "started_at": "2026-11-10T12:00:00Z",
           "first_word_at": "2026-11-10T12:00:00Z",
           "first_word_tokens": null,
-          "finished_at": "2026-11-10T12:00:00Z"
-        }
+          "finished_at": "2026-11-10T12:00:00Z",
+          "passages": []
+        },
+        "documents": []
       }
     }
   ],

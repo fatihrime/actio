@@ -984,7 +984,7 @@
           "conversations"
         ],
         "summary": "Start Turn",
-        "description": "Ask a model something, and stream its answer.\n\nWhen the model can't answer before its first word, a model asked in its place does,\nas `GET /api/models` lists them (`then`). The turn is the asked model's all the\nsame, and costs what a question to it costs: its `answered_by` says which model\nwrote the answer.\n\nThe answer is written whether or not this response is read to its end. To stop it,\ncancel the turn: closing the connection doesn't.\n\nA question may bring documents of yours (`documents`). The answer to it, and to\nevery later question of its branch, is then written from passages of the documents\nthe branch's questions brought, found for each question by its meaning and by its\nwords, which the model is shown before the question. A question answered again is\nsearched for in the documents of its branch.",
+        "description": "Ask a model something, and stream its answer.\n\nWhen the model can't answer before its first word, a model asked in its place does,\nas `GET /api/models` lists them (`then`). The turn is the asked model's all the\nsame, and costs what a question to it costs: its `answered_by` says which model\nwrote the answer.\n\nThe answer is written whether or not this response is read to its end. To stop it,\ncancel the turn: closing the connection doesn't.\n\nA question may bring documents of yours (`documents`). The answer to it, and to\nevery later question of its branch, is then written from passages of the documents\nthe branch's questions brought, found for each question by its meaning and by its\nwords, which the model is shown before the question. The turn's `passages` say which,\nfrom the stream's first event on. A question answered again is searched for in the\ndocuments of its branch.",
         "operationId": "start_turn",
         "parameters": [
           {
@@ -4559,6 +4559,14 @@
               }
             ],
             "description": "For an answer: the turn that wrote it."
+          },
+          "documents": {
+            "items": {
+              "$ref": "#/components/schemas/DocumentOut"
+            },
+            "type": "array",
+            "title": "Documents",
+            "description": "For a question: the documents of yours it brought, in the order it named them, as\n`GET /api/documents/{document_id}` says each. Empty for an answer, and for a question\nthat brought none: a later question of the branch says none, though its answer was\nwritten from the documents an earlier one brought. A document deleted is no longer\namong them."
           }
         },
         "type": "object",
@@ -6212,6 +6220,77 @@
         ],
         "title": "ShowBranch"
       },
+      "ShownPassage": {
+        "properties": {
+          "number": {
+            "type": "integer",
+            "title": "Number",
+            "description": "The number the model was shown it under, from 1, which its answer names it by in\nsquare brackets, as `[1]`. Each turn numbers its passages anew."
+          },
+          "document_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Document Id",
+            "description": "The document's id, as `GET /api/documents` lists it. The document may have been\ndeleted since: then nothing answers to it any more."
+          },
+          "document_name": {
+            "type": "string",
+            "title": "Document Name",
+            "description": "The document's name when the turn began."
+          },
+          "document_kind": {
+            "type": "string",
+            "enum": [
+              "pdf",
+              "docx",
+              "text"
+            ],
+            "title": "Document Kind",
+            "description": "What kind of file the document is: `pdf`, `docx` or `text`."
+          },
+          "position": {
+            "type": "integer",
+            "title": "Position",
+            "description": "Which of the document's passages it is, from 0, in the order of its text."
+          },
+          "page": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page",
+            "description": "The page of a PDF it begins on, from 1. Empty for the other kinds."
+          },
+          "heading": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Heading",
+            "description": "The headings above it in its document, outermost first, joined by ` > `. Empty for\na passage under none."
+          }
+        },
+        "type": "object",
+        "required": [
+          "number",
+          "document_id",
+          "document_name",
+          "document_kind",
+          "position",
+          "page",
+          "heading"
+        ],
+        "title": "ShownPassage",
+        "description": "A passage of a document that a turn's model was shown before the question: where\nit is from, never its text."
+      },
       "SignUp": {
         "properties": {
           "email": {
@@ -6456,6 +6535,14 @@
               }
             ],
             "title": "Finished At"
+          },
+          "passages": {
+            "items": {
+              "$ref": "#/components/schemas/ShownPassage"
+            },
+            "type": "array",
+            "title": "Passages",
+            "description": "The passages of documents the model was shown before the question, in the order\nit was shown them, each with the number its answer names it by: where each is from,\nnever its text. Said from the turn's start on, and kept however the turn ended. They\nwere found among the documents the questions of its branch brought, and stay as they\nwere when a document is deleted. Empty for a turn shown none: one whose branch\nbrought no document, and turns recorded before this was kept."
           }
         },
         "type": "object",
@@ -6479,7 +6566,8 @@
           "started_at",
           "first_word_at",
           "first_word_tokens",
-          "finished_at"
+          "finished_at",
+          "passages"
         ],
         "title": "TurnOut",
         "description": "One attempt to answer a question: which model was asked, and how it ended."

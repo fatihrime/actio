@@ -8,7 +8,9 @@
 // batch a job, then `ready` (ADR 0057); or `failed` and why. A question that brings a
 // document is answered from its passages, and so is the next question of its branch,
 // until the document is deleted (ADR 0058): the fake model echoes the question, and so
-// what it was shown before it. Asked as a program would, with this test's own guest
+// what it was shown before it. The conversation's read says the document the question
+// brought, and where each passage its answer's model was shown is from, which stays when
+// the document is deleted (ADR 0059). Asked as a program would, with this test's own guest
 // session: no page reads documents yet. What each route answers, case by case, is the
 // API's tests' (apps/api/tests/test_documents_api.py, test_turns_documents_api.py), how
 // a file is read theirs too (test_reading.py), and what the proxy answers, spelling by
@@ -263,6 +265,37 @@ async function asked(
   return { id, said };
 }
 
+/** What a conversation's read says of its messages, as far as these tests look: the
+ * documents each question brought, and the passages each answer's model was shown. */
+interface Read {
+  messages: {
+    metadata: {
+      documents: { id: string; name: string }[];
+      turn: {
+        passages: {
+          number: number;
+          document_id: string;
+          document_name: string;
+          document_kind: string;
+          position: number;
+          page: number | null;
+          heading: string | null;
+        }[];
+      } | null;
+    };
+  }[];
+}
+
+/** The conversation `conversation`, as its read says it. */
+async function read(
+  request: APIRequestContext,
+  conversation: string,
+): Promise<Read> {
+  const response = await request.get(`/api/conversations/${conversation}`);
+  expect(response.status()).toBe(200);
+  return (await response.json()) as Read;
+}
+
 test("a question that brings a document is answered from its passages, and so is the next of its branch, until the document is deleted", async ({
   request,
 }) => {
@@ -301,6 +334,24 @@ test("a question that brings a document is answered from its passages, and so is
   );
   expect(first.said).toBe(`Echo: ${shown}\n\nHow often must I oil my chain?`);
 
+  // The read says the document under the question that brought it, and where the
+  // answer's first passage is from: the section that shares the question's words.
+  const before = await read(request, conversation);
+  expect(
+    before.messages.map((message) =>
+      message.metadata.documents.map(({ id, name }) => ({ id, name })),
+    ),
+  ).toEqual([[{ id: document.id, name: "Velora Tern care.md" }], []]);
+  expect(before.messages[1]?.metadata.turn?.passages[0]).toEqual({
+    number: 1,
+    document_id: document.id,
+    document_name: "Velora Tern care.md",
+    document_kind: "text",
+    position: 1,
+    page: null,
+    heading: "Chain",
+  });
+
   // The next question of its branch brings none, and is shown them too.
   const second = await asked(request, conversation, "And my chain in winter?", {
     after: first.id,
@@ -314,4 +365,28 @@ test("a question that brings a document is answered from its passages, and so is
     after: second.id,
   });
   expect(third.said).toBe("Echo: And my chain now?");
+
+  // The question brings it no more, and the first answer's record names it still.
+  const after = await read(request, conversation);
+  expect(after.messages.map((message) => message.metadata.documents)).toEqual([
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+  ]);
+  expect(
+    after.messages[1]?.metadata.turn?.passages.map(
+      ({ number, document_id, document_name }) => [
+        number,
+        document_id,
+        document_name,
+      ],
+    ),
+  ).toEqual([
+    [1, document.id, "Velora Tern care.md"],
+    [2, document.id, "Velora Tern care.md"],
+  ]);
+  expect(after.messages[5]?.metadata.turn?.passages).toEqual([]);
 });

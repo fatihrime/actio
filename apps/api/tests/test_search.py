@@ -40,13 +40,15 @@ async def a_document(
     kind: Kind = "text",
     state: State = "ready",
     pages: Sequence[int | None] = (),
+    document_id: uuid.UUID | None = None,
 ) -> uuid.UUID:
     """A document of the account `user_id`, made through the database, `state`, with
     these passages, each a heading and a text, by position, on the pages `pages` says
     for a PDF, and each with the fake model's vector for what is embedded of it, as the
-    job that embeds them writes it. Committed. Its id."""
+    job that embeds them writes it, under `document_id`, or an id of its own. Committed.
+    Its id."""
     document = Document(
-        id=new_id(),
+        id=new_id() if document_id is None else document_id,
         user_id=user_id,
         name=name,
         kind=kind,

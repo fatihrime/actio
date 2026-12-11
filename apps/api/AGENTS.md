@@ -16,7 +16,7 @@ The files, and what the rules in each are about:
 - `gateway-tools.md`: the tools a program offers its model, at a chat completion, and at a message in Anthropic's form.
 - `plans-and-limits.md`: the files in `config/`, the limit on how often something is tried (`Limits`), and how a script that counts in Valkey is tested, the hourly comparison of the usage counters with the ledger, and which plan an account has.
 - `proxy.md`: what the proxy does on the API's routes: a body too large, its own 502, what it compresses, a connection nothing is asked on, and the paths it never sends the API, `/metrics` among them.
-- `documents.md`: documents: the upload, whose body is the file itself and whose name is a header, its order and its bound in three places, a file's kind and its name, the count under the account's row, no database connection while a body is read, and the bytes, which one function reads; a document's state, the job that reads it, the reading in a process of its own, and the passages; the job that embeds them, what is embedded, and a passage's vector and words; the documents a question brings, a turn's search of its branch's, and what its model is shown of them.
+- `documents.md`: documents: the upload, whose body is the file itself and whose name is a header, its order and its bound in three places, a file's kind and its name, the count under the account's row, no database connection while a body is read, and the bytes, which one function reads; a document's state, the job that reads it, the reading in a process of its own, and the passages; the job that embeds them, what is embedded, and a passage's vector and words; the documents a question brings, a turn's search of its branch's, and what its model is shown of them; the turn's record of the passages shown, and the documents a conversation's read says each question brought.
 
 ## Conventions
 
@@ -122,4 +122,5 @@ The files, and what the rules in each are about:
   - a passage's vector is `Passage.embedding`, pgvector's `vector` of `models.VECTOR_LENGTH`, 1,024 numbers, null until it is embedded … **More in `documents.md`**;
   - a new question brings documents, `message.documents`, each attached to it, a row of `attachments` … **More in `documents.md`**;
   - a turn's documents are searched for its question before the turn begins, by `actio.knowledge.search` … **More in `documents.md`**;
-  - what a model is shown of a turn's documents is the passages found, in the question's message, the branch's last, before its words … **More in `documents.md`**.
+  - what a model is shown of a turn's documents is the passages found, in the question's message, the branch's last, before its words … **More in `documents.md`**;
+  - where each passage a turn's model was shown came from is kept on the turn's row, `Turn.passages`, and said in its record from the stream's first chunk on (ADR 0059): **More in `documents.md`**.

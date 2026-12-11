@@ -15,10 +15,23 @@ import { describe, expect, it } from "vitest";
 
 import { recorded, RECORDED, streamed } from "../recorded";
 
+/** What a turn's record says of a passage its model was shown. */
+interface ShownPassage {
+  number: number;
+  document_id: string;
+  document_name: string;
+  document_kind: string;
+  position: number;
+  page: number | null;
+  heading: string | null;
+}
+
 /** The part of a message's metadata these tests look at. */
 interface Metadata {
   parent_id: string | null;
   versions: string[];
+  /** A question's: the documents it brought. */
+  documents?: { id: string; name: string; kind: string }[];
   turn: {
     model: string;
     answered_by: string | null;
@@ -35,6 +48,7 @@ interface Metadata {
     first_word_at: string | null;
     first_word_tokens: number | null;
     finished_at: string | null;
+    passages: ShownPassage[];
   };
 }
 
@@ -104,6 +118,39 @@ function last(states: Message[]): Message {
 
 const ANSWER_ID = RECORDED.answer;
 const QUESTION_ID = RECORDED.question;
+
+/** The passages the model of `passages.sse` and `with_documents.json` was shown, as its
+ * turn's record says them: a PDF's two, each with its page and its headings, and a
+ * note's, with neither. */
+const SHOWN: ShownPassage[] = [
+  {
+    number: 1,
+    document_id: RECORDED.manual,
+    document_name: "Tern 3 manual.pdf",
+    document_kind: "pdf",
+    position: 0,
+    page: 3,
+    heading: "Tern 3 > Chain care",
+  },
+  {
+    number: 2,
+    document_id: RECORDED.notes,
+    document_name: "notes.md",
+    document_kind: "text",
+    position: 0,
+    page: null,
+    heading: null,
+  },
+  {
+    number: 3,
+    document_id: RECORDED.manual,
+    document_name: "Tern 3 manual.pdf",
+    document_kind: "pdf",
+    position: 1,
+    page: 4,
+    heading: "Tern 3 > Saddle",
+  },
+];
 
 describe("a recorded turn, read by the ai package", () => {
   it("becomes the assistant's message, growing piece by piece", async () => {
@@ -512,6 +559,49 @@ describe("a recorded turn, read by the ai package", () => {
     expect(message.metadata?.turn.credits).toBeGreaterThan(0);
     expect(message.metadata?.versions).toEqual([ANSWER_ID]); // the thought was kept
   });
+
+  it("carries in the metadata the passages the turn's model was shown, from before its first word to the end, and no part of its own", async () => {
+    // Recorded with a question that brought two documents, whose model was shown
+    // passages of both: the fake model echoes what it was shown.
+    const { states, errors } = await replay("passages.sse");
+    const chunks = await chunksOf("passages.sse");
+
+    expect(errors).toEqual([]);
+    const first = states[0];
+    expect(first?.metadata?.turn.status).toBe("running");
+    expect(first?.parts.filter((part) => part.type === "text")).toEqual([]);
+    expect(first?.metadata?.turn.passages).toEqual(SHOWN);
+    expect(
+      states.filter(
+        (state) =>
+          JSON.stringify(state.metadata?.turn.passages) !==
+          JSON.stringify(SHOWN),
+      ),
+    ).toEqual([]);
+    expect(last(states).metadata?.turn).toMatchObject({
+      status: "completed",
+      passages: SHOWN,
+    });
+    // No chunk of a kind the other recordings haven't, and the message's parts are the
+    // answer's.
+    expect([...new Set(chunks.map((chunk) => chunk.type))]).toEqual([
+      "start",
+      "start-step",
+      "text-start",
+      "text-delta",
+      "text-end",
+      "finish-step",
+      "finish",
+    ]);
+    expect(last(states).parts.map((part) => part.type)).toEqual([
+      "step-start",
+      "text",
+    ]);
+    const answer = last(states).parts.at(-1);
+    expect(answer?.type === "text" ? answer.text : "").toMatch(
+      /^Echo: <passage number="1" document="Tern 3 manual\.pdf" page="3"/,
+    );
+  });
 });
 
 describe("a recorded conversation, read by the ai package", () => {
@@ -537,5 +627,36 @@ describe("a recorded conversation, read by the ai package", () => {
       { type: "text", text: "Echo: Why is the sky blue?" },
     ]);
     expect(checked.data[1]?.id).toBe(ANSWER_ID);
+  });
+
+  it("is a list of the library's own kind of message when its question brought documents, which the question's metadata says, and its answer's the passages its model was shown", async () => {
+    const conversation = JSON.parse(recorded("with_documents.json")) as {
+      messages: unknown;
+    };
+
+    const checked = await safeValidateUIMessages<Message>({
+      messages: conversation.messages,
+    });
+
+    expect(checked.success).toBe(true);
+    if (!checked.success) {
+      return;
+    }
+    const [question, answer] = checked.data;
+    expect(question?.role).toBe("user");
+    expect(
+      question?.metadata?.documents?.map(({ id, name, kind }) => ({
+        id,
+        name,
+        kind,
+      })),
+    ).toEqual([
+      { id: RECORDED.manual, name: "Tern 3 manual.pdf", kind: "pdf" },
+      { id: RECORDED.notes, name: "notes.md", kind: "text" },
+    ]);
+    expect(answer?.role).toBe("assistant");
+    expect(answer?.metadata?.documents).toEqual([]);
+    expect(answer?.metadata?.turn.passages).toEqual(SHOWN);
+    expect(answer?.parts.map((part) => part.type)).toEqual(["text"]);
   });
 });

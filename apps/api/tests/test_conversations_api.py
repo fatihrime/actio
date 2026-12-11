@@ -306,6 +306,7 @@ async def test_a_conversation_comes_with_the_branch_that_is_shown(
                     "created_at": "2026-11-10T12:01:00Z",
                     "versions": [str(question.id)],
                     "turn": None,
+                    "documents": [],  # it brought none
                 },
             },
             {
@@ -320,6 +321,7 @@ async def test_a_conversation_comes_with_the_branch_that_is_shown(
                     "created_at": "2026-11-10T12:02:00Z",
                     "versions": [str(answer.id)],
                     "turn": None,  # written by this test, not by a model
+                    "documents": [],
                 },
             },
         ],

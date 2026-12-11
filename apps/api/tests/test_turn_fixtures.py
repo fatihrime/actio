@@ -1,9 +1,10 @@
 """Recorded turns: what the API streams, kept as files, for the web app's tests to read.
 
 Each scenario runs a turn with known ids and a fixed clock, and compares the stream,
-byte for byte, with a file in `fixtures/turns/`. Three of the files are not streams: a
-conversation read back, the refusal of a turn at a usage limit, and the refusal of one
-that no model has budget left for. The web app's test
+byte for byte, with a file in `fixtures/turns/`. Four of the files are not streams: a
+conversation read back, one whose question brought documents read back, the refusal of
+a turn at a usage limit, and the refusal of one that no model has budget left for. The
+web app's test
 suite (`apps/web/tests/contract/`) parses the same files with the real `ai` package,
 the library the browser will read them with, and its component tests answer with them.
 So the two sides can't drift apart silently:
@@ -33,6 +34,8 @@ from typing import Any
 import httpx
 import httpx2
 import pytest
+from apps.api.tests.test_search import a_document
+from sqlalchemy.ext.asyncio import AsyncSession
 from valkey.asyncio import Valkey
 
 from actio.api import turns as turn_routes
@@ -65,6 +68,9 @@ DONE = Finish(FinishReason.STOP, Usage(input_tokens=10, output_tokens=5))
 CONVERSATION = uuid.UUID("01900000-0000-7000-8000-0000000000c1")
 QUESTION = uuid.UUID("01900000-0000-7000-8000-0000000000a1")
 TURN = uuid.UUID("01900000-0000-7000-8000-000000000001")
+# What an upload would have made: the documents a question brings.
+MANUAL = uuid.UUID("01900000-0000-7000-8000-0000000000d1")
+NOTES = uuid.UUID("01900000-0000-7000-8000-0000000000d2")
 
 
 def as_recorded(name: str, produced: str) -> None:
@@ -502,3 +508,64 @@ async def test_a_conversation_reads_back_as_it_was_recorded(api: httpx.AsyncClie
     conversation = (await api.get(f"/api/conversations/{CONVERSATION}")).json()
 
     as_recorded("conversation.json", json.dumps(conversation, indent=2) + "\n")
+
+
+async def asked_with_documents(browser: httpx.AsyncClient, db: AsyncSession) -> httpx.Response:
+    """A guest's first question, which brings two documents of its own, made through the
+    database as an upload, a reading and an embedding would leave them: a PDF's manual of
+    two sections, each a passage with its page and the path of its headings, and a note
+    of one passage under no heading. Its model is shown passages of both, and the fake
+    echoes what it was shown last: the blocks, a blank line and the question."""
+    me = uuid.UUID((await browser.post("/api/session/guest")).json()["id"])
+    await a_document(
+        db,
+        me,
+        ("Tern 3 > Chain care", "Oil the chain every month with a dry lubricant."),
+        ("Tern 3 > Saddle", "The saddle clamp takes five newton metres."),
+        name="Tern 3 manual.pdf",
+        kind="pdf",
+        pages=[3, 4],
+        document_id=MANUAL,
+    )
+    await a_document(
+        db,
+        me,
+        (None, "Pump the tyres to four bar before a long ride."),
+        name="notes.md",
+        document_id=NOTES,
+    )
+    message = {
+        "id": str(QUESTION),
+        "parts": [{"type": "text", "text": "How often do I oil the chain?"}],
+        "documents": [str(MANUAL), str(NOTES)],
+    }
+    response = await browser.post(
+        f"/api/conversations/{CONVERSATION}/turns", json={"message": message}
+    )
+    assert response.status_code == 200, response.text
+    return response
+
+
+async def test_an_answer_from_documents_streams_what_was_recorded(
+    api: httpx.AsyncClient, db: AsyncSession
+) -> None:
+    """The turn's record says each passage its model was shown, from the stream's first
+    chunk to its last: a PDF's with its page and its heading, and a note's with neither,
+    never their text. No chunk of a new kind: the message's parts are the answer's. For
+    the web app, which will name the passages an answer was written from."""
+    response = await asked_with_documents(api, db)
+
+    as_recorded("passages.sse", response.text)
+
+
+async def test_a_conversation_with_documents_reads_back_as_it_was_recorded(
+    api: httpx.AsyncClient, db: AsyncSession
+) -> None:
+    """The conversation above, read back: its question says the two documents it
+    brought, and its answer's turn the passages its model was shown. The web app's test
+    checks that the `ai` package accepts them as its own kind of message."""
+    await asked_with_documents(api, db)
+
+    conversation = (await api.get(f"/api/conversations/{CONVERSATION}")).json()
+
+    as_recorded("with_documents.json", json.dumps(conversation, indent=2) + "\n")

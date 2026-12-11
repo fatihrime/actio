@@ -1,0 +1,124 @@
+{
+  "id": "01900000-0000-7000-8000-0000000000c1",
+  "title": "How often do I oil the chain?",
+  "title_pending": false,
+  "created_at": "2026-11-10T12:00:00Z",
+  "last_active_at": "2026-11-10T12:00:00Z",
+  "current_leaf_id": "01900000-0000-7000-8000-000000000002",
+  "messages": [
+    {
+      "id": "01900000-0000-7000-8000-0000000000a1",
+      "role": "user",
+      "parts": [
+        {
+          "type": "text",
+          "text": "How often do I oil the chain?"
+        }
+      ],
+      "metadata": {
+        "parent_id": null,
+        "created_at": "2026-11-10T12:00:00Z",
+        "versions": [
+          "01900000-0000-7000-8000-0000000000a1"
+        ],
+        "turn": null,
+        "documents": [
+          {
+            "id": "01900000-0000-7000-8000-0000000000d1",
+            "name": "Tern 3 manual.pdf",
+            "kind": "pdf",
+            "byte_count": 100,
+            "uploaded_at": "2026-11-10T12:00:00Z",
+            "state": "ready",
+            "failed_for": null
+          },
+          {
+            "id": "01900000-0000-7000-8000-0000000000d2",
+            "name": "notes.md",
+            "kind": "text",
+            "byte_count": 100,
+            "uploaded_at": "2026-11-10T12:00:00Z",
+            "state": "ready",
+            "failed_for": null
+          }
+        ]
+      }
+    },
+    {
+      "id": "01900000-0000-7000-8000-000000000002",
+      "role": "assistant",
+      "parts": [
+        {
+          "type": "text",
+          "text": "Echo: <passage number=\"1\" document=\"Tern 3 manual.pdf\" page=\"3\" under=\"Tern 3 > Chain care\">\nOil the chain every month with a dry lubricant.\n</passage>\n\n<passage number=\"2\" document=\"notes.md\">\nPump the tyres to four bar before a long ride.\n</passage>\n\n<passage number=\"3\" document=\"Tern 3 manual.pdf\" page=\"4\" under=\"Tern 3 > Saddle\">\nThe saddle clamp takes five newton metres.\n</passage>\n\nHow often do I oil the chain?"
+        }
+      ],
+      "metadata": {
+        "parent_id": "01900000-0000-7000-8000-0000000000a1",
+        "created_at": "2026-11-10T12:00:00Z",
+        "versions": [
+          "01900000-0000-7000-8000-000000000002"
+        ],
+        "turn": {
+          "id": "01900000-0000-7000-8000-000000000001",
+          "model": "standard",
+          "answered_by": "standard",
+          "thinking": false,
+          "status": "completed",
+          "finish_reason": "stop",
+          "error": null,
+          "input_tokens": 225,
+          "cached_input_tokens": 0,
+          "output_tokens": 61,
+          "context_tokens": 286,
+          "load_ms": null,
+          "prompt_ms": null,
+          "generation_ms": null,
+          "credits": 286,
+          "capped_by_usage": false,
+          "started_at": "2026-11-10T12:00:00Z",
+          "first_word_at": "2026-11-10T12:00:00Z",
+          "first_word_tokens": null,
+          "finished_at": "2026-11-10T12:00:00Z",
+          "passages": [
+            {
+              "number": 1,
+              "document_id": "01900000-0000-7000-8000-0000000000d1",
+              "document_name": "Tern 3 manual.pdf",
+              "document_kind": "pdf",
+              "position": 0,
+              "page": 3,
+              "heading": "Tern 3 > Chain care"
+            },
+            {
+              "number": 2,
+              "document_id": "01900000-0000-7000-8000-0000000000d2",
+              "document_name": "notes.md",
+              "document_kind": "text",
+              "position": 0,
+              "page": null,
+              "heading": null
+            },
+            {
+              "number": 3,
+              "document_id": "01900000-0000-7000-8000-0000000000d1",
+              "document_name": "Tern 3 manual.pdf",
+              "document_kind": "pdf",
+              "position": 1,
+              "page": 4,
+              "heading": "Tern 3 > Saddle"
+            }
+          ]
+        },
+        "documents": []
+      }
+    }
+  ],
+  "unanswered": null,
+  "models": [
+    {
+      "id": "standard",
+      "title": "Qwen 3.5 4B"
+    }
+  ]
+}

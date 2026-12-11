@@ -1,0 +1,136 @@
+data: {"type":"start","messageId":"01900000-0000-7000-8000-000000000002","messageMetadata":{"parent_id":"01900000-0000-7000-8000-0000000000a1","created_at":"2026-11-10T12:00:00Z","versions":["01900000-0000-7000-8000-000000000002"],"turn":{"id":"01900000-0000-7000-8000-000000000001","model":"standard","answered_by":null,"thinking":false,"status":"running","finish_reason":null,"error":null,"input_tokens":null,"cached_input_tokens":null,"output_tokens":null,"context_tokens":null,"load_ms":null,"prompt_ms":null,"generation_ms":null,"credits":null,"capped_by_usage":false,"started_at":"2026-11-10T12:00:00Z","first_word_at":null,"first_word_tokens":null,"finished_at":null,"passages":[{"number":1,"document_id":"01900000-0000-7000-8000-0000000000d1","document_name":"Tern 3 manual.pdf","document_kind":"pdf","position":0,"page":3,"heading":"Tern 3 > Chain care"},{"number":2,"document_id":"01900000-0000-7000-8000-0000000000d2","document_name":"notes.md","document_kind":"text","position":0,"page":null,"heading":null},{"number":3,"document_id":"01900000-0000-7000-8000-0000000000d1","document_name":"Tern 3 manual.pdf","document_kind":"pdf","position":1,"page":4,"heading":"Tern 3 > Saddle"}]},"documents":[]}}
+
+data: {"type":"start-step"}
+
+data: {"type":"text-start","id":"text-0"}
+
+data: {"type":"text-delta","id":"text-0","delta":"Echo: "}
+
+data: {"type":"text-delta","id":"text-0","delta":"<passage "}
+
+data: {"type":"text-delta","id":"text-0","delta":"number=\"1\" "}
+
+data: {"type":"text-delta","id":"text-0","delta":"document=\"Tern "}
+
+data: {"type":"text-delta","id":"text-0","delta":"3 "}
+
+data: {"type":"text-delta","id":"text-0","delta":"manual.pdf\" "}
+
+data: {"type":"text-delta","id":"text-0","delta":"page=\"3\" "}
+
+data: {"type":"text-delta","id":"text-0","delta":"under=\"Tern "}
+
+data: {"type":"text-delta","id":"text-0","delta":"3 "}
+
+data: {"type":"text-delta","id":"text-0","delta":"> "}
+
+data: {"type":"text-delta","id":"text-0","delta":"Chain "}
+
+data: {"type":"text-delta","id":"text-0","delta":"care\">\n"}
+
+data: {"type":"text-delta","id":"text-0","delta":"Oil "}
+
+data: {"type":"text-delta","id":"text-0","delta":"the "}
+
+data: {"type":"text-delta","id":"text-0","delta":"chain "}
+
+data: {"type":"text-delta","id":"text-0","delta":"every "}
+
+data: {"type":"text-delta","id":"text-0","delta":"month "}
+
+data: {"type":"text-delta","id":"text-0","delta":"with "}
+
+data: {"type":"text-delta","id":"text-0","delta":"a "}
+
+data: {"type":"text-delta","id":"text-0","delta":"dry "}
+
+data: {"type":"text-delta","id":"text-0","delta":"lubricant.\n"}
+
+data: {"type":"text-delta","id":"text-0","delta":"</passage>\n\n"}
+
+data: {"type":"text-delta","id":"text-0","delta":"<passage "}
+
+data: {"type":"text-delta","id":"text-0","delta":"number=\"2\" "}
+
+data: {"type":"text-delta","id":"text-0","delta":"document=\"notes.md\">\n"}
+
+data: {"type":"text-delta","id":"text-0","delta":"Pump "}
+
+data: {"type":"text-delta","id":"text-0","delta":"the "}
+
+data: {"type":"text-delta","id":"text-0","delta":"tyres "}
+
+data: {"type":"text-delta","id":"text-0","delta":"to "}
+
+data: {"type":"text-delta","id":"text-0","delta":"four "}
+
+data: {"type":"text-delta","id":"text-0","delta":"bar "}
+
+data: {"type":"text-delta","id":"text-0","delta":"before "}
+
+data: {"type":"text-delta","id":"text-0","delta":"a "}
+
+data: {"type":"text-delta","id":"text-0","delta":"long "}
+
+data: {"type":"text-delta","id":"text-0","delta":"ride.\n"}
+
+data: {"type":"text-delta","id":"text-0","delta":"</passage>\n\n"}
+
+data: {"type":"text-delta","id":"text-0","delta":"<passage "}
+
+data: {"type":"text-delta","id":"text-0","delta":"number=\"3\" "}
+
+data: {"type":"text-delta","id":"text-0","delta":"document=\"Tern "}
+
+data: {"type":"text-delta","id":"text-0","delta":"3 "}
+
+data: {"type":"text-delta","id":"text-0","delta":"manual.pdf\" "}
+
+data: {"type":"text-delta","id":"text-0","delta":"page=\"4\" "}
+
+data: {"type":"text-delta","id":"text-0","delta":"under=\"Tern "}
+
+data: {"type":"text-delta","id":"text-0","delta":"3 "}
+
+data: {"type":"text-delta","id":"text-0","delta":"> "}
+
+data: {"type":"text-delta","id":"text-0","delta":"Saddle\">\n"}
+
+data: {"type":"text-delta","id":"text-0","delta":"The "}
+
+data: {"type":"text-delta","id":"text-0","delta":"saddle "}
+
+data: {"type":"text-delta","id":"text-0","delta":"clamp "}
+
+data: {"type":"text-delta","id":"text-0","delta":"takes "}
+
+data: {"type":"text-delta","id":"text-0","delta":"five "}
+
+data: {"type":"text-delta","id":"text-0","delta":"newton "}
+
+data: {"type":"text-delta","id":"text-0","delta":"metres.\n"}
+
+data: {"type":"text-delta","id":"text-0","delta":"</passage>\n\n"}
+
+data: {"type":"text-delta","id":"text-0","delta":"How "}
+
+data: {"type":"text-delta","id":"text-0","delta":"often "}
+
+data: {"type":"text-delta","id":"text-0","delta":"do "}
+
+data: {"type":"text-delta","id":"text-0","delta":"I "}
+
+data: {"type":"text-delta","id":"text-0","delta":"oil "}
+
+data: {"type":"text-delta","id":"text-0","delta":"the "}
+
+data: {"type":"text-delta","id":"text-0","delta":"chain?"}
+
+data: {"type":"text-end","id":"text-0"}
+
+data: {"type":"finish-step"}
+
+data: {"type":"finish","finishReason":"stop","messageMetadata":{"parent_id":"01900000-0000-7000-8000-0000000000a1","created_at":"2026-11-10T12:00:00Z","versions":["01900000-0000-7000-8000-000000000002"],"turn":{"id":"01900000-0000-7000-8000-000000000001","model":"standard","answered_by":"standard","thinking":false,"status":"completed","finish_reason":"stop","error":null,"input_tokens":225,"cached_input_tokens":0,"output_tokens":61,"context_tokens":286,"load_ms":null,"prompt_ms":null,"generation_ms":null,"credits":286,"capped_by_usage":false,"started_at":"2026-11-10T12:00:00Z","first_word_at":"2026-11-10T12:00:00Z","first_word_tokens":null,"finished_at":"2026-11-10T12:00:00Z","passages":[{"number":1,"document_id":"01900000-0000-7000-8000-0000000000d1","document_name":"Tern 3 manual.pdf","document_kind":"pdf","position":0,"page":3,"heading":"Tern 3 > Chain care"},{"number":2,"document_id":"01900000-0000-7000-8000-0000000000d2","document_name":"notes.md","document_kind":"text","position":0,"page":null,"heading":null},{"number":3,"document_id":"01900000-0000-7000-8000-0000000000d1","document_name":"Tern 3 manual.pdf","document_kind":"pdf","position":1,"page":4,"heading":"Tern 3 > Saddle"}]},"documents":[]}}
+
+data: [DONE]
+

@@ -206,6 +206,12 @@ class Turn(Base):
     server said no count with its first piece, wherever `first_word_at` is empty, and
     for the turns recorded before it was kept."""
     finished_at: Mapped[datetime | None]
+    passages: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB(none_as_null=True))
+    """Where each passage of a document its model was shown came from, in the order
+    shown, never its text: see `actio.chat.turns.Shown`. Written when the turn begins,
+    and never again: no ending touches it. Empty for a turn shown none, and for the turns
+    recorded before it was kept. A record of what was shown: no key points at a document
+    from it, and a document deleted leaves it as it is."""
 
 
 class Attachment(Base):
@@ -214,8 +220,9 @@ class Attachment(Base):
     answers from the documents attached to any message of its branch, the question's
     own included, and from none beside it.
 
-    It goes with its message, and so with its conversation, and with its document:
-    nothing else of a search is kept, no vector of a question and no passage shown."""
+    It goes with its message, and so with its conversation, and with its document. Of a
+    search, nothing else is kept but where each passage shown came from, on the turn's
+    row (`Turn.passages`, ADR 0059): no vector of a question, and no passage's text."""
 
     __tablename__ = "attachments"
     __table_args__ = (

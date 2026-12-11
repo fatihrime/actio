@@ -456,6 +456,8 @@ export function turn(changes: Partial<Turn> = {}): Turn {
     // Its model's server counted at the end alone, as the fake model does.
     first_word_tokens: null,
     finished_at: MOMENT,
+    // Its model was shown no passage of a document: its branch brought none.
+    passages: [],
     ...changes,
   };
   // The API says how much of the window a conversation takes only after a turn its

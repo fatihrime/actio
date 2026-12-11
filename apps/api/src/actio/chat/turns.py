@@ -9,7 +9,8 @@ exist before a model is asked anything, in one transaction:
 - the turn itself, marked `running`.
 
 So a question never exists without the turn that is answering it. A turn answers from
-the documents attached on its branch, which it is begun with. Finishing a turn
+the documents attached on its branch, which it is begun with, and keeps where each
+passage its model is shown of them came from (`show`, `Shown`). Finishing a turn
 writes the answer, if the model produced anything, and how the turn ended. The first
 turn of a conversation that completes also asks a model for the conversation's title,
 when a model is named for that (`actio.chat.titles`).
@@ -36,16 +37,17 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 from sqlalchemy import BigInteger, ColumnElement, and_, func, literal, not_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from actio.chat import attachments, conversations, titles, tree
+from actio.chat import attachments, context, conversations, titles, tree
 from actio.chat.models import Conversation, Message, Turn
 from actio.chat.parts import Part, from_stored
 from actio.core import jobs
-from actio.knowledge.models import Document
+from actio.knowledge.models import Document, Kind
+from actio.knowledge.search import Found
 from actio_llm import Timings, Usage
 
 logger = logging.getLogger(__name__)
@@ -167,6 +169,79 @@ class Draft(BaseModel):
     readers."""
     parts: list[Part]
     """What the model had written by the beat, reasoning and text."""
+
+
+class Shown(BaseModel):
+    """Where a passage a turn's model was shown came from, never its text (ADR 0059). A
+    turn's `passages` are a JSON list of these, in the order shown, written when the turn
+    begins (`show`) and never again.
+
+    Read and written through this class only, which checks their shape both ways. A
+    record of what was shown: the document's id and its name as they were when the turn
+    began, which stay when the document is deleted."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    number: int = Field(ge=1)
+    """The number the model was shown it under (`context.numbered`), which its answer
+    names it by, as `[1]`."""
+    document_id: uuid.UUID
+    document_name: str
+    """As it is stored: not as a block's opening line writes it."""
+    document_kind: Kind
+    position: int = Field(ge=0)
+    """Which of its document's passages it is, from 0."""
+    page: int | None = Field(ge=1)
+    """The page of a PDF it begins on. `None` for the other kinds."""
+    heading: str | None
+    """The headings above it, outermost first, joined by ` > `. `None` under none."""
+
+
+_SHOWN = TypeAdapter(list[Shown])
+"""A turn's `passages`, as the column holds them."""
+
+
+def show(turn: Turn, found: Sequence[Found]) -> None:
+    """Keep on `turn`, a turn that has just begun, where each passage of `found` came
+    from, numbered as its model is shown them (`context.numbered`), in their order: never
+    their text. A turn shown none keeps nothing. Called once, when the turn begins: no
+    ending touches what it keeps, so a turn stopped, failed, interrupted or given up on
+    says it still."""
+    if not found:
+        return
+    turn.passages = _SHOWN.dump_python(
+        [
+            Shown(
+                number=number,
+                document_id=passage.document_id,
+                document_name=passage.name,
+                document_kind=passage.kind,
+                position=passage.position,
+                page=passage.page,
+                heading=passage.heading,
+            )
+            for number, passage in context.numbered(found)
+        ],
+        mode="json",
+    )
+
+
+def shown_to(turn: Turn) -> list[Shown]:
+    """Where each passage `turn`'s model was shown came from, in the order shown: none
+    for a turn shown none. A record this code can't read, written by another version of
+    it, says none either, and the log says so, by the turn's id alone: it never fails a
+    read of the conversation."""
+    if turn.passages is None:
+        return []
+    try:
+        return _SHOWN.validate_python(turn.passages)
+    except ValidationError:
+        # Not the error itself: it quotes the record, a document's name and its headings
+        # among it, and what people wrote stays out of the log.
+        logger.warning(
+            "turn %s: what its model was shown couldn't be read, and none is said", turn.id
+        )
+        return []
 
 
 async def ask(

@@ -203,6 +203,8 @@ async def test_a_question_is_answered_as_a_stream(chat: Chat, server_ids: Any) -
         # The fake model counts at the end alone: nothing by its first piece.
         "first_word_tokens": None,
         "finished_at": "2026-11-10T12:00:00Z",
+        # A conversation without documents: its model was shown no passage.
+        "passages": [],
     }
 
 

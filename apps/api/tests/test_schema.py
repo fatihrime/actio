@@ -696,6 +696,68 @@ def test_attachments_come_with_their_migration_and_go_with_it(database_url: str)
         assert connection.execute(KEPT_AT_0022).fetchone() == (1, 1, 1)
 
 
+TURN_ID = "01900000-0000-7000-8000-000000000034"
+
+PASSAGES_OF_TURNS = (
+    "SELECT id::text, passages IS NULL, jsonb_typeof(passages) FROM turns ORDER BY id"
+)
+"""Each turn, and whether its record of the passages shown is SQL's null, or what JSON
+holds."""
+
+SHOWN = (
+    '[{"number": 1, "document_id": "01900000-0000-7000-8000-000000000033",'
+    ' "document_name": "handbook.md", "document_kind": "text", "position": 0,'
+    ' "page": null, "heading": "Chain"}]'
+)
+
+
+def test_a_turns_passages_come_with_their_migration_and_go_with_it(database_url: str) -> None:
+    """Migration 0024 gives `turns` the passages a turn's model was shown, none for the
+    turns there were: nothing had kept them. Going back drops the column and keeps the
+    turns; going forward again gives it back, empty."""
+    schema.upgrade(database_url)
+    schema.downgrade(database_url, "0023")
+    with psycopg.connect(database_url) as connection:
+        connection.execute(
+            "INSERT INTO users (id, is_guest, created_at, email, password_hash)"
+            " VALUES (%s, false, now(), 'deniz@example.com', 'a hash')",
+            (DENIZ_ID,),
+        )
+        connection.execute(
+            "INSERT INTO conversations (id, user_id, title, title_by, created_at,"
+            " last_active_at) VALUES (%s, %s, 'Chain', 'question', now(), now())",
+            (CONVERSATION_ID, DENIZ_ID),
+        )
+        connection.execute(
+            "INSERT INTO messages (id, conversation_id, role, parts, created_at)"
+            """ VALUES (%s, %s, 'user', '[{"type": "text", "text": "Chain?"}]', now())""",
+            (QUESTION_ID, CONVERSATION_ID),
+        )
+        connection.execute(
+            "INSERT INTO turns (id, conversation_id, question_id, model, thinking, status,"
+            " created_at, alive_at, finished_at)"
+            " VALUES (%s, %s, %s, 'standard', false, 'failed', now(), now(), now())",
+            (TURN_ID, CONVERSATION_ID, QUESTION_ID),
+        )
+
+    schema.upgrade(database_url)
+
+    with psycopg.connect(database_url) as connection:
+        assert connection.execute(PASSAGES_OF_TURNS).fetchall() == [(TURN_ID, True, None)]
+        connection.execute("UPDATE turns SET passages = %s::jsonb", (SHOWN,))
+        assert connection.execute(PASSAGES_OF_TURNS).fetchall() == [(TURN_ID, False, "array")]
+    schema.downgrade(database_url, "0023")
+    with psycopg.connect(database_url) as connection:
+        assert connection.execute("SELECT id::text FROM turns").fetchall() == [(TURN_ID,)]
+        assert connection.execute(
+            "SELECT count(*) FROM information_schema.columns"
+            " WHERE table_name = 'turns' AND column_name = 'passages'"
+        ).fetchone() == (0,)
+    assert schema.upgrade(database_url) == schema.head()
+    with psycopg.connect(database_url) as connection:
+        assert connection.execute(PASSAGES_OF_TURNS).fetchall() == [(TURN_ID, True, None)]
+
+
 ALEMBIC_INI = Path(__file__).resolve().parents[1] / "alembic.ini"
 """The configuration `make migration` writes a new migration through."""
 

@@ -132,7 +132,16 @@ def shown(found: Sequence[Found]) -> str:
         The saddle clamp takes 5 Nm.
         </passage>
     """
-    return "\n\n".join(_block(number, passage) for number, passage in enumerate(found, start=1))
+    return "\n\n".join(_block(number, passage) for number, passage in numbered(found))
+
+
+def numbered(found: Sequence[Found]) -> list[tuple[int, Found]]:
+    """The passages a search found, each with the number a model is shown it under: from
+    1, in their order, each turn anew. The one place they are numbered: the blocks
+    (`shown`) and the turn's record of what its model was shown (`turns.show`) take their
+    numbers here, so that the two can't disagree, and an answer's `[2]` names the
+    passage the record says is number 2."""
+    return list(enumerate(found, start=1))
 
 
 _IN_THE_OPENING_LINE = str.maketrans({'"': "'", "<": "("})
