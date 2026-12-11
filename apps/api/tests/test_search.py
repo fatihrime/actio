@@ -1,7 +1,8 @@
 """The search of some documents' passages for a question (`actio.knowledge.search`),
-against a real Postgres with pgvector: what a search asks with, the ranking by vectors
-and the ranking by words, each on its own, a property over any question, the fusion of
-the two as a pure function, and what a search reads.
+against a real Postgres with pgvector: what a search asks with, and the second text of a
+question that follows others, the ranking by vectors and the ranking by words, each on
+its own, a property over any question after any other, the fusion of two rankings and of
+four as a pure function, a passage only the second text finds, and what a search reads.
 
 Each passage's vector is the fake model's for what is embedded of it, and a question's
 the fake's for what a search asks with (`actio_fakellm.app.vector_of`), which is made of
@@ -24,9 +25,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from actio.core.database import create_engine, create_session_factory
 from actio.core.ids import new_id
 from actio.knowledge import search
-from actio.knowledge.embedding import as_embedded
+from actio.knowledge.embedding import EMBEDDED_AT_MOST, as_embedded
 from actio.knowledge.models import Document, Kind, Passage, State
-from actio.knowledge.search import EACH_GIVES, RRF_K, SHOWN_AT_MOST, Found, fused
+from actio.knowledge.search import EACH_GIVES, RRF_K, SHOWN_AT_MOST, Found, Place, fused
 from actio_fakellm.app import vector_of
 
 pytestmark = pytest.mark.anyio
@@ -84,6 +85,21 @@ def vector_for(question: str) -> list[float]:
     return vector_of(search.asked_with(question))
 
 
+def sought(text: str) -> search.Sought:
+    """`text`, as a search asks with it, with the fake model's vector of it."""
+    return search.Sought(text, vector_of(text))
+
+
+def asked_for(question: str) -> search.Sought:
+    """What a search asks with of `question`, with its vector, as a turn asks it."""
+    return sought(search.asked_with(question))
+
+
+def places(found: Sequence[Found]) -> list[Place]:
+    """The passages found, by their documents and positions, in their order."""
+    return [(passage.document_id, passage.position) for passage in found]
+
+
 CARE = (
     ("Saddle", "The saddle clamp takes five newton metres."),
     ("Chain", "Oil the chain every month with a dry lubricant."),
@@ -104,6 +120,49 @@ def test_a_search_asks_with_what_is_embedded_of_the_question_without_its_white_s
 
     assert search.asked_with(question) == "How often do I oil the chain?"
     assert search.asked_with("ﬁt the ½ turn") == as_embedded("ﬁt the ½ turn") == written_out
+
+
+def test_a_second_text_is_the_question_then_each_before_it_in_the_order_given() -> None:
+    """A blank line between each two, each one's white space at its ends taken away, and
+    one that has no words then left out: the questions before come newest first, as the
+    turn's look reads them."""
+    second = search.asked_after(
+        "  And its brakes? \n",
+        ["\tTell me about the Kestrel.  ", " \n ", "", "Which bikes are there?\n"],
+    )
+
+    assert second == "And its brakes?\n\nTell me about the Kestrel.\n\nWhich bikes are there?"
+
+
+def test_there_is_no_second_text_without_words_before_or_for_a_question_at_the_cut() -> None:
+    """None before, none with words, or a question that fills the bound by itself, or
+    leaves room for no more than the blank line after it: the second text would be the
+    question's own again. One character of room, and there is one."""
+    kestrel = ["Tell me about the Kestrel."]
+    filling = "spoke " * 400
+    a_line_short = "a" * (EMBEDDED_AT_MOST - 1)
+    a_letter_short = "a" * (EMBEDDED_AT_MOST - 3)
+
+    assert EMBEDDED_AT_MOST == 1_600
+    assert search.asked_after("And its brakes?", []) is None
+    assert search.asked_after("And its brakes?", ["", " \n\t"]) is None
+    assert search.asked_after(filling, kestrel) is None
+    assert search.asked_after(a_line_short, kestrel) is None
+    assert search.asked_after(a_letter_short, kestrel) == f"{a_letter_short}\n\nT"
+
+
+def test_a_second_text_is_written_out_as_nfkc_and_cut_at_the_bound_as_a_question_is() -> None:
+    """What is embedded of it, by the one function, so that the question comes first and
+    the cut takes the end of what was asked before."""
+    before = "Tell me about the Kestrel. " * 100
+    written_out = "fit the 1⁄2 turn?"  # noqa: RUF001 - NFKC's fraction slash
+
+    second = search.asked_after("ﬁt the ½ turn?", [before])
+
+    assert second == as_embedded(f"ﬁt the ½ turn?\n\n{before.strip()}")
+    assert second is not None
+    assert len(second) == EMBEDDED_AT_MOST
+    assert second.startswith(f"{written_out}\n\nTell me about the Kestrel. Tell me")
 
 
 # --- By vectors ----------------------------------------------------------------------------
@@ -145,9 +204,7 @@ async def test_a_passage_whose_document_isnt_ready_is_never_found(
     unready = await a_document(db, me, (None, "How often do I oil the chain?"), state=state)
     question = "How often do I oil the chain?"
 
-    found = await search.find(
-        db, [handbook, unready], asked=search.asked_with(question), vector=vector_for(question)
-    )
+    found = await search.find(db, [handbook, unready], asked=asked_for(question))
     by_vectors = await search.by_vectors(db, [handbook, unready], vector_for(question))
     by_words = await search.by_words(db, [handbook, unready], question)
 
@@ -288,7 +345,7 @@ async def test_a_question_of_no_word_finds_by_vectors_alone(
     handbook = await a_document(db, await an_account(db), *CARE)
     asked = search.asked_with(question)
 
-    found = await search.find(db, [handbook], asked=asked, vector=vector_of(asked))
+    found = await search.find(db, [handbook], asked=sought(asked))
 
     assert await search.by_words(db, [handbook], asked) == []
     vectors = await search.by_vectors(db, [handbook], vector_of(asked))
@@ -310,23 +367,34 @@ NO_WORD = st.lists(st.sampled_from(list("\"'&|!:*<>()\\ ?,.\n")), max_size=40).m
 
 
 async def _searched_by(
-    open_session: async_sessionmaker[AsyncSession], documents: list[uuid.UUID], question: str
-) -> tuple[list[Found], list[tuple[uuid.UUID, int]], list[tuple[uuid.UUID, int]]]:
-    """A search for `question`, and each of its rankings, in a transaction rolled back."""
-    asked = search.asked_with(question)
+    open_session: async_sessionmaker[AsyncSession],
+    documents: list[uuid.UUID],
+    question: str,
+    before: Sequence[str] = (),
+) -> tuple[list[Found], list[list[Place]]]:
+    """A search for `question`, after the questions `before`, newest first, and each of
+    its rankings, by vectors and by words for each text it asks with, in a transaction
+    rolled back."""
+    asked = sought(search.asked_with(question))
+    second = search.asked_after(question, before)
+    after = None if second is None else sought(second)
     async with open_session() as db:
-        found = await search.find(db, documents, asked=asked, vector=vector_of(asked))
-        by_vectors = await search.by_vectors(db, documents, vector_of(asked))
-        by_words = await search.by_words(db, documents, asked)
+        found = await search.find(db, documents, asked=asked, after=after)
+        rankings: list[list[Place]] = []
+        for each in (asked, after):
+            if each is not None:
+                rankings.append(await search.by_vectors(db, documents, each.vector))
+                rankings.append(await search.by_words(db, documents, each.text))
         await db.rollback()
-    return found, by_vectors, by_words
+    return found, rankings
 
 
 def test_a_search_never_raises_and_a_question_of_no_word_finds_by_vectors_alone(
     migrated: str,
 ) -> None:
     """Over any question, quotes, `&`, `|`, `!`, `:`, `*`, `<`, `>`, parentheses and
-    backslashes among its characters: Postgres makes the words, never the query's own
+    backslashes among its characters, after any question before it, which makes a
+    second text of any of them: Postgres makes the words, never the query's own
     operators of them."""
     with asyncio.Runner() as runner:
         engine = create_engine(migrated)
@@ -344,25 +412,22 @@ def test_a_search_never_raises_and_a_question_of_no_word_finds_by_vectors_alone(
             searched = runner.run(documents())
 
             @settings(deadline=None)  # an example is a few round trips to a server
-            @given(question=ANY_QUESTION)
-            def any_question(question: str) -> None:
-                found, by_vectors, by_words = runner.run(
-                    _searched_by(open_session, searched, question)
+            @given(question=ANY_QUESTION, before=ANY_QUESTION)
+            def any_question(question: str, before: str) -> None:
+                found, rankings = runner.run(
+                    _searched_by(open_session, searched, question, [before])
                 )
-                places = {(passage.document_id, passage.position) for passage in found}
                 assert 0 < len(found) <= SHOWN_AT_MOST
-                assert places <= set(by_vectors) | set(by_words)
+                assert set(places(found)) <= {place for ranking in rankings for place in ranking}
 
             @settings(deadline=None)
             @given(question=NO_WORD)
             def no_word(question: str) -> None:
-                found, by_vectors, by_words = runner.run(
+                found, [by_vectors, by_words] = runner.run(
                     _searched_by(open_session, searched, question)
                 )
                 assert by_words == []
-                assert [(passage.document_id, passage.position) for passage in found] == (
-                    by_vectors[:SHOWN_AT_MOST]
-                )
+                assert places(found) == by_vectors[:SHOWN_AT_MOST]
 
             any_question()
             no_word()
@@ -434,6 +499,152 @@ def test_fewer_when_fewer_are_found() -> None:
     assert fused([], []) == []
 
 
+def test_four_rankings_are_fused_by_the_sum_over_all_four() -> None:
+    """A question's two rankings and its second text's two, each weighed alike. C,
+    second in all four, 4/62, before A and B, first in two each, 2/61. A and B, first and
+    second in the question's two the other way round, score the same there: the third
+    ranking, or the fourth, that holds A as well puts it first, a passage three rankings
+    hold before one two hold at the same places, though B is the better by the question's
+    vectors."""
+    assert fused([A, C], [A, C], [B, C], [B, C]) == [C, A, B]
+    assert fused([B, A], [A, B], [A], []) == [A, B]
+    assert fused([B, A], [A, B], [], [A]) == [A, B]
+    assert fused([B, A], [A, B]) == [B, A]
+
+
+def test_equal_scores_of_four_rankings_go_by_each_ranking_in_turn() -> None:
+    """The better place by the question's vectors, then by its words, then by the second
+    text's vectors, then by its words, a passage a ranking doesn't hold counting as one
+    place past that ranking's last. B and A, first and second in two rankings the other
+    way round, score the same: the first of the two in that order decides, and puts B,
+    the later passage, first."""
+    assert fused([B, A], [], [A, B], []) == [B, A]
+    assert fused([], [B, A], [A, B], []) == [B, A]
+    assert fused([], [B, A], [], [A, B]) == [B, A]
+    assert fused([], [], [B, A], [A, B]) == [B, A]
+    # B held by the question's vectors, A not: one place past their last.
+    assert fused([B], [A], [A], [B]) == [B, A]
+
+
+def test_six_at_the_most_of_four_rankings_the_first_of_each_then_the_second_in_turn() -> None:
+    """Four rankings that disagree entirely: the first of each, all 1/61, in the order of
+    the rankings, then the second of the first two."""
+    rankings = [[(uuid.UUID(int=6 + ranking), n) for n in range(20)] for ranking in range(4)]
+    first_vectors, first_words, then_vectors, then_words = rankings
+
+    assert fused(*rankings) == [
+        first_vectors[0],
+        first_words[0],
+        then_vectors[0],
+        then_words[0],
+        first_vectors[1],
+        first_words[1],
+    ]
+
+
+# --- A question that follows others -------------------------------------------------------
+
+ABOUT_THE_KESTREL = "Tell me about the Kestrel."
+"""A question that names what it is about."""
+WHEN_ARE_BRAKES_CHANGED = "When do the brake pads need changing?"
+"""The question after it, which doesn't name the Kestrel, and shares no word with its
+section."""
+SECTIONS = (
+    ("Tern", "Tern brake pads need changing when worn to a millimetre."),
+    ("Osprey", "Osprey brake pads need changing when they squeal."),
+    ("Merlin", "Merlin brake pads need changing when the wear line shows."),
+    ("Harrier", "Harrier brake pads need changing when braking feels soft."),
+    ("Falcon", "Falcon brake pads need changing when their grooves are gone."),
+    ("Kestrel", "Kestrel: fit new blocks every spring."),
+    ("Warranty", "Frames are covered for five years."),
+    ("Delivery", "Bikes ship within a week of an order."),
+    ("Colours", "Each model comes in red, green or grey."),
+)
+"""A handbook of nine sections, a passage each under its heading: five models' brakes,
+in the words of `WHEN_ARE_BRAKES_CHANGED`; the Kestrel's, in none of them, which only
+`ABOUT_THE_KESTREL` names; and three about none of it, which share no word with either
+question. By the fake's vectors the three are each nearer the follow-up than the
+Kestrel's is: so the follow-up's own two rankings show the five and the nearest of the
+three, and leave the Kestrel's out."""
+THE_KESTRELS = 5
+"""The position of the Kestrel's section in `SECTIONS`."""
+
+
+async def test_a_passage_only_the_second_text_finds_is_among_the_six(db: AsyncSession) -> None:
+    """The follow-up asked after the question that names its subject: its second text
+    finds the Kestrel's section by its name, by vectors and by words, and the six hold
+    it, beside the five that share the follow-up's words. The control: the question
+    alone shows the five and one of the three about none of it."""
+    handbook = await a_document(db, await an_account(db), *SECTIONS)
+    second = search.asked_after(WHEN_ARE_BRAKES_CHANGED, [ABOUT_THE_KESTREL])
+    assert second == f"{WHEN_ARE_BRAKES_CHANGED}\n\n{ABOUT_THE_KESTREL}"
+
+    alone = await search.find(db, [handbook], asked=asked_for(WHEN_ARE_BRAKES_CHANGED))
+    with_it = await search.find(
+        db, [handbook], asked=asked_for(WHEN_ARE_BRAKES_CHANGED), after=sought(second)
+    )
+
+    the_five = {(handbook, position) for position in range(5)}
+    assert len(alone) == len(with_it) == SHOWN_AT_MOST
+    assert (handbook, THE_KESTRELS) not in places(alone)
+    assert set(places(alone)) > the_five
+    assert set(places(with_it)) == {*the_five, (handbook, THE_KESTRELS)}
+
+
+async def test_the_second_text_is_ranked_by_its_words_too(db: AsyncSession) -> None:
+    """The search's six are the four rankings fused, the second text's words the last of
+    them: without that one, the Kestrel's section, which the second text's words find,
+    is seventh, after the nearest of the three that only vectors find."""
+    handbook = await a_document(db, await an_account(db), *SECTIONS)
+    asked = asked_for(WHEN_ARE_BRAKES_CHANGED)
+    second = search.asked_after(WHEN_ARE_BRAKES_CHANGED, [ABOUT_THE_KESTREL])
+    assert second is not None
+    after = sought(second)
+
+    found = await search.find(db, [handbook], asked=asked, after=after)
+    the_other_three = [
+        await search.by_vectors(db, [handbook], asked.vector),
+        await search.by_words(db, [handbook], asked.text),
+        await search.by_vectors(db, [handbook], after.vector),
+    ]
+    by_its_words = await search.by_words(db, [handbook], after.text)
+
+    kestrels = (handbook, THE_KESTRELS)
+    assert kestrels in by_its_words
+    assert places(found) == fused(*the_other_three, by_its_words)
+    assert kestrels in places(found)
+    assert kestrels not in fused(*the_other_three)
+
+
+async def test_each_text_is_ranked_by_its_own_vector_and_the_questions_rankings_come_first(
+    db: AsyncSession,
+) -> None:
+    """Three passages, and two texts of a word none of them holds, so that the vectors
+    alone rank: the question's puts the passages one way round, the second text's the
+    other. The first and the last then score alike, 1/61 + 1/63, a little more than the
+    middle one's 2/62, and of the two the question's vectors put their own nearest
+    first. Were the second text ranked by the question's vector again, the middle one
+    would come second; were its rankings fused before the question's, the last would
+    come first."""
+    shades = await a_document(
+        db,
+        await an_account(db),
+        (None, "Red red red green."),
+        (None, "Red and green."),
+        (None, "Green green green red."),
+    )
+    asked = search.Sought("zzz", vector_of("red"))
+    after = search.Sought("zzz", vector_of("green"))
+    first, middle, last = ((shades, position) for position in range(3))
+
+    assert await search.by_vectors(db, [shades], asked.vector) == [first, middle, last]
+    assert await search.by_vectors(db, [shades], after.vector) == [last, middle, first]
+    assert await search.by_words(db, [shades], "zzz") == []
+    found = await search.find(db, [shades], asked=asked, after=after)
+
+    assert places(found) == [first, last, middle]
+
+
 # --- What a search reads ------------------------------------------------------------------
 
 
@@ -442,7 +653,8 @@ async def test_a_passage_found_says_where_it_is_from_and_the_search_is_three_sta
 ) -> None:
     """Of two documents, a PDF's passage with its page and its heading, and a text's
     without: neither column a passage's vector or words is read, and the search is the
-    two rankings and one read of the passages found, never one a passage."""
+    two rankings and one read of the passages found, never one a passage; with a second
+    text, its two rankings more, five statements."""
     me = await an_account(db)
     manual = await a_document(
         db,
@@ -461,13 +673,16 @@ async def test_a_passage_found_says_where_it_is_from_and_the_search_is_three_sta
     def noted(*args: Any) -> None:
         said.append(args[2])  # the statement
 
+    question = "How often do I oil the chain?"
+    second = search.asked_after(question, ["Which saddle clamp is it?"])
+    assert second is not None
     engine = db.bind.sync_engine  # type: ignore[union-attr]
     event.listen(engine, "before_cursor_execute", noted)
     try:
-        question = "How often do I oil the chain?"
-        found = await search.find(
-            db, [manual, notes], asked=search.asked_with(question), vector=vector_for(question)
-        )
+        found = await search.find(db, [manual, notes], asked=asked_for(question))
+        alone = list(said)
+        said.clear()
+        await search.find(db, [manual, notes], asked=asked_for(question), after=sought(second))
     finally:
         event.remove(engine, "before_cursor_execute", noted)
 
@@ -484,8 +699,8 @@ async def test_a_passage_found_says_where_it_is_from_and_the_search_is_three_sta
     assert {(passage.document_id, passage.page, passage.heading) for passage in found[1:]} >= {
         (notes, None, None)
     }
-    assert len(said) == 3
-    for statement in said:
+    assert (len(alone), len(said)) == (3, 5)
+    for statement in [*alone, *said]:
         selected = re.split(r"\sFROM\s", statement, maxsplit=1)[0]
         assert selected.startswith("SELECT ")
         assert "embedding" not in selected
@@ -493,7 +708,7 @@ async def test_a_passage_found_says_where_it_is_from_and_the_search_is_three_sta
 
 
 async def test_no_documents_are_searched_by_no_statement(db: AsyncSession) -> None:
-    assert await search.find(db, [], asked="chain", vector=vector_for("chain")) == []
+    assert await search.find(db, [], asked=sought("chain"), after=sought("chain\n\nbell")) == []
     assert await search.passages_in(db, []) == 0
 
 

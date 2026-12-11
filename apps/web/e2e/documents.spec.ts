@@ -7,7 +7,8 @@
 // document says so (ADR 0056): `embedding`, while the fake model embeds its passages, a
 // batch a job, then `ready` (ADR 0057); or `failed` and why. A question that brings a
 // document is answered from its passages, and so is the next question of its branch,
-// until the document is deleted (ADR 0058): the fake model echoes the question, and so
+// until the document is deleted (ADR 0058), searched with the questions before it too,
+// so that a follow-up finds what they named: the fake model echoes the question, and so
 // what it was shown before it. The conversation's read says the document the question
 // brought, and where each passage its answer's model was shown is from, which stays when
 // the document is deleted (ADR 0059). Asked as a program would, with this test's own guest
@@ -389,4 +390,63 @@ test("a question that brings a document is answered from its passages, and so is
     [2, document.id, "Velora Tern care.md"],
   ]);
   expect(after.messages[5]?.metadata.turn?.passages).toEqual([]);
+});
+
+test("a follow-up that doesn't name its subject is shown the section the question before it named", async ({
+  request,
+}) => {
+  expect((await request.post("/api/session/guest")).status()).toBe(201);
+  // Nine sections, a passage each: five models' brakes, in the follow-up's words; the
+  // Kestrel's, in none of them, which only the first question names; and three about
+  // none of it. The sections of the API's own test of this, SECTIONS in
+  // apps/api/tests/test_search.py, whose control shows what the follow-up alone finds.
+  const sections: [string, string][] = [
+    ["Tern", "Tern brake pads need changing when worn to a millimetre."],
+    ["Osprey", "Osprey brake pads need changing when they squeal."],
+    ["Merlin", "Merlin brake pads need changing when the wear line shows."],
+    ["Harrier", "Harrier brake pads need changing when braking feels soft."],
+    ["Falcon", "Falcon brake pads need changing when their grooves are gone."],
+    ["Kestrel", "Kestrel: fit new blocks every spring."],
+    ["Warranty", "Frames are covered for five years."],
+    ["Delivery", "Bikes ship within a week of an order."],
+    ["Colours", "Each model comes in red, green or grey."],
+  ];
+  const made = await request.post("/api/documents", {
+    data: Buffer.from(
+      sections.map(([heading, text]) => `# ${heading}\n\n${text}\n`).join("\n"),
+    ),
+    headers: sent("Velora brakes.md"),
+  });
+  expect(made.status()).toBe(201);
+  const document = (await made.json()) as { id: string };
+  expect(await readingOf(request, document.id)).toEqual({
+    state: "ready",
+    failed_for: null,
+  });
+  const conversation = randomUUID();
+  const first = await asked(
+    request,
+    conversation,
+    "Tell me about the Kestrel.",
+    { documents: [document.id] },
+  );
+
+  // Searched by its own words alone, the follow-up would be shown the five sections
+  // that share them and, by the fake's vectors, one of the three about none of it,
+  // each nearer it than the Kestrel's: the Kestrel's shares no word with it. Searched
+  // with the question before it too, which names the Kestrel, it is shown that.
+  const second = await asked(
+    request,
+    conversation,
+    "When do the brake pads need changing?",
+    { after: first.id },
+  );
+  expect(second.said).toContain(
+    '<passage number="6" document="Velora brakes.md" under="Kestrel">\n' +
+      "Kestrel: fit new blocks every spring.\n" +
+      "</passage>",
+  );
+  expect(second.said).toMatch(
+    /<\/passage>\n\nWhen do the brake pads need changing\?$/,
+  );
 });

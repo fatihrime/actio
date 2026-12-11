@@ -1,9 +1,11 @@
 """Turns that answer from documents, over HTTP (ADR 0058): the documents a question
 brings, attached to it, and each refusal of them, keeping nothing; the documents of a
-turn's branch; what its model is shown; what the guess at its prompt counts; the
-question embedded before the turn begins, each way that fails, with no database
-connection held meanwhile; and what the turn's record says its model was shown, and a
-conversation's read the documents each question brought (ADR 0059).
+turn's branch; a question that follows others, searched with the three before it, and
+the read of those questions; what its model is shown; what the guess at its prompt
+counts; the question embedded before the turn begins, with its second text, each way
+that fails, with no database connection held meanwhile; and what the turn's record says
+its model was shown, and a conversation's read the documents each question brought (ADR
+0059).
 
 The models are scripted (`lineup`), so that a test reads what its model was asked
 (`ScriptedModel.requests`). The model that embeds is the fake's, the `catalog` fixture's,
@@ -26,10 +28,15 @@ from typing import Any, cast
 
 import httpx
 import pytest
-from apps.api.tests.test_conversations import sent
+from apps.api.tests.test_conversations import Talk, sent, someone, started
 from apps.api.tests.test_documents import NOON, an_account
 from apps.api.tests.test_documents_api import until_waiting_for_a_lock
-from apps.api.tests.test_search import a_document
+from apps.api.tests.test_search import (
+    ABOUT_THE_KESTREL,
+    SECTIONS,
+    WHEN_ARE_BRAKES_CHANGED,
+    a_document,
+)
 from apps.api.tests.test_turns_api import chunk, count, used_now
 from pydantic import ValidationError
 from sqlalchemy import CheckConstraint, Table, case, delete, select, update
@@ -104,8 +111,10 @@ CHAIN = "How often do I oil the chain?"
 
 class Embedding(Embedder):
     """The model that embeds, the fake's, as the `catalog` fixture's `Catalog.embedder`
-    asks it: it notes the texts it is asked to embed, waits while it is held, then raises
-    `error`, or answers the fake's vectors, cut to `length` numbers when given."""
+    asks it: it notes the texts it is asked to embed, a call an entry, waits while it is
+    held, then raises `error`, or answers the fake's vectors, cut to `length` numbers when
+    given, every one or only the one at the place `cut`, from 0, and only the first
+    `kept` of them when given, as a server that answers fewer than it was asked."""
 
     def __init__(
         self,
@@ -114,10 +123,14 @@ class Embedding(Embedder):
         error: BaseException | None = None,
         held: bool = False,
         length: int | None = None,
+        cut: int | None = None,
+        kept: int | None = None,
     ) -> None:
         super().__init__(real.client, provider=real.provider, model=real.model)
         self.error = error
         self.length = length
+        self.cut = cut
+        self.kept = kept
         self.asked: list[list[str]] = []
         self.embedding = asyncio.Event()
         """Set once it has been asked."""
@@ -133,7 +146,12 @@ class Embedding(Embedder):
         if self.error is not None:
             raise self.error
         vectors = await super().embed(texts)
-        return vectors if self.length is None else [vector[: self.length] for vector in vectors]
+        if self.length is not None:
+            vectors = [
+                vector[: self.length] if self.cut in (None, place) else vector
+                for place, vector in enumerate(vectors)
+            ]
+        return vectors if self.kept is None else vectors[: self.kept]
 
 
 @pytest.fixture
@@ -616,9 +634,10 @@ async def test_a_turns_documents_are_those_of_its_branch(
     guest: Any, lineup: Any, db: AsyncSession, embedding: Embedding, clock: Any
 ) -> None:
     """A later question of the branch, which brings none, is shown passages of the
-    document the first brought; the first question reworded, on a branch of its own
-    without documents, is shown none, though the conversation has some, which has its
-    question embedded; and the first question answered again is shown them again."""
+    document the first brought, and is searched with the first too; the first question
+    reworded, on a branch of its own without documents, is shown none, though the
+    conversation has some, which has its question embedded; and the first question
+    answered again is shown them again."""
     model = lineup.add("standard", TextDelta("An answer."), DONE)
     browser, me = await guest()
     handbook = await a_document(db, me, *HANDBOOK)
@@ -646,7 +665,7 @@ async def test_a_turns_documents_are_those_of_its_branch(
     assert again_asked.messages[0] == System(f"{told}\n\n{context.PASSAGES}")
     assert embedding.asked == [
         ["What does the handbook cover?"],
-        [CHAIN],
+        [CHAIN, f"{CHAIN}\n\nWhat does the handbook cover?"],
         ["What does the manual cover?"],
         ["What does the handbook cover?"],
     ]
@@ -684,8 +703,8 @@ async def test_a_branchs_documents_are_in_the_order_they_were_attached_each_once
 async def test_another_accounts_conversation_has_nothing_of_it_embedded(
     guest: Any, lineup: Any, db: AsyncSession, embedding: Embedding
 ) -> None:
-    """Whether a conversation has documents, and what a question of it says, are looked
-    up with the asking account's id: named by another account, a conversation with
+    """Whether a conversation has documents, and what its questions say, are looked up
+    with the asking account's id: named by another account, a conversation with
     documents is one without, and nothing is embedded before the turn is refused as any
     turn in a conversation that isn't the account's."""
     lineup.add("standard", TextDelta("An answer."), DONE)
@@ -701,14 +720,40 @@ async def test_another_accounts_conversation_has_nothing_of_it_embedded(
 
     new = await theirs.ask("What does it say?")
     again = await theirs.turn({"answer_to": str(asked)})
-    mine = await turn_rules.question_of(db, chat.id, asked, user_id=me)
-    not_theirs = await turn_rules.question_of(db, chat.id, asked, user_id=them)
+    mine = await turn_rules.questions_up_from(db, chat.id, asked, user_id=me, at_most=4)
+    not_theirs = await turn_rules.questions_up_from(db, chat.id, asked, user_id=them, at_most=4)
     await db.commit()
 
     assert (new.status_code, again.status_code) == (409, 404)
     assert embedding.asked == [[CHAIN]]
-    assert mine == [TextPart(text=CHAIN)]
-    assert not_theirs is None
+    assert mine == [turn_rules.Question(asked, [TextPart(text=CHAIN)])]
+    assert not_theirs == []
+
+
+async def test_another_accounts_answer_followed_brings_none_of_its_questions_to_be_embedded(
+    guest: Any, lineup: Any, db: AsyncSession, embedding: Embedding
+) -> None:
+    """A stranger names the owner's conversation and, as `parent_id`, the owner's answer,
+    with a message that brings a document of the stranger's own: the questions before are
+    read with the stranger's id, and none is found, so the stranger's question alone is
+    embedded, nothing of the owner's; and the turn is refused as any turn in a
+    conversation that isn't the account's."""
+    lineup.add("standard", TextDelta("An answer."), DONE)
+    owner, me = await guest()
+    handbook = await a_document(db, me, *HANDBOOK)
+    chat = Chat(owner)
+    first = await chat.ask(CHAIN, documents=[handbook])
+    assert first.status_code == 200
+    stranger, them = await guest()
+    tyres = await a_document(db, them, *TYRES)
+    theirs = Chat(stranger)
+    theirs.id, theirs.path = chat.id, chat.path
+
+    refused = await theirs.ask("And the tyres?", documents=[tyres], after=first)
+
+    assert (refused.status_code, refused.json()["detail"]) == (404, "No such conversation.")
+    assert embedding.asked == [[CHAIN], ["And the tyres?"]]
+    assert [document for _, _, document, _ in await attached(db)] == [handbook]
 
 
 async def test_a_question_that_begins_with_white_space_is_embedded_by_its_words(
@@ -724,6 +769,264 @@ async def test_a_question_that_begins_with_white_space_is_embedded_by_its_words(
     assert embedding.asked == [[CHAIN]]
 
 
+# --- A question that follows others --------------------------------------------------------
+
+
+async def test_the_questions_up_from_a_message_are_those_of_its_branch_newest_first(
+    db: AsyncSession,
+) -> None:
+    """The message itself first when it is a question, then each question above it, at
+    most so many, each by its id and with its parts; never the wording beside one on
+    another branch. Up from an answer, the questions above it."""
+    talk = Talk(db, await started(db, await someone(db)))
+    which = await talk.ask("Which bikes are there?")
+    five = await talk.answer("Five.", which)
+    kestrel = await talk.ask("Tell me about the Kestrel.", five)
+    tern = await talk.ask("Tell me about the Tern.", five)
+    await talk.answer("A city bike.", tern)
+    tandem = await talk.answer("A tandem.", kestrel)
+    brakes = await talk.ask("And its brakes?", tandem)
+    await db.commit()
+    me, chat = talk.conversation.user_id, talk.conversation.id
+
+    def question(message: Message) -> turn_rules.Question:
+        return turn_rules.Question(message.id, [TextPart(text=message.parts[0]["text"])])
+
+    up = turn_rules.questions_up_from
+    from_brakes = await up(db, chat, brakes.id, user_id=me, at_most=3)
+    two = await up(db, chat, brakes.id, user_id=me, at_most=2)
+    from_tandem = await up(db, chat, tandem.id, user_id=me, at_most=3)
+    from_tern = await up(db, chat, tern.id, user_id=me, at_most=3)
+    await db.commit()
+
+    assert from_brakes == [question(brakes), question(kestrel), question(which)]
+    assert two == [question(brakes), question(kestrel)]
+    assert from_tandem == [question(kestrel), question(which)]
+    assert from_tern == [question(tern), question(which)]
+
+
+async def test_the_questions_up_from_a_message_of_another_account_or_conversation_are_none(
+    db: AsyncSession,
+) -> None:
+    """Looked up with the account's id, and the conversation's, in the statement: a
+    stranger's id finds nothing, and so does a message of another conversation of the
+    same account, or no message at all."""
+    me = await someone(db)
+    talk, elsewhere = Talk(db, await started(db, me)), Talk(db, await started(db, me))
+    mine = await talk.ask("Which bikes are there?")
+    theirs = await elsewhere.ask("Is it going to rain?")
+    await db.commit()
+    chat = talk.conversation.id
+
+    up = turn_rules.questions_up_from
+    stranger = await up(db, chat, mine.id, user_id=await someone(db), at_most=3)
+    other_conversation = await up(db, chat, theirs.id, user_id=me, at_most=3)
+    nobodys = await up(db, chat, new_id(), user_id=me, at_most=3)
+    own = await up(db, chat, mine.id, user_id=me, at_most=3)
+    await db.commit()
+
+    assert stranger == other_conversation == nobodys == []
+    assert [found.id for found in own] == [mine.id]
+
+
+async def test_the_questions_up_from_a_message_are_read_by_two_statements_whatever_its_length(
+    db: AsyncSession,
+) -> None:
+    """For a conversation of two messages and for one of forty alike, and one when there
+    is no such message; and neither joins a message to its parent inside the database:
+    each statement names the table of messages once. The first reads no message's parts,
+    and the second those of the questions found alone, by their ids: of the forty
+    messages, four."""
+    me = await someone(db)
+    short, long = Talk(db, await started(db, me)), Talk(db, await started(db, me))
+    await short.answer("Five.", await short.ask("Which bikes are there?"))
+    last: Message | None = None
+    for turn in range(20):
+        last = await long.answer(f"Answer {turn}.", await long.ask(f"Question {turn}?", last))
+    assert last is not None
+    await db.commit()
+
+    counted: list[list[tuple[str, Any]]] = []
+    found: list[list[turn_rules.Question]] = []
+    for talk, message in (
+        (short, short.conversation.current_leaf_id),
+        (long, last.id),
+        (long, new_id()),
+    ):
+        assert message is not None
+        with sent(db) as statements:
+            found.append(
+                await turn_rules.questions_up_from(
+                    db, talk.conversation.id, message, user_id=me, at_most=4
+                )
+            )
+        await db.commit()
+        counted.append(statements)
+
+    assert [len(statements) for statements in counted] == [2, 2, 1]
+    for statements in counted:
+        for statement, _ in statements:
+            assert len(re.findall(r"\bmessages\b(?!\.)", statement)) == 1, statement
+    assert [len(questions) for questions in found] == [1, 4, 0]
+    for statements, questions in zip(counted[:2], found, strict=False):
+        (first, _), (second, named) = statements
+        assert "parts" not in first
+        assert "parts" in second
+        values = named.values() if isinstance(named, dict) else named
+        assert sorted(str(value) for value in values) == sorted(
+            str(question.id) for question in questions
+        )
+
+
+async def test_the_model_that_embeds_is_asked_a_question_and_the_three_before_it_in_one_call(
+    guest: Any, lineup: Any, db: AsyncSession, embedding: Embedding
+) -> None:
+    """A call a turn, the question first. A first question, one text; the second, two,
+    its own and itself with the first after it; the fifth of a branch its own and itself
+    with the three before it, never the first; a first question reworded, which follows
+    nothing, one text; a second question reworded, itself with the first after it, never
+    the wording beside it; a later question answered again, itself and those before it,
+    never itself twice; and a first question answered again, one text."""
+    lineup.add("standard", TextDelta("An answer."), DONE)
+    browser, me = await guest()
+    handbook = await a_document(db, me, *HANDBOOK)
+    chat = Chat(browser)
+    asked = ["What does it cover?", "And the chain?", "And the saddle?", "And the tyres?"]
+    first_body = asking(asked[0], documents=[handbook])
+    first = await chat.turn(first_body)
+    second = await chat.ask(asked[1], after=first)
+    third = await chat.ask(asked[2], after=second)
+    fourth_body = asking(asked[3], after=third)
+    fourth = await chat.turn(fourth_body)
+    fifth = await chat.ask("And the bell?", after=fourth)
+    reworded = await chat.ask("What does the manual cover?")
+    second_reworded = await chat.ask("And the brakes?", after=first)
+    fourth_again = await chat.turn({"answer_to": fourth_body["message"]["id"]})
+    first_again = await chat.turn({"answer_to": first_body["message"]["id"]})
+
+    responses = (first, second, third, fourth, fifth, reworded, second_reworded)
+    assert [response.status_code for response in responses] == [200] * 7
+    assert (fourth_again.status_code, first_again.status_code) == (200, 200)
+    one, two, three, four = asked
+    assert embedding.asked == [
+        [one],
+        [two, f"{two}\n\n{one}"],
+        [three, f"{three}\n\n{two}\n\n{one}"],
+        [four, f"{four}\n\n{three}\n\n{two}\n\n{one}"],
+        ["And the bell?", f"And the bell?\n\n{four}\n\n{three}\n\n{two}"],
+        ["What does the manual cover?"],
+        ["And the brakes?", f"And the brakes?\n\n{one}"],
+        [four, f"{four}\n\n{three}\n\n{two}\n\n{one}"],
+        [one],
+    ]
+
+
+async def test_a_follow_up_is_shown_the_section_only_the_question_before_it_leads_to(
+    guest: Any, lineup: Any, db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A follow-up that shares no word with the Kestrel's section, after the question
+    that names the Kestrel, in a handbook of nine sections, five of which share the
+    follow-up's words (`SECTIONS`, `test_search.py`): its model is shown the Kestrel's
+    block, before the question, and its turn's record names it. The control: searched
+    by its own words alone, the six would leave it out. Its search is given each text
+    with that text's own vector, the second text's never the question's again."""
+    model = lineup.add("standard", TextDelta("An answer."), DONE)
+    browser, me = await guest()
+    handbook = await a_document(db, me, *SECTIONS, name="handbook.md")
+    chat = Chat(browser)
+    first = await chat.ask(ABOUT_THE_KESTREL, documents=[handbook])
+    given: list[tuple[search.Sought, search.Sought | None]] = []
+    find = search.find
+
+    async def noting(
+        db: AsyncSession,
+        document_ids: Sequence[uuid.UUID],
+        *,
+        asked: search.Sought,
+        after: search.Sought | None = None,
+    ) -> list[Found]:
+        given.append((asked, after))
+        return await find(db, document_ids, asked=asked, after=after)
+
+    monkeypatch.setattr(search, "find", noting)
+
+    follow_up = await chat.ask(WHEN_ARE_BRAKES_CHANGED, after=first)
+
+    assert follow_up.status_code == 200
+    [(asked, after)] = given
+    assert after is not None
+    second = f"{WHEN_ARE_BRAKES_CHANGED}\n\n{ABOUT_THE_KESTREL}"
+    assert (asked.text, after.text) == (WHEN_ARE_BRAKES_CHANGED, second)
+    assert list(asked.vector) == pytest.approx(vector_of(WHEN_ARE_BRAKES_CHANGED), abs=1e-6)
+    assert list(after.vector) == pytest.approx(vector_of(second), abs=1e-6)
+    found = await found_for_question(db, [handbook], WHEN_ARE_BRAKES_CHANGED, ABOUT_THE_KESTREL)
+    alone = await found_for_question(db, [handbook], WHEN_ARE_BRAKES_CHANGED)
+    [number] = [n for n, passage in enumerate(found, start=1) if passage.heading == "Kestrel"]
+    kestrels = block(
+        number, "handbook.md", "Kestrel: fit new blocks every spring.", under="Kestrel"
+    )
+    said = last_said(model.requests[1])
+    assert kestrels in said
+    assert said.endswith(f"</passage>\n\n{WHEN_ARE_BRAKES_CHANGED}")
+    recorded = passages_of(follow_up, "finish")
+    assert recorded == recorded_of(found)
+    assert (recorded[number - 1]["heading"], recorded[number - 1]["position"]) == ("Kestrel", 5)
+    assert "Kestrel" not in [passage.heading for passage in alone]
+
+
+async def test_the_questions_before_are_read_only_for_a_turn_that_has_documents(
+    guest: Any, lineup: Any, db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A question that follows another in a conversation without attachments has no
+    question before it read: its look is the one statement it was. In a conversation
+    with documents, the questions up from the answer it follows are read, once, and a
+    first question's none."""
+    lineup.add("standard", TextDelta("An answer."), DONE)
+    browser, me = await guest()
+    handbook = await a_document(db, me, *HANDBOOK)
+    read: list[uuid.UUID] = []
+    questions_up_from = turn_rules.questions_up_from
+
+    async def noting(
+        db: AsyncSession, conversation_id: uuid.UUID, message_id: uuid.UUID, **more: Any
+    ) -> list[turn_rules.Question]:
+        read.append(message_id)
+        return await questions_up_from(db, conversation_id, message_id, **more)
+
+    monkeypatch.setattr(turn_rules, "questions_up_from", noting)
+    without, with_documents = Chat(browser), Chat(browser)
+
+    plain = await without.ask(CHAIN)
+    plain_next = await without.ask("And the saddle?", after=plain)
+    none_read = list(read)
+    first = await with_documents.ask(CHAIN, documents=[handbook])
+    follow_up = await with_documents.ask("And the saddle?", after=first)
+
+    responses = (plain, plain_next, first, follow_up)
+    assert [response.status_code for response in responses] == [200] * 4
+    assert none_read == []
+    assert read == [uuid.UUID(chunk(first, "start")["messageId"])]
+
+
+async def test_an_answer_or_a_message_nobody_wrote_answered_again_has_nothing_embedded(
+    guest: Any, lineup: Any, db: AsyncSession, embedding: Embedding
+) -> None:
+    """`answer_to` of the conversation's answer, which isn't a question, or of an id no
+    message has: nothing is embedded, not even the question above the answer, and the
+    turn is refused as before."""
+    lineup.add("standard", TextDelta("An answer."), DONE)
+    browser, me = await guest()
+    handbook = await a_document(db, me, *HANDBOOK)
+    chat = Chat(browser)
+    first = await chat.ask(CHAIN, documents=[handbook])
+
+    an_answer = await chat.turn({"answer_to": chunk(first, "start")["messageId"]})
+    nobodys = await chat.turn({"answer_to": str(new_id())})
+
+    assert (an_answer.status_code, nobodys.status_code) == (409, 404)
+    assert embedding.asked == [[CHAIN]]
+
+
 # --- What the model is shown ---------------------------------------------------------------
 
 
@@ -732,8 +1035,9 @@ async def test_a_turn_with_documents_is_shown_their_passages_before_its_question
 ) -> None:
     """The instructions with the documents' paragraph, the earlier messages as they were,
     and a last message of blocks, a blank line and the question. The blocks are numbered
-    from 1 in the search's order, which `test_search.py` holds, and say the document,
-    the page of a PDF's passage and the heading, each where there is one."""
+    from 1 in the search's order, which `test_search.py` holds, the question searched
+    with the one before it, and say the document, the page of a PDF's passage and the
+    heading, each where there is one."""
     model = lineup.add("standard", TextDelta("An answer."), DONE)
     browser, me = await guest()
     manual = await a_document(db, me, *HANDBOOK, name="manual.pdf", kind="pdf", pages=[3, 4])
@@ -743,9 +1047,7 @@ async def test_a_turn_with_documents_is_shown_their_passages_before_its_question
 
     await chat.ask(CHAIN, after=first)
 
-    asked = search.asked_with(CHAIN)
-    found = await search.find(db, [manual, notes], asked=asked, vector=vector_of(asked))
-    await db.commit()
+    found = await found_for_question(db, [manual, notes], CHAIN, "Name a part of the bike.")
     blocks = [
         block(number, passage.name, passage.text, page=passage.page, under=passage.heading)
         for number, passage in enumerate(found, start=1)
@@ -933,6 +1235,57 @@ async def test_a_question_that_cant_be_embedded_is_refused_and_nothing_is_kept(
         assert secret not in caplog.text
 
 
+@pytest.mark.parametrize(
+    ("failing", "said"),
+    [
+        (
+            {"length": 512, "cut": 1},
+            "was embedded as 512 numbers, where a passage's vector has 1024",
+        ),
+        ({"kept": 1}, "was embedded as 1 vectors, where 2 texts were sent"),
+    ],
+    ids=["a second vector of another length", "one vector for two texts"],
+)
+async def test_a_second_text_that_cant_be_embedded_refuses_the_turn_and_nothing_is_kept(
+    guest: Any,
+    lineup: Any,
+    db: AsyncSession,
+    catalog: Catalog,
+    caplog: pytest.LogCaptureFixture,
+    failing: dict[str, Any],
+    said: str,
+) -> None:
+    """The first question, one text, is answered: its one vector is whole. The second,
+    whose second text's vector is of another length, or missing, is refused, never
+    searched by its own text alone: 503, nothing of it kept, no credit held and no model
+    asked, and one warning, by the conversation's id and the two numbers, without a word
+    of either text."""
+    model = lineup.add("standard", TextDelta("An answer."), DONE)
+    assert catalog.embedder is not None
+    embedding = Embedding(catalog.embedder, **failing)
+    browser, me = await guest(embedding)
+    handbook = await a_document(db, me, *HANDBOOK)
+    chat = Chat(browser)
+    first = await chat.ask(CHAIN, documents=[handbook])
+    assert first.status_code == 200
+    kept, used = await rows(db), await used_now(browser)
+
+    with caplog.at_level(logging.WARNING, logger="actio.api.turns"):
+        refused = await chat.ask("And the saddle?", after=first)
+
+    assert (refused.status_code, refused.headers["content-type"]) == (503, PROBLEM)
+    assert refused.json()["detail"] == CANT_BE_SEARCHED
+    assert await rows(db) == kept
+    assert await used_now(browser) == used
+    assert len(model.requests) == 1
+    assert embedding.asked == [[CHAIN], ["And the saddle?", f"And the saddle?\n\n{CHAIN}"]]
+    assert told_of_searches(caplog) == [
+        f"conversation {chat.id}: its question {said}, and is refused"
+    ]
+    for secret in ("saddle", "oil the chain", "lubricant", "handbook"):
+        assert secret not in caplog.text
+
+
 async def test_an_installation_with_no_model_that_embeds_refuses_a_turn_with_documents(
     guest: Any, lineup: Any, db: AsyncSession
 ) -> None:
@@ -1006,9 +1359,10 @@ async def test_no_connection_to_the_database_is_held_while_the_question_is_embed
     catalog: Catalog,
     resources_opened: list[Resources],
 ) -> None:
-    """The look that asks whether the conversation has documents has ended its
-    transaction: the pool's connections are every request's, and a model can be slow.
-    The second question of a conversation with a document, held while it is embedded."""
+    """The look that asks whether the conversation has documents, and reads the
+    questions before, has ended its transaction: the pool's connections are every
+    request's, and a model can be slow. The second question of a conversation with a
+    document, held while it is embedded, with its second text in the same request."""
     lineup.add("standard", TextDelta("An answer."), DONE)
     assert catalog.embedder is not None
     held = Embedding(catalog.embedder)
@@ -1032,6 +1386,7 @@ async def test_no_connection_to_the_database_is_held_while_the_question_is_embed
 
     assert held_meanwhile == 0
     assert answered.status_code == 200
+    assert held.asked == [["What does it cover?"], [CHAIN, f"{CHAIN}\n\nWhat does it cover?"]]
 
 
 async def test_a_turn_whose_branch_has_documents_its_look_didnt_find_is_refused(
@@ -1062,18 +1417,23 @@ async def test_a_turn_whose_branch_has_documents_its_look_didnt_find_is_refused(
 async def test_a_found_passage_is_found_through_the_search_with_what_the_turn_asks(
     db: AsyncSession,
 ) -> None:
-    """`found_for` searches the turn's documents with its text and its vector."""
+    """`found_for` searches the turn's documents with its texts and their vectors: the
+    question's, and the second one when there is one, which finds the Kestrel's section
+    that the question alone doesn't (`test_search.py`)."""
     me = await an_account(db)
-    handbook = await a_document(db, me, *HANDBOOK)
+    handbook = await a_document(db, me, *SECTIONS)
     document = await db.get(Document, handbook)
     assert document is not None
-    asked = search.asked_with(CHAIN)
     begun = Begun(Conversation(id=new_id()), Turn(id=new_id()), [], [], [document])
+    asked = sought(search.asked_with(WHEN_ARE_BRAKES_CHANGED))
+    second = sought(f"{WHEN_ARE_BRAKES_CHANGED}\n\n{ABOUT_THE_KESTREL}")
 
-    found = await found_for(db, begun, turn_routes.Searching(asked, vector_of(asked)))
+    alone = await found_for(db, begun, turn_routes.Searching(asked))
+    with_it = await found_for(db, begun, turn_routes.Searching(asked, second))
 
-    assert [passage.heading for passage in found] == ["Chain care", "Saddle"]
-    assert isinstance(found[0], Found)
+    assert "Kestrel" not in [passage.heading for passage in alone]
+    assert "Kestrel" in [passage.heading for passage in with_it]
+    assert isinstance(with_it[0], Found)
 
 
 # --- What a turn's record says its model was shown -------------------------------------
@@ -1096,12 +1456,23 @@ def blocks_in(said: str) -> list[tuple[int, str, int | None, str | None, str]]:
     ]
 
 
+def sought(text: str) -> search.Sought:
+    """`text`, as a search asks with it, with the fake model's vector of it."""
+    return search.Sought(text, vector_of(text))
+
+
 async def found_for_question(
-    db: AsyncSession, documents: Sequence[uuid.UUID], question: str
+    db: AsyncSession, documents: Sequence[uuid.UUID], question: str, *before: str
 ) -> list[Found]:
-    """What a turn's search finds for `question` among `documents`, as a turn asks it."""
-    asked = search.asked_with(question)
-    found = await search.find(db, documents, asked=asked, vector=vector_of(asked))
+    """What a turn's search finds for `question` among `documents`, as a turn asks it,
+    after the questions `before` of its branch, newest first, if any."""
+    second = search.asked_after(question, before)
+    found = await search.find(
+        db,
+        documents,
+        asked=sought(search.asked_with(question)),
+        after=None if second is None else sought(second),
+    )
     await db.commit()
     return found
 
@@ -1707,6 +2078,7 @@ async def test_the_route_says_its_documents_and_their_refusals(api: httpx.AsyncC
     assert "`document_state`" in said(turn["responses"]["409"])
     assert "`passages_at_most`" in said(turn["responses"]["409"])
     assert "documents can't be searched" in said(turn["responses"]["503"])
+    assert "searched for with the three questions before it too" in said(turn)
     problem = " ".join(schemas["Problem"]["description"].split())
     for member in ("`document_id`", "`document_state`", "`passages`", "`passages_at_most`"):
         assert member in problem

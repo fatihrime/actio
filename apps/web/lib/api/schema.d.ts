@@ -369,9 +369,11 @@ export interface paths {
          *     A question may bring documents of yours (`documents`). The answer to it, and to
          *     every later question of its branch, is then written from passages of the documents
          *     the branch's questions brought, found for each question by its meaning and by its
-         *     words, which the model is shown before the question. The turn's `passages` say which,
-         *     from the stream's first event on. A question answered again is searched for in the
-         *     documents of its branch.
+         *     words, which the model is shown before the question. A question that follows others
+         *     on its branch is searched for with the three questions before it too, so that one
+         *     that doesn't name its subject finds what they named. The turn's `passages` say
+         *     which, from the stream's first event on. A question answered again is searched for
+         *     in the documents of its branch, with the questions before it.
          */
         post: operations["start_turn"];
         delete?: never;

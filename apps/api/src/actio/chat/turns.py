@@ -64,6 +64,17 @@ renewed, and how long what it streams is kept."""
 STALE_BATCH = 500
 """How many stale turns one run of `give_up_on_stale_everywhere` gives up on at most."""
 
+QUESTIONS_BEFORE = 3
+"""How many of the questions of its branch before it a question is searched with, the
+newest first, besides its own words (`questions_up_from`, `search.asked_after`). Measured
+on two made-up handbooks of 244 passages each, every section with 29 near twins (ADR
+0058, revision "a question that follows others is searched with them too"): with the one
+before, a second follow-up in a row had its section among the six shown 0.11 and 0.13
+of the time, no better than with none, 0.13 and 0.18; with three, a third in a row had
+0.53 and 0.78, and a first follow-up 0.78 and 0.85. More was not measured, and each
+further question may be about something else: a second follow-up whose third question
+before was about another model fell from 0.74 and 0.81, with two, to 0.46 and 0.67."""
+
 _UNIQUE_VIOLATION = "23505"  # Postgres's code for "this value is already taken"
 
 
@@ -122,6 +133,14 @@ class Begun:
     """The documents attached to the messages of `history`, the question's own included,
     in the order they were attached, each once: what the turn answers from. Empty for a
     turn whose branch has none."""
+
+
+@dataclass(frozen=True, slots=True)
+class Question:
+    """A question of a conversation, by its id, and its parts as it was asked."""
+
+    id: uuid.UUID
+    parts: list[Part]
 
 
 @dataclass(frozen=True, slots=True)
@@ -544,24 +563,52 @@ async def answer_of(db: AsyncSession, turn: Turn) -> list[Part] | None:
     return None if stored is None else from_stored(stored)
 
 
-async def question_of(
-    db: AsyncSession, conversation_id: uuid.UUID, question_id: uuid.UUID, *, user_id: uuid.UUID
-) -> list[Part] | None:
-    """The parts of the question `question_id` of the conversation `conversation_id`, the
-    account `user_id`'s own, as it was asked: `None` when the account has no such
-    question there. Holding nothing: for what a turn that answers it again asks with,
-    before the turn begins."""
-    stored: list[dict[str, Any]] | None = await db.scalar(
-        select(Message.parts)
+async def questions_up_from(
+    db: AsyncSession,
+    conversation_id: uuid.UUID,
+    message_id: uuid.UUID,
+    *,
+    user_id: uuid.UUID,
+    at_most: int,
+) -> list[Question]:
+    """The questions on the way up from the message `message_id` of the conversation
+    `conversation_id`, the account `user_id`'s own: the message itself first when it is a
+    question, then each question above it on its branch, newest first, `at_most` at the
+    most. Empty when the account has no such message there. Holding nothing: for what a
+    turn's search asks with, before the turn begins (ADR 0058, revision "a question that
+    follows others is searched with them too").
+
+    Two statements, the second only when a question is found. The first reads the id,
+    the parent's id and the role of each of the conversation's messages, once each, by
+    the conversation's id and the account's in the statement itself, and the walk up is
+    made here: never by a query that joins each message to its parent inside the
+    database, which the planner may run by reading the conversation again at every step
+    (`tree.branch_to`). The second reads the parts of the questions found, by their ids.
+    Never the parts of every message: a long conversation's are read whole under its
+    lock a moment later, when the turn begins (`ask`, `answer_again`)."""
+    found = await db.execute(
+        select(Message.id, Message.parent_id, Message.role)
         .join(Conversation, Conversation.id == Message.conversation_id)
-        .where(
-            Message.id == question_id,
-            Message.conversation_id == conversation_id,
-            Message.role == "user",
-            Conversation.user_id == user_id,
-        )
+        .where(Message.conversation_id == conversation_id, Conversation.user_id == user_id)
     )
-    return None if stored is None else from_stored(stored)
+    above = {message: (parent, role) for message, parent, role in found}
+    questions: list[uuid.UUID] = []
+    at: uuid.UUID | None = message_id
+    while at is not None and at in above and len(questions) < at_most:
+        parent, role = above[at]
+        if role == "user":
+            questions.append(at)
+        at = parent
+    if not questions:
+        return []
+    read = await db.execute(select(Message.id, Message.parts).where(Message.id.in_(questions)))
+    parts: dict[uuid.UUID, list[dict[str, Any]]] = dict(read.all())
+    # A question gone between the two statements, with its conversation, is left out.
+    return [
+        Question(question, from_stored(parts[question]))
+        for question in questions
+        if question in parts
+    ]
 
 
 async def running_in(db: AsyncSession, conversation: Conversation) -> uuid.UUID | None:

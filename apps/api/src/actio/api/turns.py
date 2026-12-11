@@ -13,9 +13,11 @@ failures included, comes in the stream (`actio.api.ui_stream`).
 
 A new question may bring documents of the account's (`message.documents`), which are
 attached to it. A turn answers from the documents attached on its branch (ADR 0058):
-before the turn begins, its question is embedded, holding no database connection, and
-the passages of those documents are searched for it (`actio.knowledge.search`), which
-the model is shown before the question (`actio.chat.context`). The turn's record says
+before the turn begins, its question is embedded, and for a question that follows
+others on its branch, the question with the three before it too, in one request,
+holding no database connection, and the passages of those documents are searched for
+both (`actio.knowledge.search`), which the model is shown before the question
+(`actio.chat.context`). The turn's record says
 where each came from, from the stream's first chunk on (ADR 0059). A turn whose question
 can't be embedded is refused, never answered without its documents.
 
@@ -132,7 +134,10 @@ SEARCHED_WITHIN = timedelta(seconds=15)
 """How long a turn's question is given to be embedded, before the turn is refused. Its
 own, shorter than its provider's time for the model that embeds, 90 s unless the models
 file says otherwise: a person waits for it. A question of 16 tokens took 48 ms on the
-development machine (ADR 0057, "Measured")."""
+development machine (ADR 0057, "Measured"); a question that follows others is embedded
+with its second text in the same request, which took 47 ms with a second text of 169
+characters, and 122 ms with one of 1,600, the most (ADR 0058, revision "a question that
+follows others is searched with them too")."""
 
 NOT_SEARCHED_HERE = (
     "This installation can't answer from documents: it has no model that embeds texts."
@@ -302,9 +307,11 @@ async def start_turn(
     A question may bring documents of yours (`documents`). The answer to it, and to
     every later question of its branch, is then written from passages of the documents
     the branch's questions brought, found for each question by its meaning and by its
-    words, which the model is shown before the question. The turn's `passages` say which,
-    from the stream's first event on. A question answered again is searched for in the
-    documents of its branch."""
+    words, which the model is shown before the question. A question that follows others
+    on its branch is searched for with the three questions before it too, so that one
+    that doesn't name its subject finds what they named. The turn's `passages` say
+    which, from the stream's first event on. A question answered again is searched for
+    in the documents of its branch, with the questions before it."""
     try:
         offered = catalog.get(body.model)
     except UnknownModelError:
@@ -324,9 +331,10 @@ async def start_turn(
         raise Problem(422, "This model can't reason before it answers.", model=offered.name)
 
     plan = usage.plans.plan_for(is_guest=principal.is_guest, own_plan=principal.own_plan)
-    # Whether the turn has documents, by what is known before it begins, holding nothing;
-    # then the transaction is ended, so that no database connection is held while its
-    # question is embedded: the pool's connections are every request's.
+    # Whether the turn has documents, by what is known before it begins, holding nothing,
+    # and the words its search asks with; then the transaction is ended, so that no
+    # database connection is held while they are embedded: the pool's connections are
+    # every request's.
     words = await _words_searched(db, body, conversation_id, principal.user_id)
     await db.commit()
     searching = None
@@ -656,43 +664,80 @@ async def _begin(
 
 @dataclass(frozen=True, slots=True)
 class Searching:
-    """What a turn's search asks with (`search.asked_with`), and its vector."""
+    """What a turn's search asks with, each text with its vector: the question's own
+    (`search.asked_with`), and for a question that follows others on its branch, the
+    question with those before it (`search.asked_after`), `None` for one that follows
+    none."""
 
-    text: str
-    vector: list[float]
+    asked: search.Sought
+    after: search.Sought | None = None
 
 
 async def _words_searched(
     db: AsyncSession, body: TurnRequest, conversation_id: uuid.UUID, user_id: uuid.UUID
-) -> str | None:
-    """The question's words, when the turn has documents by what is known before it
-    begins, holding nothing; else `None`. It has when the message brings some, or when
-    the conversation, the account's own, has a document attached on any branch, one
-    statement; for a question answered again, its words are read then too. A question
-    that isn't there is `None`, and `_begin` says so."""
+) -> list[str] | None:
+    """The question's words, then those of the questions of its branch before it, newest
+    first, `turns.QUESTIONS_BEFORE` at the most, when the turn has documents by what is
+    known before it begins, holding nothing; else `None`. It has when the message brings
+    some, or when the conversation, the account's own, has a document attached on any
+    branch, one statement. Then, for a new question that follows an answer, the questions
+    up from that answer are read, two statements; for a question answered again, the
+    question and those up from it, and a question that isn't there, or isn't a question,
+    is `None`, and `_begin` says so. All by the account's id: of another account's
+    conversation nothing is read."""
+    # What is read here is what the branch holds when the turn begins: a message's
+    # parent never changes, and a message is never changed once written. So nothing is
+    # looked at again once the conversation is held.
     if body.message is not None:
-        if body.message.documents or await attachments.attached_in(
+        if not body.message.documents and not await attachments.attached_in(
             db, conversation_id, user_id=user_id
         ):
-            return context.asked_in(body.message.parts)
-        return None
+            return None
+        before = (
+            []
+            if body.parent_id is None
+            else await turns.questions_up_from(
+                db,
+                conversation_id,
+                body.parent_id,
+                user_id=user_id,
+                at_most=turns.QUESTIONS_BEFORE,
+            )
+        )
+        return [context.asked_in(body.message.parts)] + [
+            context.asked_in(question.parts) for question in before
+        ]
     assert body.answer_to is not None  # noqa: S101 - the request model requires one of the two
     if not await attachments.attached_in(db, conversation_id, user_id=user_id):
         return None
-    parts = await turns.question_of(db, conversation_id, body.answer_to, user_id=user_id)
-    return None if parts is None else context.asked_in(parts)
+    up = await turns.questions_up_from(
+        db, conversation_id, body.answer_to, user_id=user_id, at_most=turns.QUESTIONS_BEFORE + 1
+    )
+    if not up or up[0].id != body.answer_to:
+        return None
+    return [context.asked_in(question.parts) for question in up]
 
 
-async def _embedded(embedder: Embedder, question: str, conversation_id: uuid.UUID) -> Searching:
-    """What a search asks with of `question`, and its vector, which `embedder` makes:
-    one text, given `SEARCHED_WITHIN` of its own. Its model's error, the time over, or a
-    vector of another length than a passage's, is the 503 of `CANT_BE_SEARCHED`, with
-    one warning, the conversation's id and the error's kind or the two lengths: never
-    the error's text, which a server may write the question into, nor the question."""
-    text = search.asked_with(question)
+async def _embedded(
+    embedder: Embedder, words: Sequence[str], conversation_id: uuid.UUID
+) -> Searching:
+    """What a search asks with of `words`, the question's and those of the questions
+    before it, newest first, each text with its vector, which `embedder` makes: the
+    question's own (`search.asked_with`), and the question with those before it
+    (`search.asked_after`) unless there is no such text, both in one request, given
+    `SEARCHED_WITHIN` of its own. Its model's error, the time over, another number of
+    vectors than texts, or a vector of another length than a passage's, is the 503 of
+    `CANT_BE_SEARCHED`, with one warning, the conversation's id and the error's kind or
+    the two numbers: never the error's text, which a server may write the question into,
+    nor a question."""
+    question, *before = words
+    texts = [search.asked_with(question)]
+    after = search.asked_after(question, before)
+    if after is not None:
+        texts.append(after)
     try:
         async with asyncio.timeout(SEARCHED_WITHIN.total_seconds()):
-            vectors = await embedder.embed([text])
+            vectors = await embedder.embed(texts)
     except (LLMError, TimeoutError) as error:
         logger.warning(
             "conversation %s: its question couldn't be embedded (%s), and is refused",
@@ -700,24 +745,37 @@ async def _embedded(embedder: Embedder, question: str, conversation_id: uuid.UUI
             type(error).__name__,
         )
         raise Problem(503, CANT_BE_SEARCHED) from None
-    vector = vectors[0]
-    if len(vector) != VECTOR_LENGTH:
+    if len(vectors) != len(texts):
         logger.warning(
-            "conversation %s: its question was embedded as %d numbers, where a passage's"
-            " vector has %d, and is refused",
+            "conversation %s: its question was embedded as %d vectors, where %d texts were"
+            " sent, and is refused",
             conversation_id,
-            len(vector),
-            VECTOR_LENGTH,
+            len(vectors),
+            len(texts),
         )
         raise Problem(503, CANT_BE_SEARCHED)
-    return Searching(text, vector)
+    for vector in vectors:
+        if len(vector) != VECTOR_LENGTH:
+            logger.warning(
+                "conversation %s: its question was embedded as %d numbers, where a"
+                " passage's vector has %d, and is refused",
+                conversation_id,
+                len(vector),
+                VECTOR_LENGTH,
+            )
+            raise Problem(503, CANT_BE_SEARCHED)
+    return Searching(
+        search.Sought(texts[0], vectors[0]),
+        None if after is None else search.Sought(after, vectors[1]),
+    )
 
 
 async def found_for(
     db: AsyncSession, begun: Begun, searching: Searching | None
 ) -> list[search.Found]:
     """The passages of the turn's documents found for its question, by what its search
-    asks with, `searching`: none for a turn whose branch has no documents. A turn that
+    asks with, `searching`, the question's own text and for a question that follows
+    others the second one too: none for a turn whose branch has no documents. A turn that
     turns out to have documents and no vector, its look having found none before they
     were attached meanwhile, is refused, the 503 of `CANT_BE_SEARCHED`: never searched by
     its words alone, and never embedded while its conversation is held."""
@@ -733,8 +791,8 @@ async def found_for(
     return await search.find(
         db,
         [document.id for document in begun.documents],
-        asked=searching.text,
-        vector=searching.vector,
+        asked=searching.asked,
+        after=searching.after,
     )
 
 
