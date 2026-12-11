@@ -30,7 +30,7 @@ The probes, and the proxy that paces the fake model, are scripts kept outside th
     - With the CPU slowed four times, none takes longer than 250 ms.
 - **Typing and Stop.**
     - 95 of 100 keys are shown within 50 ms, under a long conversation and beside an arriving answer too.
-    - After Stop, the box can send again within 100 ms.
+    - After Stop of an answer that has begun, the box can send again within 100 ms. A Stop pressed before the server has answered the question waits for that answer first ([ADR 0022](adr/0022-turns-that-run-apart-from-their-request.md), revision "a question's request is given up only once the server has answered it").
     - A key that moves the keyboard from one control to another, Tab or an arrow key in a menu, is shown within 50 ms too, under a long conversation and in all three engines. Held since the run of 2026-11-27, which found that it wasn't (below).
 - **Long conversations and lists.**
     - A conversation of 100 exchanges opened from the list: no frame longer than 100 ms, in all three engines.
@@ -61,7 +61,7 @@ Measured on 2026-12-09, in two parts: the page, in Chromium 158.0.8127.18, Firef
 | A key typed beside an arriving answer, until it is shown, 95 of 100 | within 21 and 22 ms in Chromium, 6 ms in Firefox, 18 ms in WebKit, in two tries each: forty letters at the end of 600 messages, while 500 words arrive at 100 a second |
 | A key typed under 600 messages, 95 of 100 | within 25 to 27 ms in Chromium, 6 to 10 ms in Firefox, 17 to 20 ms in WebKit, in four tries of 41 keys each |
 | A key that moves the keyboard under 600 messages: the longest frame, and a press to its paint | the longest frame 17 ms in Chromium, 10 to 41 ms in Firefox, 18 to 29 ms in WebKit, over Tab, the menu of models opened and shut, its arrow keys, and a model chosen, in four tries each; a press painted after 1 to 26, 1 to 35 and 2 to 20 ms |
-| After Stop, until the box can send again | 8 to 16 ms in Chromium, and 17 to 20 ms with its CPU slowed four times; 12 to 16 ms in Firefox and 8 to 13 ms in WebKit: five presses each, timed inside the page |
+| After Stop of an arriving answer, until the box can send again | 8 to 16 ms in Chromium, and 17 to 20 ms with its CPU slowed four times; 12 to 16 ms in Firefox and 8 to 13 ms in WebKit: five presses each, timed inside the page |
 | A stored conversation of 100 exchanges opened by its address: its first messages on the page, and all 200 | 182 to 199 and 436 to 473 ms in Chromium, 208 to 225 and 598 to 637 ms in Firefox, 204 to 223 and 594 to 644 ms in WebKit: the six later pages of three fresh browsers, read inside the page, from the navigation's start. A fresh browser's first page had its first messages after 181 to 230 ms in Chromium and 380 to 420 ms in Firefox, in four each, and after 221 to 284 ms in WebKit, in eight |
 | The same opened from the list: the longest frame | at the most 17 ms in Chromium, 42 ms in Firefox and 33 ms in WebKit, in four openings each |
 | A conversation opened at its reader's place | 0 px off, from the first frame that shows it, in twelve returns through the list, four in each engine. A page loaded again in the same tab was not in this run |
