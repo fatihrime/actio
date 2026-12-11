@@ -307,11 +307,17 @@ export interface paths {
         post?: never;
         /**
          * Delete Conversation
-         * @description Delete the conversation and every message in it, on every branch. There is no
-         *     way back.
+         * @description Delete the conversation and every message in it, on every branch, and the
+         *     documents its questions brought, unless another conversation of yours holds them.
+         *     There is no way back.
          *
-         *     An answer that is being written in it is stopped first: nobody could read it. What
-         *     it had used until then is counted, as for any answer that is stopped.
+         *     A question that brings one of those documents in another conversation at that very
+         *     moment either keeps it, or finds it gone and is answered 404, as for a document that
+         *     isn't there. A document in use at that moment that then stays with no conversation
+         *     holding it is deleted later instead, once an hour has passed since its upload,
+         *     unless a question has brought it by then. An answer that is being written in the
+         *     conversation is stopped first: nobody could read it. What it had used until then is
+         *     counted, as for any answer that is stopped.
          */
         delete: operations["delete_conversation"];
         options?: never;
@@ -520,6 +526,12 @@ export interface paths {
          * @description Upload a document, a PDF, a Word file (.docx), Markdown or plain text, as the
          *     request's body, with its name in `Document-Name`. It is `waiting` to be read: its
          *     `state` says when its text has been, and when its passages are ready.
+         *
+         *     It is kept while a conversation of yours holds it, one of whose questions brought it,
+         *     and is deleted with the last such conversation you delete. One that no question has
+         *     brought is deleted once an hour has passed since its upload: send it with a question
+         *     within the hour. Until then it counts against your plan's number, as every document
+         *     of yours does.
          *
          *     In this order: 422 for a name that can't be read or kept, which counts no attempt;
          *     403 when your plan allows no documents, or when this installation reads none, having
@@ -2104,7 +2116,8 @@ export interface components {
              *     by which a passage is found by what it means; then `ready`, every passage with its
              *     vector; or `failed`, not read, or its passages not embedded, which `failed_for` says
              *     why. A failed document is never read again: delete it, and upload the file again, or
-             *     another.
+             *     another. Left alone, it is deleted once an hour has passed since its upload, as
+             *     every document that no question brought is.
              * @enum {string}
              */
             state: "waiting" | "embedding" | "ready" | "failed";
@@ -2578,7 +2591,9 @@ export interface components {
              * @description The ids of documents of yours the question brings, from `GET /api/documents`, at
              *     most 10, each once and each `ready`. The answer to it is found in their passages and
              *     in those of the documents earlier questions of its branch brought, and so are the
-             *     answers to the later questions of the branch. Left out: none.
+             *     answers to the later questions of the branch. A document is kept while a
+             *     conversation of yours holds it, and deleted with the last such conversation you
+             *     delete. Left out: none.
              */
             documents?: string[];
         };

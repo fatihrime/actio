@@ -853,7 +853,7 @@
           "conversations"
         ],
         "summary": "Delete Conversation",
-        "description": "Delete the conversation and every message in it, on every branch. There is no\nway back.\n\nAn answer that is being written in it is stopped first: nobody could read it. What\nit had used until then is counted, as for any answer that is stopped.",
+        "description": "Delete the conversation and every message in it, on every branch, and the\ndocuments its questions brought, unless another conversation of yours holds them.\nThere is no way back.\n\nA question that brings one of those documents in another conversation at that very\nmoment either keeps it, or finds it gone and is answered 404, as for a document that\nisn't there. A document in use at that moment that then stays with no conversation\nholding it is deleted later instead, once an hour has passed since its upload,\nunless a question has brought it by then. An answer that is being written in the\nconversation is stopped first: nobody could read it. What it had used until then is\ncounted, as for any answer that is stopped.",
         "operationId": "delete_conversation",
         "parameters": [
           {
@@ -1404,7 +1404,7 @@
           "documents"
         ],
         "summary": "Upload Document",
-        "description": "Upload a document, a PDF, a Word file (.docx), Markdown or plain text, as the\nrequest's body, with its name in `Document-Name`. It is `waiting` to be read: its\n`state` says when its text has been, and when its passages are ready.\n\nIn this order: 422 for a name that can't be read or kept, which counts no attempt;\n403 when your plan allows no documents, or when this installation reads none, having\nno model that embeds them, which counts none either; then the attempt is counted,\nand 429 after too many uploads in a short time, of which nothing of the file is\nread. 413 for a file over 10 MB, by the length the request says before\nany of it is read, or once more than that has come; 422 for an empty one; 415 for one\nthat is none of the kinds; 409 when you have as many documents as your plan allows,\nor more; 401 when your account was gone by then. Nothing is kept then.",
+        "description": "Upload a document, a PDF, a Word file (.docx), Markdown or plain text, as the\nrequest's body, with its name in `Document-Name`. It is `waiting` to be read: its\n`state` says when its text has been, and when its passages are ready.\n\nIt is kept while a conversation of yours holds it, one of whose questions brought it,\nand is deleted with the last such conversation you delete. One that no question has\nbrought is deleted once an hour has passed since its upload: send it with a question\nwithin the hour. Until then it counts against your plan's number, as every document\nof yours does.\n\nIn this order: 422 for a name that can't be read or kept, which counts no attempt;\n403 when your plan allows no documents, or when this installation reads none, having\nno model that embeds them, which counts none either; then the attempt is counted,\nand 429 after too many uploads in a short time, of which nothing of the file is\nread. 413 for a file over 10 MB, by the length the request says before\nany of it is read, or once more than that has come; 422 for an empty one; 415 for one\nthat is none of the kinds; 409 when you have as many documents as your plan allows,\nor more; 401 when your account was gone by then. Nothing is kept then.",
         "operationId": "upload_document",
         "parameters": [
           {
@@ -4149,7 +4149,7 @@
               "failed"
             ],
             "title": "State",
-            "description": "Where it is: `waiting` from its upload, until Actio has read it; then `embedding`,\nread and cut into passages, each of which is being turned into a vector, the numbers\nby which a passage is found by what it means; then `ready`, every passage with its\nvector; or `failed`, not read, or its passages not embedded, which `failed_for` says\nwhy. A failed document is never read again: delete it, and upload the file again, or\nanother."
+            "description": "Where it is: `waiting` from its upload, until Actio has read it; then `embedding`,\nread and cut into passages, each of which is being turned into a vector, the numbers\nby which a passage is found by what it means; then `ready`, every passage with its\nvector; or `failed`, not read, or its passages not embedded, which `failed_for` says\nwhy. A failed document is never read again: delete it, and upload the file again, or\nanother. Left alone, it is deleted once an hour has passed since its upload, as\nevery document that no question brought is."
           },
           "failed_for": {
             "anyOf": [
@@ -4849,7 +4849,7 @@
             "type": "array",
             "maxItems": 10,
             "title": "Documents",
-            "description": "The ids of documents of yours the question brings, from `GET /api/documents`, at\nmost 10, each once and each `ready`. The answer to it is found in their passages and\nin those of the documents earlier questions of its branch brought, and so are the\nanswers to the later questions of the branch. Left out: none."
+            "description": "The ids of documents of yours the question brings, from `GET /api/documents`, at\nmost 10, each once and each `ready`. The answer to it is found in their passages and\nin those of the documents earlier questions of its branch brought, and so are the\nanswers to the later questions of the branch. A document is kept while a\nconversation of yours holds it, and deleted with the last such conversation you\ndelete. Left out: none."
           }
         },
         "additionalProperties": false,

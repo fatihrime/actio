@@ -5,7 +5,8 @@
   that is shown;
 - `PATCH /api/conversations/{id}`: rename it;
 - `PUT /api/conversations/{id}/branch`: show another branch;
-- `DELETE /api/conversations/{id}`: delete it, with its messages.
+- `DELETE /api/conversations/{id}`: delete it, with its messages, and the documents its
+  questions brought that no other conversation holds (ADR 0060).
 
 Every route needs a session, a guest's included, and sees only the caller's own
 conversations: someone else's answers 404, like one that doesn't exist.
@@ -368,11 +369,17 @@ async def show_branch(
 
 @router.delete("/{conversation_id}", status_code=204, responses=NOT_YOURS)
 async def delete_conversation(conversation: OwnConversation, db: Database, runner: Runner) -> None:
-    """Delete the conversation and every message in it, on every branch. There is no
-    way back.
+    """Delete the conversation and every message in it, on every branch, and the
+    documents its questions brought, unless another conversation of yours holds them.
+    There is no way back.
 
-    An answer that is being written in it is stopped first: nobody could read it. What
-    it had used until then is counted, as for any answer that is stopped."""
+    A question that brings one of those documents in another conversation at that very
+    moment either keeps it, or finds it gone and is answered 404, as for a document that
+    isn't there. A document in use at that moment that then stays with no conversation
+    holding it is deleted later instead, once an hour has passed since its upload,
+    unless a question has brought it by then. An answer that is being written in the
+    conversation is stopped first: nobody could read it. What it had used until then is
+    counted, as for any answer that is stopped."""
     writing = await turns.running_in(db, conversation)
     if writing is not None:
         await db.commit()  # the turn records itself, in a transaction of its own

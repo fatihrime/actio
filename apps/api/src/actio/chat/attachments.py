@@ -1,4 +1,5 @@
-"""Documents a question brings, and those a turn answers from (ADR 0058).
+"""Documents a question brings, those a turn answers from (ADR 0058), and when a document
+goes (ADR 0060).
 
 A new question names the documents it brings, and each is attached to it: a row of
 `attachments`, in the question's order. A turn's documents are those attached to any
@@ -12,18 +13,41 @@ branch's documents together have no more passages than one answer is searched am
 (`search.PASSAGES_AT_MOST`). What isn't is refused, and nothing is kept: the caller's
 transaction is rolled back.
 
-These functions never commit.
+A document goes when no attachment names it any more (ADR 0060): with the last
+conversation that holds it, whose delete takes the documents its questions brought that
+no other conversation holds (`brought_in`, then `let_go`); or, no question having brought
+it, by the worker's job, once `KEPT_UNSENT_FOR` has passed since its upload
+(`clear_away`). Neither ever waits for a document's row: a row another transaction holds
+is passed over, and left to the job's next run. This module is the one that knows both
+attachments and documents: `actio.knowledge` knows nothing of conversations.
+
+These functions never commit, and the one that goes by the time takes it as `now`.
 """
 
 import uuid
 from collections.abc import Sequence
+from datetime import datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import delete, exists, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from actio.chat.models import Attachment, Conversation, Message
 from actio.knowledge import search
 from actio.knowledge.models import Document, State
+
+KEPT_UNSENT_FOR = timedelta(hours=1)
+"""How long a document that no question brought is kept after its upload, whatever its
+state, before the worker's job clears it away (`clear_away`). A file is uploaded before
+its question is written, and has to be read and embedded first: the largest document was
+`ready` 4.6 minutes after its upload on the development machine (ADR 0057). Meanwhile an
+upload nobody sends holds a place of its plan's `documents`, which counts every document
+of the account, sent or not."""
+
+CLEARED_A_RUN = 100
+"""How many documents one run of the worker's job clears away at the most, as many as
+the guests' sweep deletes a run: a document's delete, its bytes and passages with it,
+took 1 to 78 ms, and 34 to 47 ms for the largest a document can be (ADR 0060,
+"Measured"). What is left goes in the next run."""
 
 
 class NoSuchDocumentError(Exception):
@@ -153,3 +177,96 @@ async def attached_in(db: AsyncSession, conversation_id: uuid.UUID, *, user_id: 
         .limit(1)
     )
     return found is not None
+
+
+async def brought_in(db: AsyncSession, conversation_id: uuid.UUID) -> list[uuid.UUID]:
+    """The ids of the documents the questions of the conversation `conversation_id`
+    brought, on every branch, each once. One statement, by the attachments'
+    conversation, holding nothing: what a conversation's delete may take with it
+    (`let_go`), read before the conversation and its attachments go."""
+    found = await db.scalars(
+        select(Attachment.document_id)
+        .where(Attachment.conversation_id == conversation_id)
+        .distinct()
+    )
+    return list(found.all())
+
+
+async def let_go(
+    db: AsyncSession, document_ids: Sequence[uuid.UUID], *, user_id: uuid.UUID
+) -> list[uuid.UUID]:
+    """Delete, of the documents `document_ids` of the account `user_id`, those that no
+    attachment names: once a conversation is deleted, the documents its questions
+    brought (`brought_in`) that no other conversation holds. Their bytes and passages go
+    with them. The ids deleted; nothing is sent for no ids.
+
+    First their rows are taken, by their ids and the account's, in the order of their
+    ids, `FOR UPDATE SKIP LOCKED`, by a statement of its own; then `delete_unattached`
+    deletes, of those taken, the ones no attachment names, and so a document another
+    conversation holds stays. Another account's is never taken, whatever an attachment
+    names. A row another transaction holds is passed over, never waited for: a question
+    attaching the document in another conversation, the document's own delete, or a job
+    of its. Left unattached, it is the worker's job's (`clear_away`).
+
+    Never a wait: by now the caller has deleted its conversation, and with it its
+    attachments, and a document's own delete that holds the document's row waits for
+    those attachments, its cascade's, so that a wait here would be a deadlock. The
+    caller holds the conversation first, then documents, as `turns.ask` takes them."""
+    if not document_ids:
+        return []
+    taken = await db.scalars(
+        select(Document.id)
+        .where(Document.id.in_(document_ids), Document.user_id == user_id)
+        .order_by(Document.id)
+        .with_for_update(skip_locked=True)
+    )
+    return await delete_unattached(db, list(taken.all()))
+
+
+async def clear_away(
+    db: AsyncSession, *, now: datetime, limit: int = CLEARED_A_RUN
+) -> list[uuid.UUID]:
+    """Delete a batch of the documents that no attachment names and that were uploaded
+    `KEPT_UNSENT_FOR` before `now`, or earlier, any account's and in any state, with
+    their bytes and passages: a file uploaded and never sent, a `failed` one nobody
+    deleted, and one a conversation's delete passed over (`let_go`). The ids deleted.
+
+    `limit` at the most, the oldest first, then by their ids. The batch is taken by a
+    statement of its own, which asks itself whether an attachment names a document, so
+    that the limit counts only documents it may clear, and holds their rows
+    `FOR UPDATE SKIP LOCKED`, skipping a row another transaction holds instead of waiting
+    for it; then `delete_unattached` deletes them, asking again. Never the batch as a
+    subquery of the delete: a plan that reads it again for each row goes past the limit.
+    What is skipped or left is the next run's: any number of runs can go at once."""
+    taken = await db.scalars(
+        select(Document.id)
+        .where(
+            Document.uploaded_at <= now - KEPT_UNSENT_FOR,
+            ~exists().where(Attachment.document_id == Document.id),
+        )
+        .order_by(Document.uploaded_at, Document.id)
+        .limit(limit)
+        .with_for_update(skip_locked=True, of=Document)
+    )
+    return await delete_unattached(db, list(taken.all()))
+
+
+async def delete_unattached(db: AsyncSession, held: Sequence[uuid.UUID]) -> list[uuid.UUID]:
+    """Delete, of the documents `held`, whose rows this transaction holds already, those
+    that no attachment names, with their bytes and passages. The ids deleted; nothing is
+    sent for no ids.
+
+    A statement of its own, after the one that took the rows, which asks of each row
+    itself whether an attachment names it: Postgres asks a statement's question as of
+    that statement's start, and never again for a row that was only held meanwhile. Asked
+    only in the statement that takes the rows, or in one that waits for them, it would
+    miss an attachment that a question committed in that moment, and delete the document
+    the question had just brought, its new attachment with it (ADR 0060, "Measured")."""
+    if not held:
+        return []
+    deleted = await db.scalars(
+        delete(Document)
+        .where(Document.id.in_(held), ~exists().where(Attachment.document_id == Document.id))
+        .returning(Document.id)
+    )
+    return list(deleted.all())

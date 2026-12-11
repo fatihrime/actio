@@ -132,7 +132,8 @@ class DocumentOut(Described):
     by which a passage is found by what it means; then `ready`, every passage with its
     vector; or `failed`, not read, or its passages not embedded, which `failed_for` says
     why. A failed document is never read again: delete it, and upload the file again, or
-    another."""
+    another. Left alone, it is deleted once an hour has passed since its upload, as
+    every document that no question brought is."""
     failed_for: FailedFor | None
     """Why a `failed` document wasn't read, and nothing for any other: `locked`, a PDF
     that needs a password to open; `unreadable`, a file that couldn't be read as its
@@ -236,6 +237,12 @@ async def upload_document(
     """Upload a document, a PDF, a Word file (.docx), Markdown or plain text, as the
     request's body, with its name in `Document-Name`. It is `waiting` to be read: its
     `state` says when its text has been, and when its passages are ready.
+
+    It is kept while a conversation of yours holds it, one of whose questions brought it,
+    and is deleted with the last such conversation you delete. One that no question has
+    brought is deleted once an hour has passed since its upload: send it with a question
+    within the hour. Until then it counts against your plan's number, as every document
+    of yours does.
 
     In this order: 422 for a name that can't be read or kept, which counts no attempt;
     403 when your plan allows no documents, or when this installation reads none, having

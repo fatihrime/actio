@@ -29,7 +29,7 @@ from pathlib import Path
 from sqlalchemy.exc import SQLAlchemyError
 
 from actio.catalog import Catalog, open_catalog
-from actio.chat import titles, turns
+from actio.chat import attachments, titles, turns
 from actio.core import alive, jobs, schema
 from actio.core.resources import Resources, open_resources
 from actio.core.settings import Settings
@@ -46,6 +46,14 @@ SWEEP = "sweep-expired"
 """Deletes a batch of expired guests and sessions, every ten minutes. The API also
 sweeps after each new guest: a busy installation is kept clear by its newcomers, a
 quiet one by this."""
+
+CLEAR_AWAY = "clear-away-documents"
+"""Clears away a batch of the documents that no question's attachment names and that
+were uploaded an hour ago or longer (`attachments.KEPT_UNSENT_FOR`), every ten minutes:
+a file uploaded and never sent with a question, a failed one nobody deleted, and one a
+conversation's delete passed over. A conversation's delete itself takes the documents
+its questions brought that no other conversation holds: this is for what no question
+brought, and for what that delete couldn't take."""
 
 GIVE_UP = "give-up-on-stale-turns"
 """Gives up on a batch of stale turns, those a process that died left `running`, in
@@ -102,6 +110,7 @@ def listed(resources: Resources, catalog: Catalog, *, clock: Clock) -> list[jobs
     the errors of their own that are worth another try."""
     return [
         jobs.Job(SWEEP, partial(sweep_expired, resources, clock), every="*/10 * * * *"),
+        jobs.Job(CLEAR_AWAY, partial(clear_away_documents, resources, clock), every="*/10 * * * *"),
         jobs.Job(GIVE_UP, partial(give_up_on_stale_turns, resources, clock), every="*/10 * * * *"),
         jobs.Job(COUNT_MISSED, partial(count_missed_usage, resources, clock), every="*/10 * * * *"),
         jobs.Job(
@@ -256,6 +265,17 @@ async def sweep_expired(resources: Resources, clock: Clock) -> None:
         await db.commit()
     if guests or expired_sessions:
         logger.info("deleted expired guests: %d, expired sessions: %d", guests, expired_sessions)
+
+
+async def clear_away_documents(resources: Resources, clock: Clock) -> None:
+    """Delete a batch of the documents no conversation holds, uploaded an hour ago or
+    longer, as its own unit of work: see `attachments.clear_away`. The log says how many,
+    and nothing when there were none: never a document's name."""
+    async with resources.database() as db:
+        cleared = await attachments.clear_away(db, now=clock())
+        await db.commit()
+    if cleared:
+        logger.info("cleared away documents no conversation holds: %d", len(cleared))
 
 
 async def give_up_on_stale_turns(resources: Resources, clock: Clock) -> None:

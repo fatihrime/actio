@@ -11,11 +11,13 @@
 // so that a follow-up finds what they named: the fake model echoes the question, and so
 // what it was shown before it. The conversation's read says the document the question
 // brought, and where each passage its answer's model was shown is from, which stays when
-// the document is deleted (ADR 0059). Asked as a program would, with this test's own guest
-// session: no page reads documents yet. What each route answers, case by case, is the
-// API's tests' (apps/api/tests/test_documents_api.py, test_turns_documents_api.py), how
-// a file is read theirs too (test_reading.py), and what the proxy answers, spelling by
-// spelling, deploy/tests/test_proxy.py's.
+// the document is deleted (ADR 0059). A conversation's delete takes the documents its
+// questions brought that no other conversation holds (ADR 0060). Asked as a program
+// would, with this test's own guest session: no page reads documents yet. What each route
+// answers, case by case, is the API's tests' (apps/api/tests/test_documents_api.py,
+// test_turns_documents_api.py, test_documents_end.py), how a file is read theirs too
+// (test_reading.py), and what the proxy answers, spelling by spelling,
+// deploy/tests/test_proxy.py's.
 import { randomUUID } from "node:crypto";
 
 import type { APIRequestContext } from "@playwright/test";
@@ -390,6 +392,52 @@ test("a question that brings a document is answered from its passages, and so is
     [2, document.id, "Velora Tern care.md"],
   ]);
   expect(after.messages[5]?.metadata.turn?.passages).toEqual([]);
+});
+
+test("a document two conversations brought stays when the first is deleted, and goes with the second", async ({
+  request,
+}) => {
+  expect((await request.post("/api/session/guest")).status()).toBe(201);
+  const made = await request.post("/api/documents", {
+    data: Buffer.from(
+      "# Chain\n\nOil the chain of the Tern every month with a dry lubricant.\n",
+    ),
+    headers: sent("Velora Tern chain.md"),
+  });
+  expect(made.status()).toBe(201);
+  const document = (await made.json()) as { id: string };
+  expect(await readingOf(request, document.id)).toEqual({
+    state: "ready",
+    failed_for: null,
+  });
+  const first = randomUUID();
+  const second = randomUUID();
+  await asked(request, first, "How often must I oil my chain?", {
+    documents: [document.id],
+  });
+  await asked(request, second, "And with which lubricant?", {
+    documents: [document.id],
+  });
+
+  // The second conversation holds it still.
+  expect((await request.delete(`/api/conversations/${first}`)).status()).toBe(
+    204,
+  );
+  expect((await request.get(`/api/documents/${document.id}`)).status()).toBe(
+    200,
+  );
+
+  // The last that held it takes it along.
+  expect((await request.delete(`/api/conversations/${second}`)).status()).toBe(
+    204,
+  );
+  expect((await request.get(`/api/documents/${document.id}`)).status()).toBe(
+    404,
+  );
+  expect(
+    ((await (await request.get("/api/documents")).json()) as { documents: [] })
+      .documents,
+  ).toEqual([]);
 });
 
 test("a follow-up that doesn't name its subject is shown the section the question before it named", async ({

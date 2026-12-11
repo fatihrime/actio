@@ -99,7 +99,10 @@ ischema_names["vector"] = Vector
 
 class Document(Base):
     """A file an account uploaded, to be answered from: what it is, never what it holds.
-    It is the account's until the account deletes it, and goes with the account."""
+    It is the account's until the account deletes it, or until no question's attachment
+    names it any more: it goes with the last conversation that held it, or, held by
+    none, once an hour has passed since its upload (ADR 0060). It goes with the account
+    too."""
 
     __tablename__ = "documents"
     __table_args__ = (

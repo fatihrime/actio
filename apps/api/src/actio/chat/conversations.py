@@ -1,4 +1,5 @@
-"""Conversations: creating, finding, listing, renaming, deleting.
+"""Conversations: creating, finding, listing, renaming, and deleting, which takes with it
+the documents its questions brought that no other conversation holds.
 
 Every lookup takes the id of the account that is asking, and finds only what belongs to
 it. Someone else's conversation and one that doesn't exist look the same: not found.
@@ -15,6 +16,7 @@ from sqlalchemy import select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
+from actio.chat import attachments
 from actio.chat.models import Conversation
 
 TITLE_MAX = 200
@@ -121,9 +123,22 @@ def rename(conversation: Conversation, title: str) -> None:
 
 
 async def delete(db: AsyncSession, conversation: Conversation) -> None:
-    """Delete the conversation and every message in it. There is no way back."""
+    """Delete the conversation and every message in it, on every branch, and the
+    documents its questions brought that no other conversation holds (ADR 0060). There
+    is no way back.
+
+    The documents are read first, then the conversation goes, its messages, turns and
+    attachments with it, and then those documents that no attachment names any more go
+    too (`attachments.let_go`): a document another conversation of the account holds
+    stays, and so does one whose row another transaction holds at that moment, which the
+    worker's job clears away later if nothing brought it meanwhile. The conversation is
+    held first, by its delete, then the documents, the order `turns.ask` takes them in,
+    and no document's row is waited for."""
+    brought = await attachments.brought_in(db, conversation.id)
+    user_id = conversation.user_id
     await db.delete(conversation)
     await db.flush()
+    await attachments.let_go(db, brought, user_id=user_id)
 
 
 async def move_all(db: AsyncSession, *, from_user: uuid.UUID, to_user: uuid.UUID) -> None:

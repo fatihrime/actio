@@ -15,7 +15,8 @@ are made through the database, `ready` with the fake's vector of each passage, a
 job that embeds them writes it, unless a test makes one otherwise. Every text here is
 made by the test, of fictional words.
 
-The search itself, its rankings and their fusion, is `test_search.py`'s."""
+The search itself, its rankings and their fusion, is `test_search.py`'s, and a
+document's end, with the last conversation that holds it, `test_documents_end.py`'s."""
 
 import asyncio
 import logging
@@ -585,22 +586,6 @@ async def test_a_deleted_document_takes_its_attachments_and_is_searched_no_more(
         User("And the saddle?"),
     ]
     assert embedding.asked == [[CHAIN]]
-
-
-async def test_a_deleted_conversation_takes_its_attachments_and_leaves_the_document(
-    guest: Any, lineup: Any, db: AsyncSession
-) -> None:
-    lineup.add("standard", TextDelta("An answer."), DONE)
-    browser, me = await guest()
-    handbook = await a_document(db, me, *HANDBOOK)
-    chat = Chat(browser)
-    assert (await chat.ask(CHAIN, documents=[handbook])).status_code == 200
-
-    deleted = await browser.delete(chat.path)
-
-    assert deleted.status_code == 204
-    assert await attached(db) == []
-    assert (await browser.get(f"/api/documents/{handbook}")).json()["state"] == "ready"
 
 
 async def test_a_guests_documents_are_searched_still_once_it_logs_in_to_its_account(

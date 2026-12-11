@@ -21,6 +21,7 @@ from typing import Any
 
 import psycopg
 import pytest
+from apps.api.tests.test_documents_end import a_file, brought
 from pydantic import SecretStr
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -41,6 +42,7 @@ from actio.identity.models import BrowserSession, User
 from actio.identity.passwords import Passwords
 from actio.identity.sessions import ACCOUNT_IDLE_LIFETIME, GUEST_LIFETIME
 from actio.knowledge import documents, embedding
+from actio.knowledge.models import Document
 from actio.usage import drift, ledger
 from actio.usage.limits import Account, Reserved, UsageLimits, to_ms
 from actio.usage.missed import COUNTED_WITHIN
@@ -66,6 +68,11 @@ NO_MODELS = Catalog({}, default="standard", thinking={})
 def the_sweep(listed: list[jobs.Job]) -> jobs.Job:
     [sweep] = [job for job in listed if job.name == worker.SWEEP]
     return sweep
+
+
+def clearing_away_documents(listed: list[jobs.Job]) -> jobs.Job:
+    [clearing] = [job for job in listed if job.name == worker.CLEAR_AWAY]
+    return clearing
 
 
 def giving_up_on_stale_turns(listed: list[jobs.Job]) -> jobs.Job:
@@ -135,18 +142,19 @@ async def a_turn(db: AsyncSession, *, heard_from: datetime) -> Turn:
     return begun.turn
 
 
-async def test_the_worker_runs_four_jobs_every_ten_minutes_one_every_hour_and_three_when_told_to(
+async def test_the_worker_runs_five_jobs_every_ten_minutes_one_every_hour_and_three_when_told_to(
     settings: Settings, clock: Any
 ) -> None:
-    """The fourth looks after the queue itself, and is given it. The fifth compares the
-    usage counters with the ledger, at five past each hour: off the ten-minute marks.
-    The sixth has no schedule: a turn defers it, once for a conversation. It is run again
-    after an error of its own, a title its model couldn't give for now: asked for again
-    after half a minute, two minutes, then ten. The seventh has none either: an upload
-    defers it, once for a document, and no error of it is worth another try. Nor has
-    the eighth: a document's reading defers it, then each of its runs while passages are
-    left, and a batch its model couldn't embed for now is embedded again after half a
-    minute, then five minutes."""
+    """The second clears away the documents no conversation holds. The fifth looks after
+    the queue itself, and is given it. The sixth compares the usage counters with the
+    ledger, at five past each hour: off the ten-minute marks. The seventh has no
+    schedule: a turn defers it, once for a conversation. It is run again after an error
+    of its own, a title its model couldn't give for now: asked for again after half a
+    minute, two minutes, then ten. The eighth has none either: an upload defers it, once
+    for a document, and no error of it is worth another try. Nor has the ninth: a
+    document's reading defers it, then each of its runs while passages are left, and a
+    batch its model couldn't embed for now is embedded again after half a minute, then
+    five minutes."""
     async with open_resources(settings) as resources:
         listed = worker.listed(resources, NO_MODELS, clock=lambda: clock.now)
 
@@ -160,6 +168,7 @@ async def test_the_worker_runs_four_jobs_every_ten_minutes_one_every_hour_and_th
     )
     assert [(job.name, job.every, job.with_queue, job.again) for job in listed] == [
         (worker.SWEEP, "*/10 * * * *", False, None),
+        (worker.CLEAR_AWAY, "*/10 * * * *", False, None),
         (worker.GIVE_UP, "*/10 * * * *", False, None),
         (worker.COUNT_MISSED, "*/10 * * * *", False, None),
         (worker.LOOK_AFTER_QUEUE, "*/10 * * * *", True, None),
@@ -168,6 +177,7 @@ async def test_the_worker_runs_four_jobs_every_ten_minutes_one_every_hour_and_th
         ("read-document", None, False, None),
         ("embed-document", None, False, embedded_again),
     ]
+    assert worker.CLEAR_AWAY == "clear-away-documents"
     assert titles.WRITE_TITLE == "write-title"
     assert documents.READ == "read-document"
     assert embedding.EMBED == "embed-document"
@@ -391,6 +401,66 @@ async def test_a_sweep_that_finds_nothing_says_nothing(
         await the_sweep(worker.listed(resources, NO_MODELS, clock=lambda: clock.now)).run()
 
     assert (await db.scalars(select(User.id))).all() == [guest.user_id]
+    assert [record for record in caplog.records if record.name == "actio.worker"] == []
+
+
+async def test_the_worker_clears_away_documents_no_conversation_holds_by_the_clock_it_was_given(
+    db: AsyncSession,
+    settings: Settings,
+    clock: Any,
+    work_through: Any,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The worker's clock is a century ahead here. By it two documents that no question
+    brought were uploaded an hour ago and longer, and by the machine's their upload is
+    still to come. A third was uploaded a minute short of the hour, and a fourth, older
+    than all of them, a conversation holds. The log says how many went, and no name."""
+    clock.now = datetime(2126, 11, 10, 12, 0, tzinfo=UTC)
+    _, guest = await sessions.start_guest_session(db, now=clock.now)
+    me = guest.user_id
+    cleared = {
+        await a_file(db, me, uploaded_at=clock.now - timedelta(hours=1)),
+        await a_file(db, me, uploaded_at=clock.now - timedelta(hours=2)),
+    }
+    recent = await a_file(db, me, uploaded_at=clock.now - timedelta(minutes=59))
+    held = await a_file(db, me, uploaded_at=clock.now - timedelta(days=1))
+    await brought(db, me, held)
+    await jobs.defer(db, worker.CLEAR_AWAY)
+    await db.commit()
+    caplog.set_level(logging.INFO, logger="actio.worker")
+
+    async with open_resources(settings) as resources:
+        clearing = clearing_away_documents(
+            worker.listed(resources, NO_MODELS, clock=lambda: clock.now)
+        )
+        # Run when it was deferred only, not by its schedule as well.
+        await work_through(dataclasses.replace(clearing, every=None))
+
+    left = set((await db.scalars(select(Document.id))).all())
+    assert left == {recent, held}
+    assert not left & cleared
+    said = [
+        (record.levelno, record.getMessage())
+        for record in caplog.records
+        if record.name == "actio.worker"
+    ]
+    assert said == [(logging.INFO, "cleared away documents no conversation holds: 2")]
+
+
+async def test_a_worker_that_clears_away_no_document_says_nothing(
+    db: AsyncSession, settings: Settings, clock: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Uploaded a minute short of an hour ago, and brought by no question yet."""
+    _, guest = await sessions.start_guest_session(db, now=clock.now)
+    unsent = await a_file(db, guest.user_id, uploaded_at=clock.now - timedelta(minutes=59))
+    caplog.set_level(logging.INFO, logger="actio.worker")
+
+    async with open_resources(settings) as resources:
+        await clearing_away_documents(
+            worker.listed(resources, NO_MODELS, clock=lambda: clock.now)
+        ).run()
+
+    assert (await db.scalars(select(Document.id))).all() == [unsent]
     assert [record for record in caplog.records if record.name == "actio.worker"] == []
 
 

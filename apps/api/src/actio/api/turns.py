@@ -188,7 +188,9 @@ class NewMessage(Described):
     """The ids of documents of yours the question brings, from `GET /api/documents`, at
     most 10, each once and each `ready`. The answer to it is found in their passages and
     in those of the documents earlier questions of its branch brought, and so are the
-    answers to the later questions of the branch. Left out: none."""
+    answers to the later questions of the branch. A document is kept while a
+    conversation of yours holds it, and deleted with the last such conversation you
+    delete. Left out: none."""
 
     @field_validator("documents")
     @classmethod
