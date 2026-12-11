@@ -91,6 +91,7 @@ nav = [
     { "0060. A document goes with the last conversation that holds it" = "adr/0060-a-document-goes-with-the-last-conversation-that-holds-it.md" },
     { "0061. Files are attached to a question in its box" = "adr/0061-files-are-attached-to-a-question-in-its-box.md" },
     { "0062. The page shows a question's files and its answer's passages" = "adr/0062-the-page-shows-the-files-a-question-brought-and-the-passages-its-answers-model-was-shown.md" },
+    { "0063. A passage's text is read from the API when its item is opened" = "adr/0063-a-passages-text-is-read-from-the-api-when-its-item-is-opened.md" },
     { "Template" = "adr/0000-template.md" },
   ] },
 ]
