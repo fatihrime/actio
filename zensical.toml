@@ -88,6 +88,7 @@ nav = [
     { "0057. A document's passages are embedded a batch a job" = "adr/0057-a-documents-passages-are-embedded-a-batch-a-job-and-compared-without-an-index.md" },
     { "0058. A turn answers from the documents attached on its branch" = "adr/0058-a-turn-answers-from-the-documents-attached-on-its-branch.md" },
     { "0059. A turn's record says the passages its model was shown" = "adr/0059-a-turns-record-says-the-passages-its-model-was-shown.md" },
+    { "0060. A document goes with the last conversation that holds it" = "adr/0060-a-document-goes-with-the-last-conversation-that-holds-it.md" },
     { "Template" = "adr/0000-template.md" },
   ] },
 ]

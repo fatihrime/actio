@@ -100,6 +100,8 @@ The file is the upload's body, as it is, and its name a header. The second-last 
 
 Which passages those were is in the turn's record, `passages`, from the stream's first line on, and in the conversation's read, `GET /api/conversations/{id}`, under each answer's `metadata.turn`: each with its number, its document's id and name, its page in a PDF and the headings above it, never its text. The read says under each question the documents it brought, `metadata.documents`. See [ADR 0059](adr/0059-a-turns-record-says-the-passages-its-model-was-shown.md).
 
+A document is kept while a conversation of yours holds it, one whose question brought it: deleting the last such conversation, `DELETE /api/conversations/{id}`, deletes the document too. One that no question has brought is deleted once an hour has passed since its upload, so send it with a question within the hour, or upload it again. `DELETE /api/documents/{id}` deletes one at any time. See [ADR 0060](adr/0060-a-document-goes-with-the-last-conversation-that-holds-it.md).
+
 Which models are offered is in `config/models.toml`: the file explains itself. To offer another model, or one on LM Studio or any other server that speaks OpenAI's API, edit it and run `make up` or `make dev` again. A mistake in the file stops the API from starting, with a line that says what is wrong. See [ADR 0013](adr/0013-the-models-on-offer-are-a-file.md).
 
 A server that writes several answers at the same time is told so in the same file, under its provider. Ollama started with `OLLAMA_NUM_PARALLEL=4`, for example:

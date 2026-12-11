@@ -672,3 +672,12 @@ The worker has an eighth job, `embed-document` (`embedding.EMBED`), and the thir
 - **It is safe to repeat and to run beside itself:** a vector is written only where its passage has none, under the document's row, and a run that wrote none defers none, so that two runs at once leave one next job.
 - **It takes its batch by a plain read,** where the scheduled jobs that work through rows take theirs `FOR UPDATE SKIP LOCKED`: no lock is held while the model works.
 - **What the log gets:** Procrastinate's lines for each run, two or three, with the document's id as the argument, and the job's own line when the document is `ready`, or for each failed try, by ids, kinds and counts.
+
+### 2026-12-11: a ninth job, the sixth with a schedule, clears away the documents no conversation holds
+
+The worker has a ninth job, `clear-away-documents` (`worker.CLEAR_AWAY`), the sixth with a schedule and the fifth on the ten-minute marks, `*/10 * * * *`, listed beside the sweep: it deletes a batch of the documents that no question's attachment names and that were uploaded an hour ago or longer, with their bytes and passages. A conversation's delete itself takes the documents its questions brought that no other conversation holds: this job is for a file uploaded and never sent, a failed one nobody deleted, and what a conversation's delete passed over. Why and how is in [ADR 0060](0060-a-document-goes-with-the-last-conversation-that-holds-it.md). Where this record counts the jobs on the ten-minute marks, four, as "the other four" of the revision of 2026-11-22, they are five now.
+
+- **What it takes:** a batch of 100 at most, the oldest uploads first, by a statement of its own that holds the documents' rows `FOR UPDATE SKIP LOCKED`, as the other jobs that work through rows do, and asks itself whether an attachment names them; then a second statement deletes those that no attachment names, asking again. It never waits for a row's lock: a document another transaction holds is left for its next run.
+- **What it needs:** the database alone, and the worker's clock, which it passes on as `now`.
+- **It is safe to repeat and to run beside itself,** as every handler has to be: what one run holds, another skips, and a document deleted is not found again.
+- **What the log gets:** Procrastinate's three lines for each run, 432 more a day, and the job's own line, with the count alone, only when it cleared some: `cleared away documents no conversation holds: 2`.
