@@ -211,11 +211,36 @@ export function returned(
   });
 }
 
-/** The ids of the rows' documents, in the rows' order: what a question names. */
+/** The ids of the rows' documents, in the rows' order: those of a question's own files.
+ * What a question names is `brought`'s, which may add an earlier question's to them. */
 export function idsOf(rows: readonly Attached[]): string[] {
   return rows.flatMap(({ stage }) =>
     stage.is === "kept" ? [stage.document.id] : [],
   );
+}
+
+/** The documents a question brings, in order: those of its own rows, in the rows' order,
+ * then those of the question it takes the place of, `replaced`, which got no answer,
+ * that it doesn't name yet, in their order, until there are `ATTACHED_AT_MOST`. The API
+ * answers a question from the documents attached on its own branch alone, and the new
+ * question begins a branch beside the one it takes the place of: named again, the
+ * earlier question's documents go on with it (ADR 0062). Past `ATTACHED_AT_MOST`, the
+ * last of those are left out. A question that follows an answer, or begins a
+ * conversation, takes no question's place, and brings its own files' alone. */
+export function brought(
+  rows: readonly Attached[],
+  replaced: readonly UploadedDocument[] = [],
+): UploadedDocument[] {
+  const own = rows.flatMap(({ stage }) =>
+    stage.is === "kept" ? [stage.document] : [],
+  );
+  const carried = replaced.filter(
+    ({ id }) => !own.some((mine) => mine.id === id),
+  );
+  return [
+    ...own,
+    ...carried.slice(0, Math.max(0, ATTACHED_AT_MOST - own.length)),
+  ];
 }
 
 /** `rows`, and after them a row for each of `files`, in their order, each made with a

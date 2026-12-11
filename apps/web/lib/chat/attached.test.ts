@@ -11,6 +11,7 @@ import {
   announced,
   ATTACHED_AT_MOST,
   blockedBy,
+  brought,
   conditionOf,
   deletable,
   followed,
@@ -410,6 +411,73 @@ describe("refusalOf", () => {
     expect(refusalOf(new TypeError("Failed to fetch"), read)).toEqual({
       why: "no-answer",
     });
+  });
+});
+
+describe("brought", () => {
+  /** The documents of a question that got no answer, as the conversation's read says
+   * them, by their ids alone: `D1`, `D2`… */
+  function earlier(count: number): UploadedDocument[] {
+    return Array.from({ length: count }, (_, at) =>
+      uploaded(`D${String(at + 1)}`, `earlier ${String(at + 1)}.md`, {
+        state: "ready",
+      }),
+    );
+  }
+
+  /** The ids of what a question brings. */
+  function ids(documents: readonly UploadedDocument[]): string[] {
+    return documents.map(({ id }) => id);
+  }
+
+  it("is a question's own files' documents, in the rows' order, where it takes no question's place", () => {
+    const rows = [
+      kept("b", B, { state: "ready" }),
+      kept("a", A, { state: "ready" }),
+    ];
+
+    expect(brought(rows)).toEqual([
+      uploaded(B, "b.md", { state: "ready" }),
+      uploaded(A, "a.md", { state: "ready" }),
+    ]);
+    expect(brought([])).toEqual([]);
+  });
+
+  it("names again those of the question it takes the place of, in their order, after its own", () => {
+    expect(ids(brought([], earlier(2)))).toEqual(["D1", "D2"]);
+    expect(
+      ids(brought([kept("a", A, { state: "ready" })], earlier(2))),
+    ).toEqual([A, "D1", "D2"]);
+  });
+
+  it("names a document that is both its own and the earlier question's once, where its own row has it", () => {
+    const both = uploaded("D2", "b.md", { state: "ready" });
+
+    expect(
+      ids(
+        brought(
+          [
+            kept("a", A, { state: "ready" }),
+            row("b", { is: "kept", document: both, looksBefore: 0 }),
+          ],
+          earlier(3),
+        ),
+      ),
+    ).toEqual([A, "D2", "D1", "D3"]);
+  });
+
+  it("names no more than a question brings: its own first, and of the earlier question's as many as there is room for", () => {
+    const own = Array.from({ length: ATTACHED_AT_MOST }, (_, at) =>
+      kept(`f${String(at)}`, `F${String(at)}`, { state: "ready" }),
+    );
+
+    expect(ids(brought(own, earlier(2)))).toEqual(idsOf(own));
+    expect(ids(brought(own.slice(0, 8), earlier(3)))).toEqual([
+      ...idsOf(own.slice(0, 8)),
+      "D1",
+      "D2",
+    ]);
+    expect(brought([], earlier(12))).toHaveLength(ATTACHED_AT_MOST);
   });
 });
 

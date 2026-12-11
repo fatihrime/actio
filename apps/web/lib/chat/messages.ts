@@ -1,7 +1,12 @@
 // A conversation's messages, in the shape the chat library keeps them.
 import type { UIMessage } from "ai";
 
-import type { MessageMetadata, StoredMessage, Turn } from "@/lib/api/client";
+import type {
+  MessageMetadata,
+  StoredMessage,
+  Turn,
+  UploadedDocument,
+} from "@/lib/api/client";
 
 /** What an answer's stream carries beside the answer's own words. The API writes these
  * chunks in `actio.api.ui_stream`. */
@@ -17,10 +22,19 @@ export interface ChatData extends Record<string, unknown> {
   waits: unknown;
 }
 
+/** What the page reads of a message's metadata: for an answer the turn that wrote it,
+ * for a question the documents it brought (ADR 0062). A stored message's metadata, as
+ * the API says it, is one: it says more, the message it follows, its versions and when
+ * it was written, which the page doesn't read. And so is a question made on the page,
+ * with the documents it brings alone: the page makes up nothing that the server alone
+ * knows of a message, until the next read of the conversation replaces it with the
+ * server's. */
+export type ChatMetadata = Pick<MessageMetadata, "turn" | "documents">;
+
 /** A message as the `ai` library holds it. Everything of Actio's own is under
- * `metadata`: the message it follows, its versions, and for an answer the turn that
- * wrote it. The API stores messages in this shape and streams answers into it. */
-export type ChatMessage = UIMessage<MessageMetadata, ChatData>;
+ * `metadata` (`ChatMetadata`). The API stores messages in this shape and streams answers
+ * into it. */
+export type ChatMessage = UIMessage<ChatMetadata, ChatData>;
 
 /** Messages as the API stores them, for the library to start from. */
 export function fromStored(messages: StoredMessage[]): ChatMessage[] {
@@ -66,4 +80,12 @@ export function hasContent(message: ChatMessage): boolean {
 /** The turn that wrote an answer, as far as the page knows. */
 export function turnOf(message: ChatMessage): Turn | null {
   return message.metadata?.turn ?? null;
+}
+
+/** The documents a question brought, in the order it named them, as far as the page
+ * knows: as the conversation's read says them, or, for a question just sent from the
+ * page, those it was sent naming. None for an answer, and for a question that brought
+ * none. */
+export function documentsOf(message: ChatMessage): readonly UploadedDocument[] {
+  return message.metadata?.documents ?? [];
 }

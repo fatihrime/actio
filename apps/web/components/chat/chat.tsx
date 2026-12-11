@@ -18,10 +18,16 @@ import { Notice, NoticeButton } from "@/components/notice";
 import { LimitReached, UsagePassed } from "@/components/usage/limit";
 import { ApiProblem, cancelTurn, getConversation } from "@/lib/api/client";
 import type { Conversation, Model, ModelTitle, Turn } from "@/lib/api/client";
-import { idsOf, useAttached } from "@/lib/chat/attached";
+import { brought, useAttached } from "@/lib/chat/attached";
 import type { Attached } from "@/lib/chat/attached";
 import { contextFill } from "@/lib/chat/context";
-import { fromStored, hasContent, hasWords, turnOf } from "@/lib/chat/messages";
+import {
+  documentsOf,
+  fromStored,
+  hasContent,
+  hasWords,
+  turnOf,
+} from "@/lib/chat/messages";
 import type { ChatMessage } from "@/lib/chat/messages";
 import {
   canRetry,
@@ -765,14 +771,29 @@ export function Chat({
     if (answer?.role === "assistant" && !hasContent(answer)) {
       before = before.slice(0, -1);
     }
-    if (before.at(-1)?.role === "user") {
+    const replaced = before.at(-1)?.role === "user" ? before.at(-1) : undefined;
+    if (replaced !== undefined) {
       before = before.slice(0, -1);
     }
     if (before !== messages) {
       setMessages(before);
     }
-    const body: TurnOptions = { ...options(), documents: idsOf(files) };
-    void sendMessage(question, { body });
+    // The documents it brings: its own files', and after them those of the question it
+    // takes the place of that it doesn't name yet. The server answers a question from
+    // the documents attached on its own branch alone, and the old question's stay on
+    // the old one's (ADR 0062). Its files are still the box's rows alone, which come back
+    // with its words (`sent`): the others are that question's, the server's. The list is
+    // what the question names, and what stands under it from its first draw, until the
+    // conversation is read again and the server's word replaces it.
+    const documents = brought(
+      files,
+      replaced === undefined ? [] : documentsOf(replaced),
+    );
+    const body: TurnOptions = {
+      ...options(),
+      documents: documents.map(({ id }) => id),
+    };
+    void sendMessage({ ...question, metadata: { documents } }, { body });
   }
 
   function retry() {

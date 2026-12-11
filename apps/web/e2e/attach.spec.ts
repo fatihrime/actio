@@ -5,8 +5,13 @@
 // stack show: that the chooser opens, that a file's bytes arrive, which no component
 // test can read (a file of the simulated page reaches its requests as "[object File]"),
 // and that the worker's word reaches the row. Every other case of a row, of Send and of
-// the deletes is components/chat/attached.test.tsx's. Each test is a guest of its own,
-// whom the stack lets keep 3 documents.
+// the deletes is components/chat/attached.test.tsx's. Then what the page shows of them
+// once they are sent (ADR 0062): the file under its question and the passages its
+// answer's model was shown under the answer, as the stack's turn recorded them, and read
+// again after a reload; and a question that takes the place of one stopped before its
+// first word, which names that one's file again. The other cases of those are
+// components/chat/attached.test.tsx's and components/chat/passages.test.tsx's. Each
+// test is a guest of its own, whom the stack lets keep 3 documents.
 import type { Locator } from "@playwright/test";
 
 import { expect, test } from "./chat";
@@ -16,6 +21,13 @@ import type { Chat } from "./chat";
  * once the stack's worker takes its job, as e2e/documents.spec.ts waits for it, inside
  * the 30 seconds Playwright gives a whole test. */
 const READ_WITHIN = { timeout: 20_000 };
+
+/** A file of two sections, a passage each, under a heading each: a question about the
+ * chain shares its words with the second, whose sentence it doesn't hold. */
+const CARE = Buffer.from(
+  "# Saddle\n\nThe saddle clamp of the Tern takes five newton metres.\n\n" +
+    "# Chain\n\nOil the chain of the Tern every month with a dry lubricant.\n",
+);
 
 /** Press "Attach files", and choose a file of `name` holding `content` in the chooser
  * it opens. */
@@ -38,6 +50,13 @@ function row(chat: Chat, name: string): Locator {
     .filter({ hasText: name });
 }
 
+/** The files under the questions on the page, each by its name. */
+function brought(chat: Chat): Locator {
+  return chat.page
+    .getByRole("list", { name: "Files with this question" })
+    .getByRole("listitem");
+}
+
 /** How many documents this page's guest has, as the API lists them, with the page's own
  * session. */
 async function kept(chat: Chat): Promise<number> {
@@ -47,20 +66,11 @@ async function kept(chat: Chat): Promise<number> {
   return listed.documents.length;
 }
 
-test("a file attached in the page is read, sent with the question, and its answer is written from it", async ({
+test("a file attached in the page is read, sent with the question, and its answer is written from it, the file under the question and the passages under the answer, also after a reload", async ({
   chat,
 }) => {
   await chat.open();
-  // Two sections, a passage each: the question shares its words with the second, whose
-  // sentence it doesn't hold.
-  await attach(
-    chat,
-    "Velora Tern care.md",
-    Buffer.from(
-      "# Saddle\n\nThe saddle clamp of the Tern takes five newton metres.\n\n" +
-        "# Chain\n\nOil the chain of the Tern every month with a dry lubricant.\n",
-    ),
-  );
+  await attach(chat, "Velora Tern care.md", CARE);
   // The keyboard is where the question is written.
   await expect(chat.box).toBeFocused();
   await expect(row(chat, "Velora Tern care.md")).toContainText(
@@ -83,6 +93,78 @@ test("a file attached in the page is read, sent with the question, and its answe
   await expect(
     chat.page.getByRole("list", { name: "Files attached" }),
   ).toBeHidden();
+
+  // It stands under its question, and under the answer one folded line says how many
+  // passages of it the model was shown, which opens to each: its number, as the answer
+  // names it, the file's name and the heading it is under. As the page sent the
+  // question, and as the server says it after a reload.
+  const line = chat.page.getByText("2 passages shown to the model", {
+    exact: true,
+  });
+  const passages = chat.page
+    .getByRole("list", { name: "Passages shown to the model" })
+    .getByRole("listitem");
+  for (const reloaded of [false, true]) {
+    if (reloaded) {
+      await chat.page.reload();
+      await expect(chat.answers).toContainText(
+        "How often must I oil my chain?",
+      );
+    }
+    await expect(brought(chat)).toHaveText(["Velora Tern care.md"]);
+    await expect(passages).toHaveCount(0);
+
+    await line.click();
+
+    await expect(passages).toHaveText([
+      "[1] Velora Tern care.md, Chain",
+      "[2] Velora Tern care.md, Saddle",
+    ]);
+  }
+});
+
+test("a question with a file stopped before its first word keeps the file under it, and the question that takes its place names it again, and is answered from it", async ({
+  chat,
+  page,
+}) => {
+  await chat.open();
+  await attach(chat, "Velora Tern care.md", CARE);
+  await expect(row(chat, "Velora Tern care.md")).toContainText(
+    "Ready",
+    READ_WITHIN,
+  );
+  // The model waits five seconds before it writes: the stop reaches its turn first.
+  await chat.ask("[[delay: 5]] How often must I oil my chain?");
+  // The conversation has its address once its answer's stream has begun: the server
+  // has the question.
+  await expect(page).toHaveURL(/\/c\//);
+
+  await chat.stop.click();
+
+  await expect(
+    page.getByText("This answer was stopped before it was finished."),
+  ).toBeVisible();
+  await expect(chat.answers).toHaveCount(0);
+  await expect(chat.questions).toHaveCount(1);
+  await expect(brought(chat)).toHaveText(["Velora Tern care.md"]);
+  // The file is the stopped question's: nothing came back into the box.
+  await expect(page.getByRole("list", { name: "Files attached" })).toBeHidden();
+
+  // Nothing attached: the question takes the other's place, and brings its file.
+  await chat.ask("How often must I oil my chain?");
+
+  // The fake model echoes the passage it was shown.
+  await expect(chat.answers).toContainText(
+    "Oil the chain of the Tern every month with a dry lubricant.",
+  );
+  await chat.answered();
+  await expect(chat.questions).toHaveText(["How often must I oil my chain?"]);
+  await expect(brought(chat)).toHaveText(["Velora Tern care.md"]);
+
+  // The server attached it to the new question.
+  await page.reload();
+  await expect(chat.questions).toHaveText(["How often must I oil my chain?"]);
+  await expect(brought(chat)).toHaveText(["Velora Tern care.md"]);
 });
 
 test("a file taken off is deleted at the API", async ({ chat }) => {

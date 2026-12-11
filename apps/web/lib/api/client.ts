@@ -26,6 +26,9 @@ export type ConversationList = Schemas["ConversationList"];
 export type StoredMessage = Schemas["MessageOut"];
 export type MessageMetadata = Schemas["MessageMetadata"];
 export type Turn = Schemas["TurnOut"];
+/** A passage of a document a turn's model was shown, as the turn's record says where
+ * it is from: never its text. */
+export type ShownPassage = Schemas["ShownPassage"];
 export type TurnRequest = Schemas["TurnRequest"];
 export type Usage = Schemas["UsageOut"];
 export type UsageWindow = Schemas["WindowOut"];

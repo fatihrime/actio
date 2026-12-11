@@ -8,10 +8,13 @@ import {
 } from "react";
 import type { ReactNode } from "react";
 
-import type { ModelTitle, Turn } from "@/lib/api/client";
+import { PaperclipIcon } from "@/components/icons";
+import type { ModelTitle, Turn, UploadedDocument } from "@/lib/api/client";
 import { figuresOf } from "@/lib/chat/figures";
-import { isBlank, turnOf } from "@/lib/chat/messages";
+import { documentsOf, isBlank, turnOf } from "@/lib/chat/messages";
 import type { ChatMessage } from "@/lib/chat/messages";
+import { passagesOf } from "@/lib/chat/passages";
+import type { PassagesSaid } from "@/lib/chat/passages";
 import { waitingBehind, waitsBehind } from "@/lib/chat/waits";
 
 // Its type alone: the code comes apart from the page, below.
@@ -188,25 +191,71 @@ export const Message = memo(function Message({
   if (message.role === "user") {
     // A question is shown as it was typed: someone who types a star means a star. Its
     // id is how the page finds it again, as the place where a reader left the
-    // conversation (follow.ts).
+    // conversation (follow.ts). The documents it brought stand after it, and the
+    // article stays the question's words (ADR 0062).
+    const documents = documentsOf(message);
     return (
-      <article
-        aria-label="You"
-        data-message-id={message.id}
-        className="flex justify-end"
-      >
-        <div className="max-w-[85%] rounded-2xl bg-muted px-4 py-2.5 wrap-break-word whitespace-pre-wrap forced-colors:border">
-          {message.parts.map((part, index) =>
-            part.type === "text" ? <span key={index}>{part.text}</span> : null,
-          )}
-        </div>
-      </article>
+      <>
+        <article
+          aria-label="You"
+          data-message-id={message.id}
+          className="flex justify-end"
+        >
+          <div className="max-w-[85%] rounded-2xl bg-muted px-4 py-2.5 wrap-break-word whitespace-pre-wrap forced-colors:border">
+            {message.parts.map((part, index) =>
+              part.type === "text" ? (
+                <span key={index}>{part.text}</span>
+              ) : null,
+            )}
+          </div>
+        </article>
+        {documents.length > 0 && <Brought documents={documents} />}
+      </>
     );
   }
   return <Answer message={message} writing={writing} />;
 });
 
-/** A model's answer: what it thought, its words, and what it took.
+/** The documents a question brought, under it, in the order it named them: as the
+ * conversation's read says them, or, for a question just sent, those it was sent naming
+ * (`documentsOf`). Each by its name, cut by the styles where it is long and whole in its
+ * `title`, as a row of the box says a file (`AttachedFiles`). Nothing can be done with
+ * a file here: no button, no link.
+ *
+ * Quiet, and the question's: at the right, as the question is, and close under it. It
+ * is the question's next sibling in the log, which puts `gap-6` between its children: a
+ * margin of less than nothing brings it to 8 px under the question's bubble, as the line
+ * of what an answer took is brought under its answer. Each file stands apart by its
+ * ground alone, which a line replaces where a system's colours take the place of the
+ * page's (app/globals.css). */
+function Brought({ documents }: { documents: readonly UploadedDocument[] }) {
+  return (
+    <ul
+      // A list without its marks is no list to Safari's screen reader unless it says so.
+      role="list"
+      aria-label="Files with this question"
+      // The log is a live region, which says what is added to it. This is no news: the
+      // person attached these files, and was told of each as it became ready.
+      aria-live="off"
+      className="-mt-4 ml-auto flex max-w-[85%] flex-wrap justify-end gap-1.5 text-xs text-muted-foreground"
+    >
+      {documents.map((document) => (
+        <li
+          key={document.id}
+          className="flex max-w-full min-w-0 items-center gap-1.5 rounded-md bg-muted px-2 py-1 forced-colors:border"
+        >
+          <PaperclipIcon />
+          <span className="truncate" title={document.name}>
+            {document.name}
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** A model's answer: what it thought, its words, the passages it was shown, and what it
+ * took.
  *
  * Until something of it is drawn, it says that it waits for the model, or, while its
  * stream says so, behind how many other answers it waits at its model's gate
@@ -219,8 +268,9 @@ export const Message = memo(function Message({
  * or as written when the wait ran out. It asks for the renderer as soon as it is on the
  * page, before its first word.
  *
- * What the answer took comes under it, after its article, once its words are shown and
- * its turn has ended, as its record says (`Took`, `Figures`): nothing of it while the
+ * The passages of documents its model was shown, and what the answer took, come under
+ * it, after its article and in that order, once its words are shown and its turn has
+ * ended, as its record says (`Took`, `Passages`, `Figures`): nothing of them while the
  * answer arrives, and for an answer that arrived here, a frame after its last words.
  *
  * An answer that is over and has nothing in it to read draws nothing at all. */
@@ -291,13 +341,16 @@ function Answer({
   );
 }
 
-/** What an answer took, once it is to be said: its words are shown, its turn has ended,
- * and, for an answer that arrived on this page, the frame with its last words has been
- * painted (`useSettled`, which says why). That wait is kept here, and not in `Answer`:
- * a frame later this is drawn again, and the answer's words are not. So are the models
- * on offer, which name the model that wrote the answer (`ModelsOnOffer`): read here,
- * they draw this again when they change, as when the list of models takes the place of
- * a stored conversation's own, and nothing else of the answer. */
+/** The passages an answer's model was shown, and what the answer took, once they are to
+ * be said: its words are shown, its turn has ended, and, for an answer that arrived on
+ * this page, the frame with its last words has been painted (`useSettled`, which says
+ * why). Both by that one wait, so that they come in the same frame, and neither waits
+ * for the other: a turn shown passages with no figure to say says the passages all the
+ * same. That wait is kept here, and not in `Answer`: a frame later this is drawn again,
+ * and the answer's words are not. So are the models on offer, which name the model that
+ * wrote the answer (`ModelsOnOffer`): read here, they draw this again when they change,
+ * as when the list of models takes the place of a stored conversation's own, and
+ * nothing else of the answer. */
 function Took({
   turn,
   writing,
@@ -309,9 +362,60 @@ function Took({
 }) {
   const settled = useSettled(writing);
   const models = use(ModelsOnOffer);
-  const figures =
-    settled && !waits && turn !== null ? figuresOf(turn, models) : [];
-  return figures.length > 0 ? <Figures figures={figures} /> : null;
+  const ended = settled && !waits ? turn : null;
+  const shown = ended === null ? null : passagesOf(ended);
+  const figures = ended === null ? [] : figuresOf(ended, models);
+  return (
+    <>
+      {shown !== null && <Passages said={shown} />}
+      {figures.length > 0 && <Figures figures={figures} />}
+    </>
+  );
+}
+
+/** The passages of documents an answer's model was shown, all of them, as its turn's
+ * record says them, whether or not the answer names them: nothing of the answer's words
+ * is read for them (`passagesOf`). One quiet line under the answer that says how many,
+ * folded, which opens to the list of them, in the record's order, each by its number as
+ * the answer writes it, its document's name and where in the document it is from. A
+ * document deleted since is named as the record names it.
+ *
+ * Folded at first, and opened and closed by the browser alone: no state of the page's,
+ * and no `open` that a render writes, so that drawing this again leaves it as the reader
+ * left it. Opening it changes what is inside it alone. Its line takes the keyboard as
+ * the browser gives it, and shows it as the page's other controls do.
+ *
+ * It is the answer's next sibling in the log, before what the answer took, and is
+ * brought close under its answer as that line is (`Figures`). A name or a heading wider
+ * than the line folds there, inside a word where one alone is wider: a name may be 255
+ * characters, and a heading 200, and the conversation never scrolls sideways. */
+function Passages({ said }: { said: PassagesSaid }) {
+  return (
+    <details
+      // The log is a live region, which says what is added to it. This is no news,
+      // as what the answer took isn't.
+      aria-live="off"
+      className="-mt-4 text-xs text-muted-foreground"
+    >
+      <summary className="w-fit cursor-pointer rounded-sm select-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
+        {said.summary}
+      </summary>
+      <ul
+        // A list without its marks is no list to Safari's screen reader unless it says
+        // so.
+        role="list"
+        aria-label="Passages shown to the model"
+        className="mt-1 flex flex-col gap-0.5"
+      >
+        {said.items.map((item) => (
+          <li key={item.number} className="wrap-anywhere">
+            <span className="font-medium">{item.number}</span> {item.name},{" "}
+            {item.from}
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
 }
 
 /** What an answer took, in one quiet line under it: how fast its model wrote, how long
@@ -319,8 +423,9 @@ function Took({
  * take it for another's (`figuresOf`). There for everyone, not on hover,
  * which a phone and a keyboard don't have. A list a screen reader names, with an item a
  * figure; the dots between them are drawn, and have nothing to say. It is the answer's
- * next sibling in the log, which puts `gap-6` between its children: a margin of less
- * than nothing brings it to 8 px under its answer, so that it reads as that answer's.
+ * next sibling in the log, or the passages' its model was shown (`Passages`), and the
+ * log puts `gap-6` between its children: a margin of less than nothing brings it to 8 px
+ * under what is before it, so that it reads as that answer's.
  *
  * An item goes to the next row whole when it doesn't fit beside the one before it. One
  * wider than the whole row, as a model's long title can make it, shrinks to the row,

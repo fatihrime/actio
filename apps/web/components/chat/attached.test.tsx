@@ -2,7 +2,9 @@
 // the fake API (tests/fake-api.ts): chosen in the browser's own chooser, uploaded one at
 // a time, read by the server, which the page looks at every second, sent with their
 // question, and deleted by the page when they won't be. What each row says, as plain
-// values, is lib/chat/attached.test.ts's.
+// values, is lib/chat/attached.test.ts's. Then, once the question is sent, its files
+// under it, and the documents a question names again in the place of one that got no
+// answer (ADR 0062).
 //
 // No test here can read a file's bytes from a request: a `File` of the simulated page
 // reaches Node's `Request` as the 13 bytes "[object File]", its headers as they were
@@ -11,7 +13,12 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
-import type { UploadedDocument } from "@/lib/api/client";
+import type {
+  Conversation,
+  StoredMessage,
+  Turn,
+  UploadedDocument,
+} from "@/lib/api/client";
 import { LOOK_EVERY_MS } from "@/lib/chat/attached";
 import { NOT_KEPT } from "@/lib/chat/outcomes";
 import { GIVEN_UP_AFTER_MS } from "@/lib/chat/turns";
@@ -34,6 +41,7 @@ import {
 } from "@/tests/fake-api";
 import type { Answer, Call, FakeApi } from "@/tests/fake-api";
 import { ask, open } from "@/tests/open";
+import { recorded, RECORDED } from "@/tests/recorded";
 
 const DOCUMENTS = "GET /api/documents";
 const UPLOAD = "POST /api/documents";
@@ -43,8 +51,10 @@ const CANCEL = "POST /api/conversations/*/turns/*/cancel";
 const CONVERSATION = "GET /api/conversations/*";
 const MODELS = "GET /api/models";
 
-const A = "01900000-0000-7000-8000-0000000000d1";
-const B = "01900000-0000-7000-8000-0000000000d2";
+// The documents of a.md and b.md: none of the recorded conversation's, which a question
+// that takes the place of its question names again (`RECORDED.manual`, `.notes`).
+const A = "01900000-0000-7000-8000-0000000000da";
+const B = "01900000-0000-7000-8000-0000000000db";
 const QUESTION = "How often do I oil the chain?";
 const TOO_MANY = "Too many messages in a short time. Try again in 40 seconds.";
 const NOT_A_KIND =
@@ -850,12 +860,14 @@ describe("Send, with files attached", () => {
   });
 });
 
-/** A guest who attached a.md and b.md, each read and ready, and is about to ask. The
- * turn, and the conversation's read, are the test's own. Nothing is set up to delete
- * them: once sent they are the server's, and the page deletes none. */
+/** A guest who attached a.md and b.md, each read and ready, and is about to ask, in a
+ * new chat or at the address `at`. The turn, and the conversation's read, are the
+ * test's own. Nothing is set up to delete them: once sent they are the server's, and
+ * the page deletes none. */
 async function bothReady(
   turn: Answer,
   conversation?: Answer,
+  at = "/",
 ): Promise<{ api: FakeApi; user: UserEvent }> {
   timersMovedByTheTest();
   const api = fakeApi()
@@ -876,7 +888,7 @@ async function bothReady(
   if (conversation !== undefined) {
     api.on(CONVERSATION, conversation);
   }
-  const user = open();
+  const user = open(at);
   await attach(user, file("a.md"), file("b.md"));
   await waitFor(() => {
     expect(rows()).toEqual([
@@ -1253,6 +1265,303 @@ describe("a question with files", () => {
       expect(rows()).toEqual([]);
     },
   );
+});
+
+/** What the list under a question is called, for a screen reader. */
+const FILES = "Files with this question";
+
+/** The recorded conversation whose question brought two documents, the manual and the
+ * notes, in that order, and whose answer's model was shown passages of both. */
+function withDocuments(): Conversation {
+  return JSON.parse(recorded("with_documents.json")) as Conversation;
+}
+
+/** That conversation's question, as its read says it, with its two documents. */
+function recordedQuestion(): StoredMessage {
+  const [asked] = withDocuments().messages;
+  if (asked === undefined) {
+    throw new Error("with_documents.json holds no question");
+  }
+  return asked;
+}
+
+/** That question alone, which got no answer: its turn `ended` so. */
+function leftUnanswered(ended: Turn): Conversation {
+  return conversation(RECORDED.conversation, [recordedQuestion()], ended);
+}
+
+/** The files a list under a question names, from the first. */
+function filesIn(list: HTMLElement): string[] {
+  return within(list)
+    .getAllByRole("listitem")
+    .map((item) => item.textContent);
+}
+
+/** The documents the turn's request `at` named, by their ids. */
+function namedIn(api: FakeApi, at = 0): unknown {
+  return (api.to(TURNS)[at]?.body as { message: { documents?: unknown } })
+    .message.documents;
+}
+
+describe("the files under a question", () => {
+  it("of a stored question are its next sibling, a list named for them, each file by its name, whole in its title, and its article holds its words alone", async () => {
+    fakeApi().on(CONVERSATION, () => json(200, withDocuments()));
+    open(`/c/${RECORDED.conversation}`);
+
+    const files = await screen.findByRole("list", { name: FILES });
+    const asked = screen.getByRole("article", { name: "You" });
+    expect(asked.nextElementSibling).toBe(files);
+    expect(asked.textContent).toBe("How often do I oil the chain?");
+    expect(filesIn(files)).toEqual(["Tern 3 manual.pdf", "notes.md"]);
+    for (const name of ["Tern 3 manual.pdf", "notes.md"]) {
+      // Cut by the styles where it is long, and whole in its title.
+      expect(within(files).getByText(name)).toHaveAttribute("title", name);
+    }
+    // Nothing can be done with a file there.
+    expect(within(files).queryAllByRole("button")).toEqual([]);
+    expect(within(files).queryAllByRole("link")).toEqual([]);
+    // The log says what is added to it, and this is no news: the person attached them.
+    expect(files).toHaveAttribute("aria-live", "off");
+    // The answer brought none, and says nothing of the sort.
+    expect(screen.getAllByRole("list", { name: FILES })).toHaveLength(1);
+  });
+
+  it("are no list where the question brought none: its next sibling is its answer, as before", async () => {
+    fakeApi().on(
+      CONVERSATION,
+      () =>
+        new Response(recorded("conversation.json"), {
+          headers: { "content-type": "application/json" },
+        }),
+    );
+    open(`/c/${RECORDED.conversation}`);
+
+    const answered = await screen.findByRole("article", { name: "Actio" });
+
+    expect(
+      screen.getByRole("article", { name: "You" }).nextElementSibling,
+    ).toBe(answered);
+    expect(screen.queryByRole("list", { name: FILES })).not.toBeInTheDocument();
+  });
+
+  it("of a question just sent stand under it before the server has answered, and the box has none", async () => {
+    const answering = later(() => streamed("answer.sse"));
+    const { user } = await bothReady(answering.answer);
+
+    await ask(user, QUESTION);
+
+    const files = await screen.findByRole("list", { name: FILES });
+    expect(
+      screen.getByRole("article", { name: "You" }).nextElementSibling,
+    ).toBe(files);
+    expect(filesIn(files)).toEqual(["a.md", "b.md"]);
+    expect(rows()).toEqual([]);
+
+    answering.release();
+
+    await screen.findByText("Echo: Why is the sky blue?");
+    expect(filesIn(screen.getByRole("list", { name: FILES }))).toEqual([
+      "a.md",
+      "b.md",
+    ]);
+  });
+
+  it("of a question that follows an answer are its own alone: it names none of the question before it", async () => {
+    const answering = later(() =>
+      streamed("answer.sse", "01900000-0000-7000-8000-000000000004"),
+    );
+    const api = fakeApi()
+      .on(CONVERSATION, () => json(200, withDocuments()))
+      .on(TURNS, answering.answer);
+    const user = open(`/c/${RECORDED.conversation}`);
+    await screen.findByRole("list", { name: FILES });
+
+    await ask(user, "And the saddle?");
+
+    await waitFor(() => {
+      expect(api.to(TURNS)).toHaveLength(1);
+    });
+    expect(api.to(TURNS)[0]?.body).toEqual({
+      message: {
+        id: expect.any(String) as unknown,
+        parts: [{ type: "text", text: "And the saddle?" }],
+      },
+      parent_id: RECORDED.answer,
+      thinking: false,
+    });
+    // The earlier question's list alone: the new one has none.
+    const [first, asked] = screen.getAllByRole("article", { name: "You" });
+    expect(screen.getAllByRole("list", { name: FILES })).toEqual([
+      first?.nextElementSibling,
+    ]);
+    expect(asked).toHaveTextContent("And the saddle?");
+
+    answering.release();
+
+    await screen.findByText("Echo: Why is the sky blue?");
+  });
+});
+
+// The API answers a question from the documents attached on its own branch alone, and a
+// question that takes the place of one that got no answer begins a branch beside that
+// one's: the page names that one's documents again (ADR 0062).
+describe("a question that takes the place of one that got no answer", () => {
+  it.each([
+    {
+      how: "failed",
+      ended: turn({ status: "failed", error: "model_error" }),
+    },
+    {
+      how: "was stopped",
+      ended: turn({ status: "stopped", finish_reason: null }),
+    },
+  ])(
+    "whose turn $how, as the conversation's read says it, names its documents again, which stand under the new question at once",
+    async ({ ended }) => {
+      const answering = later(() => streamed("answer.sse"));
+      const api = fakeApi()
+        .on(CONVERSATION, () => json(200, leftUnanswered(ended)))
+        .on(TURNS, answering.answer);
+      const user = open(`/c/${RECORDED.conversation}`);
+      await screen.findByRole("list", { name: FILES });
+
+      await ask(user, "How often is the chain oiled?");
+
+      await waitFor(() => {
+        expect(api.to(TURNS)).toHaveLength(1);
+      });
+      expect(api.to(TURNS)[0]?.body).toEqual({
+        message: {
+          id: expect.any(String) as unknown,
+          parts: [{ type: "text", text: "How often is the chain oiled?" }],
+          documents: [RECORDED.manual, RECORDED.notes],
+        },
+        // It takes the place of the conversation's first question.
+        parent_id: null,
+        thinking: false,
+      });
+      // Before the server has answered: the new question in the old one's place, its
+      // documents under it, and none of them a row of the box.
+      const asked = screen.getByRole("article", { name: "You" });
+      expect(asked).toHaveTextContent("How often is the chain oiled?");
+      const files = screen.getByRole("list", { name: FILES });
+      expect(asked.nextElementSibling).toBe(files);
+      expect(filesIn(files)).toEqual(["Tern 3 manual.pdf", "notes.md"]);
+      expect(rows()).toEqual([]);
+
+      answering.release();
+
+      await screen.findByText("Echo: Why is the sky blue?");
+    },
+  );
+
+  it("names its own files' documents first, then those of the question whose place it takes", async () => {
+    const answering = later(() => streamed("answer.sse"));
+    const { api, user } = await bothReady(
+      answering.answer,
+      () =>
+        json(
+          200,
+          leftUnanswered(turn({ status: "failed", error: "model_error" })),
+        ),
+      `/c/${RECORDED.conversation}`,
+    );
+
+    await ask(user, QUESTION);
+
+    await waitFor(() => {
+      expect(api.to(TURNS)).toHaveLength(1);
+    });
+    expect(namedIn(api)).toEqual([A, B, RECORDED.manual, RECORDED.notes]);
+    const asked = screen.getByRole("article", { name: "You" });
+    const files = screen.getByRole("list", { name: FILES });
+    expect(asked.nextElementSibling).toBe(files);
+    expect(filesIn(files)).toEqual([
+      "a.md",
+      "b.md",
+      "Tern 3 manual.pdf",
+      "notes.md",
+    ]);
+    expect(rows()).toEqual([]);
+
+    answering.release();
+
+    await screen.findByText("Echo: Why is the sky blue?");
+  });
+
+  it("and is refused brings its own files back alone: the earlier question's are no rows, stand under that question again, and are never deleted", async () => {
+    const { api, user } = await bothReady(
+      () => problem(429, TOO_MANY, { retry_after: 40 }),
+      () =>
+        json(
+          200,
+          leftUnanswered(turn({ status: "failed", error: "model_error" })),
+        ),
+      `/c/${RECORDED.conversation}`,
+    );
+    api.on(DELETE, () => nothing());
+
+    await ask(user, "How often is the chain oiled?");
+
+    // The server kept nothing of the new question: its words and its own two files are
+    // back, and the two it named again are no rows of the box.
+    await waitFor(() => {
+      expect(rows()).toEqual([
+        ["a.md", "Ready"],
+        ["b.md", "Ready"],
+      ]);
+    });
+    expect(namedIn(api)).toEqual([A, B, RECORDED.manual, RECORDED.notes]);
+    expect(box()).toHaveValue("How often is the chain oiled?");
+    // The read that followed shows the earlier question again, its files under it.
+    const asked = screen.getByRole("article", { name: "You" });
+    expect(asked).toHaveTextContent(QUESTION);
+    const files = screen.getByRole("list", { name: FILES });
+    expect(asked.nextElementSibling).toBe(files);
+    expect(filesIn(files)).toEqual(["Tern 3 manual.pdf", "notes.md"]);
+
+    await user.click(screen.getByRole("button", { name: "New chat" }));
+
+    // Left with their conversation, the page's own files are deleted, and those alone:
+    // the other two are the earlier question's, the server's.
+    await waitFor(() => {
+      expect(deleted(api)).toEqual([A, B]);
+    });
+    await settled();
+    expect(deleted(api)).toEqual([A, B]);
+  });
+
+  it("still the page's own, whose stream ended with no words and which nothing read since, names its documents again", async () => {
+    const answering = later(() =>
+      streamed("answer.sse", "01900000-0000-7000-8000-000000000004"),
+    );
+    // No read of the conversation is set up: one made would fail the test.
+    const { api, user } = await bothReady(() => streamed("no_words.sse"));
+    api.on(TURNS, () => streamed("no_words.sse"), answering.answer);
+    await ask(user, QUESTION);
+    expect(await screen.findByText("The model gave no answer.")).toBeVisible();
+
+    await ask(user, "How often is the chain oiled?");
+
+    await waitFor(() => {
+      expect(api.to(TURNS)).toHaveLength(2);
+    });
+    expect(namedIn(api, 0)).toEqual([A, B]);
+    expect(namedIn(api, 1)).toEqual([A, B]);
+    expect(
+      (api.to(TURNS)[1]?.body as { parent_id: unknown }).parent_id,
+    ).toBeNull();
+    const asked = screen.getByRole("article", { name: "You" });
+    expect(asked).toHaveTextContent("How often is the chain oiled?");
+    const files = screen.getByRole("list", { name: FILES });
+    expect(asked.nextElementSibling).toBe(files);
+    expect(filesIn(files)).toEqual(["a.md", "b.md"]);
+    expect(rows()).toEqual([]);
+
+    answering.release();
+
+    await screen.findByText("Echo: Why is the sky blue?");
+  });
 });
 
 describe("Remove", () => {

@@ -142,11 +142,8 @@ describe("turnRequest", () => {
     const question: ChatMessage = {
       id: "q1",
       role: "user",
-      metadata: {
-        parent_id: null,
-        created_at: "2026-11-10T12:00:00Z",
-        versions: [],
-      },
+      // What the page reads of a question: no turn, and the documents it brought.
+      metadata: { turn: null, documents: [] },
       parts: [
         { type: "text", text: "Hello", state: "done" },
         { type: "reasoning", text: "not the sender's to send" },
