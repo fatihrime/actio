@@ -82,7 +82,7 @@ curl --no-buffer --cookie "$jar" --header 'Content-Type: application/json' \
 
 The first command starts a guest session. The second starts a conversation, under an id made on the spot, and streams the answer as events. See [ADR 0014](adr/0014-turns-streamed-in-the-ai-sdks-format.md) for what they mean.
 
-A question can bring documents of yours, and is then answered from them. The page has no way to attach one yet, so for now this is the API's alone. With the session above: upload a file, a PDF, a Word file or plain text, ask where it is until it says `ready`, and name it with the question:
+A question can bring documents of yours, and is then answered from them. In the chat, press the paper clip beside Send, "Attach files", and choose one or more: each is uploaded at once, its row above the box says when Actio has read it, and Send waits until every file is ready. A file waits an hour for its question, and one you take off, or leave with its conversation, is deleted ([ADR 0061](adr/0061-files-are-attached-to-a-question-in-its-box.md)). A program does the same through the API. With the session above: upload a file, a PDF, a Word file or plain text, ask where it is until it says `ready`, and name it with the question:
 
 ```sh
 printf '# Chain\n\nOil the chain every month with a dry lubricant.\n' > handbook.md

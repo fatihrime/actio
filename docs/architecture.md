@@ -130,7 +130,7 @@ The next phases add:
 - **channels:** an assistant on Telegram, and a support bot on WhatsApp for a fictional bike shop, with a person able to take a conversation over;
 - **more of the chat, in the page:** an answered question edited, another answer asked for, and the versions of each to go between. The API does these already, each a new branch of the conversation's tree ([ADR 0012](adr/0012-conversations-as-a-tree-of-messages.md)), and the page has two cases of them today: a failed answer tried again, and a question that got no answer reworded.
 
-Of the first two, a question answered from your own documents is built in the API, its passages found and shown to the model, and where each is from kept with the answer's turn, though not yet offered by the page ([ADR 0058](adr/0058-a-turn-answers-from-the-documents-attached-on-its-branch.md), [ADR 0059](adr/0059-a-turns-record-says-the-passages-its-model-was-shown.md)); the rest is not built yet: see the [roadmap](https://github.com/fatihrime/actio#roadmap).
+Of the first two, a question answered from your own documents is built in the API, its passages found and shown to the model, and where each is from kept with the answer's turn ([ADR 0058](adr/0058-a-turn-answers-from-the-documents-attached-on-its-branch.md), [ADR 0059](adr/0059-a-turns-record-says-the-passages-its-model-was-shown.md)), and the page attaches files to a question, though it doesn't show the passages an answer was written from yet ([ADR 0061](adr/0061-files-are-attached-to-a-question-in-its-box.md)); the rest is not built yet: see the [roadmap](https://github.com/fatihrime/actio#roadmap).
 
 ## Repository layout
 
