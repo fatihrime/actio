@@ -1,0 +1,265 @@
+{
+  "knowledge_base": {
+    "en": {
+      "documents": 5,
+      "passages": 122
+    },
+    "tr": {
+      "documents": 5,
+      "passages": 123
+    }
+  },
+  "model": {
+    "name": "bge-m3",
+    "note": "Apple M1 Pro, 16 GB, Ollama 0.40.16",
+    "provider": "ollama",
+    "recorded": "2026-12-12"
+  },
+  "questions": {
+    "clear": 36,
+    "exact": 10,
+    "follow-up": 14
+  },
+  "rows": [
+    {
+      "kind": "all",
+      "language": "en",
+      "mrr": 0.7617,
+      "questions": 60,
+      "recall_at_1": 0.6667,
+      "recall_at_3": 0.8667,
+      "recall_at_6": 0.9167,
+      "way": "both"
+    },
+    {
+      "kind": "all",
+      "language": "en",
+      "mrr": 0.9283,
+      "questions": 60,
+      "recall_at_1": 0.9,
+      "recall_at_3": 0.95,
+      "recall_at_6": 0.9833,
+      "way": "vectors"
+    },
+    {
+      "kind": "all",
+      "language": "en",
+      "mrr": 0.4625,
+      "questions": 60,
+      "recall_at_1": 0.3667,
+      "recall_at_3": 0.5,
+      "recall_at_6": 0.6833,
+      "way": "words"
+    },
+    {
+      "kind": "clear",
+      "language": "en",
+      "mrr": 0.7972,
+      "questions": 36,
+      "recall_at_1": 0.6944,
+      "recall_at_3": 0.9167,
+      "recall_at_6": 0.9444,
+      "way": "both"
+    },
+    {
+      "kind": "clear",
+      "language": "en",
+      "mrr": 0.9398,
+      "questions": 36,
+      "recall_at_1": 0.9167,
+      "recall_at_3": 0.9722,
+      "recall_at_6": 0.9722,
+      "way": "vectors"
+    },
+    {
+      "kind": "clear",
+      "language": "en",
+      "mrr": 0.4866,
+      "questions": 36,
+      "recall_at_1": 0.3611,
+      "recall_at_3": 0.5556,
+      "recall_at_6": 0.75,
+      "way": "words"
+    },
+    {
+      "kind": "exact",
+      "language": "en",
+      "mrr": 0.9333,
+      "questions": 10,
+      "recall_at_1": 0.9,
+      "recall_at_3": 1.0,
+      "recall_at_6": 1.0,
+      "way": "both"
+    },
+    {
+      "kind": "exact",
+      "language": "en",
+      "mrr": 1.0,
+      "questions": 10,
+      "recall_at_1": 1.0,
+      "recall_at_3": 1.0,
+      "recall_at_6": 1.0,
+      "way": "vectors"
+    },
+    {
+      "kind": "exact",
+      "language": "en",
+      "mrr": 0.825,
+      "questions": 10,
+      "recall_at_1": 0.8,
+      "recall_at_3": 0.8,
+      "recall_at_6": 0.9,
+      "way": "words"
+    },
+    {
+      "kind": "follow-up",
+      "language": "en",
+      "mrr": 0.5476,
+      "questions": 14,
+      "recall_at_1": 0.4286,
+      "recall_at_3": 0.6429,
+      "recall_at_6": 0.7857,
+      "way": "both"
+    },
+    {
+      "kind": "follow-up",
+      "language": "en",
+      "mrr": 0.8476,
+      "questions": 14,
+      "recall_at_1": 0.7857,
+      "recall_at_3": 0.8571,
+      "recall_at_6": 1.0,
+      "way": "vectors"
+    },
+    {
+      "kind": "follow-up",
+      "language": "en",
+      "mrr": 0.1417,
+      "questions": 14,
+      "recall_at_1": 0.0714,
+      "recall_at_3": 0.1429,
+      "recall_at_6": 0.3571,
+      "way": "words"
+    },
+    {
+      "kind": "all",
+      "language": "tr",
+      "mrr": 0.8131,
+      "questions": 60,
+      "recall_at_1": 0.7,
+      "recall_at_3": 0.9333,
+      "recall_at_6": 0.9833,
+      "way": "both"
+    },
+    {
+      "kind": "all",
+      "language": "tr",
+      "mrr": 0.9367,
+      "questions": 60,
+      "recall_at_1": 0.9167,
+      "recall_at_3": 0.9333,
+      "recall_at_6": 1.0,
+      "way": "vectors"
+    },
+    {
+      "kind": "all",
+      "language": "tr",
+      "mrr": 0.5117,
+      "questions": 60,
+      "recall_at_1": 0.4333,
+      "recall_at_3": 0.6,
+      "recall_at_6": 0.65,
+      "way": "words"
+    },
+    {
+      "kind": "clear",
+      "language": "tr",
+      "mrr": 0.831,
+      "questions": 36,
+      "recall_at_1": 0.7222,
+      "recall_at_3": 0.9444,
+      "recall_at_6": 1.0,
+      "way": "both"
+    },
+    {
+      "kind": "clear",
+      "language": "tr",
+      "mrr": 0.9593,
+      "questions": 36,
+      "recall_at_1": 0.9444,
+      "recall_at_3": 0.9722,
+      "recall_at_6": 1.0,
+      "way": "vectors"
+    },
+    {
+      "kind": "clear",
+      "language": "tr",
+      "mrr": 0.4963,
+      "questions": 36,
+      "recall_at_1": 0.3889,
+      "recall_at_3": 0.6389,
+      "recall_at_6": 0.6667,
+      "way": "words"
+    },
+    {
+      "kind": "exact",
+      "language": "tr",
+      "mrr": 0.9333,
+      "questions": 10,
+      "recall_at_1": 0.9,
+      "recall_at_3": 1.0,
+      "recall_at_6": 1.0,
+      "way": "both"
+    },
+    {
+      "kind": "exact",
+      "language": "tr",
+      "mrr": 1.0,
+      "questions": 10,
+      "recall_at_1": 1.0,
+      "recall_at_3": 1.0,
+      "recall_at_6": 1.0,
+      "way": "vectors"
+    },
+    {
+      "kind": "exact",
+      "language": "tr",
+      "mrr": 0.8667,
+      "questions": 10,
+      "recall_at_1": 0.8,
+      "recall_at_3": 0.9,
+      "recall_at_6": 1.0,
+      "way": "words"
+    },
+    {
+      "kind": "follow-up",
+      "language": "tr",
+      "mrr": 0.681,
+      "questions": 14,
+      "recall_at_1": 0.5,
+      "recall_at_3": 0.8571,
+      "recall_at_6": 0.9286,
+      "way": "both"
+    },
+    {
+      "kind": "follow-up",
+      "language": "tr",
+      "mrr": 0.8333,
+      "questions": 14,
+      "recall_at_1": 0.7857,
+      "recall_at_3": 0.7857,
+      "recall_at_6": 1.0,
+      "way": "vectors"
+    },
+    {
+      "kind": "follow-up",
+      "language": "tr",
+      "mrr": 0.2976,
+      "questions": 14,
+      "recall_at_1": 0.2857,
+      "recall_at_3": 0.2857,
+      "recall_at_6": 0.3571,
+      "way": "words"
+    }
+  ]
+}

@@ -53,6 +53,7 @@ testpaths = [
     "deploy/tests",
     "scripts/tests",
     "evals/agents/tests",
+    "evals/retrieval/tests",
 ]
 # importlib mode lets test files in different packages share names.
 addopts = ["--import-mode=importlib", "-ra"]

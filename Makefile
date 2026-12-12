@@ -6,7 +6,7 @@ export NEXT_TELEMETRY_DISABLED := 1
 # `make dev` layers the development overlay on top of compose.yaml.
 DEV_COMPOSE := docker compose --file compose.yaml --file compose.dev.yaml
 
-.PHONY: help doctor bootstrap install up dev down smoke migration plan openapi docs check lint fmt test test-live test-cloud e2e build demo-record preflight eval-agents
+.PHONY: help doctor bootstrap install up dev down smoke migration plan openapi docs check lint fmt test test-live test-cloud e2e build demo-record preflight eval-agents eval-retrieval
 
 help: ## List available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | \
@@ -162,6 +162,17 @@ preflight: ## Check the cloud providers' keys and models, and hold the models fi
 # evals/agents/README.md.
 eval-agents: ## Run the coding agents by their recipes on the eval's tasks, through the running stack's gateway, with the key in ACTIO_API_KEY
 	uv run python -m evals.agents $(args)
+
+# Not part of `make check`, whose tests hold its figures: it scores the product's search
+# on the knowledge base in evals/retrieval/kb, with the vectors recorded in
+# evals/retrieval/vectors, and writes evals/retrieval/results and RESULTS.md. It needs
+# Docker, for a throwaway Postgres it starts and removes, or a server named with
+# args="--postgres URL". args=--record embeds every text again with the models file's
+# model that embeds, on Ollama for the shipped file, and writes the vectors anew. It
+# reads no .env: name another models file with args="--models-file PATH". Arguments go in
+# `args`, such as args=--misses: args=--help lists them. See evals/retrieval/README.md.
+eval-retrieval: ## Score the product's search on the eval's knowledge base and questions, from recorded vectors
+	uv run python -m evals.retrieval $(args)
 
 # Created once and never overwritten: Postgres keeps the password it started with.
 .env:

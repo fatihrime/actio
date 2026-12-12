@@ -1,0 +1,665 @@
+# The retrieval eval's questions: each asked in English and in Turkish, with the section
+# of the knowledge base (kb/velora/) that answers it in each language. See README.md.
+#
+# An entry:
+#
+#   id        a name of its own, as `--misses` prints it
+#   kind      "clear", a question that names what it asks about; "exact", one whose only
+#             handle is a code as the knowledge base writes it; or "follow-up", one that
+#             names its subject only in the questions before it
+#   en.asked  the question, as a customer would ask it
+#   en.before for a follow-up, the questions before it, oldest first, as a conversation
+#             reads; none for another kind
+#   en.document, en.heading
+#             the section that answers it: a document of the knowledge base, by its
+#             language's folder and its file's name, and the heading path of its passages,
+#             exactly as the product's reader makes it
+#
+# and the same under tr. Each question is answered by exactly one section in each
+# language.
+
+# --- Clear: the models -------------------------------------------------------------------
+
+[[question]]
+id = "ondra-frame-for-162"
+kind = "clear"
+en.asked = "I'm 1.62 m tall. Which frame of the Ondra should I order?"
+en.document = "en/1-models.md"
+en.heading = "Velora Cycles: the models > Ondra, the road bike > Frame and sizes"
+tr.asked = "Boyum 1,62 m. Ondra'nın hangi kadrosunu sipariş etmeliyim?"
+tr.document = "tr/1-modeller.md"
+tr.heading = "Velora Cycles: modeller > Ondra, yol bisikleti > Kadro ve bedenler"
+
+[[question]]
+id = "minik-for-six-year-old"
+kind = "clear"
+en.asked = "My daughter turns six next month. Which Minik will fit her?"
+en.document = "en/1-models.md"
+en.heading = "Velora Cycles: the models > Minik, the children's bike > Frame and sizes"
+tr.asked = "Kızım gelecek ay altı yaşına giriyor. Hangi Minik ona uyar?"
+tr.document = "tr/1-modeller.md"
+tr.heading = "Velora Cycles: modeller > Minik, çocuk bisikleti > Kadro ve bedenler"
+
+[[question]]
+id = "tarvo-gearing-and-stopping"
+kind = "clear"
+en.asked = "How many gears does the Tarvo have, and what stops it?"
+en.document = "en/1-models.md"
+en.heading = "Velora Cycles: the models > Tarvo, the trekking bike > Gears and brakes"
+tr.asked = "Tarvo'nun kaç vitesi var, nasıl bir fren sistemiyle geliyor?"
+tr.document = "tr/1-modeller.md"
+tr.heading = "Velora Cycles: modeller > Tarvo, tur bisikleti > Vites ve frenler"
+
+[[question]]
+id = "lumo-with-discs"
+kind = "clear"
+en.asked = "Can I get the Lumo with disc brakes?"
+en.document = "en/1-models.md"
+en.heading = "Velora Cycles: the models > Lumo, the city bike > Gears and brakes"
+tr.asked = "Lumo'yu disk frenli alabilir miyim?"
+tr.document = "tr/1-modeller.md"
+tr.heading = "Velora Cycles: modeller > Lumo, şehir bisikleti > Vites ve frenler"
+
+[[question]]
+id = "plio-up-the-stairs"
+kind = "clear"
+en.asked = "Is the Plio light enough to carry up to my fourth-floor flat?"
+en.document = "en/1-models.md"
+en.heading = "Velora Cycles: the models > Plio, the folding bike > Weight and load"
+tr.asked = "Plio'yu dördüncü kattaki daireme elimde taşıyabilir miyim, yeterince hafif mi?"
+tr.document = "tr/1-modeller.md"
+tr.heading = "Velora Cycles: modeller > Plio, katlanır bisiklet > Ağırlık ve yük"
+
+[[question]]
+id = "kalder-camping-gear"
+kind = "clear"
+en.asked = "How much gear can I strap to the Kalder for a week of camping?"
+en.document = "en/1-models.md"
+en.heading = "Velora Cycles: the models > Kalder, the gravel bike > Weight and load"
+tr.asked = "Bir haftalık kamp için Kalder'e ne kadar eşya yükleyebilirim?"
+tr.document = "tr/1-modeller.md"
+tr.heading = "Velora Cycles: modeller > Kalder, gravel bisikleti > Ağırlık ve yük"
+
+[[question]]
+id = "bavo-two-children"
+kind = "clear"
+en.asked = "Can my two kids, aged three and five, ride together in the Bavo's box?"
+en.document = "en/1-models.md"
+en.heading = "Velora Cycles: the models > Bavo, the cargo bike > Weight and load"
+tr.asked = "Üç ve beş yaşındaki iki çocuğum Bavo'nun kasasında birlikte gidebilir mi?"
+tr.document = "tr/1-modeller.md"
+tr.heading = "Velora Cycles: modeller > Bavo, kargo bisikleti > Ağırlık ve yük"
+
+[[question]]
+id = "torvik-what-to-pay"
+kind = "clear"
+en.asked = "What would I pay for a Torvik?"
+en.document = "en/1-models.md"
+en.heading = "Velora Cycles: the models > Torvik, the mountain bike > Price and colours"
+tr.asked = "Bir Torvik için ne kadar ödemem gerekir?"
+tr.document = "tr/1-modeller.md"
+tr.heading = "Velora Cycles: modeller > Torvik, dağ bisikleti > Fiyat ve renkler"
+
+[[question]]
+id = "lumo-in-green"
+kind = "clear"
+en.asked = "Is the Lumo sold in a green colour?"
+en.document = "en/1-models.md"
+en.heading = "Velora Cycles: the models > Lumo, the city bike > Price and colours"
+tr.asked = "Lumo'nun yeşil rengi var mı?"
+tr.document = "tr/1-modeller.md"
+tr.heading = "Velora Cycles: modeller > Lumo, şehir bisikleti > Fiyat ve renkler"
+
+[[question]]
+id = "torvik-wheel-size"
+kind = "clear"
+en.asked = "Which wheel size does the Torvik ride on?"
+en.document = "en/1-models.md"
+en.heading = "Velora Cycles: the models > Torvik, the mountain bike > Frame and sizes"
+tr.asked = "Torvik hangi tekerlek ölçüsüyle geliyor?"
+tr.document = "tr/1-modeller.md"
+tr.heading = "Velora Cycles: modeller > Torvik, dağ bisikleti > Kadro ve bedenler"
+
+[[question]]
+id = "ondra-how-heavy"
+kind = "clear"
+en.asked = "How heavy is the Ondra?"
+en.document = "en/1-models.md"
+en.heading = "Velora Cycles: the models > Ondra, the road bike > Weight and load"
+tr.asked = "Ondra kaç kilo?"
+tr.document = "tr/1-modeller.md"
+tr.heading = "Velora Cycles: modeller > Ondra, yol bisikleti > Ağırlık ve yük"
+
+[[question]]
+id = "bavo-brakes"
+kind = "clear"
+en.asked = "What kind of brakes are on the Bavo cargo bike?"
+en.document = "en/1-models.md"
+en.heading = "Velora Cycles: the models > Bavo, the cargo bike > Gears and brakes"
+tr.asked = "Bavo kargo bisikletinde ne tür frenler var?"
+tr.document = "tr/1-modeller.md"
+tr.heading = "Velora Cycles: modeller > Bavo, kargo bisikleti > Vites ve frenler"
+
+# --- Clear: warranty and returns ---------------------------------------------------------
+
+[[question]]
+id = "frame-cracks-after-six-years"
+kind = "clear"
+en.asked = "If my frame cracks after six years, are you still responsible for it?"
+en.document = "en/2-warranty-and-returns.md"
+en.heading = "Velora Cycles: warranty and returns > Warranty > Frames and forks"
+tr.asked = "Kadrom altı yıl sonra çatlarsa hâlâ sizin sorumluluğunuzda mı?"
+tr.document = "tr/2-garanti-ve-iade.md"
+tr.heading = "Velora Cycles: garanti ve iade > Garanti > Kadrolar ve çatallar"
+
+[[question]]
+id = "worn-pads-for-free"
+kind = "clear"
+en.asked = "Will you replace my brake pads for free when they are worn down?"
+en.document = "en/2-warranty-and-returns.md"
+en.heading = "Velora Cycles: warranty and returns > Warranty > What the warranty doesn't cover"
+tr.asked = "Fren balatalarım aşınınca ücretsiz değiştiriyor musunuz?"
+tr.document = "tr/2-garanti-ve-iade.md"
+tr.heading = "Velora Cycles: garanti ve iade > Garanti > Garantinin kapsamadıkları"
+
+[[question]]
+id = "where-is-the-frame-number"
+kind = "clear"
+en.asked = "Where on the bike can I read its frame number?"
+en.document = "en/2-warranty-and-returns.md"
+en.heading = "Velora Cycles: warranty and returns > Warranty > The serial number"
+tr.asked = "Bisikletin kadro numarasını nerede okuyabilirim?"
+tr.document = "tr/2-garanti-ve-iade.md"
+tr.heading = "Velora Cycles: garanti ve iade > Garanti > Seri numarası"
+
+[[question]]
+id = "changed-my-mind-after-a-week"
+kind = "clear"
+en.asked = "I've had my new bike for a week and changed my mind. Can I send it back?"
+en.document = "en/2-warranty-and-returns.md"
+en.heading = "Velora Cycles: warranty and returns > Returns > Returning a bike within 30 days"
+tr.asked = "Yeni bisikletim bir haftadır bende ve vazgeçtim. Geri gönderebilir miyim?"
+tr.document = "tr/2-garanti-ve-iade.md"
+tr.heading = "Velora Cycles: garanti ve iade > İadeler > Bir bisikleti 30 gün içinde iade etmek"
+
+[[question]]
+id = "money-back-when"
+kind = "clear"
+en.asked = "After you receive my returned bike, when will I see my money?"
+en.document = "en/2-warranty-and-returns.md"
+en.heading = "Velora Cycles: warranty and returns > Returns > Refunds"
+tr.asked = "İade ettiğim bisiklet size ulaştıktan sonra paramı ne zaman alırım?"
+tr.document = "tr/2-garanti-ve-iade.md"
+tr.heading = "Velora Cycles: garanti ve iade > İadeler > Para iadesi"
+
+[[question]]
+id = "broke-the-frame-in-a-crash"
+kind = "clear"
+en.asked = "I crashed and my frame is broken. Is there any help from you?"
+en.document = "en/2-warranty-and-returns.md"
+en.heading = "Velora Cycles: warranty and returns > Warranty > Crash replacement"
+tr.asked = "Kaza yaptım ve kadrom kırıldı. Sizden bir yardım var mı?"
+tr.document = "tr/2-garanti-ve-iade.md"
+tr.heading = "Velora Cycles: garanti ve iade > Garanti > Kaza sonrası kadro değişimi"
+
+# --- Clear: service and maintenance ------------------------------------------------------
+
+[[question]]
+id = "first-inspection"
+kind = "clear"
+en.asked = "When should my new bike go in for its first inspection, and do I pay for it?"
+en.document = "en/3-service-and-maintenance.md"
+en.heading = "Velora Cycles: service and maintenance > The first check-up"
+tr.asked = "Yeni bisikletimi ilk muayeneye ne zaman götürmeliyim, ücretli mi?"
+tr.document = "tr/3-servis-ve-bakim.md"
+tr.heading = "Velora Cycles: servis ve bakım > İlk kontrol"
+
+[[question]]
+id = "how-often-to-lubricate"
+kind = "clear"
+en.asked = "How often does my chain need lubricating?"
+en.document = "en/3-service-and-maintenance.md"
+en.heading = "Velora Cycles: service and maintenance > The chain > Cleaning and oiling the chain"
+tr.asked = "Zincire ne kadar sık yağ sürmem gerekiyor?"
+tr.document = "tr/3-servis-ve-bakim.md"
+tr.heading = "Velora Cycles: servis ve bakım > Zincir > Zinciri temizlemek ve yağlamak"
+
+[[question]]
+id = "road-tyres-how-hard"
+kind = "clear"
+en.asked = "How hard should I pump my road bike's tyres?"
+en.document = "en/3-service-and-maintenance.md"
+en.heading = "Velora Cycles: service and maintenance > Tyres > Tyre pressure"
+tr.asked = "Yol bisikletimin lastiklerini ne kadar sert şişirmeliyim?"
+tr.document = "tr/3-servis-ve-bakim.md"
+tr.heading = "Velora Cycles: servis ve bakım > Lastikler > Lastik basıncı"
+
+[[question]]
+id = "jet-washer"
+kind = "clear"
+en.asked = "Is it OK to blast my bike with a jet washer?"
+en.document = "en/3-service-and-maintenance.md"
+en.heading = "Velora Cycles: service and maintenance > Cleaning your bike"
+tr.asked = "Bisikletimi tazyikli suyla yıkasam olur mu?"
+tr.document = "tr/3-servis-ve-bakim.md"
+tr.heading = "Velora Cycles: servis ve bakım > Bisikletinizi temizlemek"
+
+[[question]]
+id = "handlebar-bolts-newton-metres"
+kind = "clear"
+en.asked = "How many newton metres for the bolts that hold my handlebar?"
+en.document = "en/3-service-and-maintenance.md"
+en.heading = "Velora Cycles: service and maintenance > Torque settings"
+tr.asked = "Gidonumu tutan cıvataları kaç newtonmetreyle sıkmalıyım?"
+tr.document = "tr/3-servis-ve-bakim.md"
+tr.heading = "Velora Cycles: servis ve bakım > Sıkma torkları"
+
+[[question]]
+id = "hydraulic-brakes-new-oil"
+kind = "clear"
+en.asked = "How often do hydraulic brakes need new oil?"
+en.document = "en/3-service-and-maintenance.md"
+en.heading = "Velora Cycles: service and maintenance > Brakes > Bleeding hydraulic brakes"
+tr.asked = "Hidrolik frenlerin yağı ne sıklıkla değişmeli?"
+tr.document = "tr/3-servis-ve-bakim.md"
+tr.heading = "Velora Cycles: servis ve bakım > Frenler > Hidrolik frenlerin havasını almak"
+
+# --- Clear: orders and delivery ----------------------------------------------------------
+
+[[question]]
+id = "in-stock-how-many-days"
+kind = "clear"
+en.asked = "If the bike I want is in stock, how many days until it's at my door?"
+en.document = "en/4-orders-and-delivery.md"
+en.heading = "Velora Cycles: orders and delivery > Delivery > Delivery times"
+tr.asked = "İstediğim bisiklet stoktaysa kapıma kaç günde gelir?"
+tr.document = "tr/4-siparis-ve-teslimat.md"
+tr.heading = "Velora Cycles: sipariş ve teslimat > Teslimat > Teslimat süreleri"
+
+[[question]]
+id = "pay-bit-by-bit"
+kind = "clear"
+en.asked = "Can I pay for a bike bit by bit over a few months?"
+en.document = "en/4-orders-and-delivery.md"
+en.heading = "Velora Cycles: orders and delivery > Payment > Paying in instalments"
+tr.asked = "Bir bisikletin parasını birkaç aya bölerek ödeyebilir miyim?"
+tr.document = "tr/4-siparis-ve-teslimat.md"
+tr.heading = "Velora Cycles: sipariş ve teslimat > Ödeme > Taksitle ödeme"
+
+[[question]]
+id = "shipping-for-400"
+kind = "clear"
+en.asked = "Do I pay anything for having a €400 order delivered?"
+en.document = "en/4-orders-and-delivery.md"
+en.heading = "Velora Cycles: orders and delivery > Delivery > Delivery costs"
+tr.asked = "400 €'luk bir siparişin teslimatı için bir şey ödüyor muyum?"
+tr.document = "tr/4-siparis-ve-teslimat.md"
+tr.heading = "Velora Cycles: sipariş ve teslimat > Teslimat > Teslimat ücretleri"
+
+[[question]]
+id = "izmir-on-saturday"
+kind = "clear"
+en.asked = "Until what time is the İzmir shop open on Saturday?"
+en.document = "en/4-orders-and-delivery.md"
+en.heading = "Velora Cycles: orders and delivery > Our shops > İzmir"
+tr.asked = "İzmir mağazası cumartesi saat kaça kadar açık?"
+tr.document = "tr/4-siparis-ve-teslimat.md"
+tr.heading = "Velora Cycles: sipariş ve teslimat > Mağazalarımız > İzmir"
+
+[[question]]
+id = "wrong-colour-ordered"
+kind = "clear"
+en.asked = "I ordered the wrong colour yesterday. Can I still switch it?"
+en.document = "en/4-orders-and-delivery.md"
+en.heading = "Velora Cycles: orders and delivery > Changing or cancelling an order > Changing an order"
+tr.asked = "Dün yanlış renk sipariş ettim. Hâlâ değiştirebilir miyim?"
+tr.document = "tr/4-siparis-ve-teslimat.md"
+tr.heading = "Velora Cycles: sipariş ve teslimat > Siparişi değiştirmek ya da iptal etmek > Siparişi değiştirmek"
+
+[[question]]
+id = "fetch-it-from-a-shop"
+kind = "clear"
+en.asked = "Can I order online and fetch the bike from a shop myself?"
+en.document = "en/4-orders-and-delivery.md"
+en.heading = "Velora Cycles: orders and delivery > Collecting in a shop"
+tr.asked = "İnternetten sipariş verip bisikleti mağazadan kendim alabilir miyim?"
+tr.document = "tr/4-siparis-ve-teslimat.md"
+tr.heading = "Velora Cycles: sipariş ve teslimat > Mağazadan teslim almak"
+
+# --- Clear: e-bikes ----------------------------------------------------------------------
+
+[[question]]
+id = "ervo-tour-kilometres"
+kind = "clear"
+en.asked = "How many kilometres will the Ervo Tour do on a full battery?"
+en.document = "en/5-e-bikes.md"
+en.heading = "Velora Cycles: e-bikes > The electric models > Ervo Tour"
+tr.asked = "Ervo Tour dolu bir bataryayla kaç kilometre gider?"
+tr.document = "tr/5-elektrikli-bisikletler.md"
+tr.heading = "Velora Cycles: elektrikli bisikletler > Elektrikli modeller > Ervo Tour"
+
+[[question]]
+id = "empty-battery-fill-time"
+kind = "clear"
+en.asked = "How long does an empty battery take to fill up again?"
+en.document = "en/5-e-bikes.md"
+en.heading = "Velora Cycles: e-bikes > The battery > Charging"
+tr.asked = "Boş bir bataryanın yeniden dolması ne kadar sürer?"
+tr.document = "tr/5-elektrikli-bisikletler.md"
+tr.heading = "Velora Cycles: elektrikli bisikletler > Batarya > Şarj etmek"
+
+[[question]]
+id = "fly-with-the-e-bike"
+kind = "clear"
+en.asked = "Can I fly with my e-bike for a holiday?"
+en.document = "en/5-e-bikes.md"
+en.heading = "Velora Cycles: e-bikes > Carrying an e-bike"
+tr.asked = "Tatile elektrikli bisikletimle uçakla gidebilir miyim?"
+tr.document = "tr/5-elektrikli-bisikletler.md"
+tr.heading = "Velora Cycles: elektrikli bisikletler > Elektrikli bisikleti taşımak"
+
+[[question]]
+id = "less-far-in-the-cold"
+kind = "clear"
+en.asked = "Why does my e-bike go so much less far in the cold months?"
+en.document = "en/5-e-bikes.md"
+en.heading = "Velora Cycles: e-bikes > The battery > Range"
+tr.asked = "Elektrikli bisikletim soğuk aylarda neden çok daha az yol gidiyor?"
+tr.document = "tr/5-elektrikli-bisikletler.md"
+tr.heading = "Velora Cycles: elektrikli bisikletler > Batarya > Menzil"
+
+[[question]]
+id = "battery-until-spring"
+kind = "clear"
+en.asked = "I won't ride until spring. How do I keep the battery in the meantime?"
+en.document = "en/5-e-bikes.md"
+en.heading = "Velora Cycles: e-bikes > The battery > Storing the battery over winter"
+tr.asked = "Bahara kadar sürmeyeceğim. Bu arada bataryayı nasıl saklamalıyım?"
+tr.document = "tr/5-elektrikli-bisikletler.md"
+tr.heading = "Velora Cycles: elektrikli bisikletler > Batarya > Bataryayı kışın saklamak"
+
+[[question]]
+id = "newest-software"
+kind = "clear"
+en.asked = "How do I put the newest software on my e-bike?"
+en.document = "en/5-e-bikes.md"
+en.heading = "Velora Cycles: e-bikes > Firmware updates"
+tr.asked = "Elektrikli bisikletime en yeni yazılımı nasıl yüklerim?"
+tr.document = "tr/5-elektrikli-bisikletler.md"
+tr.heading = "Velora Cycles: elektrikli bisikletler > Yazılım güncellemeleri"
+
+# --- Exact: codes ------------------------------------------------------------------------
+
+[[question]]
+id = "code-e-21"
+kind = "exact"
+en.asked = "What does E-21 on the display mean?"
+en.document = "en/5-e-bikes.md"
+en.heading = "Velora Cycles: e-bikes > The display's error codes > E-21"
+tr.asked = "Ekranda E-21 ne anlama geliyor?"
+tr.document = "tr/5-elektrikli-bisikletler.md"
+tr.heading = "Velora Cycles: elektrikli bisikletler > Ekranın hata kodları > E-21"
+
+[[question]]
+id = "code-e-12"
+kind = "exact"
+en.asked = "My display shows E-12. What should I do?"
+en.document = "en/5-e-bikes.md"
+en.heading = "Velora Cycles: e-bikes > The display's error codes > E-11 and E-12"
+tr.asked = "Ekranımda E-12 yazıyor. Ne yapmalıyım?"
+tr.document = "tr/5-elektrikli-bisikletler.md"
+tr.heading = "Velora Cycles: elektrikli bisikletler > Ekranın hata kodları > E-11 ve E-12"
+
+[[question]]
+id = "code-e-30"
+kind = "exact"
+en.asked = "What is E-30?"
+en.document = "en/5-e-bikes.md"
+en.heading = "Velora Cycles: e-bikes > The display's error codes > E-30 and E-31"
+tr.asked = "E-30 nedir?"
+tr.document = "tr/5-elektrikli-bisikletler.md"
+tr.heading = "Velora Cycles: elektrikli bisikletler > Ekranın hata kodları > E-30 ve E-31"
+
+[[question]]
+id = "code-e-52"
+kind = "exact"
+en.asked = "How do I get rid of E-52?"
+en.document = "en/5-e-bikes.md"
+en.heading = "Velora Cycles: e-bikes > The display's error codes > E-52"
+tr.asked = "E-52'den nasıl kurtulurum?"
+tr.document = "tr/5-elektrikli-bisikletler.md"
+tr.heading = "Velora Cycles: elektrikli bisikletler > Ekranın hata kodları > E-52"
+
+[[question]]
+id = "code-e-40"
+kind = "exact"
+en.asked = "E-40: what is wrong?"
+en.document = "en/5-e-bikes.md"
+en.heading = "Velora Cycles: e-bikes > The display's error codes > E-40"
+tr.asked = "E-40 çıktı, sorun ne?"
+tr.document = "tr/5-elektrikli-bisikletler.md"
+tr.heading = "Velora Cycles: elektrikli bisikletler > Ekranın hata kodları > E-40"
+
+[[question]]
+id = "code-e-10"
+kind = "exact"
+en.asked = "What should I check when E-10 appears?"
+en.document = "en/5-e-bikes.md"
+en.heading = "Velora Cycles: e-bikes > The display's error codes > E-10"
+tr.asked = "E-10 görünce neyi kontrol etmeliyim?"
+tr.document = "tr/5-elektrikli-bisikletler.md"
+tr.heading = "Velora Cycles: elektrikli bisikletler > Ekranın hata kodları > E-10"
+
+[[question]]
+id = "part-vb-625"
+kind = "exact"
+en.asked = "Which bike is the VB-625 for?"
+en.document = "en/5-e-bikes.md"
+en.heading = "Velora Cycles: e-bikes > Part numbers > Batteries"
+tr.asked = "VB-625 hangi bisiklet için?"
+tr.document = "tr/5-elektrikli-bisikletler.md"
+tr.heading = "Velora Cycles: elektrikli bisikletler > Parça numaraları > Bataryalar"
+
+[[question]]
+id = "part-vc-4a"
+kind = "exact"
+en.asked = "Can I use the VC-4A with every battery?"
+en.document = "en/5-e-bikes.md"
+en.heading = "Velora Cycles: e-bikes > Part numbers > Chargers"
+tr.asked = "VC-4A'yı her bataryayla kullanabilir miyim?"
+tr.document = "tr/5-elektrikli-bisikletler.md"
+tr.heading = "Velora Cycles: elektrikli bisikletler > Parça numaraları > Şarj cihazları"
+
+[[question]]
+id = "package-sv-30"
+kind = "exact"
+en.asked = "What is included in SV-30?"
+en.document = "en/3-service-and-maintenance.md"
+en.heading = "Velora Cycles: service and maintenance > Our service packages > Overhaul (SV-30)"
+tr.asked = "SV-30'a neler dahil?"
+tr.document = "tr/3-servis-ve-bakim.md"
+tr.heading = "Velora Cycles: servis ve bakım > Bakım paketlerimiz > Revizyon (SV-30)"
+
+[[question]]
+id = "package-sv-20"
+kind = "exact"
+en.asked = "How much is SV-20?"
+en.document = "en/3-service-and-maintenance.md"
+en.heading = "Velora Cycles: service and maintenance > Our service packages > Full service (SV-20)"
+tr.asked = "SV-20 ne kadar?"
+tr.document = "tr/3-servis-ve-bakim.md"
+tr.heading = "Velora Cycles: servis ve bakım > Bakım paketlerimiz > Tam bakım (SV-20)"
+
+# --- Follow-ups: one question before -----------------------------------------------------
+
+[[question]]
+id = "kalder-gears-after-its-price"
+kind = "follow-up"
+en.before = ["How much does the Kalder cost?"]
+en.asked = "And what gears does it come with?"
+en.document = "en/1-models.md"
+en.heading = "Velora Cycles: the models > Kalder, the gravel bike > Gears and brakes"
+tr.before = ["Kalder'in fiyatı ne kadar?"]
+tr.asked = "Peki hangi viteslerle geliyor?"
+tr.document = "tr/1-modeller.md"
+tr.heading = "Velora Cycles: modeller > Kalder, gravel bisikleti > Vites ve frenler"
+
+[[question]]
+id = "torvik-weight-after-its-sizes"
+kind = "follow-up"
+en.before = ["What sizes does the Torvik come in?"]
+en.asked = "How much does it weigh?"
+en.document = "en/1-models.md"
+en.heading = "Velora Cycles: the models > Torvik, the mountain bike > Weight and load"
+tr.before = ["Torvik hangi bedenlerde var?"]
+tr.asked = "Ağırlığı ne kadar?"
+tr.document = "tr/1-modeller.md"
+tr.heading = "Velora Cycles: modeller > Torvik, dağ bisikleti > Ağırlık ve yük"
+
+[[question]]
+id = "lumo-colours-after-its-weight"
+kind = "follow-up"
+en.before = ["What does the Lumo weigh?"]
+en.asked = "Which colours can I get it in?"
+en.document = "en/1-models.md"
+en.heading = "Velora Cycles: the models > Lumo, the city bike > Price and colours"
+tr.before = ["Lumo kaç kilo?"]
+tr.asked = "Hangi renklerde alabilirim?"
+tr.document = "tr/1-modeller.md"
+tr.heading = "Velora Cycles: modeller > Lumo, şehir bisikleti > Fiyat ve renkler"
+
+[[question]]
+id = "ervo-city-battery-cover"
+kind = "follow-up"
+en.before = ["What motor does the Ervo City have?"]
+en.asked = "And how long is its battery covered?"
+en.document = "en/2-warranty-and-returns.md"
+en.heading = "Velora Cycles: warranty and returns > Warranty > E-bike batteries and motors"
+tr.before = ["Ervo City'de nasıl bir motor var?"]
+tr.asked = "Peki bataryası ne kadar süre garantili?"
+tr.document = "tr/2-garanti-ve-iade.md"
+tr.heading = "Velora Cycles: garanti ve iade > Garanti > Elektrikli bisiklet bataryaları ve motorları"
+
+[[question]]
+id = "istanbul-on-sundays"
+kind = "follow-up"
+en.before = ["Where is your shop in İstanbul?"]
+en.asked = "Is it open on Sundays?"
+en.document = "en/4-orders-and-delivery.md"
+en.heading = "Velora Cycles: orders and delivery > Our shops > İstanbul"
+tr.before = ["İstanbul'daki mağazanız nerede?"]
+tr.asked = "Pazar günleri açık mı?"
+tr.document = "tr/4-siparis-ve-teslimat.md"
+tr.heading = "Velora Cycles: sipariş ve teslimat > Mağazalarımız > İstanbul"
+
+[[question]]
+id = "ervo-load-battery-number"
+kind = "follow-up"
+en.before = ["What does the Ervo Load cost?"]
+en.asked = "Which battery part number does it take?"
+en.document = "en/5-e-bikes.md"
+en.heading = "Velora Cycles: e-bikes > Part numbers > Batteries"
+tr.before = ["Ervo Load'un fiyatı ne kadar?"]
+tr.asked = "Hangi parça numaralı bataryayı kullanıyor?"
+tr.document = "tr/5-elektrikli-bisikletler.md"
+tr.heading = "Velora Cycles: elektrikli bisikletler > Parça numaraları > Bataryalar"
+
+# --- Follow-ups: another subject, then this one ------------------------------------------
+
+[[question]]
+id = "plio-price-after-delivery"
+kind = "follow-up"
+en.before = ["Do you deliver to Germany?", "What size are the Plio's wheels?"]
+en.asked = "What does it cost?"
+en.document = "en/1-models.md"
+en.heading = "Velora Cycles: the models > Plio, the folding bike > Price and colours"
+tr.before = ["Almanya'ya teslimat yapıyor musunuz?", "Plio'nun tekerlekleri kaç inç?"]
+tr.asked = "Fiyatı ne kadar?"
+tr.document = "tr/1-modeller.md"
+tr.heading = "Velora Cycles: modeller > Plio, katlanır bisiklet > Fiyat ve renkler"
+
+[[question]]
+id = "ondra-heaviest-rider"
+kind = "follow-up"
+en.before = ["How do I fix a puncture?", "Which brakes does the Ondra have?"]
+en.asked = "What's the most a rider can weigh on it?"
+en.document = "en/1-models.md"
+en.heading = "Velora Cycles: the models > Ondra, the road bike > Weight and load"
+tr.before = ["Patlak lastiği nasıl tamir ederim?", "Ondra'da hangi frenler var?"]
+tr.asked = "Üzerinde en fazla kaç kiloluk bir sürücü gidebilir?"
+tr.document = "tr/1-modeller.md"
+tr.heading = "Velora Cycles: modeller > Ondra, yol bisikleti > Ağırlık ve yük"
+
+[[question]]
+id = "ervo-city-one-charge"
+kind = "follow-up"
+en.before = ["How long is the frame warranty?", "What does the Ervo City cost?"]
+en.asked = "And how far does it go on one charge?"
+en.document = "en/5-e-bikes.md"
+en.heading = "Velora Cycles: e-bikes > The electric models > Ervo City"
+tr.before = ["Kadro garantisi kaç yıl?", "Ervo City'nin fiyatı ne kadar?"]
+tr.asked = "Peki tek şarjla ne kadar yol gidiyor?"
+tr.document = "tr/5-elektrikli-bisikletler.md"
+tr.heading = "Velora Cycles: elektrikli bisikletler > Elektrikli modeller > Ervo City"
+
+[[question]]
+id = "minik-20-price"
+kind = "follow-up"
+en.before = ["When is the Ankara shop open?", "How many gears does the Minik 20 have?"]
+en.asked = "What does that one cost?"
+en.document = "en/1-models.md"
+en.heading = "Velora Cycles: the models > Minik, the children's bike > Price and colours"
+tr.before = ["Ankara mağazası hangi günler açık?", "Minik 20'nin kaç vitesi var?"]
+tr.asked = "Onun fiyatı ne?"
+tr.document = "tr/1-modeller.md"
+tr.heading = "Velora Cycles: modeller > Minik, çocuk bisikleti > Fiyat ve renkler"
+
+# --- Follow-ups: this subject, then a follow-up ------------------------------------------
+
+[[question]]
+id = "tarvo-rack-after-two"
+kind = "follow-up"
+en.before = ["What does the Tarvo cost?", "And which colours are there?"]
+en.asked = "How much weight can its rack take?"
+en.document = "en/1-models.md"
+en.heading = "Velora Cycles: the models > Tarvo, the trekking bike > Weight and load"
+tr.before = ["Tarvo'nun fiyatı ne kadar?", "Hangi renkleri var peki?"]
+tr.asked = "Bagajı ne kadar ağırlık taşıyor?"
+tr.document = "tr/1-modeller.md"
+tr.heading = "Velora Cycles: modeller > Tarvo, tur bisikleti > Ağırlık ve yük"
+
+[[question]]
+id = "bavo-price-after-two"
+kind = "follow-up"
+en.before = ["What frame sizes does the Bavo come in?", "And how many gears does it have?"]
+en.asked = "And how much would I pay for it?"
+en.document = "en/1-models.md"
+en.heading = "Velora Cycles: the models > Bavo, the cargo bike > Price and colours"
+tr.before = ["Bavo hangi kadro bedenlerinde var?", "Peki kaç vitesi var?"]
+tr.asked = "Peki ona ne kadar ödemem gerekir?"
+tr.document = "tr/1-modeller.md"
+tr.heading = "Velora Cycles: modeller > Bavo, kargo bisikleti > Fiyat ve renkler"
+
+[[question]]
+id = "torvik-colours-after-two"
+kind = "follow-up"
+en.before = ["Which brakes does the Torvik have?", "And what does it weigh?"]
+en.asked = "What colours can I choose from?"
+en.document = "en/1-models.md"
+en.heading = "Velora Cycles: the models > Torvik, the mountain bike > Price and colours"
+tr.before = ["Torvik'te hangi frenler var?", "Peki ağırlığı ne kadar?"]
+tr.asked = "Hangi renkler arasından seçebilirim?"
+tr.document = "tr/1-modeller.md"
+tr.heading = "Velora Cycles: modeller > Torvik, dağ bisikleti > Fiyat ve renkler"
+
+[[question]]
+id = "ervo-tour-spare-battery"
+kind = "follow-up"
+en.before = ["What does the Ervo Tour cost?", "And how heavy is it?"]
+en.asked = "What does a spare battery for it cost?"
+en.document = "en/5-e-bikes.md"
+en.heading = "Velora Cycles: e-bikes > Part numbers > Batteries"
+tr.before = ["Ervo Tour'un fiyatı ne kadar?", "Peki ne kadar ağır?"]
+tr.asked = "Ona yedek bir batarya kaça?"
+tr.document = "tr/5-elektrikli-bisikletler.md"
+tr.heading = "Velora Cycles: elektrikli bisikletler > Parça numaraları > Bataryalar"

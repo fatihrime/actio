@@ -1,0 +1,7 @@
+{
+  "length": 1024,
+  "model": "bge-m3",
+  "note": "Apple M1 Pro, 16 GB, Ollama 0.40.16",
+  "provider": "ollama",
+  "recorded": "2026-12-12"
+}
