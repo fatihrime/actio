@@ -977,6 +977,39 @@ function uncaught(): unknown[] {
   return thrown;
 }
 
+/** What `look` finds on the page after each of its changes, until the test ends: each
+ * state once, however many changes in a row leave it as it was. Heard by an observer of
+ * the whole page, whose callback comes once the script that changed it is done, before
+ * anything else runs: so two draws of React's in tasks of their own are two changes
+ * here, as the draw in which an answer ends and the one that brings its numbers, which
+ * React draws apart outside a test's `act`, where Testing Library waits; and a draw and
+ * what its layout effects draw again before the paint are one. */
+function atEachChange<T>(look: () => T): T[] {
+  const seen: T[] = [];
+  const observer = new MutationObserver(() => {
+    const now = look();
+    if (JSON.stringify(now) !== JSON.stringify(seen.at(-1))) {
+      seen.push(now);
+    }
+  });
+  observer.observe(document.body, {
+    subtree: true,
+    childList: true,
+    attributes: true,
+    characterData: true,
+  });
+  onTestFinished(() => {
+    observer.disconnect();
+  });
+  return seen;
+}
+
+/** The answer on the page, found anew at each look, since a conversation read again may
+ * draw it anew. */
+function theAnswer(): HTMLElement | null {
+  return document.querySelector<HTMLElement>('article[aria-label="Actio"]');
+}
+
 describe("a passage's number in an answer", () => {
   it("is a button for each passage its turn's record has, in a stored answer, and the article's text is the model's words", async () => {
     const text = "Oil the chain every month [1]【3】, not [9].";
@@ -994,6 +1027,41 @@ describe("a passage's number in an answer", () => {
     expect(shown.textContent).toBe(text);
   });
 
+  // A first draw is never deferred: a stored answer has its numbers in the draw that
+  // shows it, and its line reads them there.
+  it("is a button in a stored answer, and its line marked, in the first change that shows the answer", async () => {
+    const text = "See [2].";
+    fakeApi().on(CONVERSATION, () => json(200, answeredWith(text)));
+    const seen = atEachChange(() => {
+      const shown = theAnswer();
+      return shown === null
+        ? null
+        : {
+            words: shown.textContent,
+            numbers: numbersIn(shown),
+            line:
+              shown.nextElementSibling?.querySelector("summary")?.textContent ??
+              null,
+          };
+    });
+
+    open(`/c/${RECORDED.conversation}`);
+
+    expect(
+      await screen.findByText(
+        "3 passages shown to the model, 1 named in the answer",
+      ),
+    ).toBeInTheDocument();
+    // No change with the answer and without them.
+    expect(seen.filter((state) => state !== null)).toEqual([
+      {
+        words: text,
+        numbers: [["Passage 2", "[2]"]],
+        line: "3 passages shown to the model, 1 named in the answer",
+      },
+    ]);
+  });
+
   it("is text in an answer whose model was shown none, as before", async () => {
     const text = "Oil the chain every month [1].";
     fakeApi().on(CONVERSATION, () => json(200, answeredWith(text, turn())));
@@ -1007,7 +1075,7 @@ describe("a passage's number in an answer", () => {
     expect(within(shown).queryByRole("button")).not.toBeInTheDocument();
   });
 
-  it("is text while the answer arrives, and once its last chunk is in before its stream has ended, and a button at its end, the text the same", async () => {
+  it("is text while the answer arrives, and once its last chunk is in before its stream has ended, and a button once it has ended, the text the same", async () => {
     const answering = sentByHand("passages.sse", NAMING);
     fakeApi().on(TURNS, answering.answer);
     const user = open();
@@ -1034,6 +1102,40 @@ describe("a passage's number in an answer", () => {
     });
     expect(shown.textContent).toBe(arrived);
     expect(shown.textContent.endsWith(NAMED_QUESTION)).toBe(true);
+  });
+
+  // To make its numbers buttons, the renderer works an answer's whole markdown out once
+  // more: done in the draw in which a long answer ends, that took one long frame (ADR
+  // 0064, revision "the numbers come in a draw of their own, after the answer's end").
+  it("is text in the change in which the answer ends, its words whole, and a button in a later change", async () => {
+    const answering = sentByHand("passages.sse", NAMING);
+    fakeApi().on(TURNS, answering.answer);
+    const user = open();
+    await ask(user, QUESTION);
+    answering.send(UP_TO_THE_FINISH);
+    const shown = await screen.findByRole("article", { name: "Actio" });
+    await waitFor(() => {
+      expect(shown.textContent).toContain(NAMED_QUESTION);
+    });
+    const arrived = shown.textContent;
+    const seen = atEachChange(() => ({
+      over: screen.queryByRole("button", { name: "Stop" }) === null,
+      words: shown.textContent,
+      numbers: numbersIn(shown),
+    }));
+
+    answering.end();
+
+    await waitFor(() => {
+      expect(numbersIn(shown)).toEqual([["Passage 1", "[1]"]]);
+    });
+    const ended = seen.findIndex(({ over }) => over);
+    expect(seen[ended]).toEqual({ over: true, words: arrived, numbers: [] });
+    expect(seen.slice(ended + 1)).toContainEqual({
+      over: true,
+      words: arrived,
+      numbers: [["Passage 1", "[1]"]],
+    });
   });
 
   // A stopped answer's record ends after its words stopped arriving: the read that
@@ -1590,7 +1692,7 @@ describe("the passages an answer names", () => {
     ).toBe(folded());
   });
 
-  it("of an answer that arrives are marked in the frame its line comes in, a frame after its last words", async () => {
+  it("of an answer that arrives are marked in the frame its line comes in, a frame after its last words, where its numbers were buttons by then", async () => {
     const answering = sentByHand("passages.sse", NAMING);
     fakeApi().on(TURNS, answering.answer);
     const user = open();
@@ -1624,6 +1726,87 @@ describe("the passages an answer names", () => {
       `${SHOWN[0] ?? ""} ${NAMED}`,
       SHOWN[1],
       SHOWN[2],
+    ]);
+  });
+
+  // An answer's numbers become buttons in a draw of their own after its end, which may
+  // come after the frame its line comes in: the line then stands without its marks
+  // until they are. Here a stopped answer's, whose numbers come once the conversation's
+  // read says its turn ended, a read held back until that frame has passed.
+  it("of an answer whose line stood before its buttons are marked in the change that brings the buttons, and in no other", async () => {
+    const answering = sentByHand("passages.sse", NAMING);
+    const api = fakeApi();
+    const reading = later((call) => {
+      const sent = api.to(TURNS)[0]?.body as { message: { id: string } };
+      return json(
+        200,
+        conversation(call.path.split("/")[3] ?? "", [
+          question(sent.message.id, QUESTION),
+          answer(
+            RECORDED.answer,
+            namingWords(),
+            sent.message.id,
+            turn({
+              status: "stopped",
+              finish_reason: null,
+              passages: recordedTurn().passages,
+            }),
+          ),
+        ]),
+      );
+    });
+    api.on(TURNS, answering.answer).on(CONVERSATION, reading.answer);
+    const user = open();
+    await ask(user, QUESTION);
+    answering.send(UP_TO_THE_WORDS);
+    const shown = await screen.findByRole("article", { name: "Actio" });
+    await waitFor(() => {
+      expect(shown.textContent).toContain(NAMED_QUESTION);
+    });
+    const seen = atEachChange(() => {
+      const answered = theAnswer();
+      const line = answered?.nextElementSibling;
+      return answered === null || !(line instanceof HTMLDetailsElement)
+        ? null
+        : {
+            numbers: numbersIn(answered),
+            line: line.querySelector("summary")?.textContent ?? null,
+            items: Array.from(
+              line.querySelectorAll("li"),
+              (item) => item.textContent,
+            ),
+          };
+    });
+    // From here a frame comes only when the test says so.
+    const nextFrame = holdFrames();
+    await user.click(screen.getByRole("button", { name: "Stop" }));
+    expect(
+      await screen.findByRole("button", { name: "Send" }),
+    ).toBeInTheDocument();
+    // The frame the line waits for, a frame after the answer's last words, and the
+    // moment after it.
+    act(() => {
+      nextFrame();
+    });
+    await afterAMoment();
+
+    reading.release();
+
+    await waitFor(() => {
+      expect(
+        theAnswer()?.nextElementSibling?.querySelector("summary"),
+      ).toHaveTextContent(
+        "3 passages shown to the model, 1 named in the answer",
+      );
+    });
+    // The line, its marks with the button: never the one without the other.
+    expect(seen.filter((state) => state !== null)).toEqual([
+      { numbers: [], line: THREE, items: SHOWN },
+      {
+        numbers: [["Passage 1", "[1]"]],
+        line: "3 passages shown to the model, 1 named in the answer",
+        items: [`${SHOWN[0] ?? ""} ${NAMED}`, SHOWN[1], SHOWN[2]],
+      },
     ]);
   });
 });

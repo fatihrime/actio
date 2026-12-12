@@ -126,7 +126,9 @@ export default function Markdown({
   writing: boolean;
   /** The numbers of the passages its model was shown, as the turn's record has them,
    * each of which is a button where the words name it (ADR 0064): none for a thought,
-   * for an answer still arriving, and for one whose model was shown none. */
+   * for an answer still arriving, and for one whose model was shown none. An answer that
+   * arrived is given them in a draw of their own, after the one in which it ends
+   * (`Answer` in message.tsx). */
   passages?: readonly number[];
   className?: string;
 }) {
@@ -145,9 +147,11 @@ export default function Markdown({
       // Another list alone draws nothing: the library draws again when its text,
       // `isAnimating`, its `plugins` or an attribute of this kind changed, and never
       // looks at the list (read in Streamdown 2.7.1, its component's own comparison).
-      // An answer's numbers can come with none of the others changed: a stopped or
-      // cut-off answer's record ends once its words no longer arrive, and its text is
-      // the same. So the numbers are said here too, which draws it again with them.
+      // An answer's numbers come with none of the others changed, whenever it arrived on
+      // the page: in a draw of their own after the one in which it ends, its text whole
+      // and `isAnimating` off by then (`Answer` in message.tsx), and for a stopped or
+      // cut-off answer once the read that follows says its turn ended, its text the
+      // same. So the numbers are said here too, which draws it again with them.
       data-numbers={numbers === "" ? undefined : numbers}
       remarkPlugins={READ}
       remend={HALF_ARRIVED}

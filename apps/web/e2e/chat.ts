@@ -150,7 +150,10 @@ export class Chat {
    * page has said what it says of an answer that ended: what it took, and how its turn
    * ended, come a frame after the answer's last words (ADR 0015, revision "what an
    * answer took comes a frame after its last words"). So a test that looks for a
-   * notice that must not be there looks once it would be. */
+   * notice that must not be there looks once it would be. Not waited for here: the
+   * answer's numbers as buttons, and the marks of the line under it, which come in a
+   * draw of their own after the answer's end (ADR 0064, revision of 2026-12-12). A test
+   * waits for those with an assertion that retries. */
   async answered(): Promise<void> {
     await expect(this.send).toBeVisible();
     await expect(this.stop).toBeHidden();

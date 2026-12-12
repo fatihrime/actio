@@ -3,6 +3,7 @@ import {
   createContext,
   memo,
   use,
+  useDeferredValue,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -282,7 +283,13 @@ function Brought({ documents }: { documents: readonly UploadedDocument[] }) {
  * never in a thought (ADR 0064): a press, a click or Enter or Space let go, opens the
  * line under the answer and that passage's item (`toItsPassage`, `keyLetGoOnANumber`).
  * While the answer arrives its numbers are text, as the line they lead to isn't there
- * yet.
+ * yet. A stored answer has its buttons from its first draw. One that arrived here has
+ * them in a draw of their own, right after the draw in which it ends, which React may
+ * interrupt: to make them, the renderer works the answer's whole markdown out once more,
+ * and in the draw of its end that took a long answer's last frame past 50 ms (ADR 0064,
+ * revision "the numbers come in a draw of their own, after the answer's end"). So the
+ * draw in which an answer ends is the same with passages as without, and the line under
+ * it says which passages it names in the draw that brings the buttons (`Passages`).
  *
  * An answer that is over and has nothing in it to read draws nothing at all. */
 function Answer({
@@ -293,7 +300,18 @@ function Answer({
   writing: boolean;
 }) {
   const turn = turnOf(message);
-  const numbers = writing || turn === null ? NO_PASSAGES : numbersOf(turn);
+  // The numbers that are buttons where the words name them, joined by commas: React
+  // compares a deferred value with the one before by `Object.is`, and an array made at
+  // each draw would be another at each. In a draw that is urgent, as the one in which an
+  // answer ends, the value is the one before, and React draws the answer again with the
+  // new one right after, at a transition's priority, in slices it gives up and starts
+  // again when something urgent comes. A first draw, a stored answer's, has it at once,
+  // and so has a draw that is itself a transition's.
+  const numbers = useDeferredValue(
+    writing || turn === null ? "" : numbersOf(turn).join(","),
+  );
+  const passages =
+    numbers === "" ? NO_PASSAGES : numbers.split(",").map(Number);
   const parts = message.parts.filter(
     (part) => part.type === "text" || part.type === "reasoning",
   );
@@ -351,7 +369,7 @@ function Answer({
                 key={index}
                 text={part.text}
                 writing={arriving}
-                passages={numbers}
+                passages={passages}
               />
             );
           })}
@@ -430,8 +448,8 @@ function keyLetGoOnANumber(event: KeyboardEvent<HTMLElement>): void {
  * draw leaves them as the reader left them. Nothing here asks for the passage's text:
  * the item asks at its own toggle, which the browser fires once this is over, and an item
  * that is open stays open with its text, and asks nothing again. With no line there yet,
- * as in the frame between an answer's last words and its line (`useSettled`), or no
- * such item, nothing happens. */
+ * as when an answer's numbers became buttons before the frame its line comes in, a frame
+ * after its last words (`useSettled`), or no such item, nothing happens. */
 function toThePassageOf(pressed: Element, article: HTMLElement): void {
   const line = article.nextElementSibling;
   if (!(line instanceof HTMLDetailsElement)) {
@@ -459,7 +477,13 @@ function toThePassageOf(pressed: Element, article: HTMLElement): void {
  * and the answer's words are not. So are the models on offer, which name the model that
  * wrote the answer (`ModelsOnOffer`): read here, they draw this again when they change,
  * as when the list of models takes the place of a stored conversation's own, and
- * nothing else of the answer. */
+ * nothing else of the answer.
+ *
+ * The line comes by that wait whether or not the answer's numbers are buttons yet: they
+ * come in a draw of `Answer`'s own after the draw of its end, which may be done before
+ * that frame or after it. That draw draws this again too, not memoized, and the passages
+ * are said anew in it (`passagesOf`), which has the line read the answer's buttons again
+ * in its commit (`Passages`). */
 function Took({
   turn,
   writing,
@@ -494,8 +518,13 @@ function Took({
  * ADR 0064): named means that the answer's article, the element before this one, holds
  * a button for that number, which the page made of it there (`passageNumbers` in
  * lib/chat/markdown.ts). That is read from the article itself, never from the answer's
- * text, which nothing here parses again: in a layout effect, so that the line is never
- * painted without its marks, and again at each draw of the answer.
+ * text, which nothing here parses again: in a layout effect, and again at each draw of
+ * the answer, so that the marks are painted with the buttons they are read from, never
+ * before them nor a paint after them. A stored answer's line has them from its first
+ * paint. An arriving answer's numbers become buttons in a draw of `Answer`'s own after
+ * its end (`useDeferredValue`), and its line, which comes a frame after its last words,
+ * may stand before them without its marks: it says them in the commit that brings the
+ * buttons.
  *
  * Folded at first, and opened and closed by the browser alone, or by a press on a
  * passage's number in the answer, which sets its `open` as the browser would
@@ -513,7 +542,9 @@ function Passages({ said }: { said: PassagesSaid }) {
   const line = useRef<HTMLDetailsElement>(null);
   const [named, setNamed] = useState<readonly number[]>(NO_PASSAGES);
   // Read again at each draw of the answer, whose words may have new buttons: `Took` says
-  // the passages anew at each, and at no draw of this line's own.
+  // the passages anew at each, and at no draw of this line's own. The draw that brings
+  // an arriving answer's numbers is one of them, `Answer`'s own: so they are read in its
+  // commit, before its paint.
   useLayoutEffect(() => {
     const now = namedBy(line.current?.previousElementSibling ?? null);
     setNamed((was) => (was.join() === now.join() ? was : now));
