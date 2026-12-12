@@ -1,12 +1,15 @@
 """The recorded vectors of the model that embeds: each text's vector, kept in the
 repository, so that the eval is scored without the model that made them (ADR 0065).
 
-A store is a folder, `vectors/<model>/`, of two kinds of file:
+A store is a folder, `vectors/<model>/`, or for a run compared `vectors-compared/<name>/`
+(`evals.retrieval.compared`), of two kinds of file:
 
 - `index.json`: what made the vectors and when, `About`: the model, its provider, the
-  vectors' length, the day they were recorded and the note of the run that recorded them;
+  vectors' length, the day they were recorded, the note of the run that recorded them,
+  and what the model was sent before a question's text and before a passage's;
 - the vectors, each kept as its text's SHA-256 digest, 32 bytes, then its numbers as
-  little-endian float32, what Postgres keeps of a passage's vector. The records are
+  little-endian float32, what Postgres keeps of a passage's vector, as many as the model
+  gave: a shorter vector is padded where it is searched, never here. The records are
   sorted by digest, and each file holds those whose digests' hexadecimal begins with its
   name, `0.bin` to `f.bin`: by as many of the digest's first hexadecimal digits as keep
   every file at `FILE_AT_MOST` bytes at the most.
@@ -41,14 +44,18 @@ class StoreError(Exception):
 class About:
     """What a store's index says: the model that made the vectors, by its name on its
     server, the provider it was asked on, by its name in the models file, the vectors'
-    length, the day they were recorded, as `YYYY-MM-DD` in UTC, and what the run that
-    recorded them noted of the machine, if anything."""
+    length, the day they were recorded, as `YYYY-MM-DD` in UTC, what the run that
+    recorded them noted of the machine, if anything, and what the model was sent before
+    each text a question is searched with and before what is embedded of each passage,
+    `""` for nothing. A vector is kept under its text without the prefix."""
 
     model: str
     provider: str
     length: int
     recorded: str
     note: str | None
+    question_prefix: str
+    passage_prefix: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,6 +153,8 @@ def _about(index: Path) -> About:
             "length": int() as length,
             "recorded": str() as recorded,
             "note": str() | None as note,
-        } if len(said) == 5 and length >= 1:
-            return About(model, provider, length, recorded, note)
+            "question_prefix": str() as question_prefix,
+            "passage_prefix": str() as passage_prefix,
+        } if len(said) == 7 and length >= 1:
+            return About(model, provider, length, recorded, note, question_prefix, passage_prefix)
     raise StoreError(f"{index} isn't a store's index")

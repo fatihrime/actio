@@ -1,0 +1,270 @@
+{
+  "compared": true,
+  "knowledge_base": {
+    "en": {
+      "documents": 5,
+      "passages": 122
+    },
+    "tr": {
+      "documents": 5,
+      "passages": 123
+    }
+  },
+  "model": {
+    "length": 768,
+    "name": "embeddinggemma-2:270m",
+    "note": "Apple M1 Pro, 16 GB, Ollama 0.40.16",
+    "passage_prefix": "title: none | text: ",
+    "provider": "ollama",
+    "question_prefix": "task: search result | query: ",
+    "recorded": "2026-12-12"
+  },
+  "questions": {
+    "clear": 36,
+    "exact": 10,
+    "follow-up": 14
+  },
+  "rows": [
+    {
+      "kind": "all",
+      "language": "en",
+      "mrr": 0.8011,
+      "questions": 60,
+      "recall_at_1": 0.7,
+      "recall_at_3": 0.9,
+      "recall_at_6": 0.9833,
+      "way": "both"
+    },
+    {
+      "kind": "all",
+      "language": "en",
+      "mrr": 0.915,
+      "questions": 60,
+      "recall_at_1": 0.8667,
+      "recall_at_3": 0.95,
+      "recall_at_6": 0.9833,
+      "way": "vectors"
+    },
+    {
+      "kind": "all",
+      "language": "en",
+      "mrr": 0.4625,
+      "questions": 60,
+      "recall_at_1": 0.3667,
+      "recall_at_3": 0.5,
+      "recall_at_6": 0.6833,
+      "way": "words"
+    },
+    {
+      "kind": "clear",
+      "language": "en",
+      "mrr": 0.8565,
+      "questions": 36,
+      "recall_at_1": 0.7778,
+      "recall_at_3": 0.9167,
+      "recall_at_6": 0.9722,
+      "way": "both"
+    },
+    {
+      "kind": "clear",
+      "language": "en",
+      "mrr": 0.9444,
+      "questions": 36,
+      "recall_at_1": 0.9167,
+      "recall_at_3": 0.9722,
+      "recall_at_6": 0.9722,
+      "way": "vectors"
+    },
+    {
+      "kind": "clear",
+      "language": "en",
+      "mrr": 0.4866,
+      "questions": 36,
+      "recall_at_1": 0.3611,
+      "recall_at_3": 0.5556,
+      "recall_at_6": 0.75,
+      "way": "words"
+    },
+    {
+      "kind": "exact",
+      "language": "en",
+      "mrr": 0.9333,
+      "questions": 10,
+      "recall_at_1": 0.9,
+      "recall_at_3": 1.0,
+      "recall_at_6": 1.0,
+      "way": "both"
+    },
+    {
+      "kind": "exact",
+      "language": "en",
+      "mrr": 0.95,
+      "questions": 10,
+      "recall_at_1": 0.9,
+      "recall_at_3": 1.0,
+      "recall_at_6": 1.0,
+      "way": "vectors"
+    },
+    {
+      "kind": "exact",
+      "language": "en",
+      "mrr": 0.825,
+      "questions": 10,
+      "recall_at_1": 0.8,
+      "recall_at_3": 0.8,
+      "recall_at_6": 0.9,
+      "way": "words"
+    },
+    {
+      "kind": "follow-up",
+      "language": "en",
+      "mrr": 0.5643,
+      "questions": 14,
+      "recall_at_1": 0.3571,
+      "recall_at_3": 0.7857,
+      "recall_at_6": 1.0,
+      "way": "both"
+    },
+    {
+      "kind": "follow-up",
+      "language": "en",
+      "mrr": 0.8143,
+      "questions": 14,
+      "recall_at_1": 0.7143,
+      "recall_at_3": 0.8571,
+      "recall_at_6": 1.0,
+      "way": "vectors"
+    },
+    {
+      "kind": "follow-up",
+      "language": "en",
+      "mrr": 0.1417,
+      "questions": 14,
+      "recall_at_1": 0.0714,
+      "recall_at_3": 0.1429,
+      "recall_at_6": 0.3571,
+      "way": "words"
+    },
+    {
+      "kind": "all",
+      "language": "tr",
+      "mrr": 0.7431,
+      "questions": 60,
+      "recall_at_1": 0.6167,
+      "recall_at_3": 0.9,
+      "recall_at_6": 0.9167,
+      "way": "both"
+    },
+    {
+      "kind": "all",
+      "language": "tr",
+      "mrr": 0.9125,
+      "questions": 60,
+      "recall_at_1": 0.8833,
+      "recall_at_3": 0.9333,
+      "recall_at_6": 0.95,
+      "way": "vectors"
+    },
+    {
+      "kind": "all",
+      "language": "tr",
+      "mrr": 0.5117,
+      "questions": 60,
+      "recall_at_1": 0.4333,
+      "recall_at_3": 0.6,
+      "recall_at_6": 0.65,
+      "way": "words"
+    },
+    {
+      "kind": "clear",
+      "language": "tr",
+      "mrr": 0.7546,
+      "questions": 36,
+      "recall_at_1": 0.6389,
+      "recall_at_3": 0.9167,
+      "recall_at_6": 0.9167,
+      "way": "both"
+    },
+    {
+      "kind": "clear",
+      "language": "tr",
+      "mrr": 0.9236,
+      "questions": 36,
+      "recall_at_1": 0.9167,
+      "recall_at_3": 0.9167,
+      "recall_at_6": 0.9444,
+      "way": "vectors"
+    },
+    {
+      "kind": "clear",
+      "language": "tr",
+      "mrr": 0.4963,
+      "questions": 36,
+      "recall_at_1": 0.3889,
+      "recall_at_3": 0.6389,
+      "recall_at_6": 0.6667,
+      "way": "words"
+    },
+    {
+      "kind": "exact",
+      "language": "tr",
+      "mrr": 0.9333,
+      "questions": 10,
+      "recall_at_1": 0.9,
+      "recall_at_3": 1.0,
+      "recall_at_6": 1.0,
+      "way": "both"
+    },
+    {
+      "kind": "exact",
+      "language": "tr",
+      "mrr": 1.0,
+      "questions": 10,
+      "recall_at_1": 1.0,
+      "recall_at_3": 1.0,
+      "recall_at_6": 1.0,
+      "way": "vectors"
+    },
+    {
+      "kind": "exact",
+      "language": "tr",
+      "mrr": 0.8667,
+      "questions": 10,
+      "recall_at_1": 0.8,
+      "recall_at_3": 0.9,
+      "recall_at_6": 1.0,
+      "way": "words"
+    },
+    {
+      "kind": "follow-up",
+      "language": "tr",
+      "mrr": 0.5774,
+      "questions": 14,
+      "recall_at_1": 0.3571,
+      "recall_at_3": 0.7857,
+      "recall_at_6": 0.8571,
+      "way": "both"
+    },
+    {
+      "kind": "follow-up",
+      "language": "tr",
+      "mrr": 0.8214,
+      "questions": 14,
+      "recall_at_1": 0.7143,
+      "recall_at_3": 0.9286,
+      "recall_at_6": 0.9286,
+      "way": "vectors"
+    },
+    {
+      "kind": "follow-up",
+      "language": "tr",
+      "mrr": 0.2976,
+      "questions": 14,
+      "recall_at_1": 0.2857,
+      "recall_at_3": 0.2857,
+      "recall_at_6": 0.3571,
+      "way": "words"
+    }
+  ],
+  "run": "embeddinggemma-2-270m-nvfp4-prefixed"
+}

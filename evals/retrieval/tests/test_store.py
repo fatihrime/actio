@@ -1,7 +1,9 @@
 """The store of recorded vectors: what is written of the same texts is the same bytes
-whatever their order, a vector read back is the float32 that was written, no file is over
-the bound, and the committed store holds exactly the texts a run asks for."""
+whatever their order, a vector read back is the float32 that was written, its index says
+the prefixes the model was sent, no file is over the bound, and the committed store holds
+exactly the texts a run asks for."""
 
+import json
 import random
 import struct
 from pathlib import Path
@@ -13,7 +15,9 @@ from evals.retrieval.tests.conftest import Committed
 
 from actio.knowledge.models import VECTOR_LENGTH
 
-ABOUT = store.About("a-model", "a-provider", 4, "2026-12-12", "a made-up machine")
+ABOUT = store.About(
+    "a-model", "a-provider", 4, "2026-12-12", "a made-up machine", "ask:\n", "title: none | "
+)
 
 
 def vectors_of(texts: list[str], length: int = 4) -> dict[bytes, list[float]]:
@@ -48,6 +52,39 @@ def test_a_vector_read_back_is_the_float32_written(tmp_path: Path) -> None:
         assert kept.vector_of(text) == tuple(as_float32)
         assert kept.vector_of(text) != tuple(wanted)
     assert kept.vector_of("a text never written") is None
+
+
+def test_the_index_says_what_the_model_was_sent_before_each_text(tmp_path: Path) -> None:
+    store.write(tmp_path, ABOUT, vectors_of(["one text"]))
+    said = json.loads((tmp_path / store.INDEX).read_text(encoding="utf-8"))
+    assert (said["question_prefix"], said["passage_prefix"]) == ("ask:\n", "title: none | ")
+    assert store.read(tmp_path).about == ABOUT
+
+
+@pytest.mark.parametrize("key", ["question_prefix", "passage_prefix"])
+def test_an_index_without_a_prefix_is_no_stores(tmp_path: Path, key: str) -> None:
+    store.write(tmp_path, ABOUT, vectors_of(["one text"]))
+    index = tmp_path / store.INDEX
+    said = json.loads(index.read_text(encoding="utf-8"))
+    del said[key]
+    index.write_text(json.dumps(said), encoding="utf-8")
+    with pytest.raises(store.StoreError, match="isn't a store's index"):
+        store.read(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("key", "value"), [("question_prefix", None), ("passage_prefix", 0), ("passage_prefix", [""])]
+)
+def test_an_index_whose_prefix_is_no_text_is_no_stores(
+    tmp_path: Path, key: str, value: object
+) -> None:
+    store.write(tmp_path, ABOUT, vectors_of(["one text"]))
+    index = tmp_path / store.INDEX
+    said = json.loads(index.read_text(encoding="utf-8"))
+    said[key] = value
+    index.write_text(json.dumps(said), encoding="utf-8")
+    with pytest.raises(store.StoreError, match="isn't a store's index"):
+        store.read(tmp_path)
 
 
 def test_no_file_is_over_the_bound(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -94,6 +131,8 @@ def test_the_committed_store_holds_what_a_run_asks_and_nothing_else(
     assert set(committed.kept.vectors) == {store.key_of(text) for text in committed.texts}
     assert committed.kept.about.model == model
     assert committed.kept.about.length == VECTOR_LENGTH
+    # The models file's model is sent nothing before a text, as the product sends it.
+    assert committed.kept.about.question_prefix == committed.kept.about.passage_prefix == ""
     assert all(len(vector) == VECTOR_LENGTH for vector in committed.kept.vectors.values())
     folder = runner.VECTORS / file_name_of(model)
     assert all(path.stat().st_size <= store.FILE_AT_MOST for path in folder.iterdir())

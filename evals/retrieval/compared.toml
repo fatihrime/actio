@@ -1,0 +1,96 @@
+# The runs the retrieval eval compares with the models file's model that embeds: other
+# models, or the same with what its maker says to send before a question and before a
+# passage (a prefix). Each is scored on the same knowledge base and questions, on the
+# provider the models file's [embeddings] table names, its vectors kept in
+# evals/retrieval/vectors-compared/<name>/, which git ignores, and its results in
+# evals/retrieval/results/<name>.json. A run is recorded, then scored, with
+#
+#     make eval-retrieval args="--record --compared NAME"
+#
+# and scored again from its vectors with args="--compared NAME". A run compared isn't held
+# to the floors, which are the models file's model's. A prefix is a TOML string: a newline
+# is written \n. See "The runs compared" in evals/retrieval/README.md.
+
+# snowflake-arctic-embed2: the card of Snowflake/snowflake-arctic-embed-l-v2.0 on Hugging
+# Face, read on 2026-12-12, puts "query: " "just on the query", and nothing before a
+# passage.
+
+[[run]]
+name = "snowflake-arctic-embed2"
+model = "snowflake-arctic-embed2"
+
+[[run]]
+name = "snowflake-arctic-embed2-prefixed"
+model = "snowflake-arctic-embed2"
+question_prefix = "query: "
+
+# qwen3-embedding:0.6b: the card of Qwen/Qwen3-Embedding-0.6B on Hugging Face, read on
+# 2026-12-12, writes a query as "Instruct: {task}\nQuery:{query}", with no space after
+# "Query:", the task in English whatever the query's language, and says there is "no
+# need to add instruction for retrieval documents".
+
+[[run]]
+name = "qwen3-embedding-0.6b"
+model = "qwen3-embedding:0.6b"
+
+[[run]]
+name = "qwen3-embedding-0.6b-prefixed"
+model = "qwen3-embedding:0.6b"
+question_prefix = "Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery:"
+
+# embeddinggemma, whose one size is 300m: the card of google/embeddinggemma-300m on
+# Hugging Face, read on 2026-12-12, puts "task: search result | query: " before a query
+# for retrieval, and "title: none | text: " before a document without a title.
+
+[[run]]
+name = "embeddinggemma-300m"
+model = "embeddinggemma"
+
+[[run]]
+name = "embeddinggemma-300m-prefixed"
+model = "embeddinggemma"
+question_prefix = "task: search result | query: "
+passage_prefix = "title: none | text: "
+
+# embeddinggemma-2 at 270m, the model's text part alone: the model card of EmbeddingGemma 2
+# (gemma.ai/models/embeddinggemma/model-card-v2), read on 2026-12-12, puts "task: search
+# result | query: " before a query for search and "title: {title} | text: " before a
+# document, with "title: none" for one without a title, as its predecessor's does. It says
+# to run the model in bfloat16 or float32, never in float16. Two builds of it, as
+# `ollama show` and `ollama list` said of them on 2026-12-12 on a Mac with Apple silicon:
+# the tag 270m-bf16-text, in bfloat16 (574 MB), and the tag 270m, what `ollama pull
+# embeddinggemma-2:270m` gets there, whose weights are kept in 4 bits (nvfp4, 378 MB).
+
+[[run]]
+name = "embeddinggemma-2-270m-bf16"
+model = "embeddinggemma-2:270m-bf16-text"
+
+[[run]]
+name = "embeddinggemma-2-270m-bf16-prefixed"
+model = "embeddinggemma-2:270m-bf16-text"
+question_prefix = "task: search result | query: "
+passage_prefix = "title: none | text: "
+
+[[run]]
+name = "embeddinggemma-2-270m-nvfp4"
+model = "embeddinggemma-2:270m"
+
+[[run]]
+name = "embeddinggemma-2-270m-nvfp4-prefixed"
+model = "embeddinggemma-2:270m"
+question_prefix = "task: search result | query: "
+passage_prefix = "title: none | text: "
+
+# nomic-embed-text-v2-moe: the card of nomic-ai/nomic-embed-text-v2-moe on Hugging Face,
+# read on 2026-12-12, puts "search_query: " before a query and "search_document: " before
+# a document, and says a text "must" have such a prefix.
+
+[[run]]
+name = "nomic-embed-text-v2-moe"
+model = "nomic-embed-text-v2-moe"
+
+[[run]]
+name = "nomic-embed-text-v2-moe-prefixed"
+model = "nomic-embed-text-v2-moe"
+question_prefix = "search_query: "
+passage_prefix = "search_document: "

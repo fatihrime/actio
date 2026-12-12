@@ -19,6 +19,11 @@ document, orders the same every run.
 the six a model is shown (`search.SHOWN_AT_MOST`): `both`, the product's search,
 `search.find`; `vectors`, `search.fused` of `search.by_vectors` for each text's vector;
 `words`, `search.fused` of `search.by_words` for each text.
+
+**A vector shorter than a passage keeps** (`VECTOR_LENGTH`), as another model than the
+shipped one may give, is padded with zeros where it is handed to the search, a passage's
+and a question's alike (`padded`): zeros at the end change no cosine distance, by which
+the search compares.
 """
 
 import uuid
@@ -34,6 +39,7 @@ from actio.core.database import create_engine, create_session_factory
 from actio.identity.models import User
 from actio.knowledge import search
 from actio.knowledge.embedding import as_embedded
+from actio.knowledge.models import VECTOR_LENGTH
 from actio.knowledge.models import Document as DocumentRow
 from actio.knowledge.models import Passage as PassageRow
 
@@ -95,16 +101,37 @@ def embedded_of(document: Document) -> list[str]:
     return [as_embedded(passage.text, heading=passage.heading) for passage in document.passages]
 
 
-def texts_asked(knowledge: Iterable[Document], cases: Iterable[Case]) -> set[str]:
-    """Every text a run embeds: what is embedded of each passage, and what each case is
-    searched with."""
-    texts = {text for document in knowledge for text in embedded_of(document)}
+def passage_texts(knowledge: Iterable[Document]) -> set[str]:
+    """What is embedded of each passage of the knowledge base."""
+    return {text for document in knowledge for text in embedded_of(document)}
+
+
+def question_texts(cases: Iterable[Case]) -> set[str]:
+    """What each case is searched with: its own text, and the second text of one that
+    has questions before it."""
+    texts: set[str] = set()
     for case in cases:
         own, second = texts_of(case.asked)
         texts.add(own)
         if second is not None:
             texts.add(second)
     return texts
+
+
+def texts_asked(knowledge: Iterable[Document], cases: Iterable[Case]) -> set[str]:
+    """Every text a run embeds: what is embedded of each passage, and what each case is
+    searched with."""
+    return passage_texts(knowledge) | question_texts(cases)
+
+
+def padded(vector: Sequence[float]) -> list[float]:
+    """A vector as the search is handed it: of `VECTOR_LENGTH` numbers, one of fewer with
+    zeros after its own, which change no cosine distance. One of more can't be kept."""
+    if len(vector) > VECTOR_LENGTH:
+        raise ValueError(
+            f"a vector of {len(vector)} numbers, where a passage keeps {VECTOR_LENGTH}"
+        )
+    return [*vector, *[0.0] * (VECTOR_LENGTH - len(vector))]
 
 
 async def searched(
@@ -115,7 +142,8 @@ async def searched(
 ) -> list[Searched]:
     """Each case searched three ways among all the documents of `knowledge`, written
     first into the migrated, empty database at `database_url`, with the vector of
-    `vectors` for each text, which must hold each of `texts_asked`."""
+    `vectors` for each text, which must hold each of `texts_asked`, padded to
+    `VECTOR_LENGTH` (`padded`)."""
     engine = create_engine(database_url)
     try:
         async with create_session_factory(engine)() as db:
@@ -154,7 +182,7 @@ async def searched(
                             "page": passage.page,
                             "heading": passage.heading,
                             "text": passage.text,
-                            "embedding": list(vectors[text]),
+                            "embedding": padded(vectors[text]),
                         }
                         for passage, text in zip(
                             document.passages, embedded_of(document), strict=True
@@ -168,8 +196,8 @@ async def searched(
             found: list[Searched] = []
             for case in cases:
                 own, second = texts_of(case.asked)
-                asked = search.Sought(own, vectors[own])
-                after = None if second is None else search.Sought(second, vectors[second])
+                asked = search.Sought(own, padded(vectors[own]))
+                after = None if second is None else search.Sought(second, padded(vectors[second]))
                 both = await search.find(db, ids, asked=asked, after=after)
                 by_vectors = [await search.by_vectors(db, ids, asked.vector)]
                 by_words = [await search.by_words(db, ids, asked.text)]

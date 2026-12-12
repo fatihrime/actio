@@ -51,3 +51,10 @@ site/
 # --- Local runtime data (blobs, logs) ---
 var/
 *.log
+
+# --- The retrieval eval's runs compared ---
+# Each run of evals/retrieval/compared.toml keeps its vectors on the machine that recorded
+# them, 1.2 to 1.6 MB of binary files a run, written anew by every recording, for runs
+# nothing in CI scores: only its results file is committed. The shipped model's vectors,
+# in evals/retrieval/vectors/, are.
+evals/retrieval/vectors-compared/

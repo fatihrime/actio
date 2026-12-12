@@ -2,7 +2,8 @@
 results and table say; the mechanics, on a knowledge base of the test's own with the fake
 model's vectors, made of a text's words alone, so that the test knows beforehand what each
 way finds; the texts a question is searched with, held to a turn's route's; the command
-line; and the throwaway Postgres a run starts.
+line; the runs compared, their prefixes and their vectors' lengths; and the throwaway
+Postgres a run starts.
 
 Every test that starts a process or a container is bounded: the product's reader gives
 its child process `READ_WITHIN_S`, a run's search `runner.SEARCHED_WITHIN_S`, and the
@@ -11,13 +12,15 @@ throwaway container its own waits, made short here."""
 import asyncio
 import io
 import json
+import math
 import os
 import signal
 import subprocess
 import uuid
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from itertools import pairwise
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -131,33 +134,69 @@ en.heading = "Models > Kestrel > Bell"
 """
 """Two questions: a fair one, and one whose section shares no word with it, which the six
 shown don't hold."""
+FOLLOW_UP = """
+[[question]]
+id = "osprey-bell-after"
+kind = "follow-up"
+en.before = ["Tell me about the Osprey."]
+en.asked = "Which bell does it ring?"
+en.document = "en/a.md"
+en.heading = "Models > Osprey > Bell"
+"""
+"""A follow-up, after a question about the Osprey."""
+
+QUESTION_PREFIX = "pump tyres: "
+PASSAGE_PREFIX = "passage: "
+COMPARED = f"""[[run]]
+name = "fake-prefixed"
+model = "fake-chat"
+question_prefix = "{QUESTION_PREFIX}"
+passage_prefix = "{PASSAGE_PREFIX}"
+
+[[run]]
+name = "fake-chat"
+model = "fake-chat"
+"""
+"""Two runs compared, of the fake model: one with prefixes, whose question prefix is
+words of the passage about the tyres alone, and one named as the models file's own
+model."""
+FLOORS_NOTHING_HOLDS = {"en": scoring.Floor(recall_at_6=1.01, mrr=1.01)}
+"""Floors above any figure."""
 
 
 @dataclass(frozen=True)
 class Setup:
     """A run's files in a temporary folder: the knowledge base, the questions, the models
-    file, the store's folder and the results' folder."""
+    file, the store's folder, the results' folder, the runs compared and the folder of
+    their stores."""
 
     knowledge: Path
     questions: Path
     models: Path
     vectors: Path
     results: Path
+    compared: Path
+    compared_vectors: Path
 
 
-def a_setup(tmp_path: Path, *, questions: str = QUESTIONS, url: str = FAKE_URL) -> Setup:
+def a_setup(
+    tmp_path: Path, *, questions: str = QUESTIONS, url: str = FAKE_URL, compared: str = COMPARED
+) -> Setup:
     knowledge = tmp_path / "kb"
     (knowledge / "en").mkdir(parents=True)
     (knowledge / "en" / "a.md").write_text(MODELS, encoding="utf-8")
     (knowledge / "en" / "b.md").write_text(CODES, encoding="utf-8")
     (tmp_path / "questions.toml").write_text(questions, encoding="utf-8")
     (tmp_path / "models.toml").write_text(MODELS_FILE.format(url=url), encoding="utf-8")
+    (tmp_path / "compared.toml").write_text(compared, encoding="utf-8")
     return Setup(
         knowledge,
         tmp_path / "questions.toml",
         tmp_path / "models.toml",
         tmp_path / "vectors",
         tmp_path / "results",
+        tmp_path / "compared.toml",
+        tmp_path / "vectors-compared",
     )
 
 
@@ -168,11 +207,61 @@ def texts_of(setup: Setup) -> set[str]:
     return searching.texts_asked(knowledge, cases)
 
 
-def a_fake_store(setup: Setup, *, leave_out: str | None = None) -> None:
-    """The store of `setup`'s texts, each with the fake model's vector, but `leave_out`."""
-    about = store.About("fake-chat", "fake", 1024, "2026-12-12", "a test")
-    vectors = {store.key_of(text): vector_of(text) for text in texts_of(setup) if text != leave_out}
-    store.write(setup.vectors / "fake-chat", about, vectors)
+def a_fake_store(
+    setup: Setup,
+    *,
+    leave_out: str | None = None,
+    length: int = 1024,
+    folder: Path | None = None,
+    model: str = "fake-chat",
+    prefixes: tuple[str, str] = ("", ""),
+) -> None:
+    """The store of `setup`'s texts, each with the fake model's vector of `length` numbers,
+    but `leave_out`: the models file's model's, or in `folder`, its index saying `model`
+    and that it was recorded with `prefixes`, a question's and a passage's, none unless
+    given."""
+    about = store.About(model, "fake", length, "2026-12-12", "a test", *prefixes)
+    vectors = {
+        store.key_of(text): vector_of(text, length) for text in texts_of(setup) if text != leave_out
+    }
+    store.write(folder or setup.vectors / "fake-chat", about, vectors)
+
+
+def a_model_answering(
+    monkeypatch: pytest.MonkeyPatch, embed: Callable[[Sequence[str]], list[list[float]]]
+) -> None:
+    """The model that embeds, in the place of the models file's, answering `embed` of the
+    texts it is sent."""
+
+    class Answering:
+        async def embed(self, texts: Sequence[str]) -> list[list[float]]:
+            return embed(texts)
+
+    @asynccontextmanager
+    async def built(_file: object, **_: object) -> AsyncIterator[SimpleNamespace]:
+        yield SimpleNamespace(embedder=Answering())
+
+    monkeypatch.setattr(runner, "build", built)
+
+
+def caught(monkeypatch: pytest.MonkeyPatch) -> list[searching.Searched]:
+    """What each way found for each case in the runs that follow, as the runner was
+    given it."""
+    found: list[searching.Searched] = []
+    searched_within = runner.searched_within
+
+    def keeping(
+        database_url: str,
+        knowledge: Sequence[Document],
+        cases: Sequence[searching.Case],
+        vectors: Mapping[str, Sequence[float]],
+    ) -> list[searching.Searched]:
+        each = searched_within(database_url, knowledge, cases, vectors)
+        found.extend(each)
+        return each
+
+    monkeypatch.setattr(runner, "searched_within", keeping)
+    return found
 
 
 def run_eval(
@@ -197,6 +286,8 @@ def run_eval(
         knowledge_folder=setup.knowledge,
         questions_file=setup.questions,
         vectors_folder=setup.vectors,
+        compared_file=setup.compared,
+        compared_vectors_folder=setup.compared_vectors,
         floors=floors or {},
         transports={"fake": httpx2.ASGITransport(app=create_fake_llm())} if fake else None,
     )
@@ -242,11 +333,15 @@ def test_the_committed_results_are_true_of_the_code(
         kind: sum(1 for question in questions if question.kind == kind)
         for kind in ("clear", "exact", "follow-up")
     }
+    assert (data["run"], data["compared"]) == (results.file_name_of(model), False)
     assert data["model"] == {
         "name": model,
         "provider": committed.kept.about.provider,
         "recorded": committed.kept.about.recorded,
         "note": committed.kept.about.note,
+        "length": committed.kept.about.length,
+        "question_prefix": committed.kept.about.question_prefix,
+        "passage_prefix": committed.kept.about.passage_prefix,
     }
     assert data["knowledge_base"] == {
         language: {
@@ -408,14 +503,27 @@ def test_the_eval_asks_as_a_turns_route_does() -> None:
 # --- The command line -------------------------------------------------------------------
 
 
+A_MODEL = {
+    "name": "a-model",
+    "provider": "a-provider",
+    "recorded": "2026-12-12",
+    "note": None,
+    "length": 1024,
+    "question_prefix": "",
+    "passage_prefix": "",
+}
+
+
 def test_table_writes_the_table_and_asks_no_database(tmp_path: Path) -> None:
     folder = tmp_path / "results"
     folder.mkdir()
     data = results.data_of(
-        {"name": "a-model", "provider": "a-provider", "recorded": "2026-12-12", "note": None},
+        A_MODEL,
         {"en": {"documents": 2, "passages": 8}},
         {"clear": 1, "exact": 0, "follow-up": 0},
         [scoring.row_of("en", ALL, "both", [2])],
+        run="a-model",
+        compared=False,
     )
     results.write(folder, data)
     out = io.StringIO()
@@ -497,7 +605,7 @@ def test_misses_prints_a_missed_question_with_what_was_shown(
 
 def test_record_writes_the_store_anew_and_scores_from_it(postgres_url: str, tmp_path: Path) -> None:
     setup = a_setup(tmp_path)
-    old = store.About("fake-chat", "fake", 1024, "2026-01-01", None)
+    old = store.About("fake-chat", "fake", 1024, "2026-01-01", None, "", "")
     store.write(
         setup.vectors / "fake-chat", old, {store.key_of("a text no run asks"): [0.5] * 1024}
     )
@@ -556,19 +664,102 @@ def test_a_model_that_answers_too_few_vectors_records_nothing(
     assert not setup.vectors.exists()
 
 
-def test_a_store_of_another_length_is_one_line(tmp_path: Path) -> None:
+def test_a_store_of_longer_vectors_than_a_passage_keeps_is_one_line(tmp_path: Path) -> None:
     setup = a_setup(tmp_path)
-    about = store.About("fake-chat", "fake", 4, "2026-12-12", None)
-    short = {store.key_of(text): vector_of(text, 4) for text in texts_of(setup)}
-    store.write(setup.vectors / "fake-chat", about, short)
+    a_fake_store(setup, length=1025)
     status, said = run_eval(setup, "--postgres", "postgresql://nobody@127.0.0.1:1/nothing")
     assert status == 1
     last = said.splitlines()[-1]
     assert last.startswith("The vectors in ")
     assert last.endswith(
-        "are of 4 numbers, where a passage keeps 1024: run make eval-retrieval args=--record"
+        "are of 1025 numbers, more than the 1024 a passage keeps, so they can't be searched,"
+        " and nothing was scored."
     )
     assert not setup.results.exists()
+
+
+def test_a_recording_of_longer_vectors_than_a_passage_keeps_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a_model_answering(monkeypatch, lambda texts: [vector_of(text, 1025) for text in texts])
+    setup = a_setup(tmp_path)
+    status, said = run_eval(setup, "--record")
+    assert status == 1
+    assert said.splitlines()[-1] == (
+        "fake-chat answered vectors of 1025 numbers, more than the 1024 a passage keeps, so"
+        " they can't be searched. Nothing was recorded."
+    )
+    assert not setup.vectors.exists()
+
+
+def test_a_recording_of_shorter_vectors_keeps_them_as_the_model_gave_them(
+    postgres_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a_model_answering(monkeypatch, lambda texts: [vector_of(text, 256) for text in texts])
+    setup = a_setup(tmp_path)
+    status, said = run_eval(setup, "--record", "--postgres", postgres_url)
+    assert status == 0, said
+    kept = store.read(setup.vectors / "fake-chat")
+    assert kept.about.length == 256
+    assert {len(vector) for vector in kept.vectors.values()} == {256}
+    question = searching.texts_of(Asked("Which brakes stop the Osprey?", (), OSPREY_BRAKES))[0]
+    vector = kept.vector_of(question)
+    assert vector is not None
+    assert list(vector) == pytest.approx(vector_of(question, 256), abs=1e-6)
+    assert results.read(results.path_of(setup.results, "fake-chat"))["model"]["length"] == 256
+
+
+def cosine_distance(one: Sequence[float], other: Sequence[float]) -> float:
+    dot = sum(a * b for a, b in zip(one, other, strict=True))
+    return 1 - dot / (math.sqrt(sum(a * a for a in one)) * math.sqrt(sum(b * b for b in other)))
+
+
+def test_a_shorter_vector_is_searched_by_its_own_cosine_distance(
+    postgres_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Vectors of 256 numbers, as a smaller model than the shipped one gives, are padded
+    with zeros where they are searched, a question's and a passage's: each question's
+    ranking by vectors is then the ranking by cosine distance of the vectors as the model
+    gave them, worked out here."""
+    setup = a_setup(tmp_path)
+    a_fake_store(setup, length=256)
+    found = caught(monkeypatch)
+    status, said = run_eval(setup, "--postgres", postgres_url)
+    assert status == 0, said
+    assert ", of 256 numbers, padded with zeros to 1024, " in said
+    assert results.read(results.path_of(setup.results, "fake-chat"))["model"]["length"] == 256
+    kept = store.read(setup.vectors / "fake-chat")
+    assert kept.about.length == 256
+    passages = {
+        (document.path, passage.heading or ""): kept.vectors[store.key_of(text)]
+        for document in read_knowledge(setup.knowledge)
+        for passage, text in zip(document.passages, searching.embedded_of(document), strict=True)
+    }
+    assert len(found) == 2
+    for each in found:
+        own, second = searching.texts_of(each.case.asked)
+        assert second is None
+        asked = kept.vector_of(own)
+        assert asked is not None
+        assert len(asked) == 256
+        distance = {section: cosine_distance(asked, vector) for section, vector in passages.items()}
+        shown = each.found["vectors"]
+        assert len(shown) == 6
+        # Nearest first, and no passage left out nearer than the last shown: within the
+        # last bits of a float, which Postgres sums otherwise.
+        assert all(distance[one] <= distance[next_] + 1e-6 for one, next_ in pairwise(shown))
+        assert all(
+            distance[section] >= distance[shown[-1]] - 1e-6
+            for section in passages
+            if section not in shown
+        )
+
+
+def test_searched_vectors_are_padded_with_zeros_alone() -> None:
+    assert searching.padded([0.5, -0.25]) == [0.5, -0.25] + [0.0] * 1022
+    assert searching.padded([0.1] * 1024) == [0.1] * 1024
+    with pytest.raises(ValueError, match="a vector of 1025 numbers"):
+        searching.padded([0.1] * 1025)
 
 
 def test_a_run_below_a_floor_says_so_and_ends_with_status_1(
@@ -601,10 +792,12 @@ def test_a_results_file_no_run_wrote_is_one_line(tmp_path: Path) -> None:
     folder = tmp_path / "results"
     folder.mkdir()
     data = results.data_of(
-        {"name": "a-model", "provider": "a-provider", "recorded": "2026-12-12", "note": None},
+        A_MODEL,
         {"en": {"documents": 2, "passages": 8}},
         {"clear": 1, "exact": 0, "follow-up": 0},
         [scoring.row_of("en", ALL, "both", [2])],
+        run="a-model",
+        compared=False,
     )
     del data["rows"][0]["mrr"]
     (folder / "a-model.json").write_text(json.dumps(data), encoding="utf-8")
@@ -634,6 +827,304 @@ def test_no_docker_and_no_postgres_is_one_line(tmp_path: Path) -> None:
     assert status == 1
     assert out.getvalue().splitlines()[-1] == (
         "No Postgres to score on: Docker isn't installed, and no --postgres URL names a server."
+    )
+
+
+# --- The runs compared ------------------------------------------------------------------
+
+
+def test_a_prefix_reaches_the_model_and_nothing_else(
+    postgres_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Recorded through the fake model, each text's vector is the fake's of the text after
+    its prefix, kept under the text alone, and the search by words is asked with the
+    question's own words: the prefix's, which the passage about the tyres holds alone,
+    find nothing."""
+    setup = a_setup(tmp_path, questions=QUESTIONS + FOLLOW_UP)
+    found = caught(monkeypatch)
+    status, said = run_eval(
+        setup, "--record", "--compared", "fake-prefixed", "--postgres", postgres_url, fake=True
+    )
+    assert status == 0, said
+    said_of_the_run = said.splitlines()[1]
+    assert said_of_the_run.startswith("Run compared: fake-prefixed, of ")
+    assert said_of_the_run.endswith(
+        'compared.toml: fake-chat, on fake, sent "pump tyres: " before a question and'
+        ' "passage: " before a passage.'
+    )
+    kept = store.read(setup.compared_vectors / "fake-prefixed")
+    assert (kept.about.question_prefix, kept.about.passage_prefix) == (
+        QUESTION_PREFIX,
+        PASSAGE_PREFIX,
+    )
+    assert set(kept.vectors) == {store.key_of(text) for text in texts_of(setup)}
+    own = searching.texts_of(Asked("Which brakes stop the Osprey?", (), OSPREY_BRAKES))[0]
+    follow_up, second = searching.texts_of(
+        Asked("Which bell does it ring?", ("Tell me about the Osprey.",), OSPREY_BELL)
+    )
+    assert second is not None
+    passage = searching.embedded_of(read_knowledge(setup.knowledge)[0])[0]
+    for text, prefix in (
+        (own, QUESTION_PREFIX),
+        (follow_up, QUESTION_PREFIX),
+        (second, QUESTION_PREFIX),
+        (passage, PASSAGE_PREFIX),
+    ):
+        vector = kept.vector_of(text)
+        assert vector is not None, text
+        assert list(vector) == pytest.approx(vector_of(prefix + text), abs=1e-6), text
+        assert list(vector) != pytest.approx(vector_of(text), abs=1e-6), text
+    by_id = {each.case.question.id: each for each in found}
+    assert set(by_id) == {"osprey-brakes", "unfair", "osprey-bell-after"}
+    # "What does E-77 mean?": its words are in the passage about E-77 alone.
+    assert by_id["unfair"].found["words"] == (E_77,)
+
+
+def test_a_store_recorded_with_other_prefixes_is_one_line(tmp_path: Path) -> None:
+    setup = a_setup(tmp_path)
+    a_fake_store(setup, folder=setup.compared_vectors / "fake-prefixed")
+    status, said = run_eval(
+        setup, "--compared", "fake-prefixed", "--postgres", "postgresql://nobody@127.0.0.1:1/no"
+    )
+    assert status == 1
+    last = said.splitlines()[-1]
+    assert last.startswith("The vectors in ")
+    assert last.endswith(
+        ' were recorded with "" before a question and "" before a passage, where the run sends'
+        ' "pump tyres: " and "passage: ": run make eval-retrieval args="--record --compared'
+        ' fake-prefixed"'
+    )
+    assert not setup.results.exists()
+
+
+@pytest.mark.parametrize(
+    "recorded_with",
+    [(QUESTION_PREFIX, ""), ("", PASSAGE_PREFIX), (PASSAGE_PREFIX, QUESTION_PREFIX)],
+)
+def test_a_store_recorded_with_one_other_prefix_is_one_line(
+    tmp_path: Path, recorded_with: tuple[str, str]
+) -> None:
+    """Either prefix alone, where the other is the run's, and the two the other way
+    round."""
+    setup = a_setup(tmp_path)
+    a_fake_store(setup, folder=setup.compared_vectors / "fake-prefixed", prefixes=recorded_with)
+    status, said = run_eval(
+        setup, "--compared", "fake-prefixed", "--postgres", "postgresql://nobody@127.0.0.1:1/no"
+    )
+    assert status == 1
+    last = said.splitlines()[-1]
+    assert last.startswith("The vectors in ")
+    assert " were recorded with " in last
+    assert last.endswith('run make eval-retrieval args="--record --compared fake-prefixed"')
+    assert not setup.results.exists()
+
+
+def test_a_store_of_another_model_than_the_runs_is_one_line(tmp_path: Path) -> None:
+    """As after a run's `model` was changed in the file, and not recorded again."""
+    setup = a_setup(tmp_path)
+    a_fake_store(
+        setup,
+        folder=setup.compared_vectors / "fake-prefixed",
+        model="fake-before",
+        prefixes=(QUESTION_PREFIX, PASSAGE_PREFIX),
+    )
+    status, said = run_eval(
+        setup, "--compared", "fake-prefixed", "--postgres", "postgresql://nobody@127.0.0.1:1/no"
+    )
+    assert status == 1
+    last = said.splitlines()[-1]
+    assert last.startswith("The vectors in ")
+    assert last.endswith(
+        " were recorded with fake-before, and the run fake-prefixed names fake-chat: run make"
+        ' eval-retrieval args="--record --compared fake-prefixed"'
+    )
+    assert not setup.results.exists()
+
+
+def test_a_run_compared_asks_its_own_model_on_the_models_files_provider(
+    postgres_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The model asked is the run's, in the place of the models file's, on its provider:
+    read from the models file the catalog is built of."""
+    asked: list[tuple[str, str]] = []
+
+    class Answering:
+        async def embed(self, texts: Sequence[str]) -> list[list[float]]:
+            return [vector_of(text) for text in texts]
+
+    @asynccontextmanager
+    async def built(file: CatalogFile, **_: object) -> AsyncIterator[SimpleNamespace]:
+        assert file.embeddings is not None
+        asked.append((file.embeddings.provider, file.embeddings.model))
+        yield SimpleNamespace(embedder=Answering())
+
+    monkeypatch.setattr(runner, "build", built)
+    setup = a_setup(tmp_path, compared='[[run]]\nname = "other"\nmodel = "  fake-other  "\n')
+    status, said = run_eval(setup, "--record", "--compared", "other", "--postgres", postgres_url)
+    assert status == 0, said
+    assert asked == [("fake", "fake-other")]
+    assert store.read(setup.compared_vectors / "other").about.model == "fake-other"
+    assert results.read(setup.results / "other.json")["model"]["name"] == "fake-other"
+    # And the models file's own model without `--compared`.
+    status, said = run_eval(setup, "--record", "--postgres", postgres_url)
+    assert status == 0, said
+    assert asked == [("fake", "fake-other"), ("fake", "fake-chat")]
+
+
+def test_a_text_that_is_a_passages_and_a_questions_records_nothing(tmp_path: Path) -> None:
+    """A question worded as what is embedded of a passage is one text with two prefixes
+    to send: one line, before anything is asked or written."""
+    setup = a_setup(tmp_path)
+    passage = searching.embedded_of(read_knowledge(setup.knowledge)[1])[0]
+    assert passage == "Codes > E-77\n\nE-77 means that the lamp is loose."
+    setup.questions.write_text(
+        '[[question]]\nid = "a-passage-asked"\nkind = "clear"\n'
+        f"en.asked = {json.dumps(passage)}\n"
+        'en.document = "en/b.md"\nen.heading = "Codes > E-77"\n',
+        encoding="utf-8",
+    )
+    status, said = run_eval(setup, "--record", "--compared", "fake-prefixed", fake=True)
+    assert status == 1
+    last = said.splitlines()[-1]
+    assert last.startswith(
+        "The run fake-prefixed sends a passage and a question with other prefixes, and 1"
+        " texts are both, the first "
+    )
+    assert last.endswith("Nothing was recorded.")
+    assert not setup.compared_vectors.exists()
+    assert not setup.results.exists()
+
+
+def test_a_run_compared_is_kept_apart_and_not_held_to_the_floors(
+    postgres_url: str, tmp_path: Path
+) -> None:
+    setup = a_setup(tmp_path)
+    status, said = run_eval(
+        setup,
+        "--record",
+        "--compared",
+        "fake-prefixed",
+        "--postgres",
+        postgres_url,
+        fake=True,
+        floors=FLOORS_NOTHING_HOLDS,
+    )
+    assert status == 0, said
+    assert said.splitlines()[-1] == (
+        "The floors are those of the product's search with the models file's model that"
+        " embeds: a run compared isn't held to them."
+    )
+    assert store.read(setup.compared_vectors / "fake-prefixed").about.model == "fake-chat"
+    assert not setup.vectors.exists()
+    data = results.read(setup.results / "fake-prefixed.json")
+    assert (data["run"], data["compared"]) == ("fake-prefixed", True)
+    assert {
+        key: data["model"][key]
+        for key in ("name", "provider", "length", "question_prefix", "passage_prefix")
+    } == {
+        "name": "fake-chat",
+        "provider": "fake",
+        "length": 1024,
+        "question_prefix": QUESTION_PREFIX,
+        "passage_prefix": PASSAGE_PREFIX,
+    }
+    assert sorted(path.name for path in setup.results.iterdir()) == ["fake-prefixed.json"]
+    # The same model as the models file's own is held to the floors, which it is below.
+    a_fake_store(setup)
+    status, said = run_eval(setup, "--postgres", postgres_url, floors=FLOORS_NOTHING_HOLDS)
+    assert status == 1
+    assert "Below the floors of the product's search:" in said.splitlines()
+    shipped = results.read(results.path_of(setup.results, "fake-chat"))
+    assert (shipped["run"], shipped["compared"]) == ("fake-chat", False)
+    table = (setup.results.parent / runner.TABLE_NAME).read_text(encoding="utf-8")
+    assert table.index("### `fake-chat`, on `fake`") < table.index(
+        "### `fake-prefixed`: `fake-chat`, on `fake`"
+    )
+
+
+def test_a_run_compared_the_file_doesnt_have_is_one_line_that_lists_those_it_has(
+    tmp_path: Path,
+) -> None:
+    setup = a_setup(tmp_path)
+    status, said = run_eval(setup, "--record", "--compared", "fake-absent")
+    assert status == 1
+    assert said.splitlines()[-1] == (
+        "compared.toml has no run named 'fake-absent': it has fake-prefixed, fake-chat"
+    )
+    assert not setup.compared_vectors.exists()
+    assert not setup.vectors.exists()
+
+
+def test_a_run_compared_named_as_the_models_files_model_is_refused(tmp_path: Path) -> None:
+    setup = a_setup(tmp_path)
+    status, said = run_eval(setup, "--record", "--compared", "fake-chat")
+    assert status == 1
+    assert said.splitlines()[-1] == (
+        "The run fake-chat of compared.toml would write the results file of the models file's"
+        " own model, fake-chat: give it another name."
+    )
+    assert not setup.compared_vectors.exists()
+    assert not setup.vectors.exists()
+
+
+def test_a_run_compared_named_as_the_models_files_model_in_other_case_is_refused(
+    tmp_path: Path,
+) -> None:
+    """A file system that doesn't tell `Fake-Chat.json` from `fake-chat.json` would write
+    the one over the other."""
+    setup = a_setup(tmp_path, compared='[[run]]\nname = "Fake-Chat"\nmodel = "fake-chat"\n')
+    status, said = run_eval(setup, "--record", "--compared", "Fake-Chat")
+    assert status == 1
+    assert said.splitlines()[-1] == (
+        "The run Fake-Chat of compared.toml would write the results file of the models file's"
+        " own model, fake-chat: give it another name."
+    )
+    assert not setup.compared_vectors.exists()
+
+
+def test_the_models_files_model_doesnt_write_over_a_run_compareds_results(tmp_path: Path) -> None:
+    """A models file whose own model has the name of a run compared that was scored: its
+    results file is that run's, and stays."""
+    setup = a_setup(tmp_path)
+    a_fake_store(setup)
+    theirs = results.write(
+        setup.results,
+        results.data_of(
+            {
+                "name": "fake-chat",
+                "provider": "fake",
+                "recorded": "2026-12-12",
+                "note": None,
+                "length": 1024,
+                "question_prefix": QUESTION_PREFIX,
+                "passage_prefix": "",
+            },
+            {},
+            {},
+            [],
+            run="fake-chat",
+            compared=True,
+        ),
+    )
+    before = theirs.read_bytes()
+    status, said = run_eval(setup, "--postgres", "postgresql://nobody@127.0.0.1:1/nothing")
+    assert status == 1
+    last = said.splitlines()[-1]
+    assert " is the results file of a run compared, and the models file's own model," in last
+    assert last.endswith(
+        " fake-chat, would write over it: give that run another name in compared.toml, and its"
+        " results file that name."
+    )
+    assert theirs.read_bytes() == before
+
+
+def test_a_mistake_in_the_runs_compared_is_one_line(tmp_path: Path) -> None:
+    setup = a_setup(tmp_path, compared='[[run]]\nname = "fake"\nmodel = "fake-chat"\nprefix = ""\n')
+    status, said = run_eval(setup, "--compared", "fake")
+    assert status == 1
+    assert said.splitlines()[-1] == (
+        "compared.toml, run 1 holds prefix, where a run holds name, model, question_prefix"
+        " and passage_prefix alone"
     )
 
 

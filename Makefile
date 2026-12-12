@@ -168,7 +168,9 @@ eval-agents: ## Run the coding agents by their recipes on the eval's tasks, thro
 # evals/retrieval/vectors, and writes evals/retrieval/results and RESULTS.md. It needs
 # Docker, for a throwaway Postgres it starts and removes, or a server named with
 # args="--postgres URL". args=--record embeds every text again with the models file's
-# model that embeds, on Ollama for the shipped file, and writes the vectors anew. It
+# model that embeds, on Ollama for the shipped file, and writes the vectors anew.
+# args="--compared NAME" scores the run NAME of evals/retrieval/compared.toml in its
+# place, from vectors kept in evals/retrieval/vectors-compared, which git ignores. It
 # reads no .env: name another models file with args="--models-file PATH". Arguments go in
 # `args`, such as args=--misses: args=--help lists them. See evals/retrieval/README.md.
 eval-retrieval: ## Score the product's search on the eval's knowledge base and questions, from recorded vectors
