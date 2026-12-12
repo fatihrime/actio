@@ -14,7 +14,10 @@ type Read = null | "reading" | { text: string } | { unread: string };
  * of it, its number, its document's name and where in the document it is from, and
  * that the answer names it, where it does, and opens to its text, read from the API
  * when it is opened (ADR 0063). A press on its number in the answer opens it as the
- * reader would, and it reads its text at its own toggle all the same (ADR 0064).
+ * reader would, and it reads its text at its own toggle all the same (ADR 0064). It is
+ * on the page once the line around the list was first opened, by the reader or by such
+ * a press, and from then on, the line folded or open (ADR 0062, revision "the list under
+ * a line is drawn once the line is opened").
  *
  * Folded at first, and opened and closed by the browser alone, as the line around the
  * list is: no state of the page's for it, and no `open` that a render writes. Never
@@ -22,13 +25,15 @@ type Read = null | "reading" | { text: string } | { unread: string };
  * `toggle` finds it open with no text and nothing of it under way: in the event's
  * handler, never from an effect, which React's StrictMode runs twice. React hands an
  * item's toggle up to an `onToggle` of an element around it, though the browser's event
- * doesn't bubble: so the line around the list has none, and nothing that toggles stands
- * inside an item. Until the text is there it says that it is being read, and a read that
- * came to nothing says why, in the text's place; opened again, it asks again. Once it
- * has the text it keeps it, folded or open, for as long as it is on the page, whatever
- * is drawn again around it: in its own state, under no store, so that another answer's
- * item of the same passage asks for itself. A read under way when it leaves the page is
- * given up, and nothing is said after.
+ * doesn't bubble: so the line around the list, whose own toggle draws the list where a
+ * click on it didn't, asks whose toggle it heard, and nothing that toggles stands inside
+ * an item. Until the text
+ * is there it says that it is being read, and a read that came to nothing says why, in
+ * the text's place; opened again, it asks again. Once it has the text it keeps it,
+ * folded or open, the line around folded or open, for as long as it is on the page,
+ * whatever is drawn again around it: in its own state, under no store, so that another
+ * answer's item of the same passage asks for itself. A read under way when it leaves the
+ * page is given up, and nothing is said after.
  *
  * The text is a document's, not the model's words: shown as written, never as markdown,
  * its line breaks kept, set apart under the line by a line at its left, which stands
@@ -84,7 +89,7 @@ export function Passage({ item }: { item: PassageSaid }) {
   return (
     <li className="wrap-anywhere">
       {/* Its number, as the record has it, is how a press on that number in the answer
-          finds it (`toItsPassage` in message.tsx). */}
+          finds it (`toThePassageOf` in message.tsx). */}
       <details onToggle={toggled} data-passage={item.passage}>
         <summary className="w-fit cursor-pointer rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
           <span className="font-medium">{item.number}</span> {item.name},{" "}

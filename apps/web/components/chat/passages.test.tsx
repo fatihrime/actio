@@ -8,7 +8,13 @@
 // page, where, how a person and a screen reader find it, what an item opened asks and
 // says, and what a press on a number does. When what the answer took comes, which the
 // line comes with, is figures.test.tsx's.
-import { act, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { describe, expect, it, onTestFinished } from "vitest";
 
@@ -101,6 +107,12 @@ function recordedTurn(): Turn {
  * here thought before it answered, and the items' own stand inside it. */
 function folded(): HTMLDetailsElement | null {
   return document.querySelector("details");
+}
+
+/** What a folded line holds, its elements by their names: its `summary` alone until it
+ * is first opened, and its list after it from then on. */
+function heldBy(line: HTMLDetailsElement): string[] {
+  return Array.from(line.children, (child) => child.tagName);
 }
 
 /** What each item of the list says. */
@@ -229,6 +241,81 @@ describe("the passages an answer's model was shown", () => {
     expect(said(list)).toEqual(SHOWN);
     // One line, for the one answer: a question says nothing of the sort.
     expect(screen.getAllByText(THREE)).toHaveLength(1);
+  });
+
+  // Drawn under every folded line, the lists were most of the elements a long
+  // conversation's documents added to the page (ADR 0062, revision "the list under a line
+  // is drawn once the line is opened").
+  it("hold nothing under their line but its sentence until it is first opened: no list, and no item", async () => {
+    fakeApi().on(CONVERSATION, () => json(200, withDocuments()));
+    const user = open(`/c/${RECORDED.conversation}`);
+
+    const line = await screen.findByText(THREE);
+    const details = line.closest("details");
+    if (details === null) {
+      throw new Error("the line is no folded line");
+    }
+    expect(heldBy(details)).toEqual(["SUMMARY"]);
+    expect(details.textContent).toBe(THREE);
+    // Hidden or not, there is none on the page, and nothing draws one a moment later.
+    await afterAMoment();
+    expect(heldBy(details)).toEqual(["SUMMARY"]);
+    expect(
+      screen.queryByRole("list", { name: LIST, hidden: true }),
+    ).not.toBeInTheDocument();
+
+    await user.click(line);
+
+    expect(heldBy(details)).toEqual(["SUMMARY", "UL"]);
+    expect(said(screen.getByRole("list", { name: LIST }))).toEqual(SHOWN);
+  });
+
+  // Drawn at the line's toggle alone, which a browser fires in a task after it has
+  // opened the line, the list came two frames after the line opened in Chromium (ADR
+  // 0062, the revision's "Measured"). The simulated page fires its toggle in a task of
+  // its own too, which hasn't run when the click is over.
+  it("have their list in the very click on the line that opens it, before the line's toggle", async () => {
+    fakeApi().on(CONVERSATION, () => json(200, withDocuments()));
+    open(`/c/${RECORDED.conversation}`);
+    const line = await screen.findByText(THREE);
+    const details = line.closest("details");
+    if (details === null) {
+      throw new Error("the line is no folded line");
+    }
+    const toggles: string[] = [];
+    details.addEventListener("toggle", () => toggles.push("toggle"));
+
+    fireEvent.click(line);
+
+    expect(toggles).toEqual([]);
+    expect(details).toHaveAttribute("open");
+    expect(heldBy(details)).toEqual(["SUMMARY", "UL"]);
+    expect(said(screen.getByRole("list", { name: LIST }))).toEqual(SHOWN);
+    // And the toggle that follows changes nothing.
+    await waitFor(() => {
+      expect(toggles).toEqual(["toggle"]);
+    });
+    expect(heldBy(details)).toEqual(["SUMMARY", "UL"]);
+  });
+
+  it("have their list at the line's own toggle where the line was opened another way than by a press on it", async () => {
+    fakeApi().on(CONVERSATION, () => json(200, withDocuments()));
+    open(`/c/${RECORDED.conversation}`);
+    const line = await screen.findByText(THREE);
+    const details = line.closest("details");
+    if (details === null) {
+      throw new Error("the line is no folded line");
+    }
+
+    // As a script would open it, or a browser by itself: no click on its sentence.
+    act(() => {
+      details.open = true;
+    });
+
+    await waitFor(() => {
+      expect(heldBy(details)).toEqual(["SUMMARY", "UL"]);
+    });
+    expect(said(screen.getByRole("list", { name: LIST }))).toEqual(SHOWN);
   });
 
   it("are said of a stored answer at once, with no frame to wait for", async () => {
@@ -456,6 +543,32 @@ describe("the passages of an answer that arrives", () => {
     );
   });
 
+  it("hold nothing under their line but its sentence until it is first opened, as a stored answer's do", async () => {
+    const answering = sentByHand("passages.sse");
+    fakeApi().on(TURNS, answering.answer);
+    const user = open();
+    await ask(user, QUESTION);
+
+    answering.end();
+
+    const line = await screen.findByText(THREE);
+    const details = line.closest("details");
+    if (details === null) {
+      throw new Error("the line is no folded line");
+    }
+    expect(heldBy(details)).toEqual(["SUMMARY"]);
+    await afterAMoment();
+    expect(heldBy(details)).toEqual(["SUMMARY"]);
+    expect(details.textContent).toBe(THREE);
+    expect(
+      screen.queryByRole("list", { name: LIST, hidden: true }),
+    ).not.toBeInTheDocument();
+
+    await user.click(line);
+
+    expect(said(screen.getByRole("list", { name: LIST }))).toEqual(SHOWN);
+  });
+
   it("open to their texts once its line is there, as a stored answer's do", async () => {
     const answering = sentByHand("passages.sse");
     const api = fakeApi()
@@ -589,6 +702,44 @@ describe("a passage under an answer", () => {
     expect(items()[0]).toBe(first);
     expect(underLine(first)?.textContent).toBe(CHAIN_CARE);
     await afterAMoment();
+    expect(asked(api)).toEqual([passageAt(RECORDED.manual, 0)]);
+  });
+
+  // The list stays drawn once it was, the line folded or open: an item's text is its own
+  // state, which would go with it at each fold.
+  it("keeps its text while the line around the list is folded, and has it when the line is opened again, with nothing more asked", async () => {
+    const api = fakeApi()
+      .on(CONVERSATION, () => json(200, withDocuments()))
+      .on(PASSAGE, readAs(CHAIN_CARE));
+    const user = open(`/c/${RECORDED.conversation}`);
+    const [first] = await openTheLine(user);
+    if (first === undefined) {
+      throw new Error("the line has no item");
+    }
+    await user.click(summaryOf(first));
+    await waitFor(() => {
+      expect(underLine(first)?.textContent).toBe(CHAIN_CARE);
+    });
+    const line = screen.getByText(THREE);
+    const details = line.closest("details");
+
+    // Folded: the item is under it still, open, with its text.
+    await user.click(line);
+    await waitFor(() => {
+      expect(details).not.toHaveAttribute("open");
+    });
+    await afterAMoment();
+    expect(details).toContainElement(first);
+    expect(lineOf(first)).toHaveAttribute("open");
+    expect(underLine(first)?.textContent).toBe(CHAIN_CARE);
+
+    await user.click(line);
+    await afterAMoment();
+
+    expect(details).toHaveAttribute("open");
+    expect(items()[0]).toBe(first);
+    expect(lineOf(first)).toHaveAttribute("open");
+    expect(underLine(first)?.textContent).toBe(CHAIN_CARE);
     expect(asked(api)).toEqual([passageAt(RECORDED.manual, 0)]);
   });
 
@@ -1240,7 +1391,9 @@ describe("a passage's number in an answer", () => {
       const shown = await screen.findByRole("article", { name: "Actio" });
       const number = await waitFor(() => numberIn(shown, 1));
       const line = lineUnder(shown);
+      // Never opened: its sentence alone, no item to open yet.
       expect(line).not.toHaveAttribute("open");
+      expect(heldBy(line)).toEqual(["SUMMARY"]);
 
       if (key === null) {
         await user.click(number);
@@ -1253,6 +1406,8 @@ describe("a passage's number in an answer", () => {
         expect(prevented).toEqual([true]);
       }
 
+      // The press drew the line's list in its own handler, before it looked for the item
+      // to open: drawn once the handler was over, the item wasn't there to be opened.
       const [first, second, third] = itemsOf(line);
       if (first === undefined || second === undefined || third === undefined) {
         throw new Error("the line has no three items");
@@ -1494,22 +1649,20 @@ describe("a passage's number in an answer", () => {
 
     const firstLine = lineUnder(firstAnswer);
     const secondLine = lineUnder(secondAnswer);
-    const [firstOfFirst] = itemsOf(firstLine);
-    const [firstOfSecond] = itemsOf(secondLine);
-    if (firstOfFirst === undefined || firstOfSecond === undefined) {
-      throw new Error("a line has no item");
-    }
 
     // The second answer's first: the first answer's line stays as it was.
     await user.click(await waitFor(() => numberIn(secondAnswer, 1)));
 
+    const [firstOfSecond] = itemsOf(secondLine);
+    if (firstOfSecond === undefined) {
+      throw new Error("the second answer's line has no item");
+    }
     expect(secondLine).toHaveAttribute("open");
     expect(lineOf(firstOfSecond)).toHaveAttribute("open");
     expect(summaryOf(firstOfSecond)).toHaveFocus();
+    // Never opened, it holds its sentence alone: no item of it is drawn, let alone open.
     expect(firstLine).not.toHaveAttribute("open");
-    for (const item of itemsOf(firstLine)) {
-      expect(lineOf(item)).not.toHaveAttribute("open");
-    }
+    expect(heldBy(firstLine)).toEqual(["SUMMARY"]);
     await waitFor(() => {
       expect(underLine(firstOfSecond)?.textContent).toBe(CHAIN_CARE);
     });
@@ -1518,6 +1671,10 @@ describe("a passage's number in an answer", () => {
     // Then the first answer's: its own item, which asks for itself.
     await user.click(numberIn(firstAnswer, 1));
 
+    const [firstOfFirst] = itemsOf(firstLine);
+    if (firstOfFirst === undefined) {
+      throw new Error("the first answer's line has no item");
+    }
     expect(firstLine).toHaveAttribute("open");
     expect(lineOf(firstOfFirst)).toHaveAttribute("open");
     expect(summaryOf(firstOfFirst)).toHaveFocus();
@@ -1564,12 +1721,11 @@ describe("a passage's number in an answer", () => {
       nextFrame();
     });
 
-    // The line comes as it would have: closed, its items too.
+    // The line comes as it would have: closed, and never opened, its sentence alone, with
+    // no item drawn, let alone open.
     const line = await waitFor(() => lineUnder(shown));
     expect(line).not.toHaveAttribute("open");
-    for (const item of itemsOf(line)) {
-      expect(lineOf(item)).not.toHaveAttribute("open");
-    }
+    expect(heldBy(line)).toEqual(["SUMMARY"]);
     await afterAMoment();
     expect(asked(api)).toEqual([]);
     expect(thrown).toEqual([]);
@@ -1620,7 +1776,7 @@ describe("the passages an answer names", () => {
         ]),
       ),
     );
-    open(`/c/${RECORDED.conversation}`);
+    const user = open(`/c/${RECORDED.conversation}`);
     await waitFor(() => {
       expect(screen.getAllByRole("article", { name: "Actio" })).toHaveLength(2);
     });
@@ -1637,6 +1793,8 @@ describe("the passages an answer names", () => {
     expect(lineUnder(namesNone).querySelector("summary")?.textContent).toBe(
       THREE,
     );
+    // Its items, which it draws once it is opened.
+    await user.click(within(lineUnder(namesNone)).getByText(THREE));
     expect(said(lineUnder(namesNone))).toEqual(SHOWN);
   });
 
@@ -1722,6 +1880,10 @@ describe("the passages an answer names", () => {
     expect(lineUnder(shown).querySelector("summary")?.textContent).toBe(
       "3 passages shown to the model, 1 named in the answer",
     );
+    // And its items, which it draws once it is opened.
+    await user.click(
+      screen.getByText("3 passages shown to the model, 1 named in the answer"),
+    );
     expect(said(screen.getByRole("list", { name: LIST }))).toEqual([
       `${SHOWN[0] ?? ""} ${NAMED}`,
       SHOWN[1],
@@ -1763,6 +1925,9 @@ describe("the passages an answer names", () => {
     await waitFor(() => {
       expect(shown.textContent).toContain(NAMED_QUESTION);
     });
+    // The line comes with the read, and nothing opens it, so that its items are not
+    // drawn: its sentence says the marks, which are the same words' as the items' would
+    // be (`namedInTheAnswer`).
     const seen = atEachChange(() => {
       const answered = theAnswer();
       const line = answered?.nextElementSibling;
@@ -1771,10 +1936,6 @@ describe("the passages an answer names", () => {
         : {
             numbers: numbersIn(answered),
             line: line.querySelector("summary")?.textContent ?? null,
-            items: Array.from(
-              line.querySelectorAll("li"),
-              (item) => item.textContent,
-            ),
           };
     });
     // From here a frame comes only when the test says so.
@@ -1801,11 +1962,10 @@ describe("the passages an answer names", () => {
     });
     // The line, its marks with the button: never the one without the other.
     expect(seen.filter((state) => state !== null)).toEqual([
-      { numbers: [], line: THREE, items: SHOWN },
+      { numbers: [], line: THREE },
       {
         numbers: [["Passage 1", "[1]"]],
         line: "3 passages shown to the model, 1 named in the answer",
-        items: [`${SHOWN[0] ?? ""} ${NAMED}`, SHOWN[1], SHOWN[2]],
       },
     ]);
   });

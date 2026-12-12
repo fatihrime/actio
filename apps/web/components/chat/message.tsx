@@ -5,12 +5,20 @@ import {
   use,
   useDeferredValue,
   useEffect,
+  useImperativeHandle,
   useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
 } from "react";
-import type { KeyboardEvent, MouseEvent, ReactNode } from "react";
+import type {
+  KeyboardEvent,
+  MouseEvent,
+  ReactNode,
+  Ref,
+  SyntheticEvent,
+} from "react";
+import { flushSync } from "react-dom";
 
 import { PaperclipIcon } from "@/components/icons";
 import type { ModelTitle, Turn, UploadedDocument } from "@/lib/api/client";
@@ -281,15 +289,17 @@ function Brought({ documents }: { documents: readonly UploadedDocument[] }) {
  * Where its words name one of those passages by its number, `[3]`, the number is a
  * button that leads to it, once its turn has ended and its words no longer arrive, and
  * never in a thought (ADR 0064): a press, a click or Enter or Space let go, opens the
- * line under the answer and that passage's item (`toItsPassage`, `keyLetGoOnANumber`).
- * While the answer arrives its numbers are text, as the line they lead to isn't there
- * yet. A stored answer has its buttons from its first draw. One that arrived here has
- * them in a draw of their own, right after the draw in which it ends, which React may
- * interrupt: to make them, the renderer works the answer's whole markdown out once more,
- * and in the draw of its end that took a long answer's last frame past 50 ms (ADR 0064,
- * revision "the numbers come in a draw of their own, after the answer's end"). So the
- * draw in which an answer ends is the same with passages as without, and the line under
- * it says which passages it names in the draw that brings the buttons (`Passages`).
+ * line under the answer and that passage's item (`toItsPassage`, `keyLetGoOnANumber`),
+ * through a handle the line gives, which this holds in a ref (`lead`): the line draws
+ * its list first where nothing had opened it yet (`Passages`). While the answer arrives
+ * its numbers are text, as the line they lead to isn't there yet. A stored answer has
+ * its buttons from its first draw. One that arrived here has them in a draw of their
+ * own, right after the draw in which it ends, which React may interrupt: to make them,
+ * the renderer works the answer's whole markdown out once more, and in the draw of its
+ * end that took a long answer's last frame past 50 ms (ADR 0064, revision "the numbers
+ * come in a draw of their own, after the answer's end"). So the draw in which an answer
+ * ends is the same with passages as without, and the line under it says which passages
+ * it names in the draw that brings the buttons (`Passages`).
  *
  * An answer that is over and has nothing in it to read draws nothing at all. */
 function Answer({
@@ -300,6 +310,10 @@ function Answer({
   writing: boolean;
 }) {
   const turn = turnOf(message);
+  // What a press on a passage's number leads through: the handle of the line under the
+  // answer, which the line gives while it is on the page (`Passages`), and nothing before
+  // it comes. Read when a number is pressed, never in a draw.
+  const lead = useRef<Lead>(null);
   // The numbers that are buttons where the words name them, joined by commas: React
   // compares a deferred value with the one before by `Object.is`, and an array made at
   // each draw would be another at each. In a draw that is urgent, as the one in which an
@@ -352,9 +366,13 @@ function Answer({
         aria-label="Actio"
         data-message-id={message.id}
         className="space-y-3"
-        onClick={toItsPassage}
+        onClick={(event) => {
+          toItsPassage(event, lead.current);
+        }}
         onKeyDown={keyOnANumber}
-        onKeyUp={keyLetGoOnANumber}
+        onKeyUp={(event) => {
+          keyLetGoOnANumber(event, lead.current);
+        }}
       >
         {!waits &&
           parts.map((part, index) => {
@@ -377,7 +395,7 @@ function Answer({
           <Waiting behind={beginning ? waitsBehind(message) : 0} />
         )}
       </article>
-      <Took turn={turn} writing={writing} waits={waits} />
+      <Took turn={turn} writing={writing} waits={waits} lead={lead} />
     </>
   );
 }
@@ -396,12 +414,19 @@ function numberAt(target: EventTarget): Element | null {
   return target instanceof Element ? target.closest(PASSAGE_BUTTON) : null;
 }
 
+/** What leads a press on a passage's number in an answer to that passage, given its
+ * number as the record has it: the handle of the line under the answer (`Passages`),
+ * which `Answer` holds in a ref. */
+type Lead = (passage: number) => void;
+
 /** A click on a passage's number in an answer, heard on the answer's article: leads to
- * its passage (`toThePassageOf`). */
-function toItsPassage(event: MouseEvent<HTMLElement>): void {
+ * its passage, through the line under the answer (`lead`). With no line there yet, as
+ * when an answer's numbers became buttons before the frame its line comes in, a frame
+ * after its last words (`useSettled`), there is no handle, and nothing happens. */
+function toItsPassage(event: MouseEvent<HTMLElement>, lead: Lead | null): void {
   const pressed = numberAt(event.target);
   if (pressed !== null) {
-    toThePassageOf(pressed, event.currentTarget);
+    lead?.(Number(pressed.getAttribute("data-passage")));
   }
 }
 
@@ -426,37 +451,34 @@ function keyOnANumber(event: KeyboardEvent<HTMLElement>): void {
 
 /** Enter or Space let go on a passage's number in an answer: a span with a button's
  * role gets no click from the keyboard, so the key does what a click does
- * (`toThePassageOf`). When the key is let go, as a button's own Space, and never while
- * it goes down: the press puts the keyboard on the item's line, and the rest of a key
- * that is still down would be that line's. Measured in three engines: Space held until
- * it repeated, acted on as it went down, left the item folded again when it was let go,
- * and a held Enter folded and opened it by turns in two of them. */
-function keyLetGoOnANumber(event: KeyboardEvent<HTMLElement>): void {
+ * (`toItsPassage`). When the key is let go, as a button's own Space, and never while it
+ * goes down: the press puts the keyboard on the item's line, and the rest of a key that
+ * is still down would be that line's. Measured in three engines: Space held until it
+ * repeated, acted on as it went down, left the item folded again when it was let go, and
+ * a held Enter folded and opened it by turns in two of them. */
+function keyLetGoOnANumber(
+  event: KeyboardEvent<HTMLElement>,
+  lead: Lead | null,
+): void {
   const pressed = keyedNumber(event);
   if (pressed !== null) {
-    toThePassageOf(pressed, event.currentTarget);
+    lead?.(Number(pressed.getAttribute("data-passage")));
   }
 }
 
-/** What a press on a passage's number in an answer does: opens the line under the
- * answer, the `details` that is the article's next sibling (`Passages`), and in it that
- * passage's item, puts the keyboard on the item's line and brings the item to the middle
- * of the window (ADR 0064).
+/** What a press on a passage's number in an answer does once the line under the answer
+ * has its list on the page (`Passages`): opens the line, and in it that passage's item,
+ * puts the keyboard on the item's line and brings the item to the middle of the window
+ * (ADR 0064).
  *
  * Both are opened as the reader opens them, by their own `open`, here: no state of
- * React's for either, and nothing drawn again, so that both stay the browser's own and a
- * draw leaves them as the reader left them. Nothing here asks for the passage's text:
- * the item asks at its own toggle, which the browser fires once this is over, and an item
- * that is open stays open with its text, and asks nothing again. With no line there yet,
- * as when an answer's numbers became buttons before the frame its line comes in, a frame
- * after its last words (`useSettled`), or no such item, nothing happens. */
-function toThePassageOf(pressed: Element, article: HTMLElement): void {
-  const line = article.nextElementSibling;
-  if (!(line instanceof HTMLDetailsElement)) {
-    return;
-  }
-  const number = Number(pressed.getAttribute("data-passage"));
-  const item = line.querySelector(`details[data-passage="${String(number)}"]`);
+ * React's for either, and nothing of the answer drawn again, so that both stay the
+ * browser's own and a draw leaves them as the reader left them. Nothing here asks for the
+ * passage's text: the item asks at its own toggle, which the browser fires once this is
+ * over, and an item that is open stays open with its text, and asks nothing again. With
+ * no item of that number, nothing happens. */
+function toThePassageOf(line: HTMLDetailsElement, passage: number): void {
+  const item = line.querySelector(`details[data-passage="${String(passage)}"]`);
   if (!(item instanceof HTMLDetailsElement)) {
     return;
   }
@@ -483,15 +505,20 @@ function toThePassageOf(pressed: Element, article: HTMLElement): void {
  * come in a draw of `Answer`'s own after the draw of its end, which may be done before
  * that frame or after it. That draw draws this again too, not memoized, and the passages
  * are said anew in it (`passagesOf`), which has the line read the answer's buttons again
- * in its commit (`Passages`). */
+ * in its commit (`Passages`).
+ *
+ * `lead` is `Answer`'s ref, handed down to the line, which gives it its handle while it
+ * is on the page: what a press on a number in the answer calls. */
 function Took({
   turn,
   writing,
   waits,
+  lead,
 }: {
   turn: Turn | null;
   writing: boolean;
   waits: boolean;
+  lead: Ref<Lead>;
 }) {
   const settled = useSettled(writing);
   const models = use(ModelsOnOffer);
@@ -500,7 +527,7 @@ function Took({
   const figures = ended === null ? [] : figuresOf(ended, models);
   return (
     <>
-      {shown !== null && <Passages said={shown} />}
+      {shown !== null && <Passages said={shown} lead={lead} />}
       {figures.length > 0 && <Figures figures={figures} />}
     </>
   );
@@ -528,18 +555,76 @@ function Took({
  *
  * Folded at first, and opened and closed by the browser alone, or by a press on a
  * passage's number in the answer, which sets its `open` as the browser would
- * (`toItsPassage`): no state of the page's, and no `open` that a render writes, so that
- * drawing this again leaves it as the reader left it. Opening it changes what is inside
- * it alone. It has no `onToggle`: React hands an item's toggle up to it, which it would
- * take for its own. Its line takes the keyboard as the browser gives it, and shows it as
- * the page's other controls do.
+ * (`toThePassageOf`): no state of the page's for whether it is open, and no `open` that
+ * a render writes, so that drawing this again leaves it as the reader left it. Opening
+ * it changes what is inside it alone. Its line takes the keyboard as the browser gives
+ * it, and shows it as the page's other controls do.
+ *
+ * Its list is drawn once the line is first opened, and from then on for as long as it is
+ * on the page, folded or open (ADR 0062, revision "the list under a line is drawn once
+ * the line is opened"): a line never opened holds its `summary` and nothing else. Drawn
+ * under every folded line, the lists were most of the elements a long conversation's
+ * documents added to the page, six items an answer, and a change of light and dark took
+ * longer for them. Whether the list is drawn is one state of the line's (`drawn`),
+ * which only ever goes from no to yes, and is not whether the line is open: an item
+ * keeps its text in its own state, which would go each time the line was folded. Opened
+ * by the reader, the line draws its list in the click on its sentence, before the browser
+ * opens it (`pressed`), and a line opened any other way at its own toggle, which the
+ * browser fires once it has opened the line (`toggled`). A press on a number calls this
+ * line's handle, which `Answer` holds (`lead`): it draws the list there and then, before
+ * it looks for the item to open.
  *
  * It is the answer's next sibling in the log, before what the answer took, and is
  * brought close under its answer as that line is (`Figures`). A name or a heading wider
  * than the line folds there, inside a word where one alone is wider: a name may be 255
  * characters, and a heading 200, and the conversation never scrolls sideways. */
-function Passages({ said }: { said: PassagesSaid }) {
+function Passages({ said, lead }: { said: PassagesSaid; lead: Ref<Lead> }) {
   const line = useRef<HTMLDetailsElement>(null);
+  // Whether the list is drawn: from the line's first opening on.
+  const [drawn, setDrawn] = useState(false);
+  // What a press on one of the answer's numbers calls, with the passage's number
+  // (`toItsPassage`). React draws a state set in a press's handler once the handler is
+  // over, and the item would not be on the page yet to be opened: so the list is drawn
+  // here at once (`flushSync`), this line alone, and then the line and the item are
+  // opened (`toThePassageOf`). A number this line has no item of draws nothing, and
+  // opens nothing.
+  useImperativeHandle(
+    lead,
+    () => (passage: number) => {
+      const here = line.current;
+      if (
+        here === null ||
+        !said.items.some((item) => item.passage === passage)
+      ) {
+        return;
+      }
+      flushSync(() => {
+        setDrawn(true);
+      });
+      toThePassageOf(here, passage);
+    },
+    [said],
+  );
+  // The reader's press on the line's own sentence, by the mouse or by a key, which the
+  // browser makes a click: the list is drawn in the click itself, before the browser
+  // opens the line, so that the line opens with its list in it. Drawn at the toggle
+  // alone, which the browser fires in a task after it has opened the line, the list came
+  // two frames after the line opened in Chromium (ADR 0062, the revision's "Measured").
+  // A click that folds the line draws nothing new.
+  function pressed() {
+    setDrawn(true);
+  }
+  // The line's own toggle that finds it open, for a line opened any other way than by a
+  // press on its sentence: the list is drawn from then on. React hands an item's toggle
+  // up to this handler too, though the browser's event doesn't bubble (ADR 0063). An item
+  // can toggle only where the list is drawn already, so heard here it would change
+  // nothing; this asks all the same that the toggle is the line's own, so that the
+  // handler is the line's alone. No test tells the two apart.
+  function toggled(event: SyntheticEvent<HTMLDetailsElement>) {
+    if (event.target === event.currentTarget && event.currentTarget.open) {
+      setDrawn(true);
+    }
+  }
   const [named, setNamed] = useState<readonly number[]>(NO_PASSAGES);
   // Read again at each draw of the answer, whose words may have new buttons: `Took` says
   // the passages anew at each, and at no draw of this line's own. The draw that brings
@@ -553,25 +638,33 @@ function Passages({ said }: { said: PassagesSaid }) {
   return (
     <details
       ref={line}
+      onToggle={toggled}
       // The log is a live region, which says what is added to it. This is no news,
       // as what the answer took isn't.
       aria-live="off"
       className="-mt-4 text-xs text-muted-foreground"
     >
-      <summary className="w-fit cursor-pointer rounded-sm select-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
+      <summary
+        onClick={pressed}
+        className="w-fit cursor-pointer rounded-sm select-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+      >
         {words.summary}
       </summary>
-      <ul
-        // A list without its marks is no list to Safari's screen reader unless it says
-        // so.
-        role="list"
-        aria-label="Passages shown to the model"
-        className="mt-1 flex flex-col gap-0.5"
-      >
-        {words.items.map((item) => (
-          <Passage key={item.number} item={item} />
-        ))}
-      </ul>
+      {/* With its items, never before them, and after the `summary`, which holds one
+          sentence: nothing is added after an element that holds much. */}
+      {drawn && (
+        <ul
+          // A list without its marks is no list to Safari's screen reader unless it says
+          // so.
+          role="list"
+          aria-label="Passages shown to the model"
+          className="mt-1 flex flex-col gap-0.5"
+        >
+          {words.items.map((item) => (
+            <Passage key={item.number} item={item} />
+          ))}
+        </ul>
+      )}
     </details>
   );
 }
