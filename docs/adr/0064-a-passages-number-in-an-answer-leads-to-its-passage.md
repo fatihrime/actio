@@ -204,3 +204,118 @@ The supervisor's, 2026-12-12, on the development machine, a MacBook Pro M1 Pro, 
 - **Nothing scrolled sideways** at 1280 or at 390. **Dark, and in Chromium with forced colours,** looked at in pictures: the numbers are underlined there too.
 - **With the cloud example's models,** in Chromium at 05:36 UTC, a question each: `openai/gpt-oss-120b` wrote `【2】` and `【1】`, `gemini-3.6-flash` `[2]` and `[1]`; each was a button, the line named two, and the mouse, the keys and a reload did as above.
 - No error of the page in any engine, and nothing of the look left on the stack.
+
+## Revisions
+
+### 2026-12-12: the numbers come in a draw of their own, after the answer's end
+
+#### Context
+
+**An answer whose model was shown passages ended in a long frame.** In the draw in which such an answer ended, the page made its numbers buttons, and to make them the library worked the answer's whole markdown out once more: in that draw it is handed another list of plugins (`safeWith`), and works out again every block of an answer that was handed another list (under "Context", above). Under a long answer that draw was one long frame. The performance run of 2026-12-12 asked the same answer of 4,000 words at 300 a second with a handbook on its branch, the turn shown six passages, and without, in turns: the frame in which it ended took 73 to 97 ms in WebKit where it took 31 to 47 without, 67.6 to 83.3 ms in Firefox where it took 16.6 to 17.5, 33.3 to 50.1 ms in Chromium where it took 16.8, and 183.4 to 233.3 ms in Chromium with the CPU slowed four times where it took 33.3 to 33.4 (under "Measured", below). [The performance page](../performance.md) holds, for an answer as it arrives, up to 4,000 words at 300 a second, no frame longer than 50 ms in the three engines, and none longer than 250 ms with the CPU slowed four times: with passages the first was not held in WebKit and in Firefox, from about 2,000 words on, and Chromium was at it, 50.1 ms in one of three tries. The same answer with no number in it, its turn shown the six passages all the same, ended as long: it was the answer worked out once more, and not the buttons.
+
+**Why now, and not at the start:** the step's own look measured answers of about 3,000 characters, 2,512 to 3,185, one in each engine: in WebKit one frame at the end of such an answer was 35 ms, against 14 to 18 without a file (under "The look", above). It left the long answer to the performance run, which measured it.
+
+#### Options considered
+
+1. **Left as it is, a limit that the page of known limitations says.**
+    - Con: the page's own number, no frame over 50 ms while an answer arrives, would not be held from about 2,000 words on, in two engines, at the end of every answer written from a file.
+2. **The numbers given from the answer's first piece,** so that the library has one list from the first draw to the last, and nothing is worked out twice.
+    - Con: a button that leads nowhere for as long as the answer arrives, the line it leads to coming a frame after the answer's last words: this record's own reason under "When the numbers are buttons", above.
+3. **The numbers deferred inside `Markdown`,** `useDeferredValue(passages.join(","))`: the run's candidate, in a scratch build.
+    - Pro: the frame in which the answer ended was within the page's numbers, 29 to 45 ms in WebKit, 17.2 to 32.5 in Firefox, 16.8 in Chromium, and 33.3 and 50 ms with the CPU slowed four times (under "Measured", below).
+    - Con: the line under the answer reads which passages the answer names from its buttons, when the line is drawn. The draw that brought the buttons was `Markdown`'s alone, and nothing told the line: it stood without its marks.
+4. **The line held until the buttons are there.**
+    - Con: what an answer took, and the notice of how its turn ended, come with the line by one wait ([ADR 0015](0015-the-web-chat-calls-the-api-from-the-browser.md), revision "what an answer took comes a frame after its last words"): all three would wait for the buttons, or the line would come in above the two once they are there.
+5. **The numbers deferred in `Answer`,** where the answer's words and its line are both drawn, and the line's marks with the buttons. Chosen.
+
+#### Decision
+
+**An answer's numbers come in a draw of their own, right after the draw in which it ends, which React may interrupt; the line under it says its marks in the commit that brings them.**
+
+- **The deferred value** (`Answer` in `apps/web/components/chat/message.tsx`): the numbers the answer's words are drawn with, joined by commas into a string, are `useDeferredValue`'s, and split again for `Words` and `Markdown`. A string, since React compares a deferred value with the one before by `Object.is`, and an array made at each draw would be another at each. In a draw that is urgent, as the one in which an answer ends, or the one in which the conversation's read says that a stopped answer's turn ended, the value is the one before, no numbers; React then draws `Answer` again with the new one, at a transition's priority, in slices that it gives up and starts again when something urgent comes. A first draw has the value at once, so a stored answer has its buttons from its first draw, as before; so has a draw that is itself a transition's, as the steps a stored conversation is drawn in.
+- **`Markdown` is as it was,** its properties, `safeWith` and `data-numbers`, but for its comments. `data-numbers` is now what draws every arriving answer's numbers, which come with nothing else changed.
+- **The line comes as before,** a frame after the answer's last words, by `useSettled` in `Took`, with what the answer took, whether or not the buttons are there by then. `Took`, its wait, the figures and the notice of how a turn ended are untouched.
+- **The marks come with the buttons.** The draw that brings them is `Answer`'s own, which draws `Took` again, not memoized; `Took` says the passages anew in it (`passagesOf`), and `Passages` reads the article again in its layout effect, in that draw's commit, before its paint. So the marks are painted with the buttons, never before them nor a paint after them; a line that came before the buttons stands without its marks until then.
+- **Unchanged:** no button while an answer arrives, nor once its `finish` chunk is in and its stream hasn't ended; none in a thought; a stopped or cut-off answer's numbers once the conversation's read says the turn ended; the press, the keys, the items, the article's text.
+- **Nothing is built for an answer on the page whose numbers go from some to none:** a new answer is a new message, with a key of its own.
+- **Two sentences of this record's decision are replaced by this revision,** and stay as they were written: under "When", "an arriving one at its end, in the render that draws its words whole", and under "The marks", "so that the line is never painted without its marks".
+
+#### Tests
+
+- **the page** (`apps/web/components/chat/passages.test.tsx`), what it shows read at each of its changes by an observer of the document (`atEachChange`, in the test file), each state once: an arriving answer's number text in the change in which the answer ends, Stop gone and its words whole, and a button in a later change; an answer stopped on the page whose conversation's read is held until after the frame the line waits for, which the test gives (`holdFrames`), the line saying "3 passages shown to the model" with no button, then, in one change, the button and "3 passages shown to the model, 1 named in the answer", the named item marked, and no other state with the line; a stored answer's number a button, and its line marked, in the first change that shows the answer, and in no change without them.
+- Two names of tests said what is no longer true, an arriving answer's number "a button at its end", and its marks "in the frame its line comes in, a frame after its last words": the first says "a button once it has ended" now, and the second goes on "where its numbers were buttons by then".
+- The page is read at each change since a test that waits with Testing Library looks a task after the change it waited for: its `asyncWrapper` lets one pass (read in `apps/web/node_modules/@testing-library/react/dist/pure.js`), and what a change showed for that task alone, it doesn't see. The tests of the stopped answer and of the stored answer fail where the marks are read in an effect that runs after the paint, tried once on this revision's tree: the item of the list of what no test holds, above, "that the marks are read in a layout effect and not an effect", is held now.
+- **What no test holds, and a review reads for:** that the draw that brings the numbers is one React may interrupt, since the simulated page has no frames to be long, so that numbers set a moment later by a timer would pass the three tests: the frames are measured, under "Measured", below; and that what is deferred is a string and not an array made at each draw, which changes nothing the page shows: planted, it failed none of the web app's tests.
+
+#### Consequences
+
+- **Easier:** the draw in which an answer ends is the same with passages as without, and the line under it says its marks with the buttons.
+- **Harder:** an answer that arrived on the page is drawn once more after its end, and a test of what the page shows as an answer ends reads it at each change.
+- **What it leaves:**
+    - **the numbers are text for a moment after the answer's last words,** and a press there does nothing: under 4,000 words they were buttons 65 to 109 ms after the frame of the answer's end on the development machine, 167 ms in one try, and 250 and 283 ms after it with the CPU slowed four times (under "Measured", below);
+    - **the line stands without its marks until then,** where it comes before the buttons: two to five frames at the machine's speed, and 11 and 14 with the CPU slowed;
+    - **in a window narrower than about 350 px the line folds onto a second row when its marks come,** and what the answer took moves down by that row, 16 px: "6 passages shown to the model, 6 named in the answer" is 314 px wide, and the conversation has 288 px for it in a window of 320. Before this revision the line came with its marks, on its two rows;
+    - **a draw of the numbers that urgent draws keep interrupting for 5 seconds is then made at once,** in one frame, as before this revision: React's own rule for a transition that waits (read, under "Measured"). Nothing was seen to bring it about: a turn of the wheel draws nothing unless the reader leaves the conversation's end or comes back to it (`away` in `apps/web/components/chat/follow.ts`), and the box's text is the browser's own;
+    - **seen once, and not explained:** in one of 18 tries in Firefox, the first after a launch, two frames after the end's were 83.4 and 41.7 ms long, and not in the twelve tries made to see it again (under "Measured");
+    - **the answer is still worked out a second time,** whole, in slices that React may set aside: the work is the same, and only when it is done changed. This answers the item of this record's "What it leaves", "at the end of an answer whose model was shown passages, its markdown is worked out once more, whole", which stays as it was written.
+- **How to reverse it:** in `Answer` (`apps/web/components/chat/message.tsx`), the numbers back to the record's, `numbersOf(turn)`, without `useDeferredValue`; the comments of `Answer`, `Took`, `Passages`, `toThePassageOf` and `Markdown`; in `apps/web/components/chat/passages.test.tsx`, the three tests, `atEachChange` and `theAnswer`, and the two names; what `conventions/web/answers.md` says of when the numbers are buttons and when the line says its marks; and the pages: `docs/known-limitations.md`, `docs/performance.md`, `docs/development.md`.
+
+#### Measured
+
+The supervisor's, 2026-12-12, on the development machine, a MacBook Pro M1 Pro, by scripts outside the repository.
+
+**The run,** on a scratch stack of `0565dd9`, its production build, the fake's quiet model paced through a proxy, in Playwright's Chromium, Firefox and WebKit: the same answer asked with a handbook on its branch, the turn shown six passages, and without, shown none, in turns, a conversation of its own each try. The frame in which the answer ends, in ms:
+
+| 4,000 words at 300 a second (19,729 characters, 31 numbers, 37 buttons), three tries each | With passages | Without |
+|---|---|---|
+| WebKit | 73, 83, 97 | 31, 34, 47 |
+| Firefox | 83.3, 67.6, 75.7 | 16.6, 16.7, 17.5 |
+| Chromium | 50.1, 33.3, 33.4 | 16.8, 16.8, 16.8 |
+| Chromium, the CPU slowed four times | 233.2, 183.4, 233.3 | 33.3, 33.3, 33.4 |
+
+- **By length,** with / without, two tries each: 1,000 words, WebKit 43, 39 / 20, 24, Firefox 25, 15.8 / 9.3, 10.7; 2,000 words, WebKit 48, 55 / 26, 40, Firefox 57.5, 41.5 / 9.3, 16; 8,000 words, at 600 a second, WebKit 118, 134 / 65, 52, Firefox 108.7, 109.2 / 16.8, 16.7. Over 50 ms from about 2,000 words on.
+- **The same 4,000 words with no number in them,** the turn shown six passages all the same: WebKit 71, 97, Firefox 66, 58.6. So it is the answer worked out once more, not the buttons: the turn's record alone hands the library the other list of plugins.
+- **An answer of 1,500 lines of code** ends as without passages: WebKit 187, 210 / 173, 192.
+
+**The candidate,** `const numbers = useDeferredValue(passages.join(","))` inside `Markdown`, in a scratch build of the web app. The frame of the end, with / without: WebKit 29, 33, 45 / 38, 37, 33; Firefox 32.5, 25, 17.2 / 15.8, 16.7, 16.2; Chromium 16.8 three times / 16.8 three times; Chromium with the CPU slowed four times 33.3, 50 / 16.8, 16.8. The numbers were buttons 68 to 73 ms after the end's frame in WebKit, 83.7 to 100.8 in Firefox, 66.7 to 83.4 in Chromium, and 233 to 300 with the CPU slowed; the folded line came before them, 21 to 27, 50.4 to 58.4 and 16.7 to 33.4 ms after the end's frame. The line reads which passages the answer names from the answer's buttons when it is drawn, so it stood without its marks, and nothing told it when the buttons came.
+
+**React 19.3.1, `useDeferredValue`,** read in `apps/web/node_modules/react-dom/cjs/react-dom-client.development.js` (`mountDeferredValueImpl`, `updateDeferredValueImpl`): at a component's first draw it gives the value itself; at an update drawn urgently it gives the value before, and asks for one more draw with the new value, at a transition's priority, which React works in slices, and gives up and starts again when something urgent comes; in a draw that is itself a transition's, as the steps a stored conversation is drawn in (`apps/web/components/chat/chat.tsx`, `startTransition`), it gives the new value at once. It compares with `Object.is`: a value made anew at each draw, as an array, is deferred again at each draw. That copy, 19.3.1, is the one the component tests run. The page as built runs the copy Next.js 16.4.5 brings, `apps/web/node_modules/next/dist/compiled/react-dom`, 19.3.0-canary-278794d7-20261002 (`create-compiler-aliases.js` points `react-dom` there): the two functions are the same lines in it. Read there too: the draw it asks for is in one of the lanes of a transition (`requestDeferredLane`), worked in slices of 5 ms between which the browser may paint (`workLoopConcurrentByScheduler`, the scheduler's `frameInterval`), a slice ending only between two components; and such a lane is drawn at once, without slices, when it has waited 5 seconds (`computeExpirationTime`).
+
+**Streamdown 2.7.1,** read in `apps/web/node_modules/streamdown/dist/chunk-7TTQLYRW.js`: each block of an answer is a memoized component of its own (`Block`), which compares `rehypePlugins` by identity, so React can stop between two blocks; the library starts no transition of its own.
+
+**A throwaway of this design, in a scratch copy,** the deferred value in `Answer` and nothing else changed: all 1,314 tests of the web app passed unchanged. What the simulated page showed at each of its changes, read by a `MutationObserver` on the document's body (`subtree`, `childList`, `attributes`, `characterData`), each state said once:
+
+- **an answer that ends,** the recorded `passages.sse`, its last piece naming the first passage: a change with the answer over, no Stop, its words whole and no button, then a change with the button, then the line with its marks. On the tree before, the first change in which the answer is over has the button;
+- **an answer stopped on the page,** the conversation's read held back until 100 ms after the Stop, so that the frame of `useSettled` has passed: a change with the line "3 passages shown to the model" and no button, then one change with the button and the line saying "3 passages shown to the model, 1 named in the answer". On the tree before, one change with all three;
+- **a stored answer:** on both, the article, its button and the line with its marks in one change.
+
+So the simulated page tells the draw of the end from the draw that brings the numbers: Testing Library waits outside React's `act`, where the deferred draw is a task of its own, and an observer's callback runs between the two.
+
+**This revision as built,** on the same scratch stack with this revision's tree as its web app, and `0565dd9` swapped in between two rounds of it, 10:59 to 11:27 UTC, the machine's load 3.5 to 8.0, by the run's probe, which here also notes the frame in which the line says its marks: the same 4,000 words at 300 a second, with passages and without in turns, a conversation of its own each try. The longest frame from 100 ms before the frame of the answer's end to 700 ms after it, which holds the draw that brings the numbers too, in ms:
+
+| | With passages | Without |
+|---|---|---|
+| WebKit, six tries | 30, 38, 29, 24, 31, 35 | 38, 39, 33, 37, 29, 24 |
+| Firefox, 18 tries | 16.7 to 42 in 17 of them, 83.4 in one | 9.3 to 24.3 |
+| Chromium, two tries | 16.8, 16.8 | 16.7, 16.8 |
+| Chromium, the CPU slowed four times, two tries | 33.4, 33.3 | 33.4, 16.8 |
+| `0565dd9` between the rounds, WebKit, two tries | 85, 79 | 34, 38 |
+| `0565dd9` between the rounds, Firefox, two tries | 125, 50.7 | 9.3, 15.9 |
+
+- **The frame of the end itself,** with passages: 24 to 38 ms in WebKit, 7.4 to 24.8 in Firefox, 16.7 in Chromium, also slowed.
+- **The numbers were buttons** 65 to 71 ms after the end's frame in WebKit, 74.3 to 108.6 in Firefox in 17 tries, 66.7 and 83.3 in Chromium, and 250 and 283.2 with the CPU slowed. **The line came before them,** 15 to 21, 16.3 to 66.6, 33.3 and 33.4, and 50 and 66.7 ms after the end's frame, and stood without its marks for two to five frames, 11 and 14 slowed. **In each of the 34 tries with passages, these and those below, the buttons and the line's marks came in one frame:** none had the line with the one and without the other.
+- **8,000 words at 600 a second,** two tries each, with / without: WebKit 47, 39 / 48, 34, where it was 118, 134 / 65, 52; Firefox 34, 33.3 / 17, 16, where it was 108.7, 109.2 / 16.8, 16.7. The numbers were buttons 103 and 111, and 142.3 and 150 ms after the end's frame.
+- **An answer of 1,500 lines of code** ends as it did, with passages or without: WebKit 181, 171 / 149, 156.
+- **The one try in Firefox,** the first after a launch: the end's frame 24.8 ms, the next 16.8, then one of 83.4 in which the line came, one of 41.7, and one of 25 in which the numbers were buttons and the line said its marks, 166.9 ms after the end's frame. Followed with twelve tries more, four launches of three, with a chain of timers in the page that says when one task held its thread for over 30 ms: the longest frame around the end 16.7 to 42 ms, and in the one of 42 one task of 41 ms, in the frame the line came in. That afternoon Firefox had frames as long while an answer arrived, with passages and without, 75.6 ms 2.1 s into one, and 66.7 and 59.2 ms into another: the try may be the machine's, and what held that frame is not known.
+
+**The look,** in the page as built, on the running stack (`make up` with this revision's tree, 127.0.0.1:8080, whose scripts are the very ones measured above), 11:35 to 11:38 UTC, in Playwright's Chromium 158, Firefox 159 and WebKit 27.2, each a new guest, the window 1280 by 800, with the shipped models; what the log held was noted at each change, with the number of frames drawn until then:
+
+- **A short answer,** two sentences that name two passages: its numbers were buttons a frame before its line came, or in that frame, and the line said "3 passages shown to the model, 2 named in the answer" from its first change, in each engine.
+- **A long follow-up,** 2,257 characters in Firefox and 3,351 in WebKit, naming three passages: in Firefox the numbers were buttons a frame before the line, which came with its marks; in WebKit the line came first, without them, and the buttons and the marks in a change of their own within the same frame. In Chromium the model named none in its 3,292 characters, and the line said "3 passages shown to the model".
+- **An answer stopped once it had named a passage:** no button while it arrived; after the stop the line came saying "3 passages shown to the model", and the button and "…, 1 named in the answer" in the next change, a frame later in Firefox and within the same frame in Chromium and WebKit.
+- **In every change in which an answer had its buttons and its line, the line had its marks;** the element the answer's words are drawn in said the numbers it was given, `data-numbers="1,2,3"`, from the change that brought the buttons, also where the answer named none; the article was of one height before and after it, 872 px under the long answer in WebKit, and what the answer took stood at the same place under it.
+- **After a reload** the answer, its two buttons and the line with its marks were in the first change that drew any of them. A press on a number had its passage's text under its line 34 to 91 ms later, over the three engines' twenty presses, and no frame from a press on was longer than 23 ms.
+- **The line's sentence at narrow widths,** laid out beside the line as the line is styled: "6 passages shown to the model" one row of 16 px at every width; "6 passages shown to the model, 6 named in the answer", 314 px wide, one row in a window of 360, 390 and 1280, and two rows, 32 px, in a window of 320, where the conversation leaves it 288 px.
+- No error of the page in any engine, and nothing of the look left on the stack.
+
+**Planted mistakes,** in a scratch copy, each run against the tests of the page that should notice: 9 of 10. A test failed for the deferred value taken out, for a first draw deferred too, for a line that reads its answer's buttons once, for the marks read after the paint, for the deferred value inside `Markdown`, for the passages said once a turn and not anew at each draw of `Took`, for the numbers given while the answer still arrives, for no `data-numbers`, and for the numbers never given. None failed for an array deferred in the string's place, in the page's tests or in all of the web app's.
