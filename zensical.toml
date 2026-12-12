@@ -95,6 +95,7 @@ nav = [
     { "0063. A passage's text is read from the API when its item is opened" = "adr/0063-a-passages-text-is-read-from-the-api-when-its-item-is-opened.md" },
     { "0064. A passage's number in an answer leads to its passage" = "adr/0064-a-passages-number-in-an-answer-leads-to-its-passage.md" },
     { "0065. The search is scored on a knowledge base of the repository's own" = "adr/0065-the-search-is-scored-on-a-knowledge-base-of-the-repositorys-own.md" },
+    { "0066. The model that embeds stays bge-m3, after a comparison" = "adr/0066-the-model-that-embeds-stays-bge-m3-after-a-comparison-on-the-retrieval-eval.md" },
     { "Template" = "adr/0000-template.md" },
   ] },
 ]
