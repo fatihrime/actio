@@ -19,6 +19,7 @@ Actio is a self-hostable, local-first AI platform. It combines:
 - **[Getting started](getting-started.md):** run Actio with one command, or set it up for development.
 - **[Coding agents](guides/coding-agents.md):** recipes for running a coding agent, Claude Code, Aider, Continue, Cline or Codex, on Actio's models through the developer gateway, each with what doesn't work.
 - **[The coding-agent eval](guides/coding-agent-eval.md):** each of those agents run by its recipe on eight small tasks, scored by tests it never sees, with what each task cost.
+- **[The retrieval eval](guides/retrieval-eval.md):** how often the search of documents finds the section that answers a question, on help pages of the repository's own in English and in Turkish, from vectors recorded in the repository.
 - **[Architecture](architecture.md):** how the pieces fit together, today and as planned.
 - **[Development](development.md):** the toolchains, checks, tests and conventions.
 - **[Performance](performance.md):** the numbers the page and the API are held to, how they are measured, and what the measuring has found.
