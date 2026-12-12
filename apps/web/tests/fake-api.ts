@@ -284,15 +284,27 @@ export function heldAfter(name: string, count: number): Answer {
 /** A recorded turn that the test sends by hand: `send(count)` sends its next `count`
  * events, and `end` the rest of them, after which the stream ends. Nothing arrives
  * meanwhile, and the page reads on: a test ends the turns it began, or stops them. When
- * the page gives up, the stream ends as `heldAfter`'s does. For one request. */
-export function sentByHand(name: string): {
+ * the page gives up, the stream ends as `heldAfter`'s does. For one request.
+ *
+ * `wrote`, a piece of the recorded answer's words and what the test's model wrote in its
+ * place, changes that piece alone: the recorded stream, event for event, of a model that
+ * wrote otherwise, as one that names a passage by its number, which no recorded answer
+ * does. A piece the recording doesn't have fails the test. */
+export function sentByHand(
+  name: string,
+  wrote?: [string, string],
+): {
   answer: Answer;
   send: (count?: number) => void;
   end: () => void;
 } {
-  const all = events(name)
+  const recordedEvents = events(name)
     .split("\n\n")
     .filter((event) => event.trim() !== "");
+  const all =
+    wrote === undefined
+      ? recordedEvents
+      : writtenOtherwise(recordedEvents, ...wrote);
   let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
   const body = new ReadableStream<Uint8Array>({
     start(given) {
@@ -337,6 +349,34 @@ function events(name: string, answerId?: string): string {
   return answerId === undefined
     ? text
     : text.replaceAll("01900000-0000-7000-8000-000000000002", answerId);
+}
+
+/** A recorded turn's events, each piece of its words that says `piece` saying `instead`,
+ * every other event as it was recorded. */
+function writtenOtherwise(
+  recordedEvents: string[],
+  piece: string,
+  instead: string,
+): string[] {
+  let changed = 0;
+  const all = recordedEvents.map((event) => {
+    if (!event.startsWith("data: {")) {
+      return event;
+    }
+    const chunk = JSON.parse(event.slice("data: ".length)) as {
+      type: string;
+      delta?: string;
+    };
+    if (chunk.type !== "text-delta" || chunk.delta !== piece) {
+      return event;
+    }
+    changed += 1;
+    return `data: ${JSON.stringify({ ...chunk, delta: instead })}`;
+  });
+  if (changed === 0) {
+    throw new Error(`the recorded answer has no piece "${piece}"`);
+  }
+  return all;
 }
 
 // --- What the API holds -----------------------------------------------------------

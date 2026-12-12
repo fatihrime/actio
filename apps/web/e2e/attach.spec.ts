@@ -9,9 +9,11 @@
 // once they are sent (ADR 0062): the file under its question and the passages its
 // answer's model was shown under the answer, as the stack's turn recorded them, and read
 // again after a reload, each of which the keyboard opens to its text, read from the API,
-// until the file is deleted (ADR 0063); and a question that takes the place of one
-// stopped before its first word, which names that one's file again. The other cases of
-// those are components/chat/attached.test.tsx's and components/chat/passages.test.tsx's.
+// until the file is deleted (ADR 0063); a passage's number in the answer, which the
+// keyboard presses to open that passage under it, named there (ADR 0064); and a
+// question that takes the place of one stopped before its first word, which names that
+// one's file again. The other cases of those are components/chat/attached.test.tsx's,
+// components/chat/passages.test.tsx's and components/chat/markdown.test.tsx's.
 // Each test is a guest of its own, whom the stack lets keep 3 documents.
 import type { Locator } from "@playwright/test";
 
@@ -152,6 +154,62 @@ test("a file attached in the page is read, sent with the question, and its answe
 
   await expect(saddle).toContainText(
     "This passage can’t be read any more: its file was deleted.",
+  );
+});
+
+test("a passage's number in an answer is a button, which the keyboard presses to open the passage under the answer, named there", async ({
+  chat,
+}) => {
+  await chat.open();
+  await attach(chat, "Velora Tern care.md", CARE);
+  await expect(row(chat, "Velora Tern care.md")).toContainText(
+    "Ready",
+    READ_WITHIN,
+  );
+
+  // The fake model echoes the question after the passages it was shown: its answer
+  // names the first passage by its number.
+  await chat.ask("How often must I oil my chain [1]?");
+
+  await expect(chat.answers).toContainText(
+    "How often must I oil my chain [1]?",
+  );
+  await chat.answered();
+  const number = chat.answers.getByRole("button", { name: "Passage 1" });
+  await expect(number).toHaveText("[1]");
+  // The line under the answer says that the answer names one of the two, and is closed.
+  const said = chat.page.getByText(
+    "2 passages shown to the model, 1 named in the answer",
+    { exact: true },
+  );
+  const line = said.locator("xpath=..");
+  await expect(said).toBeVisible();
+  await expect(line).not.toHaveAttribute("open");
+
+  await number.focus();
+  await chat.page.keyboard.press("Enter");
+
+  // The line and the passage's item open, the item's text read by its own toggle, and
+  // the keyboard on the item's line.
+  const passages = chat.page
+    .getByRole("list", { name: "Passages shown to the model" })
+    .getByRole("listitem");
+  const chain = passages.filter({ hasText: "Chain" });
+  await expect(line).toHaveAttribute("open", "");
+  await expect(chain.locator("details")).toHaveAttribute("open", "");
+  await expect(chain).toContainText(
+    "Oil the chain of the Tern every month with a dry lubricant.",
+  );
+  await expect(chain.locator("summary")).toBeFocused();
+  await expect(chain.locator("summary")).toHaveText(
+    "[1] Velora Tern care.md, Chain (named in the answer)",
+  );
+  await expect(
+    passages.filter({ hasText: "Saddle" }).locator("summary"),
+  ).toHaveText("[2] Velora Tern care.md, Saddle");
+  // The answer's words are as the model wrote them, its number among them.
+  await expect(chat.answers).toContainText(
+    "How often must I oil my chain [1]?",
   );
 });
 

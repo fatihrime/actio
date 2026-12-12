@@ -1,6 +1,7 @@
 // Where this app reads an answer's markdown differently than the markdown library
 // does. Each change comes from what models really write (ADR 0016), and each is made
-// on the parsed text, so none ever touches what is inside a piece of code.
+// on the parsed text, so none ever touches what is inside a piece of code. And, last,
+// what the page makes of a passage's number in an answer (ADR 0064).
 
 /** The fields of a piece of parsed markdown that hold words. */
 const WORDS = [
@@ -202,4 +203,159 @@ function each(
   for (const child of piece.children ?? []) {
     each(child, visit, piece);
   }
+}
+
+// --- A passage's number -------------------------------------------------------------
+
+/** A piece of what an answer is drawn as, once its markdown is parsed and made into the
+ * page's elements, as far as this file looks at it: the root, an element or a piece of
+ * text. */
+interface Drawn {
+  type: string;
+  tagName?: string;
+  value?: string;
+  properties?: Record<string, unknown>;
+  children?: Drawn[];
+}
+
+/** A passage's number as models write it: a bracket, `[` or `【`, one or more numbers of
+ * one or two digits, separated by a comma with any white space around it, and the
+ * bracket of the same kind that closes it. `[3]`, `【3】`, `[2, 5]`. Nothing else: no
+ * range, no `[^1]`, no space just inside a bracket. */
+const NUMBERED =
+  /\[(\d{1,2}(?:\s*,\s*\d{1,2})*)\]|【(\d{1,2}(?:\s*,\s*\d{1,2})*)】/g;
+const DIGITS = /\d{1,2}/g;
+
+/** The elements inside which nothing is read: a link's words, code between words or in
+ * a block, and a formula, which is code until the formulas' own plugin draws it. */
+const NOT_READ = new Set(["a", "code", "pre"]);
+
+/** How a passage's number looks: as the words around it, underlined as a link of the
+ * answer is, the pointer of a control, and the keyboard shown as the page's other
+ * controls show it. Nothing that takes room: no padding, border, margin or weight, so
+ * that the text is laid out as it was as plain text, which it replaces at the answer's
+ * end. */
+const LOOK = [
+  "cursor-pointer",
+  "rounded-sm",
+  "underline",
+  "focus-visible:outline-2",
+  "focus-visible:outline-offset-2",
+  "focus-visible:outline-ring",
+];
+
+/** Makes each number of a passage the answer's model was shown, as it is written in the
+ * answer's words, a button that leads to that passage under the answer (ADR 0064).
+ * `numbers` are those the turn's record has: any other stays text, as `[9]` under a turn
+ * shown six.
+ *
+ * A plugin of the page's own on the parsed answer, made into elements, which
+ * `components/chat/markdown.tsx` runs after the library's cleaning, which would take its
+ * role and attributes away, and before `harden`, which has the last word on everything.
+ * Nothing is read inside a link, code or a formula.
+ *
+ * Each is `<span role="button" tabindex="0">`, never a `button` element, which is laid
+ * out as one piece: a line broke around it elsewhere than around the plain text it
+ * replaced, its full stop beginning the next line, or a bracket parted from its digit. A
+ * span is laid out as the words around it, and the page hears Enter and Space on it
+ * itself (`toItsPassage` in components/chat/message.tsx). Its number is in an attribute
+ * of its own, `data-passage="3"`, and its name for a screen reader is `Passage 3`:
+ * nothing of the model's is in an attribute but those digits. A group of one number is
+ * one such span whose words are the group as written, `[3]` or `【3】`; in a group of
+ * several, each number the record has is one whose words are its digits alone, and the
+ * brackets, commas and spaces stay text. So the answer's text is the model's words,
+ * character for character, with the numbers' elements as without.
+ *
+ * A named function, with plain data for its options: the library keeps the processors
+ * it makes by its plugins' names and their options written as JSON. */
+export function passageNumbers({ numbers }: { numbers: readonly number[] }) {
+  const known = new Set(numbers);
+  return (tree: Drawn): void => {
+    numbered(tree, known);
+  };
+}
+
+function numbered(parent: Drawn, known: ReadonlySet<number>): void {
+  const { children } = parent;
+  if (children === undefined) {
+    return;
+  }
+  parent.children = children.flatMap((child) => {
+    if (child.type === "text") {
+      return withButtons(child, known);
+    }
+    if (child.type !== "element" || !NOT_READ.has(child.tagName ?? "")) {
+      numbered(child, known);
+    }
+    return [child];
+  });
+}
+
+/** A piece of text with each number of a known passage in it a button, or the piece
+ * itself where it has none. */
+function withButtons(piece: Drawn, known: ReadonlySet<number>): Drawn[] {
+  const text = piece.value ?? "";
+  const made: Drawn[] = [];
+  let plain = "";
+  let from = 0;
+  const button = (number: number, words: string) => {
+    if (plain !== "") {
+      made.push({ type: "text", value: plain });
+    }
+    plain = "";
+    made.push(passageButton(number, words));
+  };
+  for (const group of text.matchAll(NUMBERED)) {
+    const written = group[0];
+    const inside = group[1] ?? group[2] ?? "";
+    plain += text.slice(from, group.index);
+    from = group.index + written.length;
+    if (!inside.includes(",")) {
+      // One number: the group as written is its button.
+      const number = Number(inside);
+      if (known.has(number)) {
+        button(number, written);
+      } else {
+        plain += written;
+      }
+      continue;
+    }
+    // Several: each number is a button of its own, and what is between them text.
+    plain += written.charAt(0);
+    let after = 0;
+    for (const digits of inside.matchAll(DIGITS)) {
+      plain += inside.slice(after, digits.index);
+      after = digits.index + digits[0].length;
+      const number = Number(digits[0]);
+      if (known.has(number)) {
+        button(number, digits[0]);
+      } else {
+        plain += digits[0];
+      }
+    }
+    plain += inside.slice(after) + written.charAt(written.length - 1);
+  }
+  if (made.length === 0) {
+    return [piece];
+  }
+  plain += text.slice(from);
+  if (plain !== "") {
+    made.push({ type: "text", value: plain });
+  }
+  return made;
+}
+
+function passageButton(number: number, words: string): Drawn {
+  return {
+    type: "element",
+    tagName: "span",
+    properties: {
+      role: "button",
+      tabIndex: 0,
+      dataPassage: String(number),
+      ariaLabel: `Passage ${String(number)}`,
+      className: [...LOOK],
+    },
+    children: [{ type: "text", value: words }],
+  };
 }

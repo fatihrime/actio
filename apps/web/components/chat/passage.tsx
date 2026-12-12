@@ -12,7 +12,9 @@ type Read = null | "reading" | { text: string } | { unread: string };
 /** One passage an answer's model was shown, an item of the list under the answer
  * (`Passages` in message.tsx): a folded line of its own, which says what the list says
  * of it, its number, its document's name and where in the document it is from, and
- * opens to its text, read from the API when it is opened (ADR 0063).
+ * that the answer names it, where it does, and opens to its text, read from the API
+ * when it is opened (ADR 0063). A press on its number in the answer opens it as the
+ * reader would, and it reads its text at its own toggle all the same (ADR 0064).
  *
  * Folded at first, and opened and closed by the browser alone, as the line around the
  * list is: no state of the page's for it, and no `open` that a render writes. Never
@@ -33,10 +35,11 @@ type Read = null | "reading" | { text: string } | { unread: string };
  * where colours are forced too, in the colour of the page's words, since it is to be
  * read. A word wider than the line folds inside it, as the list's do, and the
  * conversation never scrolls sideways. The sentences of the wait and of what can't be
- * read are quiet, as the list is. Nothing moves the keyboard, and nothing is a live
- * region of its own: the line around is told of nothing (`aria-live="off"`). Its line's
- * words are the record's, a file's name and its headings, and can be selected, to be
- * looked up in the file: the line around the list, a sentence of the page's, can't. */
+ * read are quiet, as the list is. Nothing here moves the keyboard, which a press on its
+ * number in the answer puts on its line, and nothing is a live region of its own: the
+ * line around is told of nothing (`aria-live="off"`). Its line's words are the record's,
+ * a file's name and its headings, and can be selected, to be looked up in the file: the
+ * line around the list, a sentence of the page's, can't. */
 export function Passage({ item }: { item: PassageSaid }) {
   const [read, setRead] = useState<Read>(null);
   // The read under way, given up when the item leaves the page.
@@ -80,10 +83,13 @@ export function Passage({ item }: { item: PassageSaid }) {
 
   return (
     <li className="wrap-anywhere">
-      <details onToggle={toggled}>
+      {/* Its number, as the record has it, is how a press on that number in the answer
+          finds it (`toItsPassage` in message.tsx). */}
+      <details onToggle={toggled} data-passage={item.passage}>
         <summary className="w-fit cursor-pointer rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
           <span className="font-medium">{item.number}</span> {item.name},{" "}
           {item.from}
+          {item.mark !== null && ` ${item.mark}`}
         </summary>
         {read !== null && (
           <div className="mt-1 mb-2 border-l-2 border-border pl-3 whitespace-pre-wrap">

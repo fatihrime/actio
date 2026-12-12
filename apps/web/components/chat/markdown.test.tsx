@@ -17,8 +17,14 @@ import { RECORDED } from "@/tests/recorded";
 
 import Markdown from "./markdown";
 
-function show(text: string, { writing = false } = {}) {
-  return render(<Markdown text={text} writing={writing} />);
+function show(
+  text: string,
+  {
+    writing = false,
+    passages = [],
+  }: { writing?: boolean; passages?: readonly number[] } = {},
+) {
+  return render(<Markdown text={text} writing={writing} passages={passages} />);
 }
 
 /** The lines of the block of code on the page, as they are shown. */
@@ -365,6 +371,330 @@ describe("while an answer arrives", () => {
     show("The **sadd");
 
     expect(screen.getByText("sadd")).toHaveClass("font-semibold");
+  });
+});
+
+// A passage's number in an answer, `[3]`, is a button that leads to that passage under
+// the answer (ADR 0064). Here, which numbers, where, and what each becomes; when, and
+// what a press does, are components/chat/passages.test.tsx's.
+describe("a passage's number", () => {
+  /** The numbers of the passages a turn's model was shown: six, the most there are. */
+  const SIX = [1, 2, 3, 4, 5, 6];
+
+  /** The buttons the page made of passages' numbers, found by their role and their
+   * number: each by its name for a screen reader, and its words. */
+  function numbersShown(container: HTMLElement): [string | null, string][] {
+    return [...container.querySelectorAll('[role="button"][data-passage]')].map(
+      (number) => [number.getAttribute("aria-label"), number.textContent],
+    );
+  }
+
+  test.each([
+    ["one", "Oil the chain every month [3].", [["Passage 3", "[3]"]]],
+    [
+      "one in wide brackets",
+      "Oil the chain every month【3】.",
+      [["Passage 3", "【3】"]],
+    ],
+    [
+      "two in a row",
+      "Oil the chain every month [2][5].",
+      [
+        ["Passage 2", "[2]"],
+        ["Passage 5", "[5]"],
+      ],
+    ],
+    [
+      "two in one group",
+      "Oil the chain every month [2, 5].",
+      [
+        ["Passage 2", "2"],
+        ["Passage 5", "5"],
+      ],
+    ],
+    [
+      "two in one group without a space",
+      "Oil the chain every month [2,5].",
+      [
+        ["Passage 2", "2"],
+        ["Passage 5", "5"],
+      ],
+    ],
+    [
+      "two in one group in wide brackets",
+      "Oil the chain every month【2, 5】.",
+      [
+        ["Passage 2", "2"],
+        ["Passage 5", "5"],
+      ],
+    ],
+    [
+      "a group with a number the record doesn't have",
+      "Oil the chain every month [2, 9].",
+      [["Passage 2", "2"]],
+    ],
+  ])(
+    "%s is a button for each number, and the text is the model's words",
+    (_, text, buttons) => {
+      const { container } = show(text, { passages: SIX });
+
+      expect(numbersShown(container)).toEqual(buttons);
+      for (const [name] of buttons) {
+        // A span with a button's role, which the keyboard stops at: a `button`
+        // element is laid out as one piece, and lines broke around it otherwise than
+        // around the plain text.
+        const number = screen.getByRole("button", { name });
+        expect(number.tagName).toBe("SPAN");
+        expect(number).toHaveAttribute("tabindex", "0");
+        expect(number).toHaveAttribute(
+          "data-passage",
+          String(name).replace("Passage ", ""),
+        );
+        expect(number).not.toHaveAttribute("type");
+      }
+      expect(container.querySelector("button")).toBeNull();
+      expect(container.textContent).toBe(text);
+    },
+  );
+
+  test("is a button in a heading, a list's item, a table's cell and bold words, and the text is as without", () => {
+    const text = [
+      "# Chain care [1]",
+      "",
+      "- Oil it [2]",
+      "",
+      "| Part | Care |",
+      "| --- | --- |",
+      "| Chain | Oil it [3] |",
+      "",
+      "**Every month [4]**",
+    ].join("\n");
+    const { container } = show(text, { passages: SIX });
+
+    expect(
+      within(screen.getByRole("heading", { level: 1 })).getByRole("button", {
+        name: "Passage 1",
+      }),
+    ).toHaveTextContent("[1]");
+    expect(
+      within(screen.getByRole("listitem")).getByRole("button", {
+        name: "Passage 2",
+      }),
+    ).toHaveTextContent("[2]");
+    expect(
+      within(screen.getByRole("cell", { name: /Oil it/ })).getByRole("button", {
+        name: "Passage 3",
+      }),
+    ).toHaveTextContent("[3]");
+    // Bold, as the library draws it.
+    expect(
+      screen.getByRole("button", { name: "Passage 4" }).parentElement,
+    ).toHaveClass("font-semibold");
+    const withNumbers = container.textContent;
+
+    const { container: without } = show(text);
+
+    expect(numbersShown(without)).toEqual([]);
+    expect(without.textContent).toBe(withNumbers);
+  });
+
+  test.each([
+    ["a number the record doesn't have", "Oil it every month [9]."],
+    ["nought", "Oil it every month [0]."],
+    ["a range", "Oil it every month [1-3]."],
+    ["a footnote's mark", "Oil it every month [^1]."],
+    ["a space inside the brackets", "Oil it every month [ 1 ]."],
+    ["round brackets", "Oil it every month (1)."],
+    ["code between words", "Run `[1]` first."],
+    ["a block of code", ["```", "chain[1] = oiled", "```"].join("\n")],
+    ["a formula", "The first is $[1]$ here."],
+    [
+      "a link's words",
+      "Read [the handbook [1]](https://example.org/handbook) first.",
+    ],
+    [
+      "a number that a definition below turns into a link",
+      ["See [1].", "", "[1]: handbook.md"].join("\n"),
+    ],
+  ])("in %s is text", (_, text) => {
+    const { container } = show(text, { passages: SIX });
+    const withNumbers = container.textContent;
+
+    expect(numbersShown(container)).toEqual([]);
+
+    const { container: without } = show(text);
+
+    expect(without.textContent).toBe(withNumbers);
+  });
+
+  test("is text where the turn's model was shown no passage", () => {
+    // Nought among them: no numbers is no passage, never a passage numbered nought.
+    const text = "Oil it every month [0] [1]【2】 [3, 4].";
+    const { container } = show(text);
+
+    expect(numbersShown(container)).toEqual([]);
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    expect(container.textContent).toBe(text);
+  });
+
+  // A stopped or cut-off answer's record ends once its words no longer arrive: its
+  // numbers come with the text and `writing` as they were. The library draws again for
+  // neither a new text nor a new `isAnimating` then, and not for another list of
+  // plugins alone: an upgrade of it is held to this.
+  test("is a button once the turn's record gives its number, the text and `writing` as they were, and text again without", () => {
+    const text = "Oil it every month [1].\n\nThen the saddle [3], not [9].";
+    const { container, rerender } = show(text);
+    const asWritten = container.textContent;
+    expect(numbersShown(container)).toEqual([]);
+
+    rerender(<Markdown text={text} writing={false} passages={[1, 2, 3]} />);
+
+    expect(numbersShown(container)).toEqual([
+      ["Passage 1", "[1]"],
+      ["Passage 3", "[3]"],
+    ]);
+    expect(container.textContent).toBe(asWritten);
+
+    rerender(<Markdown text={text} writing={false} passages={[]} />);
+
+    expect(numbersShown(container)).toEqual([]);
+    expect(container.textContent).toBe(asWritten);
+  });
+
+  test.each([
+    [
+      "a button",
+      "shown passages",
+      'Press <button data-passage="1" aria-label="Passage 1">here</button> or [2].',
+      [1, 2],
+    ],
+    [
+      "a button",
+      "shown none",
+      'Press <button data-passage="1" aria-label="Passage 1">here</button> or [2].',
+      [],
+    ],
+    [
+      "a span with a button's role",
+      "shown passages",
+      'Press <span role="button" data-passage="1" tabindex="0" aria-label="Passage 1">here</span> or [2].',
+      [1, 2],
+    ],
+    [
+      "a span with a button's role",
+      "shown none",
+      'Press <span role="button" data-passage="1" tabindex="0" aria-label="Passage 1">here</span> or [2].',
+      [],
+    ],
+  ])(
+    "can't be made by the model with HTML, %s, under a turn %s",
+    (_, __, text, passages) => {
+      const { container } = show(text, { passages });
+
+      expect(container).toHaveTextContent(text);
+      expect(screen.queryByRole("button", { name: "Passage 1" })).toBeNull();
+      expect(container.querySelector("[tabindex]")).toBe(
+        passages.length === 0
+          ? null
+          : container.querySelector('[data-passage="2"]'),
+      );
+      expect(numbersShown(container)).toEqual(
+        passages.length === 0 ? [] : [["Passage 2", "[2]"]],
+      );
+    },
+  );
+
+  // What the cleaning alone stops, since `harden` lets a `blob:` address through: held
+  // for the list without numbers, `SAFE`, as below for the list with them.
+  test("a picture and a link at a `blob:` address are neither fetched nor a link, where the turn was shown no passage", () => {
+    const { container } = show(
+      [
+        "![a dot](blob:https://example.org/0d1f)",
+        "",
+        "Open [a blob](blob:https://example.org/0d1f) now.",
+      ].join("\n"),
+    );
+
+    expect(container.querySelector("img, picture, source")).toBeNull();
+    expect(screen.getByText("[Image blocked: a dot]")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "a blob" })).toBeNull();
+    expect(screen.queryByRole("link")).not.toBeInTheDocument();
+    expect(container).toHaveTextContent("Open a blob [blocked] now.");
+  });
+
+  // The list of plugins with the numbers is the cleaning, the page's plugin and
+  // `harden`: it lets nothing through that the list without them doesn't.
+  describe("under a turn shown passages, an answer still can't do anything to the page", () => {
+    const SHOWN = [1, 2, 3];
+
+    test("HTML between words is shown as text", () => {
+      const text =
+        'Use the <b>bold</b> tag [1], or <img src="x" onerror="window.pwned = 5"> [2].';
+      const { container } = show(text, { passages: SHOWN });
+
+      expect(container.textContent).toBe(text);
+      expect(container.querySelector("b, img, script")).toBeNull();
+      expect(window).not.toHaveProperty("pwned");
+      expect(numbersShown(container)).toEqual([
+        ["Passage 1", "[1]"],
+        ["Passage 2", "[2]"],
+      ]);
+    });
+
+    test("a picture is not fetched, and its description holds no button", () => {
+      const { container } = show(
+        [
+          "![a chart [1]](https://example.org/pixel.png?said=everything) [1]",
+          "",
+          "![a dot](blob:https://example.org/0d1f) [2]",
+        ].join("\n"),
+        { passages: SHOWN },
+      );
+
+      expect(container.querySelector("img, picture, source")).toBeNull();
+      expect(screen.getByText("[Image blocked: a chart [1]]")).toBeVisible();
+      expect(screen.getByText("[Image blocked: a dot]")).toBeVisible();
+      expect(numbersShown(container)).toEqual([
+        ["Passage 1", "[1]"],
+        ["Passage 2", "[2]"],
+      ]);
+    });
+
+    test("a link opens only after its address was shown", async () => {
+      const opened = vi.spyOn(window, "open").mockReturnValue(null);
+      const user = userEvent.setup();
+      show("Read [the bank's page](https://evil.example/login) [1].", {
+        passages: SHOWN,
+      });
+
+      expect(screen.queryByRole("link")).not.toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "the bank's page" }));
+
+      expect(opened).not.toHaveBeenCalled();
+      expect(screen.getByText("https://evil.example/login")).toBeVisible();
+
+      await user.click(screen.getByRole("button", { name: "Open link" }));
+
+      expect(opened).toHaveBeenCalledWith(
+        "https://evil.example/login",
+        "_blank",
+        "noreferrer",
+      );
+    });
+
+    test.each([
+      ["a script", "javascript:window.pwned=6"],
+      ["a blob", "blob:https://example.org/0d1f"],
+    ])("a link to %s is not a link", (words, address) => {
+      const { container } = show(`Open [${words}](${address}) [1] now.`, {
+        passages: SHOWN,
+      });
+
+      expect(screen.queryByRole("button", { name: words })).toBeNull();
+      expect(screen.queryByRole("link")).not.toBeInTheDocument();
+      expect(container).toHaveTextContent(`Open ${words} [blocked] [1] now.`);
+      expect(numbersShown(container)).toEqual([["Passage 1", "[1]"]]);
+    });
   });
 });
 

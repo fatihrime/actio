@@ -18,6 +18,7 @@ import { code } from "@/lib/chat/code-colours";
 import {
   dollars,
   htmlAsWritten,
+  passageNumbers,
   setEscapedDollarsAside,
 } from "@/lib/chat/markdown";
 import { useDarkScheme } from "@/lib/scheme";
@@ -44,21 +45,39 @@ function builtIn(plugins: Record<string, Plugins[number]>, name: string) {
 //   to an email address.
 // - No picture is shown: fetching one tells whoever owns its address what the
 //   address says, and an address can be written to carry what was said here.
-const SAFE: Plugins = [
-  builtIn(defaultRehypePlugins, "sanitize"),
-  [
-    harden,
-    {
-      allowedLinkPrefixes: ["*"],
-      allowedProtocols: [],
-      allowedImagePrefixes: [],
-      allowDataImages: false,
-      blockedLinkClass: "text-muted-foreground",
-      blockedImageClass:
-        "inline-block rounded bg-muted px-2 py-0.5 text-sm text-muted-foreground",
-    },
-  ],
+const CLEANING = builtIn(defaultRehypePlugins, "sanitize");
+const HARDENING: Plugins[number] = [
+  harden,
+  {
+    allowedLinkPrefixes: ["*"],
+    allowedProtocols: [],
+    allowedImagePrefixes: [],
+    allowDataImages: false,
+    blockedLinkClass: "text-muted-foreground",
+    blockedImageClass:
+      "inline-block rounded bg-muted px-2 py-0.5 text-sm text-muted-foreground",
+  },
 ];
+const SAFE: Plugins = [CLEANING, HARDENING];
+
+/** What an answer may do, with each number of a passage its model was shown, written in
+ * its words as `[3]`, a button that leads to that passage under the answer (ADR 0064):
+ * the page's own plugin between the cleaning, which would take the button's role and
+ * attributes away, and `harden`, which keeps the last word. Nothing else is loosened. `numbers` are the
+ * passages' numbers joined by commas, as `Markdown` keeps them; with none, `SAFE`
+ * itself, so that an answer whose model was shown none is drawn as before. */
+function safeWith(numbers: string): Plugins {
+  if (numbers === "") {
+    return SAFE;
+  }
+  return [
+    CLEANING,
+    [passageNumbers, { numbers: numbers.split(",").map(Number) }],
+    HARDENING,
+  ];
+}
+
+const NO_PASSAGES: readonly number[] = [];
 
 const READ: Plugins = [
   ...Object.values(defaultRemarkPlugins),
@@ -98,22 +117,38 @@ const DIAGRAMS = { errorComponent: NoDiagram };
 export default function Markdown({
   text,
   writing,
+  passages = NO_PASSAGES,
   className,
 }: {
   text: string;
   /** Whether the text is still arriving. Its last piece may then be half of
    * something, and is shown as what it is becoming. */
   writing: boolean;
+  /** The numbers of the passages its model was shown, as the turn's record has them,
+   * each of which is a button where the words name it (ADR 0064): none for a thought,
+   * for an answer still arriving, and for one whose model was shown none. */
+  passages?: readonly number[];
   className?: string;
 }) {
   const dark = useDarkScheme();
   const read = useMemo(() => setEscapedDollarsAside(text), [text]);
+  // The same list for the same numbers, draw after draw: at each of its draws the
+  // library works out again every block of an answer that was handed another list.
+  const numbers = passages.join(",");
+  const rehypePlugins = useMemo(() => safeWith(numbers), [numbers]);
   return (
     <Streamdown
       className={className}
       isAnimating={writing}
       plugins={dark ? DARK : LIGHT}
-      rehypePlugins={SAFE}
+      rehypePlugins={rehypePlugins}
+      // Another list alone draws nothing: the library draws again when its text,
+      // `isAnimating`, its `plugins` or an attribute of this kind changed, and never
+      // looks at the list (read in Streamdown 2.7.1, its component's own comparison).
+      // An answer's numbers can come with none of the others changed: a stopped or
+      // cut-off answer's record ends once its words no longer arrive, and its text is
+      // the same. So the numbers are said here too, which draws it again with them.
+      data-numbers={numbers === "" ? undefined : numbers}
       remarkPlugins={READ}
       remend={HALF_ARRIVED}
       mermaid={DIAGRAMS}

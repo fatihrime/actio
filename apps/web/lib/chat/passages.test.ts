@@ -6,6 +6,9 @@ import { turn } from "@/tests/fake-api";
 import { RECORDED } from "@/tests/recorded";
 
 import {
+  NAMED_IN_THE_ANSWER,
+  namedInTheAnswer,
+  numbersOf,
   PASSAGE_GONE,
   PASSAGE_NOT_READ,
   passagesOf,
@@ -67,6 +70,8 @@ describe("passagesOf", () => {
       items: [
         {
           number: "[1]",
+          passage: 1,
+          mark: null,
           name: "Tern 3 manual.pdf",
           from: "page 3, Tern 3 > Chain care",
           documentId: RECORDED.manual,
@@ -74,6 +79,8 @@ describe("passagesOf", () => {
         },
         {
           number: "[2]",
+          passage: 2,
+          mark: null,
           name: "notes.md",
           from: "passage 1",
           documentId: RECORDED.notes,
@@ -81,6 +88,8 @@ describe("passagesOf", () => {
         },
         {
           number: "[3]",
+          passage: 3,
+          mark: null,
           name: "Tern 3 manual.pdf",
           from: "page 4, Tern 3 > Saddle",
           documentId: RECORDED.manual,
@@ -207,5 +216,97 @@ describe("passagesOf", () => {
         }),
       ),
     ).toBeNull();
+  });
+});
+
+/** Six passages, the most a turn's model is shown, numbered from 1: a guide's, each a
+ * page of its own. */
+function six(): ShownPassage[] {
+  return Array.from({ length: 6 }, (_, at) =>
+    passage({
+      number: at + 1,
+      document_name: "Velora handbook.md",
+      document_kind: "text",
+      position: at,
+      page: null,
+      heading: `Chapter ${String(at + 1)}`,
+    }),
+  );
+}
+
+describe("namedInTheAnswer", () => {
+  it("marks each passage the answer names, and says how many in the line's sentence", () => {
+    const said = passagesOf(turn({ passages: six() }));
+    if (said === null) {
+      throw new Error("six passages say nothing");
+    }
+
+    const marked = namedInTheAnswer(said, [2, 5]);
+
+    expect(marked.summary).toBe(
+      "6 passages shown to the model, 2 named in the answer",
+    );
+    expect(
+      marked.items.map(
+        ({ number, name, from, mark }) =>
+          `${number} ${name}, ${from}${mark === null ? "" : ` ${mark}`}`,
+      ),
+    ).toEqual([
+      "[1] Velora handbook.md, Chapter 1",
+      "[2] Velora handbook.md, Chapter 2 (named in the answer)",
+      "[3] Velora handbook.md, Chapter 3",
+      "[4] Velora handbook.md, Chapter 4",
+      "[5] Velora handbook.md, Chapter 5 (named in the answer)",
+      "[6] Velora handbook.md, Chapter 6",
+    ]);
+    expect(NAMED_IN_THE_ANSWER).toBe("(named in the answer)");
+  });
+
+  it("says one named as one, and of one passage shown", () => {
+    const said = passagesOf(turn({ passages: [passage()] }));
+    if (said === null) {
+      throw new Error("one passage says nothing");
+    }
+
+    expect(namedInTheAnswer(said, [1]).summary).toBe(
+      "1 passage shown to the model, 1 named in the answer",
+    );
+  });
+
+  it("names nothing for a number the record doesn't have, and says the passages as they were where the answer names none of them", () => {
+    const said = passagesOf(turn({ passages: six() }));
+    if (said === null) {
+      throw new Error("six passages say nothing");
+    }
+
+    for (const named of [[], [0], [7, 9]]) {
+      expect(namedInTheAnswer(said, named)).toBe(said);
+    }
+    expect(namedInTheAnswer(said, [9, 3]).summary).toBe(
+      "6 passages shown to the model, 1 named in the answer",
+    );
+  });
+});
+
+describe("numbersOf", () => {
+  it("gives the numbers of the passages a turn's model was shown, as its record has them, once it has ended", () => {
+    expect(numbersOf(turn({ passages: six() }))).toEqual([1, 2, 3, 4, 5, 6]);
+    // Stopped or cut off, with words: as a completed one.
+    expect(
+      numbersOf(turn({ status: "interrupted", passages: [passage()] })),
+    ).toEqual([1]);
+  });
+
+  it("gives none for a turn shown none, and for one still being written", () => {
+    expect(numbersOf(turn({ passages: [] }))).toEqual([]);
+    expect(
+      numbersOf(
+        turn({
+          status: "running",
+          finish_reason: null,
+          passages: six(),
+        }),
+      ),
+    ).toEqual([]);
   });
 });

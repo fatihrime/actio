@@ -4,16 +4,19 @@ import {
   memo,
   use,
   useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
   useSyncExternalStore,
 } from "react";
-import type { ReactNode } from "react";
+import type { KeyboardEvent, MouseEvent, ReactNode } from "react";
 
 import { PaperclipIcon } from "@/components/icons";
 import type { ModelTitle, Turn, UploadedDocument } from "@/lib/api/client";
 import { figuresOf } from "@/lib/chat/figures";
 import { documentsOf, isBlank, turnOf } from "@/lib/chat/messages";
 import type { ChatMessage } from "@/lib/chat/messages";
-import { passagesOf } from "@/lib/chat/passages";
+import { namedInTheAnswer, numbersOf, passagesOf } from "@/lib/chat/passages";
 import type { PassagesSaid } from "@/lib/chat/passages";
 import { waitingBehind, waitsBehind } from "@/lib/chat/waits";
 
@@ -274,6 +277,13 @@ function Brought({ documents }: { documents: readonly UploadedDocument[] }) {
  * ended, as its record says (`Took`, `Passages`, `Figures`): nothing of them while the
  * answer arrives, and for an answer that arrived here, a frame after its last words.
  *
+ * Where its words name one of those passages by its number, `[3]`, the number is a
+ * button that leads to it, once its turn has ended and its words no longer arrive, and
+ * never in a thought (ADR 0064): a press, a click or Enter or Space let go, opens the
+ * line under the answer and that passage's item (`toItsPassage`, `keyLetGoOnANumber`).
+ * While the answer arrives its numbers are text, as the line they lead to isn't there
+ * yet.
+ *
  * An answer that is over and has nothing in it to read draws nothing at all. */
 function Answer({
   message,
@@ -282,6 +292,8 @@ function Answer({
   message: ChatMessage;
   writing: boolean;
 }) {
+  const turn = turnOf(message);
+  const numbers = writing || turn === null ? NO_PASSAGES : numbersOf(turn);
   const parts = message.parts.filter(
     (part) => part.type === "text" || part.type === "reasoning",
   );
@@ -311,15 +323,20 @@ function Answer({
     // said in its place (`outcomeOf`, chat.tsx).
     return null;
   }
-  // The article is the model's words and nothing else. What the page says about the
-  // answer stands after it, as the notice of how a turn ended does (chat.tsx). Its id
-  // is an attribute, and no text of it, as a question's is.
+  // The article is the model's words and nothing else, a passage's number among them a
+  // button. What the page says about the answer stands after it, as the notice of how a
+  // turn ended does (chat.tsx). Its id is an attribute, and no text of it, as a
+  // question's is. A press on a passage's number, a click or a key, is heard here, for
+  // all of them.
   return (
     <>
       <article
         aria-label="Actio"
         data-message-id={message.id}
         className="space-y-3"
+        onClick={toItsPassage}
+        onKeyDown={keyOnANumber}
+        onKeyUp={keyLetGoOnANumber}
       >
         {!waits &&
           parts.map((part, index) => {
@@ -330,16 +347,107 @@ function Answer({
             return part.type === "reasoning" ? (
               <Reasoning key={index} text={part.text} writing={arriving} />
             ) : (
-              <Words key={index} text={part.text} writing={arriving} />
+              <Words
+                key={index}
+                text={part.text}
+                writing={arriving}
+                passages={numbers}
+              />
             );
           })}
         {(beginning || waits) && (
           <Waiting behind={beginning ? waitsBehind(message) : 0} />
         )}
       </article>
-      <Took turn={turnOf(message)} writing={writing} waits={waits} />
+      <Took turn={turn} writing={writing} waits={waits} />
     </>
   );
+}
+
+/** No passage's number is a button. */
+const NO_PASSAGES: readonly number[] = [];
+
+/** A passage's number in an answer's words, which the page made a button of: a span with
+ * a button's role, the number in its `data-passage` (`passageNumbers` in
+ * lib/chat/markdown.ts). Looked for in the answer's article alone: the item it leads to
+ * has a `data-passage` of its own, and no role. */
+const PASSAGE_BUTTON = '[role="button"][data-passage]';
+
+/** The passage's number an event in an answer's article was on, if it was on one. */
+function numberAt(target: EventTarget): Element | null {
+  return target instanceof Element ? target.closest(PASSAGE_BUTTON) : null;
+}
+
+/** A click on a passage's number in an answer, heard on the answer's article: leads to
+ * its passage (`toThePassageOf`). */
+function toItsPassage(event: MouseEvent<HTMLElement>): void {
+  const pressed = numberAt(event.target);
+  if (pressed !== null) {
+    toThePassageOf(pressed, event.currentTarget);
+  }
+}
+
+/** The passage's number that Enter or Space was pressed on, or let go on, in an answer's
+ * article, if it was one of the two keys and on a number: any other key, and a key on
+ * anything else in the article, as its links and its blocks' own buttons, is left
+ * alone. */
+function keyedNumber(event: KeyboardEvent<HTMLElement>): Element | null {
+  return event.key === "Enter" || event.key === " "
+    ? numberAt(event.target)
+    : null;
+}
+
+/** Enter or Space going down on a passage's number in an answer, heard on the answer's
+ * article: the key does nothing of its own, as Space's scroll of the page, also while it
+ * is held and repeats. What it does comes when it is let go (`keyLetGoOnANumber`). */
+function keyOnANumber(event: KeyboardEvent<HTMLElement>): void {
+  if (keyedNumber(event) !== null) {
+    event.preventDefault();
+  }
+}
+
+/** Enter or Space let go on a passage's number in an answer: a span with a button's
+ * role gets no click from the keyboard, so the key does what a click does
+ * (`toThePassageOf`). When the key is let go, as a button's own Space, and never while
+ * it goes down: the press puts the keyboard on the item's line, and the rest of a key
+ * that is still down would be that line's. Measured in three engines: Space held until
+ * it repeated, acted on as it went down, left the item folded again when it was let go,
+ * and a held Enter folded and opened it by turns in two of them. */
+function keyLetGoOnANumber(event: KeyboardEvent<HTMLElement>): void {
+  const pressed = keyedNumber(event);
+  if (pressed !== null) {
+    toThePassageOf(pressed, event.currentTarget);
+  }
+}
+
+/** What a press on a passage's number in an answer does: opens the line under the
+ * answer, the `details` that is the article's next sibling (`Passages`), and in it that
+ * passage's item, puts the keyboard on the item's line and brings the item to the middle
+ * of the window (ADR 0064).
+ *
+ * Both are opened as the reader opens them, by their own `open`, here: no state of
+ * React's for either, and nothing drawn again, so that both stay the browser's own and a
+ * draw leaves them as the reader left them. Nothing here asks for the passage's text:
+ * the item asks at its own toggle, which the browser fires once this is over, and an item
+ * that is open stays open with its text, and asks nothing again. With no line there yet,
+ * as in the frame between an answer's last words and its line (`useSettled`), or no
+ * such item, nothing happens. */
+function toThePassageOf(pressed: Element, article: HTMLElement): void {
+  const line = article.nextElementSibling;
+  if (!(line instanceof HTMLDetailsElement)) {
+    return;
+  }
+  const number = Number(pressed.getAttribute("data-passage"));
+  const item = line.querySelector(`details[data-passage="${String(number)}"]`);
+  if (!(item instanceof HTMLDetailsElement)) {
+    return;
+  }
+  line.open = true;
+  item.open = true;
+  item.querySelector("summary")?.focus({ preventScroll: true });
+  // The middle of the window, also when it was in view: its text comes under it a moment
+  // later, and has the room there.
+  item.scrollIntoView({ block: "center" });
 }
 
 /** The passages an answer's model was shown, and what the answer took, once they are to
@@ -375,34 +483,52 @@ function Took({
 }
 
 /** The passages of documents an answer's model was shown, all of them, as its turn's
- * record says them, whether or not the answer names them: nothing of the answer's words
- * is read for them (`passagesOf`). One quiet line under the answer that says how many,
- * folded, which opens to the list of them, in the record's order, each by its number as
- * the answer writes it, its document's name and where in the document it is from. A
- * document deleted since is named as the record names it. Each item is a folded line of
- * its own, which opens to its passage's text (`Passage`, ADR 0063): opening this line
- * asks for none of them.
+ * record says them, whether or not the answer names them (`passagesOf`). One quiet line
+ * under the answer that says how many, folded, which opens to the list of them, in the
+ * record's order, each by its number as the answer writes it, its document's name and
+ * where in the document it is from. A document deleted since is named as the record
+ * names it. Each item is a folded line of its own, which opens to its passage's text
+ * (`Passage`, ADR 0063): opening this line asks for none of them.
  *
- * Folded at first, and opened and closed by the browser alone: no state of the page's,
- * and no `open` that a render writes, so that drawing this again leaves it as the reader
- * left it. Opening it changes what is inside it alone. It has no `onToggle`: React hands
- * an item's toggle up to it, which it would take for its own. Its line takes the keyboard
- * as the browser gives it, and shows it as the page's other controls do.
+ * Those the answer names are marked, and the line says how many (`namedInTheAnswer`,
+ * ADR 0064): named means that the answer's article, the element before this one, holds
+ * a button for that number, which the page made of it there (`passageNumbers` in
+ * lib/chat/markdown.ts). That is read from the article itself, never from the answer's
+ * text, which nothing here parses again: in a layout effect, so that the line is never
+ * painted without its marks, and again at each draw of the answer.
+ *
+ * Folded at first, and opened and closed by the browser alone, or by a press on a
+ * passage's number in the answer, which sets its `open` as the browser would
+ * (`toItsPassage`): no state of the page's, and no `open` that a render writes, so that
+ * drawing this again leaves it as the reader left it. Opening it changes what is inside
+ * it alone. It has no `onToggle`: React hands an item's toggle up to it, which it would
+ * take for its own. Its line takes the keyboard as the browser gives it, and shows it as
+ * the page's other controls do.
  *
  * It is the answer's next sibling in the log, before what the answer took, and is
  * brought close under its answer as that line is (`Figures`). A name or a heading wider
  * than the line folds there, inside a word where one alone is wider: a name may be 255
  * characters, and a heading 200, and the conversation never scrolls sideways. */
 function Passages({ said }: { said: PassagesSaid }) {
+  const line = useRef<HTMLDetailsElement>(null);
+  const [named, setNamed] = useState<readonly number[]>(NO_PASSAGES);
+  // Read again at each draw of the answer, whose words may have new buttons: `Took` says
+  // the passages anew at each, and at no draw of this line's own.
+  useLayoutEffect(() => {
+    const now = namedBy(line.current?.previousElementSibling ?? null);
+    setNamed((was) => (was.join() === now.join() ? was : now));
+  }, [said]);
+  const words = namedInTheAnswer(said, named);
   return (
     <details
+      ref={line}
       // The log is a live region, which says what is added to it. This is no news,
       // as what the answer took isn't.
       aria-live="off"
       className="-mt-4 text-xs text-muted-foreground"
     >
       <summary className="w-fit cursor-pointer rounded-sm select-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
-        {said.summary}
+        {words.summary}
       </summary>
       <ul
         // A list without its marks is no list to Safari's screen reader unless it says
@@ -411,12 +537,25 @@ function Passages({ said }: { said: PassagesSaid }) {
         aria-label="Passages shown to the model"
         className="mt-1 flex flex-col gap-0.5"
       >
-        {said.items.map((item) => (
+        {words.items.map((item) => (
           <Passage key={item.number} item={item} />
         ))}
       </ul>
     </details>
   );
+}
+
+/** The numbers of the passages an answer names: of the buttons the page made of them in
+ * its article, each once, from the smallest. */
+function namedBy(article: Element | null): number[] {
+  if (article === null) {
+    return [];
+  }
+  const numbers = Array.from(
+    article.querySelectorAll(PASSAGE_BUTTON),
+    (button) => Number(button.getAttribute("data-passage")),
+  );
+  return [...new Set(numbers)].sort((one, other) => one - other);
 }
 
 /** What an answer took, in one quiet line under it: how fast its model wrote, how long
@@ -465,21 +604,29 @@ function Figures({ figures }: { figures: string[] }) {
 /** A model's words, as markdown once the renderer is here, and as written when the
  * page's wait for it ran out or it can't be had, or when they can't be drawn. While
  * they arrive, they are drawn at most every `DRAWN_EVERY_MS`, and whole once they are
- * complete (`usePaced`). */
+ * complete (`usePaced`). `passages` are the numbers that are buttons where the words name
+ * them (ADR 0064), as markdown alone. */
 function Words({
   text,
   writing,
+  passages,
   className,
 }: {
   text: string;
   writing: boolean;
+  passages?: readonly number[];
   className?: string;
 }) {
   const renderer = useRenderer();
   const paced = usePaced(text, writing);
   return renderer?.state === "here" ? (
     <AsWrittenOnError text={paced} writing={writing} className={className}>
-      <renderer.Markdown text={paced} writing={writing} className={className} />
+      <renderer.Markdown
+        text={paced}
+        writing={writing}
+        passages={passages}
+        className={className}
+      />
     </AsWrittenOnError>
   ) : (
     <AsWritten text={paced} className={className} />

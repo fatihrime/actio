@@ -14,6 +14,7 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
+import type { Conversation } from "@/lib/api/client";
 import { clockAt, SECOND } from "@/tests/clock";
 import {
   answer,
@@ -455,6 +456,70 @@ describe("a conversation opened by its address", () => {
     expect(
       screen.getByRole("article", { name: "Actio" }),
     ).not.toHaveTextContent("##");
+  });
+
+  // Shown as written, an answer's numbers are text, and the line under it names none:
+  // the line reads its answer again when the answer is drawn again, as markdown (ADR
+  // 0064).
+  it("says which passages its answer names once the code is here, where its line stood there before", async () => {
+    const clock = clockAt();
+    const arrive = holdCode();
+    // The recorded conversation whose question brought documents, its answer naming
+    // the first of the three passages its model was shown.
+    const [asked, answered] = (
+      JSON.parse(recorded("with_documents.json")) as Conversation
+    ).messages;
+    const shownThree = answered?.metadata.turn;
+    if (
+      asked === undefined ||
+      shownThree === undefined ||
+      shownThree === null
+    ) {
+      throw new Error(
+        "with_documents.json holds no question and answered turn",
+      );
+    }
+    fakeApi().on(CONVERSATION, () =>
+      json(
+        200,
+        conversation(RECORDED.conversation, [
+          asked,
+          answer(
+            RECORDED.answer,
+            "Once a month [1].",
+            RECORDED.question,
+            shownThree,
+          ),
+        ]),
+      ),
+    );
+    const { open } = await newPage();
+    const { RENDERER_WAIT_MS } = await import("./chat-app");
+
+    open(`/c/${RECORDED.conversation}`);
+    await afterAMoment();
+    clock.advance(RENDERER_WAIT_MS);
+
+    // As written, its number is no button, and its line names none.
+    const shown = await screen.findByRole(
+      "article",
+      { name: "Actio" },
+      { timeout: 2 * SECOND },
+    );
+    expect(shown).toHaveTextContent("Once a month [1].");
+    expect(within(shown).queryByRole("button")).toBeNull();
+    expect(
+      await screen.findByText("3 passages shown to the model"),
+    ).toBeInTheDocument();
+
+    arrive();
+
+    expect(
+      await screen.findByRole("button", { name: "Passage 1" }),
+    ).toHaveTextContent("[1]");
+    expect(
+      screen.getByText("3 passages shown to the model, 1 named in the answer"),
+    ).toBeInTheDocument();
   });
 
   it("waits from the moment the page has it, however long the API took", async () => {

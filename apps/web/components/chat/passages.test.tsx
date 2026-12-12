@@ -2,13 +2,15 @@
 // many, and opens to the list of them: each by its number, as the answer names it, its
 // document's name and where in the document it is from, as the turn's record says them
 // (ADR 0062). Each item is a folded line of its own, which opens to its passage's text,
-// read from the API when it is opened (ADR 0063). The words are lib/chat/passages.ts's,
-// and tested there; here, when the line is on the page, where, how a person and a
-// screen reader find it, and what an item opened asks and says. When what the answer
-// took comes, which the line comes with, is figures.test.tsx's.
+// read from the API when it is opened (ADR 0063). A passage's number in the answer is a
+// button that opens its item, and the items the answer names say so (ADR 0064). The
+// words are lib/chat/passages.ts's, and tested there; here, when the line is on the
+// page, where, how a person and a screen reader find it, what an item opened asks and
+// says, and what a press on a number does. When what the answer took comes, which the
+// line comes with, is figures.test.tsx's.
 import { act, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 
 import type {
   Conversation,
@@ -59,6 +61,8 @@ const SHOWN = [
   "[2] notes.md, passage 1",
   "[3] Tern 3 manual.pdf, page 4, Tern 3 > Saddle",
 ];
+/** What an item says after its words where the answer names it. */
+const NAMED = "(named in the answer)";
 
 // The recorded turn of `passages.sse`: its question brought two documents, and its
 // model was shown three passages of them. Its events: `start`, `start-step`,
@@ -263,9 +267,16 @@ describe("the passages an answer's model was shown", () => {
     );
     const user = open(`/c/${RECORDED.conversation}`);
 
-    await user.click(await screen.findByText("1 passage shown to the model"));
+    // The answer names it, and the line says so (ADR 0064).
+    await user.click(
+      await screen.findByText(
+        "1 passage shown to the model, 1 named in the answer",
+      ),
+    );
 
-    expect(said(screen.getByRole("list", { name: LIST }))).toEqual([SHOWN[0]]);
+    expect(said(screen.getByRole("list", { name: LIST }))).toEqual([
+      `${SHOWN[0] ?? ""} ${NAMED}`,
+    ]);
   });
 
   it("are not said of an answer whose model was shown none: what it took is the answer's next sibling", async () => {
@@ -831,5 +842,788 @@ describe("a passage under an answer", () => {
     // it, and no item has a live region of its own.
     expect(details).toHaveAttribute("aria-live", "off");
     expect(first.querySelector("[aria-live], [role='status']")).toBeNull();
+  });
+});
+
+// A passage's number in an answer is a button that leads to the passage under it, and
+// the items the answer names say so (ADR 0064). Here, when the buttons are there, what a
+// press does, and the marks; which numbers become buttons, and where in the markdown, is
+// markdown.test.tsx's.
+
+/** A second exchange's ids, for a conversation of two answers shown passages. */
+const SECOND_QUESTION = "01900000-0000-7000-8000-0000000000a3";
+const SECOND_ANSWER = "01900000-0000-7000-8000-000000000004";
+
+/** The recorded answer's last piece, the end of the question it echoes, and that piece
+ * as a model writes it that names the first passage: no recorded answer names one. */
+const NAMING: [string, string] = ["chain?", "chain [1]?"];
+/** How the answer that names the first passage ends. */
+const NAMED_QUESTION = "How often do I oil the chain [1]?";
+
+/** That answer's words whole, as its model wrote them: the recorded stream's pieces
+ * joined, the one of `NAMING` as it names the passage. */
+function namingWords(): string {
+  return recorded("passages.sse")
+    .split("\n\n")
+    .flatMap((event) => {
+      if (!event.startsWith("data: {")) {
+        return [];
+      }
+      const chunk = JSON.parse(event.slice("data: ".length)) as {
+        type: string;
+        delta?: string;
+      };
+      if (chunk.type !== "text-delta" || chunk.delta === undefined) {
+        return [];
+      }
+      return [chunk.delta === NAMING[0] ? NAMING[1] : chunk.delta];
+    })
+    .join("");
+}
+
+/** The recorded conversation, its answer's words `text`, its turn the recorded one,
+ * whose model was shown three passages, or `by`. */
+function answeredWith(text: string, by: Turn = recordedTurn()): Conversation {
+  const [asked] = recordedExchange();
+  return conversation(RECORDED.conversation, [
+    asked,
+    answer(RECORDED.answer, text, RECORDED.question, by),
+  ]);
+}
+
+/** The buttons the page made of passages' numbers in an answer, found by their role and
+ * their number: each by its name for a screen reader, and its words. */
+function numbersIn(shown: HTMLElement): [string | null, string][] {
+  return [...shown.querySelectorAll(NUMBER)].map((number) => [
+    number.getAttribute("aria-label"),
+    number.textContent,
+  ]);
+}
+
+/** A passage's number in an answer, as the page makes it: a span with a button's role. */
+const NUMBER = '[role="button"][data-passage]';
+
+/** Whether the page prevented each key's default as it was pressed, in order, until the
+ * test ends: heard on the window, after the page's own handlers. */
+function keysPrevented(): boolean[] {
+  const prevented: boolean[] = [];
+  const heard = (event: KeyboardEvent) => {
+    prevented.push(event.defaultPrevented);
+  };
+  window.addEventListener("keydown", heard);
+  onTestFinished(() => {
+    window.removeEventListener("keydown", heard);
+  });
+  return prevented;
+}
+
+/** The button of a passage's number in an answer. */
+function numberIn(shown: HTMLElement, passage: number): HTMLElement {
+  return within(shown).getByRole("button", {
+    name: `Passage ${String(passage)}`,
+  });
+}
+
+/** The folded line under an answer: the article's next sibling. */
+function lineUnder(shown: HTMLElement): HTMLDetailsElement {
+  const line = shown.nextElementSibling;
+  if (!(line instanceof HTMLDetailsElement)) {
+    throw new Error("no folded line under the answer");
+  }
+  return line;
+}
+
+/** The items of the list in a line under an answer, open or not. */
+function itemsOf(line: HTMLElement): HTMLElement[] {
+  return within(line).getAllByRole("listitem");
+}
+
+/** What the page asks the browser to bring into view, each element with what it said,
+ * kept until the test ends: the simulated page has no `scrollIntoView` of its own. */
+function broughtIntoView(): { element: Element; options: unknown }[] {
+  const asked: { element: Element; options: unknown }[] = [];
+  const own = Object.getOwnPropertyDescriptor(
+    Element.prototype,
+    "scrollIntoView",
+  );
+  Object.defineProperty(Element.prototype, "scrollIntoView", {
+    configurable: true,
+    writable: true,
+    value(this: Element, options?: unknown) {
+      asked.push({ element: this, options });
+    },
+  });
+  onTestFinished(() => {
+    if (own === undefined) {
+      Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+    } else {
+      Object.defineProperty(Element.prototype, "scrollIntoView", own);
+    }
+  });
+  return asked;
+}
+
+/** What the page's scripts leave uncaught until the test ends, as a press's handler
+ * that throws. */
+function uncaught(): unknown[] {
+  const thrown: unknown[] = [];
+  const heard = (event: ErrorEvent) => {
+    thrown.push(event.error);
+  };
+  window.addEventListener("error", heard);
+  onTestFinished(() => {
+    window.removeEventListener("error", heard);
+  });
+  return thrown;
+}
+
+describe("a passage's number in an answer", () => {
+  it("is a button for each passage its turn's record has, in a stored answer, and the article's text is the model's words", async () => {
+    const text = "Oil the chain every month [1]【3】, not [9].";
+    fakeApi().on(CONVERSATION, () => json(200, answeredWith(text)));
+
+    open(`/c/${RECORDED.conversation}`);
+
+    const shown = await screen.findByRole("article", { name: "Actio" });
+    await waitFor(() => {
+      expect(numbersIn(shown)).toEqual([
+        ["Passage 1", "[1]"],
+        ["Passage 3", "【3】"],
+      ]);
+    });
+    expect(shown.textContent).toBe(text);
+  });
+
+  it("is text in an answer whose model was shown none, as before", async () => {
+    const text = "Oil the chain every month [1].";
+    fakeApi().on(CONVERSATION, () => json(200, answeredWith(text, turn())));
+
+    open(`/c/${RECORDED.conversation}`);
+
+    const shown = await screen.findByRole("article", { name: "Actio" });
+    await screen.findByRole("list", { name: TOOK });
+    expect(shown.textContent).toBe(text);
+    expect(numbersIn(shown)).toEqual([]);
+    expect(within(shown).queryByRole("button")).not.toBeInTheDocument();
+  });
+
+  it("is text while the answer arrives, and once its last chunk is in before its stream has ended, and a button at its end, the text the same", async () => {
+    const answering = sentByHand("passages.sse", NAMING);
+    fakeApi().on(TURNS, answering.answer);
+    const user = open();
+    await ask(user, QUESTION);
+
+    answering.send(UP_TO_THE_WORDS);
+
+    const shown = await screen.findByRole("article", { name: "Actio" });
+    await waitFor(() => {
+      expect(shown.textContent).toContain(NAMED_QUESTION);
+    });
+    expect(numbersIn(shown)).toEqual([]);
+    // The turn as it was recorded, its record ended: the answer is still arriving.
+    answering.send(UP_TO_THE_FINISH - UP_TO_THE_WORDS);
+    await afterAMoment();
+    expect(screen.getByRole("button", { name: "Stop" })).toBeVisible();
+    expect(numbersIn(shown)).toEqual([]);
+    const arrived = shown.textContent;
+
+    answering.end();
+
+    await waitFor(() => {
+      expect(numbersIn(shown)).toEqual([["Passage 1", "[1]"]]);
+    });
+    expect(shown.textContent).toBe(arrived);
+    expect(shown.textContent.endsWith(NAMED_QUESTION)).toBe(true);
+  });
+
+  // A stopped answer's record ends after its words stopped arriving: the read that
+  // follows a Stop says the turn stopped, with the words the page has. Nothing of the
+  // answer but its numbers changes then, and the library that draws it doesn't draw
+  // again for a list of plugins alone (components/chat/markdown.tsx).
+  it("is a button in an answer stopped on this page, once the conversation's read says its turn ended, its words the same, and the line names it", async () => {
+    const answering = sentByHand("passages.sse", NAMING);
+    const api = fakeApi();
+    api.on(TURNS, answering.answer).on(CONVERSATION, (call) => {
+      const sent = api.to(TURNS)[0]?.body as { message: { id: string } };
+      return json(
+        200,
+        conversation(call.path.split("/")[3] ?? "", [
+          question(sent.message.id, QUESTION),
+          answer(
+            RECORDED.answer,
+            namingWords(),
+            sent.message.id,
+            turn({
+              status: "stopped",
+              finish_reason: null,
+              passages: recordedTurn().passages,
+            }),
+          ),
+        ]),
+      );
+    });
+    const user = open();
+    await ask(user, QUESTION);
+    answering.send(UP_TO_THE_WORDS);
+    const shown = await screen.findByRole("article", { name: "Actio" });
+    await waitFor(() => {
+      expect(shown.textContent).toContain(NAMED_QUESTION);
+    });
+    const arrived = shown.textContent;
+    expect(numbersIn(shown)).toEqual([]);
+
+    await user.click(screen.getByRole("button", { name: "Stop" }));
+
+    await screen.findByText("This answer was stopped before it was finished.");
+    const stopped = screen.getByRole("article", { name: "Actio" });
+    await waitFor(() => {
+      expect(numbersIn(stopped)).toEqual([["Passage 1", "[1]"]]);
+    });
+    expect(stopped.textContent).toBe(arrived);
+    expect(lineUnder(stopped).querySelector("summary")).toHaveTextContent(
+      "3 passages shown to the model, 1 named in the answer",
+    );
+  });
+
+  it("is text in what the model thought before it answered", async () => {
+    const [asked] = recordedExchange();
+    const thought = "Passage [1] says once a month.";
+    fakeApi().on(CONVERSATION, () =>
+      json(
+        200,
+        conversation(RECORDED.conversation, [
+          asked,
+          {
+            ...answer(
+              RECORDED.answer,
+              "",
+              RECORDED.question,
+              turn({ thinking: true, passages: recordedTurn().passages }),
+            ),
+            parts: [
+              { type: "reasoning", text: thought },
+              { type: "text", text: "Once a month [1]." },
+            ],
+          },
+        ]),
+      ),
+    );
+
+    open(`/c/${RECORDED.conversation}`);
+
+    const shown = await screen.findByRole("article", { name: "Actio" });
+    await waitFor(() => {
+      expect(numbersIn(shown)).toEqual([["Passage 1", "[1]"]]);
+    });
+    const reasoning = shown.querySelector("details");
+    expect(reasoning).toHaveTextContent(thought);
+    expect(reasoning?.querySelector("[data-passage], [tabindex]")).toBeNull();
+  });
+
+  it.each([
+    ["clicked", null],
+    ["pressed with Enter", "{Enter}"],
+    ["pressed with Space", "[Space]"],
+  ])(
+    "%s, opens the line under its answer and its passage's item, which reads its text once, puts the keyboard on the item's line, and brings the item to the middle of the window",
+    async (_, key) => {
+      const intoView = broughtIntoView();
+      const prevented = keysPrevented();
+      const api = fakeApi()
+        .on(CONVERSATION, () =>
+          json(200, answeredWith("Oil it every month [1]【3】.")),
+        )
+        .on(PASSAGE, readAs(CHAIN_CARE));
+      const user = open(`/c/${RECORDED.conversation}`);
+      const shown = await screen.findByRole("article", { name: "Actio" });
+      const number = await waitFor(() => numberIn(shown, 1));
+      const line = lineUnder(shown);
+      expect(line).not.toHaveAttribute("open");
+
+      if (key === null) {
+        await user.click(number);
+      } else {
+        // The keyboard stops at it.
+        expect(number).toHaveAttribute("tabindex", "0");
+        number.focus();
+        await user.keyboard(key);
+        // The key did what a click does, and nothing else: Space would scroll the page.
+        expect(prevented).toEqual([true]);
+      }
+
+      const [first, second, third] = itemsOf(line);
+      if (first === undefined || second === undefined || third === undefined) {
+        throw new Error("the line has no three items");
+      }
+      expect(line).toHaveAttribute("open");
+      expect(lineOf(first)).toHaveAttribute("open");
+      expect(summaryOf(first)).toHaveFocus();
+      expect(intoView).toEqual([
+        { element: lineOf(first), options: { block: "center" } },
+      ]);
+      await waitFor(() => {
+        expect(underLine(first)?.textContent).toBe(CHAIN_CARE);
+      });
+      expect(asked(api)).toEqual([passageAt(RECORDED.manual, 0)]);
+      // The others as they were: closed, and not read.
+      for (const other of [second, third]) {
+        expect(lineOf(other)).not.toHaveAttribute("open");
+        expect(underLine(other)).toBeNull();
+      }
+      // The answer as it was: its words, its buttons.
+      expect(shown.textContent).toBe("Oil it every month [1]【3】.");
+      expect(numberIn(shown, 1)).toBe(number);
+    },
+  );
+
+  // The press puts the keyboard on the item's line: a key acted on while it is down
+  // would hand the rest of its press to that line, which a held Space folds again.
+  it.each([["Enter"], ["Space"]])(
+    "held down, %s leads nowhere until it is let go, however often it repeats, and does nothing of its own meanwhile",
+    async (key) => {
+      const intoView = broughtIntoView();
+      const prevented = keysPrevented();
+      const api = fakeApi()
+        .on(CONVERSATION, () =>
+          json(200, answeredWith("Oil it every month [1]【3】.")),
+        )
+        .on(PASSAGE, readAs(CHAIN_CARE));
+      const user = open(`/c/${RECORDED.conversation}`);
+      const shown = await screen.findByRole("article", { name: "Actio" });
+      const number = await waitFor(() => numberIn(shown, 1));
+      const line = lineUnder(shown);
+      number.focus();
+
+      // Down, and twice more, as a key that is held repeats.
+      await user.keyboard(`[${key}>3]`);
+      await afterAMoment();
+
+      expect(prevented).toEqual([true, true, true]);
+      expect(line).not.toHaveAttribute("open");
+      expect(number).toHaveFocus();
+      expect(intoView).toEqual([]);
+      expect(asked(api)).toEqual([]);
+
+      await user.keyboard(`[/${key}]`);
+
+      const [first] = itemsOf(line);
+      if (first === undefined) {
+        throw new Error("the line has no item");
+      }
+      expect(line).toHaveAttribute("open");
+      expect(lineOf(first)).toHaveAttribute("open");
+      expect(summaryOf(first)).toHaveFocus();
+      expect(intoView).toEqual([
+        { element: lineOf(first), options: { block: "center" } },
+      ]);
+      await waitFor(() => {
+        expect(underLine(first)?.textContent).toBe(CHAIN_CARE);
+      });
+      expect(asked(api)).toEqual([passageAt(RECORDED.manual, 0)]);
+    },
+  );
+
+  it("does nothing for another key, and leaves a key on anything else in the answer alone, as on its link", async () => {
+    const intoView = broughtIntoView();
+    const prevented = keysPrevented();
+    const api = fakeApi()
+      .on(CONVERSATION, () =>
+        json(
+          200,
+          answeredWith(
+            "Oil it every month [1]. Read [the handbook](https://example.org/handbook).",
+          ),
+        ),
+      )
+      .on(PASSAGE, readAs(CHAIN_CARE));
+    const user = open(`/c/${RECORDED.conversation}`);
+    const shown = await screen.findByRole("article", { name: "Actio" });
+    const number = await waitFor(() => numberIn(shown, 1));
+    const line = lineUnder(shown);
+
+    number.focus();
+    await user.keyboard("a{ArrowDown}{Shift}");
+    await afterAMoment();
+
+    expect(line).not.toHaveAttribute("open");
+    expect(number).toHaveFocus();
+    expect(prevented).toEqual([false, false, false]);
+
+    // The link's own button: Enter on it opens the dialog that shows its address, as
+    // the library has it do, and nothing of the passages.
+    within(shown).getByRole("button", { name: "the handbook" }).focus();
+    await user.keyboard("{Enter}");
+
+    expect(
+      await screen.findByText("https://example.org/handbook"),
+    ).toBeVisible();
+    expect(prevented).toEqual([false, false, false, false]);
+    expect(line).not.toHaveAttribute("open");
+    expect(intoView).toEqual([]);
+    await afterAMoment();
+    expect(asked(api)).toEqual([]);
+  });
+
+  it("pressed again, or for an item the reader opened before, asks nothing more, and the item stays open with its text", async () => {
+    broughtIntoView();
+    const api = fakeApi()
+      .on(CONVERSATION, () =>
+        json(200, answeredWith("Oil it [1], and the saddle [3].")),
+      )
+      .on(PASSAGE, readAs(CHAIN_CARE));
+    const user = open(`/c/${RECORDED.conversation}`);
+    const shown = await screen.findByRole("article", { name: "Actio" });
+    // The third opened by the reader, and read.
+    await user.click(
+      await screen.findByText(
+        "3 passages shown to the model, 2 named in the answer",
+      ),
+    );
+    const [, , third] = items();
+    if (third === undefined) {
+      throw new Error("the line has no three items");
+    }
+    await user.click(summaryOf(third));
+    await waitFor(() => {
+      expect(underLine(third)?.textContent).toBe(CHAIN_CARE);
+    });
+
+    await user.click(numberIn(shown, 3));
+    await afterAMoment();
+
+    expect(lineOf(third)).toHaveAttribute("open");
+    expect(underLine(third)?.textContent).toBe(CHAIN_CARE);
+    expect(summaryOf(third)).toHaveFocus();
+    expect(asked(api)).toEqual([passageAt(RECORDED.manual, 1)]);
+
+    // The first, pressed twice.
+    await user.click(numberIn(shown, 1));
+    const [first] = items();
+    if (first === undefined) {
+      throw new Error("the line has no item");
+    }
+    await waitFor(() => {
+      expect(underLine(first)?.textContent).toBe(CHAIN_CARE);
+    });
+    await user.click(numberIn(shown, 1));
+    await afterAMoment();
+
+    expect(lineOf(first)).toHaveAttribute("open");
+    expect(underLine(first)?.textContent).toBe(CHAIN_CARE);
+    expect(summaryOf(first)).toHaveFocus();
+    expect(asked(api)).toEqual([
+      passageAt(RECORDED.manual, 1),
+      passageAt(RECORDED.manual, 0),
+    ]);
+  });
+
+  it("pressed after the reader opened and closed the line opens it again", async () => {
+    broughtIntoView();
+    const api = fakeApi()
+      .on(CONVERSATION, () => json(200, answeredWith("Oil it [1].")))
+      .on(PASSAGE, readAs(CHAIN_CARE));
+    const user = open(`/c/${RECORDED.conversation}`);
+    const shown = await screen.findByRole("article", { name: "Actio" });
+    await user.click(await waitFor(() => numberIn(shown, 1)));
+    const line = lineUnder(shown);
+    const [first] = itemsOf(line);
+    if (first === undefined) {
+      throw new Error("the line has no item");
+    }
+    await waitFor(() => {
+      expect(underLine(first)?.textContent).toBe(CHAIN_CARE);
+    });
+
+    // Closed by the reader, by its own line.
+    await user.click(
+      screen.getByText("3 passages shown to the model, 1 named in the answer"),
+    );
+    await waitFor(() => {
+      expect(line).not.toHaveAttribute("open");
+    });
+
+    await user.click(numberIn(shown, 1));
+
+    expect(line).toHaveAttribute("open");
+    expect(lineOf(first)).toHaveAttribute("open");
+    expect(summaryOf(first)).toHaveFocus();
+    await afterAMoment();
+    expect(underLine(first)?.textContent).toBe(CHAIN_CARE);
+    expect(asked(api)).toEqual([passageAt(RECORDED.manual, 0)]);
+  });
+
+  it("of each of two answers that name the same passage opens that answer's line and item alone", async () => {
+    broughtIntoView();
+    const [firstQuestion] = recordedExchange();
+    const shownThree = recordedTurn();
+    const api = fakeApi()
+      .on(CONVERSATION, () =>
+        json(
+          200,
+          conversation(RECORDED.conversation, [
+            firstQuestion,
+            answer(
+              RECORDED.answer,
+              "Oil it every month [1].",
+              RECORDED.question,
+              shownThree,
+            ),
+            question(SECOND_QUESTION, "And the saddle clamp?", RECORDED.answer),
+            answer(
+              SECOND_ANSWER,
+              "Five newton metres [3], after oiling [1].",
+              SECOND_QUESTION,
+              shownThree,
+            ),
+          ]),
+        ),
+      )
+      .on(PASSAGE, readAs(CHAIN_CARE));
+    const user = open(`/c/${RECORDED.conversation}`);
+    await waitFor(() => {
+      expect(screen.getAllByRole("article", { name: "Actio" })).toHaveLength(2);
+    });
+    const [firstAnswer, secondAnswer] = screen.getAllByRole("article", {
+      name: "Actio",
+    });
+    if (firstAnswer === undefined || secondAnswer === undefined) {
+      throw new Error("no two answers");
+    }
+
+    const firstLine = lineUnder(firstAnswer);
+    const secondLine = lineUnder(secondAnswer);
+    const [firstOfFirst] = itemsOf(firstLine);
+    const [firstOfSecond] = itemsOf(secondLine);
+    if (firstOfFirst === undefined || firstOfSecond === undefined) {
+      throw new Error("a line has no item");
+    }
+
+    // The second answer's first: the first answer's line stays as it was.
+    await user.click(await waitFor(() => numberIn(secondAnswer, 1)));
+
+    expect(secondLine).toHaveAttribute("open");
+    expect(lineOf(firstOfSecond)).toHaveAttribute("open");
+    expect(summaryOf(firstOfSecond)).toHaveFocus();
+    expect(firstLine).not.toHaveAttribute("open");
+    for (const item of itemsOf(firstLine)) {
+      expect(lineOf(item)).not.toHaveAttribute("open");
+    }
+    await waitFor(() => {
+      expect(underLine(firstOfSecond)?.textContent).toBe(CHAIN_CARE);
+    });
+    expect(asked(api)).toEqual([passageAt(RECORDED.manual, 0)]);
+
+    // Then the first answer's: its own item, which asks for itself.
+    await user.click(numberIn(firstAnswer, 1));
+
+    expect(firstLine).toHaveAttribute("open");
+    expect(lineOf(firstOfFirst)).toHaveAttribute("open");
+    expect(summaryOf(firstOfFirst)).toHaveFocus();
+    await waitFor(() => {
+      expect(underLine(firstOfFirst)?.textContent).toBe(CHAIN_CARE);
+    });
+    expect(asked(api)).toEqual([
+      passageAt(RECORDED.manual, 0),
+      passageAt(RECORDED.manual, 0),
+    ]);
+    // The second answer's as the press left it.
+    expect(lineOf(firstOfSecond)).toHaveAttribute("open");
+    expect(underLine(firstOfSecond)?.textContent).toBe(CHAIN_CARE);
+  });
+
+  it("pressed in the frame before the line is there opens nothing, asks nothing, and throws nothing", async () => {
+    const intoView = broughtIntoView();
+    const thrown = uncaught();
+    const answering = sentByHand("passages.sse", NAMING);
+    const api = fakeApi()
+      .on(TURNS, answering.answer)
+      .on(PASSAGE, readAs(CHAIN_CARE));
+    const user = open();
+    await ask(user, QUESTION);
+    answering.send(UP_TO_THE_FINISH);
+    const shown = await screen.findByRole("article", { name: "Actio" });
+    await waitFor(() => {
+      expect(shown.textContent).toContain(NAMED_QUESTION);
+    });
+    // From here a frame comes only when the test says so.
+    const nextFrame = holdFrames();
+    answering.end();
+    const number = await waitFor(() => numberIn(shown, 1));
+    expect(folded()).toBeNull();
+
+    await user.click(number);
+    await afterAMoment();
+
+    expect(folded()).toBeNull();
+    expect(intoView).toEqual([]);
+    expect(thrown).toEqual([]);
+
+    act(() => {
+      nextFrame();
+    });
+
+    // The line comes as it would have: closed, its items too.
+    const line = await waitFor(() => lineUnder(shown));
+    expect(line).not.toHaveAttribute("open");
+    for (const item of itemsOf(line)) {
+      expect(lineOf(item)).not.toHaveAttribute("open");
+    }
+    await afterAMoment();
+    expect(asked(api)).toEqual([]);
+    expect(thrown).toEqual([]);
+  });
+});
+
+describe("the passages an answer names", () => {
+  it("are marked, each in its item's line, and the line says how many", async () => {
+    fakeApi().on(CONVERSATION, () =>
+      json(200, answeredWith("Oil it every month [1], and the saddle [3][1].")),
+    );
+    const user = open(`/c/${RECORDED.conversation}`);
+
+    await user.click(
+      await screen.findByText(
+        "3 passages shown to the model, 2 named in the answer",
+      ),
+    );
+
+    expect(said(screen.getByRole("list", { name: LIST }))).toEqual([
+      `${SHOWN[0] ?? ""} ${NAMED}`,
+      SHOWN[1],
+      `${SHOWN[2] ?? ""} ${NAMED}`,
+    ]);
+  });
+
+  it("are each answer's own: beside an answer that names two, one that names none says what it said", async () => {
+    const [firstQuestion] = recordedExchange();
+    const shownThree = recordedTurn();
+    fakeApi().on(CONVERSATION, () =>
+      json(
+        200,
+        conversation(RECORDED.conversation, [
+          firstQuestion,
+          answer(
+            RECORDED.answer,
+            "Oil it every month [1], and the saddle [3].",
+            RECORDED.question,
+            shownThree,
+          ),
+          question(SECOND_QUESTION, "And the tyres?", RECORDED.answer),
+          answer(
+            SECOND_ANSWER,
+            "The passages don't say.",
+            SECOND_QUESTION,
+            shownThree,
+          ),
+        ]),
+      ),
+    );
+    open(`/c/${RECORDED.conversation}`);
+    await waitFor(() => {
+      expect(screen.getAllByRole("article", { name: "Actio" })).toHaveLength(2);
+    });
+    const [namesTwo, namesNone] = screen.getAllByRole("article", {
+      name: "Actio",
+    });
+    if (namesTwo === undefined || namesNone === undefined) {
+      throw new Error("no two answers");
+    }
+
+    expect(lineUnder(namesTwo).querySelector("summary")?.textContent).toBe(
+      "3 passages shown to the model, 2 named in the answer",
+    );
+    expect(lineUnder(namesNone).querySelector("summary")?.textContent).toBe(
+      THREE,
+    );
+    expect(said(lineUnder(namesNone))).toEqual(SHOWN);
+  });
+
+  it("say one named as one", async () => {
+    fakeApi().on(CONVERSATION, () =>
+      json(200, answeredWith("Pump them to four bar [2, 9].")),
+    );
+    const user = open(`/c/${RECORDED.conversation}`);
+
+    await user.click(
+      await screen.findByText(
+        "3 passages shown to the model, 1 named in the answer",
+      ),
+    );
+
+    expect(said(screen.getByRole("list", { name: LIST }))).toEqual([
+      SHOWN[0],
+      `${SHOWN[1] ?? ""} ${NAMED}`,
+      SHOWN[2],
+    ]);
+  });
+
+  it("are none where a number stands in code alone, or is one the record doesn't have: the line and its items say what they said", async () => {
+    fakeApi().on(CONVERSATION, () =>
+      json(200, answeredWith("Run `[1]` first, then see [9] and [0].")),
+    );
+    const user = open(`/c/${RECORDED.conversation}`);
+    const shown = await screen.findByRole("article", { name: "Actio" });
+
+    await user.click(await screen.findByText(THREE));
+
+    expect(numbersIn(shown)).toEqual([]);
+    expect(said(screen.getByRole("list", { name: LIST }))).toEqual(SHOWN);
+  });
+
+  // The line is looked at the first moment it is on the page, as the page changes: the
+  // marks are there then, and not a moment after.
+  it("of a stored answer are marked in its first paint, with no frame to wait for", async () => {
+    // No frame comes in this test: a stored answer never arrived on this page.
+    holdFrames();
+    fakeApi().on(CONVERSATION, () => json(200, answeredWith("See [2].")));
+
+    open(`/c/${RECORDED.conversation}`);
+
+    await waitFor(() => {
+      expect(folded()).not.toBeNull();
+    });
+    expect(folded()?.querySelector("summary")?.textContent).toBe(
+      "3 passages shown to the model, 1 named in the answer",
+    );
+    expect(
+      screen.getByRole("article", { name: "Actio" }).nextElementSibling,
+    ).toBe(folded());
+  });
+
+  it("of an answer that arrives are marked in the frame its line comes in, a frame after its last words", async () => {
+    const answering = sentByHand("passages.sse", NAMING);
+    fakeApi().on(TURNS, answering.answer);
+    const user = open();
+    await ask(user, QUESTION);
+    answering.send(UP_TO_THE_FINISH);
+    const shown = await screen.findByRole("article", { name: "Actio" });
+    await waitFor(() => {
+      expect(shown.textContent).toContain(NAMED_QUESTION);
+    });
+    // From here a frame comes only when the test says so.
+    const nextFrame = holdFrames();
+    answering.end();
+    await waitFor(() => {
+      expect(numbersIn(shown)).toEqual([["Passage 1", "[1]"]]);
+    });
+    await afterAMoment();
+    expect(folded()).toBeNull();
+
+    act(() => {
+      nextFrame();
+    });
+
+    // With the line, with no other frame to wait for.
+    await waitFor(() => {
+      expect(folded()).not.toBeNull();
+    });
+    expect(lineUnder(shown).querySelector("summary")?.textContent).toBe(
+      "3 passages shown to the model, 1 named in the answer",
+    );
+    expect(said(screen.getByRole("list", { name: LIST }))).toEqual([
+      `${SHOWN[0] ?? ""} ${NAMED}`,
+      SHOWN[1],
+      SHOWN[2],
+    ]);
   });
 });

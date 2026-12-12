@@ -3,7 +3,8 @@
 // where in the document it is from. All of them, as the turn's record says them, never
 // picked by the answer's words: the server keeps where each came from, and the page
 // words it (ADR 0059; ADR 0062). And what an item opened says while its passage's text
-// is read, or when it can't be (ADR 0063).
+// is read, or when it can't be (ADR 0063). And which of them the answer names, by the
+// buttons the page made of their numbers in its words (ADR 0064).
 import { ApiProblem } from "@/lib/api/client";
 import type { ShownPassage, Turn } from "@/lib/api/client";
 
@@ -12,6 +13,12 @@ import type { ShownPassage, Turn } from "@/lib/api/client";
 export interface PassageSaid {
   /** Its number as the answer writes it: "[1]". */
   number: string;
+  /** Its number as the record has it, 1, by which a button in the answer names it, and
+   * its item is found (ADR 0064). */
+  passage: number;
+  /** What its line says after its words: "(named in the answer)" where the answer names
+   * it, and nothing where it doesn't. */
+  mark: string | null;
   /** Its document's name, as the record has it: the name the document had when the
    * turn began, also once it is deleted. */
   name: string;
@@ -50,13 +57,18 @@ export function whyUnread(error: unknown): string {
 /** What the page says of the passages a turn's model was shown: the sentence of the
  * folded line, and an item for each passage, in the record's order. */
 export interface PassagesSaid {
-  /** "3 passages shown to the model". */
+  /** "3 passages shown to the model", and "3 passages shown to the model, 2 named in
+   * the answer" where the answer names some. */
   summary: string;
   items: PassageSaid[];
 }
 
+/** What an item's line says after its words where the answer names its passage. */
+export const NAMED_IN_THE_ANSWER = "(named in the answer)";
+
 /** The passages a turn's model was shown, in words: nothing while the turn is still
- * being written, as of what it took (`figuresOf`), and nothing for a turn shown none. */
+ * being written, as of what it took (`figuresOf`), and nothing for a turn shown none.
+ * Said as if the answer named none of them: `namedInTheAnswer` marks those it names. */
 export function passagesOf(turn: Turn): PassagesSaid | null {
   const { passages } = turn;
   if (turn.status === "running" || passages.length === 0) {
@@ -67,11 +79,45 @@ export function passagesOf(turn: Turn): PassagesSaid | null {
     summary: `${String(count)} ${count === 1 ? "passage" : "passages"} shown to the model`,
     items: passages.map((passage) => ({
       number: `[${String(passage.number)}]`,
+      passage: passage.number,
+      mark: null,
       name: passage.document_name,
       from: fromOf(passage),
       documentId: passage.document_id,
       position: passage.position,
     })),
+  };
+}
+
+/** The numbers of the passages a turn's model was shown, as its record has them, which
+ * the answer's words make buttons of where they name them (ADR 0064): none while the
+ * turn is still being written, as its line says none, and none for a turn shown none. */
+export function numbersOf(turn: Turn): number[] {
+  return turn.status === "running"
+    ? []
+    : turn.passages.map(({ number }) => number);
+}
+
+/** The passages' words with those the answer names marked: each such item's line says
+ * "(named in the answer)" after its words, and the sentence says how many, "3 passages
+ * shown to the model, 2 named in the answer". `named` are the numbers the answer has a
+ * button for, which the page reads from the answer itself, never from its text: a
+ * number the record doesn't have names nothing. Where it names none, `said` as it is,
+ * word for word. */
+export function namedInTheAnswer(
+  said: PassagesSaid,
+  named: readonly number[],
+): PassagesSaid {
+  const names = new Set(named);
+  const count = said.items.filter(({ passage }) => names.has(passage)).length;
+  if (count === 0) {
+    return said;
+  }
+  return {
+    summary: `${said.summary}, ${String(count)} named in the answer`,
+    items: said.items.map((item) =>
+      names.has(item.passage) ? { ...item, mark: NAMED_IN_THE_ANSWER } : item,
+    ),
   };
 }
 
