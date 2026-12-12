@@ -727,3 +727,28 @@ The revision "a block of code has its real height from the first" says under its
 - **What a reader sees who comes up to a diagram with the wheel,** the block under the diagrams watched at every frame, and the scroller's place beside it: as the diagram comes into the window its block shrinks from 292 to 144 px, and 33 ms later in Chromium, 67 ms in Firefox and 128 ms in WebKit takes its own height. The text under it jumps up by 148 px and down again by 225 to 276 px, in the three engines. The scroller doesn't move, so nothing puts the reader back.
 
 **Still so:** nothing puts the reader back, and nothing was changed for it; the limit stays as the revision "a block of code has its real height from the first" left it, with its figures now. **Still not measured:** "nothing else" is nothing else of the 19 blocks tried, in one answer: the same kinds of block in other answers, with other content, were not tried.
+
+### 2026-12-12: a passage's number is a button the page makes
+
+#### Context
+
+An answer whose model was shown passages of documents names those it used by their numbers, `[3]`, `【3】` or `[2, 5]`, and the page lists the passages under the answer, each of which opens to its text ([ADR 0062](0062-the-page-shows-the-files-a-question-brought-and-the-passages-its-answers-model-was-shown.md); [ADR 0063](0063-a-passages-text-is-read-from-the-api-when-its-item-is-opened.md)). [ADR 0064](0064-a-passages-number-in-an-answer-leads-to-its-passage.md) makes each such number a button that leads to its passage. A button in an answer's words is an element the rules above never let a model make: the library's cleaning has no `button` in its schema, and keeps no `role` and no `data-` attribute of a `span`, and loosening it is what this record rules out.
+
+#### Decision
+
+**What an answer may do is unchanged.** HTML in it is never obeyed, and the cleaning's schema is as it was: a `<button>`, or a `<span role="button">`, that a model writes is shown as text, with or without passages. The one new element is made by the page itself, after the cleaning and before `harden`, from digits alone:
+
+- `components/chat/markdown.tsx` gives the library, for an answer whose turn's model was shown passages, the cleaning, a plugin of the page's own (`passageNumbers` in `lib/chat/markdown.ts`), then `harden`, the cleaning and `harden` the very ones of `SAFE`; for any other answer, and for a thought, `SAFE` itself, the same object as before;
+- the plugin reads the parsed answer, never its text, and never inside a link, code or a formula, as the rules of "Read as models write" above, and makes `<span role="button" tabindex="0" data-passage="3" aria-label="Passage 3">` of a number the turn's record has, never a `button` element, which is laid out as one piece and broke lines around it otherwise than around the plain text, its words the model's own, so that the answer's text is the model's words, character for character; nothing of the model's is in an attribute but those digits, and the page hears Enter and Space on it itself;
+- `harden` runs after it, as it ran after the cleaning, and keeps the last word on every link and picture.
+
+The rest, which numbers, when, what a press does, and what the line under the answer says, is ADR 0064's.
+
+#### Consequences
+
+- **A rule of this record has a second list:** what an answer may do is decided in one file still, and a test fails for the list with numbers as for `SAFE`, under a turn shown passages: HTML is text, a picture is not fetched, also at a `blob:` address, which the cleaning alone stops, a link opens only after its address was shown, and a link to `javascript:` or to a `blob:` address is no link (`components/chat/markdown.test.tsx`).
+- **An answer's words hold an element of the page's own:** the article is still the model's words, but no longer the library's elements alone.
+
+#### Why now, and not at the start
+
+At the start, nothing an answer said led anywhere on the page, and the cleaning had nothing of the page's to leave alone. The passages an answer names, and the line under it that lists them, came with ADR 0062, and a number that leads to one with ADR 0064.
