@@ -95,7 +95,7 @@ Measured on 2026-12-09, at the end of Phase 2, on an Apple M1 Pro with 16 GB: th
 | | |
 |---|---|
 | A first visit on a desktop, until the box can be typed into | 92 ms in Chromium, 84 and 89 ms in Firefox, 95 and 94 ms in WebKit: the middle of eight visits, twice |
-| The same on a phone profile: the CPU slowed four times, on slow 4G | 1.9 s in the middle of five visits, twice; all ten 1,904 to 2,001 ms, one of them a millisecond over the 2.0 s it is held to |
+| The same on a phone profile: the CPU slowed four times, on slow 4G | 1.9 s in the middle of five visits, twice; all ten 1,904 to 2,001 ms, one of them a millisecond over the 2.0 s every visit was held to then |
 | Transferred on a first visit | 0.52 MB, in the document and 18 requests after it, 19 in Firefox |
 | The longest frame while 4,000 words arrive at 300 a second | 17 and 33 ms in Chromium, 17 and 18 ms in Firefox, 29 to 34 ms in WebKit |
 | A key typed beside an arriving answer, until it is shown, 95 times of 100 | within 21 and 22 ms in Chromium, 6 ms in Firefox, 18 ms in WebKit |

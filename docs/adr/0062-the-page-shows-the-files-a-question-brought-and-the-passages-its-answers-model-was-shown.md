@@ -108,3 +108,88 @@ The conversation's delete, 204, took the document with it: none was left.
 - **A name of 183 characters and headings of 103, with hyphens and spaces, and then a name of 177 and a heading of 154 that are each one word,** folded in the passage's item, the name under the question cut, and whole in its title: the conversation was 992 px wide in 992 at a window of 1280, and 390 in 390 at 390, in each engine. Nothing scrolled sideways.
 - **Dark, and in Chromium with forced colours,** looked at in pictures: each file under a question has a line around it where colours are forced.
 - No error of the page in any engine.
+
+## Revisions
+
+### 2026-12-12: the list under a line is drawn once the line is opened
+
+#### Context
+
+**The list under the line was drawn while the line was shut.** As built above, `Passages` drew the line's `summary` and, in the same `details`, the list with an item for each passage, whether or not anybody opened the line; since [ADR 0063](0063-a-passages-text-is-read-from-the-api-when-its-item-is-opened.md) each item is a `details` of its own. The performance run of 2026-12-12 put a conversation of 300 exchanges whose every question brought a document, and whose every answer was shown six passages, beside the same conversation without documents (under "Measured", below):
+
+- **the elements on the page:** 34,580 with documents against 22,921 without. Of what the documents added, 7,200 were the six items of each folded line, 24 a line, drawn while the line was shut;
+- **a change of the system's between light and dark,** the one frame in which the page stops: in WebKit 407 to 464 ms to dark and 430 to 442 to light, where it took 300 to 316 and 297 to 317 without documents. [The performance page](../performance.md) holds 350 ms for that frame under 600 messages, in all three engines: with documents WebKit didn't hold it.
+
+**Why only now:** the steps that built the line and its items, this record, ADR 0063 and [ADR 0064](0064-a-passages-number-in-an-answer-leads-to-its-passage.md), looked at single answers. A long conversation in which every answer has a line was first measured by that run.
+
+#### Options considered
+
+1. **Left as it is,** the performance page's number said as measured with documents.
+    - Con: every conversation written from files would stop the page for longer at each change of light and dark, for lists nobody opened.
+2. **The list drawn at a click on the line's `summary` alone:** in the very event, before the browser opens the line.
+    - Pro: the list is there in the frame in which the line opens.
+    - Con: a line opened any other way, as by setting its `open`, would stand open and empty.
+3. **The list drawn at the line's toggle alone.**
+    - Pro: one way, whatever opened the line.
+    - Con: the browser fires the toggle in a task after it has opened the line. Built so first, and measured: in Chromium the list came two frames after the line opened, 35 to 61 ms after the press (under "Measured", below).
+4. **The list drawn only while the line is open.**
+    - Con: an item keeps its passage's text in its own state (ADR 0063), which would go with the item each time the line was folded, and be asked for again.
+5. **The list drawn once the line is opened, and kept from then on:** in the click on its `summary`, at its toggle where it was opened any other way, and at a press on a number. Chosen.
+
+#### Decision
+
+**A line under an answer holds its `summary` alone until it is first opened, and from then on its list with its items too, for as long as it is on the page, folded or open.**
+
+- **One state of the line's** (`drawn` in `Passages`, `apps/web/components/chat/message.tsx`): whether its list is drawn, which only ever goes from no to yes. It is not the line's open state, which stays the browser's own, with no state of React's for it and no `open` that a render writes, as above: this record's "no state of React's" is of that, and holds. The `ul` is drawn with its items, never before them, inside the line after its `summary`, which holds one sentence: nothing is added after an element that holds much, and the line stays where it is among the answer's siblings.
+- **The reader's way:** the line's `summary` has an `onClick`, which draws the list in the click itself, the mouse's or the one the browser makes of a key on it, before the browser opens the line: so the line opens with its list in it. A click that folds the line draws nothing new.
+- **A line opened any other way,** as by its `open` set: the line has an `onToggle`, which draws the list when a toggle that is the line's own finds the line open. React hands an item's toggle up to it (ADR 0063); an item can toggle only where the list is drawn already, so heard there it would change nothing, and the handler asks that the toggle is the line's own all the same, which no test tells apart.
+- **A press on a number** (ADR 0064): `Answer` holds a ref, which `Took` hands down to the line, and the line gives it a handle (`useImperativeHandle`). The article's handlers find the number as before (`numberAt`, `keyedNumber`) and call the handle with the passage's number. The handle draws the list at once, in the press's own handler (`flushSync`, from `react-dom`): React draws a state set in such a handler once the handler is over, and the item would not be on the page yet to be opened. Then it does what the press did before, in its order (`toThePassageOf`): the line's `open`, the item's `open`, the keyboard on the item's `summary` with `preventScroll`, and the item to the middle of the window. With no line on the page yet the ref is empty, and nothing happens, nor throws; a number the line has no item of draws nothing and opens nothing.
+- **Once drawn, the list stays:** an item keeps its text, the line folded or open, as ADR 0063 says of an item.
+- **Unchanged:** when the line comes (`useSettled` in `Took`), what its sentence says and when it says its marks, the items' words and marks once they are drawn, how an item asks for its text, the article's text, the deferred numbers of `Answer`, `Markdown`, `apps/web/lib/chat/markdown.ts` and `apps/web/lib/chat/passages.ts`.
+
+#### Tests
+
+- **the page** (`apps/web/components/chat/passages.test.tsx`):
+    - a line never opened holds its `summary` alone, with no list named "Passages shown to the model" on the page, hidden or not, also a moment later, under a stored answer and under one that arrived on the page; opened, it has its list, every passage an item. Both fail where the list is drawn from the first;
+    - a click on the line has the list there when the click is over, the line open and its toggle not yet fired, and the toggle that follows changes nothing: it fails where the click draws nothing. A line opened by its `open` alone has its list once its toggle has come: it fails where the toggle isn't heard;
+    - an item opened and read, then the line around it folded: the item under it still, open with its text; and the line opened again: the same item, its text, and nothing more asked. It fails where the list is drawn only while the line is open;
+    - the three tests of a press, clicked, with Enter and with Space, press a number under a line that holds its `summary` alone, and say so: each fails where the handle doesn't draw the list before it looks for the item;
+    - five tests read the items of a line that nothing had opened, and now take them where something has: of two answers that name the same passage, each line's items are taken after the press that draws them, and the line of the answer not yet pressed holds its `summary` alone; a press before the line is there leaves the line, when it comes, with its `summary` alone; beside an answer that names two passages, the line of one that names none is opened before its items are read; the line of an answer that arrives, marked in the frame it comes in by its sentence, is opened before its items are read; and the line that stood before its buttons, which comes with the conversation's read and which nothing opens, is read at each change by its sentence alone, its marks with the buttons in one change, and fails as before where the marks are read in an effect after the paint.
+- **the whole stack** (`apps/web/e2e/attach.spec.ts`), unchanged: before the line is clicked none of its items is found, and after it the two; a number pressed with Enter under a line nothing had opened opens the line and the item, in a real browser.
+- **What no test holds, and a review reads for:** that the line's `onToggle` asks that a toggle is its own and finds the line open: an item toggles only where the list is drawn already, and a toggle finds the line shut only once it was open (planted without both, it failed no test of the web app); and that a number the line has no item of draws nothing, which the page can't bring about: a number is a button only for a passage the record has, and the items are the record's passages.
+
+#### Consequences
+
+- **Easier:** a line nobody opened holds its sentence alone, and its items are no part of the page until it is opened.
+- **Harder:** the line holds a state of React's, and gives a handle that a press calls through a ref handed down from the answer; a press draws the line in its own handler, at once; and the line draws its list in two places, a click on its `summary` and its `onToggle`, to which React hands its items' toggles too.
+- **What it leaves:**
+    - **a line opened another way than by a press on it gets its list at its toggle,** which the browser fires in a task after it has opened the line: such a line may be painted open before its list is there. Nothing on the page opens a line that way today;
+    - **a browser's own search of the page finds a passage's line only under a line that was opened once:** a file's name or a heading in an item is no part of the page before;
+    - **a conversation with documents still holds more elements than one without:** the numbers in the answers, the files' lists under the questions, and the lines;
+    - **a list once drawn stays** for as long as its line is on the page, folded or open: a reader who opens every line has every list on the page.
+- **How to reverse it:** in `apps/web/components/chat/message.tsx`, `Passages` back to drawing its list always, without `drawn`, the click on its `summary`, its `onToggle` and its handle; the article's handlers back to finding the line as the article's next sibling, with `toThePassageOf(pressed, article)`, and `Lead` and `lead` out of `Answer` and `Took`; the comments of `Answer`, `Took`, `Passages`, the article's handlers and `toThePassageOf`, and of `Passage` in `apps/web/components/chat/passage.tsx`; in `apps/web/components/chat/passages.test.tsx`, the five tests this added, `heldBy`, the five tests that read a shut line's items and the comments of the tests of a press; the three rules in `conventions/web/answers.md`; the revisions of 2026-12-12 of ADR 0063 and ADR 0064 that point here; and the item of `docs/known-limitations.md`.
+
+#### Measured
+
+The supervisor's, 2026-12-12, on the development machine, a MacBook Pro M1 Pro, by scripts outside the repository.
+
+**The run,** on a scratch stack of `0565dd9`, its production build, in Playwright's Chromium, Firefox and WebKit: a conversation of 300 exchanges whose every question brought a document and whose every answer was shown six passages, beside the same conversation without documents, in turns.
+
+- **The elements on the page:** 34,580 with documents against 22,921 without, 11,659 more. What the documents added: 7,200 the six items of each folded line, 24 a line, drawn while the line was shut; 900 the lines themselves, each a `details`, its `summary` and its `ul`; 2,194 the numbers in the answers; and 1,500 the files' lists under the questions. That is 11,794: the rest of the page held 135 elements fewer with documents than without.
+- **A change of the system's between light and dark,** four times each, with documents / without, in ms: WebKit 407 to 464 / 300 to 316 to dark, and 430 to 442 / 297 to 317 to light; Chromium 216.6 to 249.9 / 149.9 to 200; Firefox 166.6 to 283.3 / 132.9 to 158.3.
+- **In WebKit,** a choice of Dark or Light by a press: 282 to 322 / 198 to 226 ms; a window made narrower and wider again: 115 to 142 / 84 to 111 ms.
+- **100 exchanges opened by their address** were all there 11 to 24 % later with documents.
+
+**A candidate,** a scratch build that drew no item under any line, for timing alone, its `ul` there and empty: 27,420 elements. WebKit's change of the system's scheme took 350 to 364 ms to dark and 327 to 354 to light, where the build as it was, measured right after, took 383 to 403 and 395 to 415; a choice of Dark or Light 227 to 232 ms against 278 to 300; and 100 exchanges were all there 4 to 9 % sooner, the middle in Chromium, Firefox and WebKit 518, 719 and 696 ms against 551, 756 and 765.
+
+**A throwaway of this design,** in a scratch copy of `32659ba`: `tsc` and `eslint` passed, and of the web app's 1,317 tests all but five, each of which read the items of a line that nothing had opened (under "Tests", above). In the simulated page a click on the line's `summary` had its list there by the time the click was over, jsdom firing `toggle` in a task of its own, as browsers do; and a press on a number, by a click, Enter or Space, opened the line and the item, the list drawn in the handler itself. The linter refused a ref written through a property, `lead.current = …` in a layout effect (`react-hooks/immutability`: "Modifying component props or hook arguments is not allowed"), and passed `useImperativeHandle` on a ref handed down as a property. `flushSync` was tried with the tests' React, 19.3.1; the page as built runs the React that Next.js brings (`apps/web/node_modules/next/dist/compiled/react-dom`), 19.3.0-canary.
+
+**The fix as built,** on the same stack brought up again and seeded anew, 300 exchanges with documents and the same without: the build before it, `32659ba`, and the fix in turns, twice, and then the tree as it is handed over once more. Until that last leg the fix drew a line's list at its toggle alone (the third option above).
+
+- **The elements on the page,** under 300 exchanges with documents: 26,964, where the build before held 34,464. The 7,500 fewer are the 300 lists, a `ul` and six items of four elements each. The same conversation without documents holds 22,765. What the documents still add: 2,194 numbers, 1,500 elements of the files' lists, and 600 of the lines, a `details` and its `summary` each; the rest of the page holds 95 fewer than without.
+- **A change of the system's between light and dark in WebKit,** with documents, eight times each on each build, in ms: 344 to 371 to dark and 329 to 357 to light, where the build before took 398 to 429 and 364 to 409. On the tree as handed over, four times each: 333 to 375 and 353 to 372. Without documents, four times each: 300 to 315 and 273 to 311, and on the build before 287 to 315 and 268 to 295. **So with documents that frame is 329 to 375 ms where it was 364 to 429, and still over the 350 the performance page held:** the page holds 400 ms for a conversation with documents since.
+- **In Chromium** the same change took 199.9 to 216.7 and 183.4 to 216.7 ms, where the build before took 183.3 to 216.6 and 183.2 to 216.7: no difference. **In Firefox** 141.7 to 173.2 and 150.2 to 183.3, against 175 to 192.5 and 166.7 to 199.9.
+- **In WebKit,** a choice of Dark or Light by a press, the one long frame, eight presses on each build: 214 to 246 ms, against 262 to 296. A window made narrower and wider again: 99 to 124 and 110 to 125 ms, against 114 to 144 and 108 to 128.
+- **100 exchanges with documents opened by their address,** all there, the middle of six later pages: Chromium 520 ms against 535, Firefox 705 against 766, WebKit 683 and 669 against 731 and 734.
+- **A line's first opening, by a press on it,** four tries an engine, read at each frame. With the list drawn at the line's toggle alone: in WebKit the list was there in the frame that showed the line open, in 8 tries of 8; in Firefox in 3 of 4, and a frame later in one; in Chromium two frames later in 4 of 4, 35 to 61 ms after the press. With the list drawn in the click on the line too, as handed over: in the frame that showed the line open in 12 of 12, four in each engine.
+- **A press on a number under a line that nothing had opened,** until the passage's text was under its item, two tries an engine: 46 and 51 ms in WebKit, 61 and 60 in Firefox, 95 and 84 in Chromium, where the build before took 51 and 47, 59 and 47, 61 and 92. A line shut and opened again, and its other items opened to their texts, took no frame over 50 ms on either build.

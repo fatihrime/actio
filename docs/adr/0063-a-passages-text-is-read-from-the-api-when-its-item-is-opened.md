@@ -124,3 +124,9 @@ The supervisor's, 2026-12-11, on the development machine, a MacBook Pro M1 Pro, 
 - **A passage of 1,188 characters with one word of 336:** the conversation was 992 px wide in 992 at a window of 1280, and 390 in 390 at 390, in each engine. Nothing scrolled sideways.
 - **Light at 1280, dark at 390, and in Chromium with forced colours,** looked at in pictures: the line at the text's left stands where colours are forced.
 - **No error of the page's scripts** in any engine. Chromium's and WebKit's consoles note a request that failed in the browser's own words: the 404 of the deleted file, and in Chromium the request the look gave up.
+
+## Revisions
+
+### 2026-12-12: the line around the list has an `onToggle`
+
+Under "Decision", "the line around the list has no `onToggle`, since React hands an item's toggle up to one" no longer holds as written, and stays as it was. Since [ADR 0062](0062-the-page-shows-the-files-a-question-brought-and-the-passages-its-answers-model-was-shown.md)'s revision "the list under a line is drawn once the line is opened", the line draws its list, and the items with it, only once it is first opened: in the reader's click on its `summary`, and, for a line opened any other way, at its `onToggle`. React still hands an item's toggle up to that handler: it draws the list only for a toggle that is the line's own and finds the line open, and an item can toggle only where the list is drawn already, so an item's toggle heard there changes nothing. An item asks for its text at its own toggle, as before, and nothing that toggles stands inside an item. An item is on the page from the line's first opening on, and keeps its text, the line folded or open, as this record says of the item.

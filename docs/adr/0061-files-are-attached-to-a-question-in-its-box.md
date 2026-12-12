@@ -171,3 +171,37 @@ The supervisor's, 2026-12-11, on the development machine, a MacBook Pro M1 Pro, 
 ### 2026-12-11: a question stopped before its answer began is stopped at the server
 
 The page gives a question's request up only once the server has answered it, and then stops the turn the server has, or says its refusal ([ADR 0022](0022-turns-that-run-apart-from-their-request.md), revision "a question's request is given up only once the server has answered it"). So a question stopped before its answer began is no longer one the server may store unseen: its files stay the server's with it, or come back from a refusal as the page's again. In "Whose the files are when they come back" and in "What it leaves", what is said of "a question stopped before its answer began" is overtaken; and the item after it in "What it leaves", of a file that came back and that the server did not store after all, holds for a question that got no answer alone: none at all, a 500, a proxy's 502, or none within the 20 seconds after a Stop, after which the page gives the request up. The test of the files of a question stopped before its answer began, under "Tests", is of one that got no answer within those 20 seconds now. The text above stays as it was.
+
+### 2026-12-12: the uploads' code stays in a first visit's scripts
+
+#### Context
+
+**A first visit on the phone profile came some 40 ms later since the page attaches files.** The performance run of 2026-12-12 put the build of that day beside the build of 2026-12-09, `0c52cc4`, in turns, in Chromium with its CPU slowed four times on a slow 4G connection, 1.6 Mbit/s: the box could be typed into after 1,977 ms in the middle of 30 visits against 1,935, and 7 of the 30 were over the 2.0 s that [the performance page](../performance.md) held every visit to, against 3. A first visit loaded 4,628 bytes more of script before its largest paint, 262,859 against 258,231: what the page needs to attach files to a question (this record), and to show them and the passages under an answer ([ADR 0062](0062-the-page-shows-the-files-a-question-brought-and-the-passages-its-answers-model-was-shown.md), [ADR 0063](0063-a-passages-text-is-read-from-the-api-when-its-item-is-opened.md), [ADR 0064](0064-a-passages-number-in-an-answer-leads-to-its-passage.md)).
+
+**The largest part of it that a first visit doesn't use is this record's:** `useAttached` in `apps/web/lib/chat/attached.ts`, the uploads one at a time, the looks while a file is read, the deletes, and the words a row says. It is in the page's own script, since `Chat` holds the hook from its first draw, and none of it runs until a file is chosen. What draws a stored conversation's files and passages is used by a first visit that opens such a conversation by its address.
+
+#### Options considered
+
+1. **The uploads loaded apart,** at the first choice of a file: `useAttached` a thin hook over a store that a dynamic `import()` brings.
+    - Pro: at the most 1,963 bytes fewer of script as it is sent (under "Measured", below), some 10 ms on the phone profile's connection.
+    - Con: the uploads, the looks and the deletes when a conversation or the page is left live in the hook's callbacks and effects: a store loaded later is those written anew, with their tests, and a first choice would wait for a fetch, where its handling puts the keyboard on the box today.
+    - Con: a fresh browser's first page, 2,038 to 2,087 ms in the run, would still be over 2.0 s.
+2. **Left where it is, and the performance page's number said as measured.** Chosen.
+
+#### Decision
+
+**The documents' code stays in the scripts a first visit loads.** The performance page holds the first visit on the phone profile to 2.0 s in the middle of ten visits, and to 2.2 s in every one, a fresh browser's first page among them, where it held every visit to 2.0 s. Nothing of the code changes.
+
+#### Consequences
+
+- **What it leaves:** a first visit loads what it needs only once a file is chosen. What else of a first visit's scripts a first visit doesn't use was not looked at: the page's own script is 117,464 of the 300,094 gzipped bytes that the first page's document names.
+- **How to reverse it:** the first option, with the performance page's line of the first visit and its paragraph of the run of 2026-12-12.
+
+#### Measured
+
+The supervisor's, 2026-12-12, on the development machine, a MacBook Pro M1 Pro, by scripts outside the repository.
+
+- **The scripts the first page's document names,** in the production build of `32659ba`, each file gzipped as `gzip -6` does: eight files, 1,009,344 bytes and 300,094 gzipped. The page's own script is 414,876 bytes and 117,464 gzipped, and everything of the documents that a first visit loads is in it.
+- **Without the uploads,** a scratch build of the same tree in which `useAttached` is a stand-in that holds no file, and `lib/chat/attached.ts` keeps its types, its two numbers, `conditionOf`, `brought` and that stand-in alone: the page's own script 409,485 bytes and 115,501 gzipped, 5,391 and 1,963 fewer. At 1.6 Mbit/s, 209,715 bytes a second, 1,963 bytes are 9 ms.
+- **Over the wire,** by the run's probe, the scripts before the largest paint: 258,231 bytes on 2026-12-09, 262,859 in the run, 262,897 on `32659ba` and 262,991 on the tree of ADR 0062's revision of 2026-12-12.
+- **The first visit on the phone profile, the same day,** ten visits a leg, `32659ba` and the tree of ADR 0062's revision in turns: on `32659ba`, 30 visits, the box after 1,947 to 2,052 ms, 1,972 in the middle, 4 over 2.0 s; on the revision's tree, 40 visits, 1,952 to 2,086 ms, 1,972 in the middle, and 4 over 2.0 s, each a leg's first visit, a fresh browser's first page, 2,046 to 2,086 ms; the largest paint after 1,964 to 2,108 ms, 1,986 in the middle.
