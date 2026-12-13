@@ -354,3 +354,208 @@ Other ways to put the two searches together, each with the three before (English
 ### 2026-12-11: a document goes with the last conversation that holds it
 
 "A document goes with nothing but its account or its owner's delete: one never sent, or whose conversation is deleted, stays (4a-4c)", under "What it leaves", no longer holds ([ADR 0060](0060-a-document-goes-with-the-last-conversation-that-holds-it.md)): a conversation's delete takes the documents its questions brought that no other conversation holds, in its own transaction and without waiting for a document's row, and a job of the worker's clears away, every ten minutes, the documents that no attachment names an hour after their upload. Nor does "a conversation deleted leaving the document", under "Tests": that test of `test_turns_documents_api.py` is gone, and `test_documents_end.py` holds the new rule. The attachments, what goes with what, and the attach are as they were. The rest of this record stands.
+
+### 2026-12-12: the vectors lead, and the words re-rank what they found
+
+What no longer holds: under the decision, the search's "**Fused** (`fused`, a pure function) by reciprocal rank fusion: a passage's score is the sum over the rankings that hold it of `1 / (RRF_K + place)`, `RRF_K` 60", and the "**Found**" bullet's "Six: the first three of each ranking when the two disagree entirely"; under its "Tests", the fusion's "a passage both rankings hold before those one holds", "the sum of reciprocals", which is the sum of what each ranking weighs over the constant and its place now, and "the first three of each". In the revision "a question that follows others is searched with them too": its fourth way of putting the two searches together, "The four rankings fused, each weighed alike, by the rule that fuses two", with "Nothing measured on one made-up pair of handbooks sets a weight: the retrieval eval (4a-6) is where the fusion is tuned"; its decision's "the four rankings are fused by the rule that fuses two"; its search's "`1 / (RRF_K + place)`, `RRF_K` 60, exact fractions, each ranking weighed alike"; "**Unchanged:** `RRF_K`"; its tests' "the two rankings' tests as they were, their calls unchanged", each ranking being handed to the fusion with its weight now, and "six at the most, the first of each then the second in turn"; and under its "What it leaves", the figures of "a first follow-up still misses its section about one time in five on these handbooks, 0.779 and 0.846" and of "a follow-up after a change of subject two questions back finds less, 0.463 and 0.708", which are 0.908 and 0.871, and 0.617 and 0.654, now (under "What it leaves", below), "the fusion's equal weights are what keeps a question that names its subject from losing by it", which the two texts' equal weights keep now, and "the weights, the number of questions and the number shown were measured on one made-up pair of handbooks … the retrieval eval (4a-6) is where they are set": the eval set the weights and the number shown now. And the third way the passages are found left the words' ranking to that eval, "where the words' ranking is kept or taken out again": it is kept.
+
+Why now: the retrieval eval ([ADR 0065](0065-the-search-is-scored-on-a-knowledge-base-of-the-repositorys-own.md)) has scored the product's search since 2026-12-12, on a knowledge base of the repository's own, and showed that the fusion put a question's section first less often than its own ranking by vectors did alone: 0.667 against 0.900 of the English questions, 0.700 against 0.917 of the Turkish ones, and among the six 0.917 against 0.983 and 0.983 against 1.000. With rankings of twenty and the constant 60, a place is worth 1/61 to 1/80, nearly the same wherever it is, so that a passage both rankings hold, 2/80 at the least, comes before the first of one alone, 1/61; and the ranking by words gave its full twenty for every English question of the eval, since it takes a passage that holds any word of the question. What both rankings held overruled what the vectors put first.
+
+The supervisor measured the options on 2026-12-12, from the rankings the product's own statements make: "the eval" is its 60 questions a language, of 120, and "the handbooks" this record's probe (under [Measured](#measured)), 240 conversations a case and a language, the cases of the revision "a question that follows others is searched with them too".
+
+**How the rankings are fused** (the section first, English then Turkish, on the eval; the eval's questions, of 120, with their section among the six; on the handbooks the follow-ups' share among the six, the mean of the five cases A, C, C3, F and F2 in both languages, and how often a first question's section is first, the mean of both languages):
+
+1. **As built: the constant 60, each ranking weighed alike.** First 0.667 and 0.700; 114 of 120 among the six; the handbooks' follow-ups 0.679, and a first question's section first 0.842.
+    - Con: a passage both rankings hold comes before the first of one alone, and the ranking by words holds twenty for nearly every question.
+2. **By vectors alone,** the words' ranking taken out. First 0.900 and 0.917; 119 of 120; the handbooks' follow-ups 0.638, and first 0.985.
+    - Pro: two statements fewer a text.
+    - Con: the handbooks' follow-ups, whose second text carries a model's code that its vectors blur among near twins, lose what the words find: 0.638 against 0.679 as built.
+3. **The words weighted by how few passages hold each** (BM25, reckoned outside the database), weighed a quarter, the constant 10. First 0.900 and 0.917; 119 of 120; the handbooks' follow-ups 0.758, and first 0.977.
+    - Con: a statement more for every text, to count the passages that hold each word, which this record measured at 181 ms a question written plainly, for 0.026 more of the handbooks' follow-ups than the fourth way, and one question more at the first place on the eval, 109 of the 120 against 108.
+4. **The constant 10, a ranking by vectors weighing four times one by words.** Chosen: on the eval as the vectors alone are, its section first for 108 of the 120 against 109, and among the six for 119, and on the handbooks' follow-ups 0.732 against their 0.638. First 0.917 and 0.883; 119 of 120; the handbooks' follow-ups 0.732, and first 0.967; a question that names its subject after others kept its section among the six every time (1.000).
+    - Its neighbours hold: with the constant 10 and the vectors weighing three, five or eight times the words, the section is first for 108 or 109 of the 120 and among the six for 119; with the constant 5 or 20 and four times, first for 107 and 105, and among the six for 119 and 118. At two times it falls to 99 and 118.
+5. **The fourth way without the question's own ranking by words:** the question's vectors, and the second text's vectors and words, weighing 4, 4 and 1, the constant 10. First 0.917 and 0.917; 119 of 120; the handbooks' follow-ups 0.731, and first 0.985; a question that names its subject after others 1.000.
+    - Pro: the section first for 110 of the eval's 120 against the fourth way's 108, all ten English questions by a code against nine, and a first question's section first for 0.979 of the handbooks' English ones against 0.942, nine questions of 240. Among the six it is the same on the eval and for the handbooks' first questions, and the handbooks' follow-ups are within 0.021 of the fourth way's in each cell, either way, 0.731 against 0.732 in the mean. And a statement fewer a turn.
+    - Con: a first question would be searched by its vector alone. What it gains is the order among the six, by two questions of the eval's 120 and nine of the handbooks' 480 first ones, on two knowledge bases of one hand, and it gains it by leaving out a ranking that is noise as it is ranked, not by ranking it better: the third way keeps the question's words, puts the section first for 109, and finds more of the follow-ups. Not taken in this step: what the question's own words are worth is decided with their ranking by rarity, under "What it leaves".
+
+**The two texts of a follow-up:**
+
+1. **The second text's rankings weighing more than the question's.**
+    - Con: the second text's vectors weighing 5/4 of the question's found 0.775 of the handbooks' follow-ups, and at 3/2 a question that names its subject after questions about another lost its section 0.05 of the time (0.950): the gain stands at the edge of that loss.
+2. **Weighed alike, as before.** Chosen.
+
+**How many are shown:**
+
+1. **Fewer.**
+    - Con: on the eval five show 118 of the 120 their section and four 116, against six's 119.
+2. **Eight.**
+    - Con: the same 119 on the eval, and 0.780 of the handbooks' follow-ups against 0.732, for a third more prompt.
+3. **Six, as before.** Chosen.
+
+**A section that takes more than one place of the six:**
+
+1. **One passage a section,** a section's further passages passed over for the next section's.
+    - Con: with the rule chosen, 19 of the eval's 120 questions are shown a section twice or more, in 9 of them the question's own; shown one passage a section instead, no figure of the eval or of the handbooks moved, at any place.
+2. **As before, a section takes as many places as its passages are found for.** Chosen.
+
+**A document's title in what is embedded of its passages and in their words:**
+
+1. **Taken out:** every passage's heading path without its outermost level, in what is embedded and in the row.
+    - Con: the eval's section was first for 0.867 and 0.867 with the rule chosen, against 0.917 and 0.883, and among the six for 0.983 and 0.967 against 0.983 and 1.000; by vectors alone, first for 0.867 and 0.883 against 0.900 and 0.917.
+2. **Kept, as before.** Chosen.
+
+**A floor of distance, below which a passage isn't shown:**
+
+1. **A floor:** a passage farther than it from both of the question's texts is left out.
+    - Pro: 24 questions that aren't about the knowledge base, written for the probe in both languages (facts of the world, things to write or reckon, greetings and thanks, and questions about other things in the help pages' words, a car's tyre, a washing machine's warranty), each embedded as a question is, had their nearest passage 0.31 to 0.71 away by cosine distance, where a question's own section, in either language, was 0.22 to 0.49 from the nearer of its two texts on the eval, and 0.23 to 0.46 on the handbooks. A floor of 0.55 cost no question of either its section, and left 32 of the 48 without a passage.
+    - Con: a question about a document as a whole is as far from every passage as one that isn't about it. "Summarise this document.", "What is this document about?" and fourteen more such wordings, eight in each language, had their nearest passage 0.54 to 0.61 away: the floor of 0.55 would show eleven of the sixteen no passage and the other five four at the most, and such a question is the first of many a conversation with a file.
+    - Con: it does little where it would be met. After questions about the documents, whose words the second text carries, it left one of 96 unrelated questions without a passage; and ten of the twelve in the help pages' own words kept theirs.
+    - Con: a distance is on the scale of the model that embeds, and an installation may name another: nothing was measured of another's.
+2. **None, as before.** Chosen.
+
+**Decision: the rankings are fused by reciprocal rank fusion with the constant 10, and a ranking by vectors weighs four times a ranking by words, the second text's as the question's: the vectors lead, and the words re-rank what they found. The words' ranking stays `ts_rank` over any word; six are shown; a section may take more than one place of them; a document's title stays in what is embedded of its passages and in their words; and no floor of distance leaves a passage out.**
+
+**The rule** (`actio.knowledge.search`):
+
+- **`RRF_K`** is 10, and two constants say what each ranking weighs: **`VECTORS_WEIGH`**, 4, a ranking by vectors, and **`WORDS_WEIGH`**, 1, a ranking by words;
+- **`fused(*rankings)`** is given each ranking as a `Ranking`, its places, best first, and what it weighs, which its caller says: `fused` has no weight of its own, and stays a pure function. A passage's score is the sum, over the rankings that hold it, of `weighs / (RRF_K + place)`, its place there from 1, kept as an exact fraction; highest first; of equal scores, as before, the better place in each ranking in turn, in the order given, a passage a ranking doesn't hold counting as one place past that ranking's last, then by document and position; the first `SHOWN_AT_MOST`, 6;
+- **`find`** gives it the rankings in the order it did, the question's by vectors and by words, then the second text's by vectors and by words, each by vectors with `VECTORS_WEIGH` and each by words with `WORDS_WEIGH`;
+- **what the numbers mean:** the first of a ranking by vectors scores 4/11 and its twentieth 4/30; the first of a ranking by words 1/11. So a passage that only one ranking by words holds never comes before a passage a ranking by vectors holds: for a first question, whose rankings are two, the six shown are among the twenty nearest by vectors whenever those are six or more, and the words move a passage up among them. A passage fourth by vectors and first by words, 4/14 + 1/11, comes before the first by vectors that the words don't hold, 4/11; one fifth by vectors and first by words, 4/15 + 1/11, doesn't. When the two rankings disagree entirely, the six shown are the vectors' first six;
+- **the eval's ways** `vectors` and `words` (`evals.retrieval.searching`) fuse their rankings through `Ranking` too, each with its kind's weight: within one way every ranking weighs the same, so that only the constant moves their rows, the follow-ups'.
+
+**Unchanged:** the texts a search asks with, its statements, `EACH_GIVES`, 20 a ranking, `SHOWN_AT_MOST`, 6, the order of equal scores, the form of what a turn is shown, streams and records, and the recorded streams, whose order of passages didn't move. Which six passages a turn is shown is what changes. No migration, no change to a route or a schema.
+
+**Tests:**
+
+- **the fusion,** pure (`apps/api/tests/test_search.py`): the constant 10, by a passage first by vectors alone that comes after one fourth by vectors and second by words, which the constant 9 would turn round, and before one fourth and third, which 11 and 60 would; a passage the vectors hold before any the words alone hold, the six shown made forty, which weights swapped or alike would break; the words moving a passage up among those the vectors found, fourth by vectors and first by words before the first, and fifth after it, which the vectors weighing five and three times the words would each change, and words that count for nothing would both; two rankings that disagree entirely showing the vectors' first six, and four the first of each ranking by vectors, the question's first, then their seconds, then their thirds; fewer when fewer; a place counted from 1; equal scores of two rankings by the place by vectors, three passages scoring a third each; the sum over four rankings; equal scores of four by each ranking in turn, a case for each of the first three that decides, the question's words before the second text's vectors among them, and one for a passage a ranking doesn't hold; and two passages whose equal scores are summed of the same parts in another order, which scores kept as floats would part by their last digit, the wrong one first;
+- **the search,** on a database: each ranking weighed by its kind, a passage last of five by vectors and first by words shown second, asked once and asked again as its own second text, which either text's weights swapped or alike would show first, and without its words later; the follow-up's handbook, the Kestrel's section among the six only with the second text, and seventh without the second text's words, and each text ranked by its own vector, the question's rankings first among equal scores; the property with Hypothesis, and the three and five statements, as they were;
+- **the eval** (`evals/retrieval/tests`): the floors, raised (ADR 0065, revision "the floors rise with the search"), each held to the rule it is set by, the committed figure less 0.05, rounded down to a multiple of 0.05, and the committed results, which the runner wrote again, within one question of a fresh run; the way by words holding a passage only the second text's words find;
+- **the turn and the whole stack,** as they were: the follow-up shown the Kestrel's block, sixth (`test_turns_documents_api.py`, `apps/web/e2e/documents.spec.ts`); the recorded streams untouched.
+
+**What it costs:** nothing in statements or time: a search is the same three statements, or five with a second text, and the fusion the same sum over the same places. The eval's thirteen results files and its table were written again by its runner, and its floors rise.
+
+**What it leaves:**
+
+- **a follow-up among near twins still misses:** on the handbooks a first follow-up finds its section 0.908 and 0.871 of the time, a third in a row 0.721 and 0.721, one after a change of subject 0.617 and 0.654. Four of the five Turkish cases fell with the change, a second follow-up in a row from 0.812 to 0.800, a third from 0.783 to 0.721, one after a change of subject from 0.708 to 0.654 and the second after it from 0.671 to 0.575, where every English one rose: their means, Turkish from 0.764 to 0.724, English from 0.594 to 0.740;
+- **a passage only the words find is no longer shown for a first question** whose documents have twenty passages or more near it: the words re-rank what the vectors found. The eval's one miss, an English question whose section is nineteenth by vectors and fourth by words, was a miss before too;
+- **the words' ranking still knows no rare word from a common one, and the question's own adds nothing that was measured:** without it the section is first for two more of the eval's 120 questions and nine more of the handbooks' 480 first ones, and among the six for the same (the fifth way, above). Ranked by rarity, the words put one more of the eval's sections first than now and find 0.026 more of the handbooks' follow-ups, for a statement more a text (the third way): whether the question's words are ranked so, or left out, is not decided here;
+- **a question that isn't about the documents still carries six passages;**
+- **a question about a document as a whole is searched as any other:** "Summarise this document." is shown the six passages nearest those words, which are no nearer them than any others are. What a model answers from them was not looked at: the step that compares whole documents with passages (4a-6d) is where;
+- **the questions that aren't about the knowledge base, and those about a document as a whole, are a probe's:** nothing in the repository scores them.
+
+**How to reverse it:** `RRF_K` back to 60; `VECTORS_WEIGH`, `WORDS_WEIGH` and `Ranking` taken out, and `fused` back to rankings of places weighed alike, which `find` and the eval's `searching` hand it; `scoring.FLOORS` back to the floors of ADR 0065, and the eval's results files written again by its runner; the tests above; the rule in `conventions/api/documents.md`; what `evals/retrieval/README.md` says of the three ways and of what the eval set; the row of this record in `docs/adr/index.md`; and ADR 0065's revision "the floors rise with the search" and ADR 0066's "the runs scored again with the search as the eval set it", whose figures are this fusion's.
+
+**Measured,** by the supervisor, 2026-12-12, on the development machine, a MacBook Pro M1 Pro with 16 GB. Every figure is of rankings, which the machine's load doesn't move.
+
+**How:** one gathering, and every way then reckoned from what it kept. On a throwaway Postgres of the stack's image, three sets of documents were read by the product's reader, cut, and written `ready` with the vector of what `embedding.as_embedded` says of each passage, as the eval writes them: the eval's knowledge base, 245 passages, with the committed vectors; the same with every heading path without its outermost level, embedded again; and the two handbooks of this record's probe, 488 passages. For each text a case is searched with, the search's own two statements gave every passage's cosine distance, in the search's order, and every passage that holds any of its words, with its `ts_rank`; and each passage's words were read, with how often each stands in it. The cases: the eval's 120; 24 questions that aren't about the knowledge base, in both languages, each alone, after one and after two questions that are, 144; and the 3,840 conversations of the revision "a question that follows others is searched with them too", each with the three before it. `bge-m3` on Ollama 0.40.16 embedded the 4,733 texts the committed vectors don't hold. Before any way was reckoned: the eval's 24 committed rows came out of the kept rankings in every figure; the fourteen cells of that revision's row "the three before (built)" came out as they stand there; and the probe's fusion gave the six of `search.fused`, in their order, for each of the 4,104 cases. After the build, the runner's results file of `bge-m3` had the 24 rows the probe had reckoned for the rule chosen, in every figure.
+
+**The constant and the two weights.** On the eval: of the 120 questions, those with their section first and among the six shown, the MRR in English and in Turkish, and of the 28 follow-ups those with theirs first and among the six. On the handbooks: the share of each case of that revision with its section among the six, A, C, C3, F and F2, and how often a first question's section is first; B and E, a question that names its subject after others, were 0.992 to 1.000 in every row, and 1.000 in both languages with the rule chosen.
+
+| Constant, vectors to words | First | Among the six | MRR | Follow-ups: first, among the six | Handbooks, English: A, C, C3, F, F2 | Turkish: A, C, C3, F, F2 | A first question's section first |
+|---|---|---|---|---|---|---|---|
+| 60, 1 to 1, as it was | 82 | 114 | 0.762, 0.813 | 13, 24 | 0.779, 0.742, 0.525, 0.463, 0.463 | 0.846, 0.812, 0.783, 0.708, 0.671 | 0.804, 0.879 |
+| 60, the vectors alone | 109 | 119 | 0.928, 0.937 | 22, 28 | 0.771, 0.750, 0.721, 0.571, 0.546 | 0.733, 0.679, 0.600, 0.537, 0.475 | 0.979, 0.992 |
+| 10, the vectors alone | 108 | 119 | 0.928, 0.930 | 21, 28 | 0.804, 0.775, 0.733, 0.592, 0.562 | 0.771, 0.717, 0.608, 0.558, 0.492 | 0.979, 0.992 |
+| 10, 8 to 1 | 109 | 119 | 0.944, 0.938 | 22, 28 | 0.871, 0.833, 0.729, 0.613, 0.592 | 0.825, 0.775, 0.688, 0.608, 0.529 | 0.963, 0.992 |
+| 10, 5 to 1 | 109 | 119 | 0.936, 0.946 | 23, 28 | 0.892, 0.842, 0.721, 0.613, 0.600 | 0.846, 0.787, 0.704, 0.642, 0.554 | 0.942, 0.992 |
+| **10, 4 to 1, built** | 108 | 119 | 0.944, 0.929 | 22, 28 | 0.908, 0.854, 0.721, 0.617, 0.600 | 0.871, 0.800, 0.721, 0.654, 0.575 | 0.942, 0.992 |
+| 10, 3 to 1 | 108 | 119 | 0.942, 0.928 | 22, 28 | 0.938, 0.871, 0.717, 0.621, 0.592 | 0.883, 0.804, 0.729, 0.675, 0.608 | 0.942, 0.988 |
+| 10, 2 to 1 | 99 | 118 | 0.899, 0.881 | 19, 27 | 0.946, 0.867, 0.683, 0.608, 0.567 | 0.892, 0.812, 0.783, 0.708, 0.658 | 0.900, 0.938 |
+| 10, 1 to 1 | 84 | 116 | 0.785, 0.828 | 15, 25 | 0.808, 0.771, 0.567, 0.508, 0.492 | 0.875, 0.812, 0.783, 0.733, 0.667 | 0.808, 0.879 |
+| 5, 4 to 1 | 107 | 119 | 0.935, 0.936 | 20, 28 | 0.958, 0.850, 0.771, 0.658, 0.608 | 0.867, 0.775, 0.692, 0.621, 0.562 | 0.963, 0.992 |
+| 20, 4 to 1 | 105 | 118 | 0.919, 0.914 | 22, 27 | 0.846, 0.812, 0.692, 0.596, 0.588 | 0.804, 0.762, 0.762, 0.671, 0.613 | 0.942, 0.988 |
+| 60, 4 to 1 | 98 | 117 | 0.873, 0.880 | 18, 26 | 0.750, 0.746, 0.596, 0.613, 0.558 | 0.779, 0.750, 0.754, 0.679, 0.629 | 0.912, 0.988 |
+
+So the weight alone, with the constant 60, finds less than the two together, and the Turkish follow-ups are highest where the words weigh most, at 2 to 1 and 1 to 1, where the eval loses nine questions and more at the first place. This record's first table has the handbooks' English first questions first 0.750 of the time with the fusion as it was, where this gathering has 0.804; the Turkish ones' 0.879, and both languages' share among the first three, 0.963 and 1.000, are the same in both. The handbooks were written under other ids here, by which equal ranks by words are ordered: with the Turkish handbook's passages before the English one's among them it is 0.817. The rest of the difference was not traced.
+
+**The eval's search, by kind of question,** as it was and as it is, `both`:
+
+| Language | Kind | Questions | First: was, is | Among the six: was, is | MRR: was, is |
+|---|---|---|---|---|---|
+| English | all | 60 | 0.667, 0.917 | 0.917, 0.983 | 0.762, 0.944 |
+| | clear | 36 | 0.694, 0.944 | 0.944, 0.972 | 0.797, 0.958 |
+| | by a code | 10 | 0.900, 0.900 | 1.000, 1.000 | 0.933, 0.950 |
+| | follow-ups | 14 | 0.429, 0.857 | 0.786, 1.000 | 0.548, 0.905 |
+| Turkish | all | 60 | 0.700, 0.883 | 0.983, 1.000 | 0.813, 0.929 |
+| | clear | 36 | 0.722, 0.917 | 1.000, 1.000 | 0.831, 0.954 |
+| | by a code | 10 | 0.900, 1.000 | 1.000, 1.000 | 0.933, 1.000 |
+| | follow-ups | 14 | 0.500, 0.714 | 0.929, 1.000 | 0.681, 0.814 |
+
+Of the 120 questions, 32 have their section at a better place than before, 87 at the same, and one at a worse, a Turkish question whose section went from second to third. Of the six the search missed, five are found: an English question whose section the words didn't hold and two English follow-ups, first now, and the second follow-up in a row, sixth in English and fifth in Turkish. The English question whose section is nineteenth by vectors stays missed.
+
+**The words ranked other ways,** each reckoned from the passages' words outside the database, fused with the constant 10 and weighed a quarter. Every one has the eval's section among the six for 119 of 120.
+
+| The ranking by words | Eval, first: English, Turkish | Handbooks' follow-ups among the six | A first question's section first |
+|---|---|---|---|
+| `ts_rank` over any word, built | 0.917, 0.883 | 0.732 | 0.967 |
+| each word weighted by how few passages hold it, and by how often it stands in the passage (BM25) | 0.900, 0.917 | 0.758 | 0.977 |
+| the same, without how often it stands | 0.883, 0.900 | 0.749 | 0.971 |
+| only the words that a tenth of the passages hold at the most | 0.900, 0.867 | 0.769 | 0.975 |
+| only those a twentieth hold at the most | 0.917, 0.850 | 0.759 | 0.975 |
+
+The most any way found of the handbooks' follow-ups, 0.866, was the second text's words alone, those a twentieth of the passages hold at the most, fused with both rankings by vectors, each weighed alike, with the constant 60: a model's code stands in 16 of the 488 passages. It cost the eval's follow-ups a question in each language among the six, 13 of 14, and put the section first for 0.833 and 0.867 of all its questions. Such words in the place of both rankings by words, each of the four weighed alike, found 0.863 of the handbooks' follow-ups, and those a fiftieth of the passages hold at the most, which a model's code isn't among, 0.635.
+
+**The question's own words left out,** the fifth way: the question's vectors, and the second text's vectors and words, weighing 4, 4 and 1, the constant 10, beside the rule built.
+
+| | Eval: first, of 120 | English, Turkish | Among the six | MRR | By a code, first, of 10 | Handbooks, English: A, C, C3, F, F2 | Turkish: A, C, C3, F, F2 | A first question's section first |
+|---|---|---|---|---|---|---|---|---|
+| the rule built | 108 | 55, 53 | 119 | 0.944, 0.929 | 9, 10 | 0.908, 0.854, 0.721, 0.617, 0.600 | 0.871, 0.800, 0.721, 0.654, 0.575 | 0.942, 0.992 |
+| without the question's words | 110 | 55, 55 | 119 | 0.942, 0.946 | 10, 10 | 0.908, 0.867, 0.729, 0.613, 0.592 | 0.863, 0.800, 0.700, 0.658, 0.583 | 0.979, 0.992 |
+
+A first question's section was among the six for every one of the handbooks' 480 with both, and B and E 1.000. So the question's own ranking by words, as `ts_rank` ranks it, moves no section of the eval's, and none of the handbooks' first questions', into the six or out of them. At the first place it takes the section from four of the eval's questions, one of them by a code, and gives it to two; and of the handbooks' first questions, each of which names its model's code, it takes it from nine, all English, and gives it to none.
+
+**The second text's vectors** weighing more or less than the question's, the words a quarter of the question's vectors:
+
+| The second text's vectors weigh | Eval: among the six, of 120 | Handbooks' follow-ups among the six | B and E, the least |
+|---|---|---|---|
+| half | 117 | 0.521 | 1.000 |
+| three quarters | 117 | 0.628 | 1.000 |
+| as much, built | 119 | 0.732 | 1.000 |
+| 5/4 | 119 | 0.775 | 1.000 |
+| 3/2 | 119 | 0.782 | 0.950 |
+| twice | 119 | 0.790 | 0.854 |
+
+**How many are shown,** with the rule built:
+
+| Shown | Eval: with their section, of 120 | Handbooks' follow-ups | B and E, the least |
+|---|---|---|---|
+| 3 | 116 | 0.591 | 0.958 |
+| 4 | 116 | 0.650 | 0.992 |
+| 5 | 118 | 0.698 | 1.000 |
+| 6 | 119 | 0.732 | 1.000 |
+| 8 | 119 | 0.780 | 1.000 |
+
+**A section's places:** with the rule built, 19 of the eval's 120 questions are shown a section twice or more, 15 of them with one place so taken and 4 with two, and in 9 the section is the question's own; with the fusion as it was, 27, and 7. Shown the first passage of each section instead, no figure of the eval or of the handbooks moved, with the fusion as it was, with the vectors alone, or with the rule built: on the handbooks a section is one passage.
+
+**The title left out** of what is embedded of every passage and of its row, so of its words too, on the eval:
+
+| Way | First, with the title: English, Turkish | without | Among the six, with | without |
+|---|---|---|---|---|
+| the rule built | 0.917, 0.883 | 0.867, 0.867 | 0.983, 1.000 | 0.983, 0.967 |
+| the vectors alone, the constant 60 | 0.900, 0.917 | 0.867, 0.883 | 0.983, 1.000 | 0.967, 0.967 |
+| the fusion as it was | 0.667, 0.700 | 0.667, 0.717 | 0.917, 0.983 | 0.900, 0.950 |
+
+**Distances,** the cosine distance of a passage from a text, as the search orders by. A question's nearest passage, by the question's own text, the least and the most of each kind, English then Turkish:
+
+| Questions | Nearest passage: English | Turkish |
+|---|---|---|
+| the eval's clear ones, 36 | 0.22 to 0.39 | 0.23 to 0.49 |
+| by a code, 10 | 0.34 to 0.47 | 0.33 to 0.45 |
+| follow-ups, 14 | 0.33 to 0.47 | 0.33 to 0.46 |
+| not about the knowledge base: facts of the world, 6 | 0.55 to 0.68 | 0.53 to 0.69 |
+| things to write or reckon, 6 | 0.48 to 0.65 | 0.46 to 0.66 |
+| greetings, thanks, about the assistant, 6 | 0.51 to 0.69 | 0.52 to 0.71 |
+| about other things in the help pages' words, 6 | 0.40 to 0.56 | 0.31 to 0.57 |
+| about a document as a whole, 8 | 0.54 to 0.61 | 0.54 to 0.59 |
+
+A question's own section, by the nearer of its two texts, was 0.49 away at the most in either language's document, 0.52 in its own language's alone and 0.50 in the other's, a Turkish question over the English document and the reverse; on the handbooks 0.46. What a floor leaves, a passage left out when it is farther than the floor from both texts, with the rule built:
+
+| Floor | Eval: with their section, of 120 | Passages shown them, the mean | Unrelated, alone: shown none, of 48 | their mean | Unrelated, after questions about the documents: shown none, of 96 | their mean |
+|---|---|---|---|---|---|---|
+| none | 119 | 6.00 | 0 | 6.00 | 0 | 6.00 |
+| 0.60 | 119 | 6.00 | 13 | 3.67 | 0 | 5.34 |
+| 0.55 | 119 | 5.92 | 32 | 1.71 | 1 | 4.20 |
+| 0.50 | 119 | 5.77 | 37 | 1.23 | 10 | 3.22 |
+| 0.45 | 114 | 4.76 | 42 | 0.42 | 24 | 1.95 |
+
+On the handbooks no conversation lost its section down to 0.50, and one of the 3,840 at 0.45. The sixteen questions about a document as a whole were embedded apart, and compared with the committed vectors of the eval's passages outside the database: the 245 passages hold none within 0.50 of any, one to four within 0.55 of five of them and none of the other eleven, and none within 0.60 of two, "Give me the key points of the attached file." and "What does the file say?". Not measured: another model's distances, and what a model answers to such a question from the six it is shown.

@@ -143,3 +143,45 @@ A recording is the model's load, the 393 texts embedded, the throwaway Postgres 
 **A text of the product's full length:** prose of the knowledge base, joined and cut at 1,402 characters, a passage's most with its heading, and at 1,600, the most that is embedded, in English and in Turkish, sent alone through the product's client, which tells Ollama not to cut. Each of the six models took all four, 310 to 520 tokens by its own count; `nomic-embed-text-v2-moe`, whose window is 512, counted 335 to 402.
 
 **Checked against a script outside the repository,** written before the eval's part was built: it sent the same prefixes through the product's client, padded with zeros itself and scored by the eval's search, and gave the same figures as the runs, for every run.
+
+## Revisions
+
+### 2026-12-12: the runs scored again with the search as the eval set it
+
+This record said that the runs compared are "scored again when the search changes, which the step after this one is to do". That step changed the search ([ADR 0058](0058-a-turn-answers-from-the-documents-attached-on-its-branch.md), revision "the vectors lead, and the words re-rank what they found"): the rankings are fused with the constant 10, where it was 60, and a ranking by vectors weighs four times one by words, where each weighed alike. So each of the thirteen runs was scored again by the eval's runner, from the vectors recorded for this record, none recorded again, and its results file and the table written again. The decision stands: **the shipped models file keeps `bge-m3`, and the product sends no prefix and keeps 1,024 numbers for a passage.**
+
+What no longer holds, each a figure of the search as it was:
+
+- **under "What a model is judged by",** the first way's "as built, the words' ranking moves that figure more than the model does", and under "Measured" the paragraph "By the product's search, `both`, the thirteen runs lie close together, whatever their vectors": with the search as it is, a run's figures by the product's search follow those of its vectors alone: at the first place they are within three questions of sixty in English for every run, and in Turkish for nine of the thirteen, the other four being four or five apart, and the runs that are first and last by the one are first and last by the other in English;
+- **under "Which model the shipped models file names",** "The two that are level with it": the two nearest it are ahead of it in one language or both now, as the table below has them, though neither by more than one question in both; and the second way's "level in English, and two questions behind in Turkish at the first place": one behind;
+- **under the decision,** "55 of 60 Turkish ones": 54, by the vectors alone. A follow-up's two rankings by vectors are fused by the same constant as the product's search, so the figures by `vectors` moved with it, by a question in the rows that moved, and by two in one, the English questions `qwen3-embedding:0.6b` has among the six, 58 where they were 56. And the two runs' places beside it, "one question ahead in English and one behind in Turkish" and "level in English and one ahead in Turkish", which the table below has anew, with "Each of the two is behind without what it wants: by two Turkish questions and by four": by one and by three;
+- **under "Measured",** the table by the vectors alone, and what rests on it, in the rows where a question moved:
+    - what a prefix was worth: `qwen3-embedding:0.6b` 7 in English, where it was 6, and of the 14 English follow-ups 13 first with its instruction, where it was 12; `snowflake-arctic-embed2` 2 in English, where it was 1; `embeddinggemma` 5 in Turkish and none in English; `embeddinggemma-2:270m` in `bfloat16` 1 and 2, in 4 bits 1 and 7; `nomic-embed-text-v2-moe` 1 in each language, and two English questions and one Turkish one fewer among the six;
+    - what the build of 4 bits cost `embeddinggemma-2:270m`: sent nothing before a text, no English question and 6 Turkish ones at the first place, and 4 Turkish ones among the six, where it was 1, 6 and 3; with its prefixes, none in English and 1 in Turkish at the first place, where it was none and 2;
+- **under "What it leaves",** "an installation that names `qwen3-embedding:0.6b` loses six English questions of sixty at the first place by it, one that names `snowflake-arctic-embed2` one in each language": seven, and two English ones and one Turkish one; and "`embeddinggemma`, the smallest that is level": the smaller of the two nearest.
+
+**The runs, scored again:** for how many of the 60 questions the section was first, and among the six shown, by the vectors alone and by the product's search, with its MRR, over all kinds of question.
+
+| Run | Vectors alone, English: first, among six | Turkish | The product's search, English: first, among six, MRR | Turkish |
+|---|---|---|---|---|
+| `bge-m3`, the shipped model | 54, 59 | 54, 60 | 55, 59, 0.944 | 53, 60, 0.929 |
+| `snowflake-arctic-embed2` | 54, 60 | 53, 59 | 55, 60, 0.954 | 54, 58, 0.933 |
+| `snowflake-arctic-embed2-prefixed` | 56, 60 | 54, 60 | 56, 60, 0.964 | 52, 59, 0.920 |
+| `qwen3-embedding-0.6b` | 46, 58 | 43, 56 | 48, 58, 0.859 | 48, 57, 0.863 |
+| `qwen3-embedding-0.6b-prefixed` | 53, 59 | 44, 57 | 54, 59, 0.942 | 46, 58, 0.851 |
+| `embeddinggemma-300m` | 55, 59 | 51, 57 | 56, 59, 0.956 | 53, 59, 0.920 |
+| `embeddinggemma-300m-prefixed` | 55, 59 | 56, 59 | 54, 59, 0.931 | 55, 60, 0.948 |
+| `embeddinggemma-2-270m-bf16` | 51, 59 | 52, 58 | 54, 59, 0.931 | 48, 58, 0.867 |
+| `embeddinggemma-2-270m-bf16-prefixed` | 52, 59 | 54, 57 | 52, 59, 0.915 | 50, 58, 0.892 |
+| `embeddinggemma-2-270m-nvfp4` | 51, 59 | 46, 54 | 52, 59, 0.917 | 48, 56, 0.854 |
+| `embeddinggemma-2-270m-nvfp4-prefixed` | 52, 59 | 53, 57 | 53, 59, 0.931 | 49, 58, 0.883 |
+| `nomic-embed-text-v2-moe` | 50, 59 | 51, 58 | 53, 58, 0.920 | 50, 57, 0.885 |
+| `nomic-embed-text-v2-moe-prefixed` | 51, 57 | 52, 57 | 54, 59, 0.928 | 51, 57, 0.886 |
+
+**Why the decision stands,** by the rule this record set, a run ahead of the shipped model by more than one question at the first place in both languages and behind in neither among the six:
+
+- **by the vectors alone,** which this record judges by: `snowflake-arctic-embed2` with its prefix is two questions ahead in English and level in Turkish, and has the section among the six for one English question more; `embeddinggemma` with its prefixes is one ahead in English and two in Turkish, and one behind among the six in Turkish. Neither is ahead by more than one in both languages, and each needs what the product doesn't do: a prefix, and for the second a vector of 768 numbers;
+- **by the product's search,** which follows the vectors now: `snowflake-arctic-embed2` with its prefix is one ahead in English at the first place and among the six, and one behind in Turkish at both; `embeddinggemma` with its prefixes is one behind in English and two ahead in Turkish at the first place, and level among the six; without them it is one ahead in English, level in Turkish at the first place and one behind among the six there;
+- **among the models the product can use as built,** 1,024 numbers and no prefix: `snowflake-arctic-embed2` is level in English and one behind in Turkish at the first place by its vectors alone, where it was two behind; by the product's search it is level in English and one ahead in Turkish at the first place, with the section among the six for one English question more and two Turkish ones fewer.
+
+One question of sixty is 0.017, as this record says under "What it leaves": a run one or two questions ahead in one language isn't shown to be better. The rest of this record stands: what was compared and who was left out, the prefixes and the lengths, the codes, that a build of fewer bits can cost more than a prefix, what each model took in memory and in time, and that the runs compared are brought up to date by hand, which this revision is the first time of.

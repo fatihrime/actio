@@ -217,3 +217,44 @@ This record left "the embedding comparison", another model that embeds, to a ste
 - **The shipped model's figures didn't move:** a run of `bge-m3` from its committed vectors wrote the rows it wrote before this revision, and its sixteen files of vectors have the bytes they had.
 - **The padding and the prefixes, against a script outside the repository** that was written before any of this was built: it sent the same prefixes through the product's client, padded each vector with zeros itself, and scored by the eval's search. Its 24 rows of four figures agreed with the results file of each of the thirteen runs, `bge-m3`'s among them, in every figure.
 - **In CI,** the run of 2026-12-12 that first scored the committed vectors on another processor than the development machine's passed: its figures were within one question of the committed ones in every row, which is what the test holds. Whether they were the same to the last place was not read.
+
+### 2026-12-12: the floors rise with the search
+
+What no longer holds, under "Measured": "**The floors** set from it: English recall@6 0.85 and MRR 0.70, Turkish 0.90 and 0.75"; the final run's table, as the figures of the product's search of today, its rows by `vectors` and by `words` of the Turkish follow-ups among them, which the fusion's constant moved (below); with it, "In every row the product's search puts the section first less often than its own ranking by vectors does alone, and its MRR is lower", which was true of that run and is of three of today's eight rows, the English questions by a code and the Turkish ones over all kinds and the clear ones among them; "What to do about the words' ranking is not decided here: ADR 0058 left it to this eval, and the step that follows decides it on these figures"; and "What the product's search missed, six questions of 120, five in English"; and under "What it leaves", the search's settings as a step to come, "the words' ranking, the weights of a follow-up's rankings, and a floor for questions that aren't about the documents". [ADR 0058](0058-a-turn-answers-from-the-documents-attached-on-its-branch.md)'s revision "the vectors lead, and the words re-rank what they found" decided them on these figures, and no floor for those questions: the rankings are fused with the constant 10, a ranking by vectors weighing four times one by words, the words' ranking kept. The rule the floors are set by, decision 9, stands, and so does the rest of this record.
+
+**The floors,** by that rule, from the figures of the product's search below: English recall@6 0.983 and MRR 0.944, so 0.90 and 0.85; Turkish 1.000 and 0.929, so 0.95 and 0.85 (`scoring.FLOORS`). The fusion as it was is below them: its English MRR, 0.762.
+
+**What the product's search misses now,** one question of 120: `worn-pads-for-free`, in English, 19th by vectors and 4th by words, which it missed before too.
+
+**The results:** nothing was recorded again, and `vectors/bge-m3/` keeps its bytes. The runner wrote `results/bge-m3.json` again from them, and the twelve runs compared again from their vectors on the machine that recorded them, and `RESULTS.md` from the thirteen files: only their figures moved. [ADR 0066](0066-the-model-that-embeds-stays-bge-m3-after-a-comparison-on-the-retrieval-eval.md) compared the models that embed by the fusion as it was, and its revision of this day has the runs as they are scored now.
+
+**The final run** (`results/bge-m3.json`), with the fusion of ADR 0058's revision:
+
+| Language | Kind | Way | Questions | Recall@1 | Recall@3 | Recall@6 | MRR |
+|---|---|---|---|---|---|---|---|
+| `en` | all | `both` | 60 | 0.917 | 0.967 | 0.983 | 0.944 |
+| `en` | all | `vectors` | 60 | 0.900 | 0.950 | 0.983 | 0.928 |
+| `en` | all | `words` | 60 | 0.367 | 0.500 | 0.683 | 0.463 |
+| `en` | clear | `both` | 36 | 0.944 | 0.972 | 0.972 | 0.958 |
+| `en` | clear | `vectors` | 36 | 0.917 | 0.972 | 0.972 | 0.940 |
+| `en` | clear | `words` | 36 | 0.361 | 0.556 | 0.750 | 0.487 |
+| `en` | exact | `both` | 10 | 0.900 | 1.000 | 1.000 | 0.950 |
+| `en` | exact | `vectors` | 10 | 1.000 | 1.000 | 1.000 | 1.000 |
+| `en` | exact | `words` | 10 | 0.800 | 0.800 | 0.900 | 0.825 |
+| `en` | follow-up | `both` | 14 | 0.857 | 0.929 | 1.000 | 0.905 |
+| `en` | follow-up | `vectors` | 14 | 0.786 | 0.857 | 1.000 | 0.848 |
+| `en` | follow-up | `words` | 14 | 0.071 | 0.143 | 0.357 | 0.142 |
+| `tr` | all | `both` | 60 | 0.883 | 0.967 | 1.000 | 0.929 |
+| `tr` | all | `vectors` | 60 | 0.900 | 0.950 | 1.000 | 0.930 |
+| `tr` | all | `words` | 60 | 0.433 | 0.600 | 0.650 | 0.513 |
+| `tr` | clear | `both` | 36 | 0.917 | 1.000 | 1.000 | 0.954 |
+| `tr` | clear | `vectors` | 36 | 0.944 | 0.972 | 1.000 | 0.959 |
+| `tr` | clear | `words` | 36 | 0.389 | 0.639 | 0.667 | 0.496 |
+| `tr` | exact | `both` | 10 | 1.000 | 1.000 | 1.000 | 1.000 |
+| `tr` | exact | `vectors` | 10 | 1.000 | 1.000 | 1.000 | 1.000 |
+| `tr` | exact | `words` | 10 | 0.800 | 0.900 | 1.000 | 0.867 |
+| `tr` | follow-up | `both` | 14 | 0.714 | 0.857 | 1.000 | 0.814 |
+| `tr` | follow-up | `vectors` | 14 | 0.714 | 0.857 | 1.000 | 0.806 |
+| `tr` | follow-up | `words` | 14 | 0.286 | 0.286 | 0.357 | 0.304 |
+
+The rows by `vectors` and by `words` of the English questions, and of the Turkish clear and exact ones, are as they were: within one way every ranking weighs the same, so that a first question's one ranking orders as it did, and the constant moved no English follow-up's place that a figure counts. Those of the Turkish follow-ups moved with it: by `vectors` first 0.714 against 0.786, and an MRR of 0.806 against 0.833; by `words` an MRR of 0.304 against 0.298.
