@@ -258,3 +258,7 @@ What no longer holds, under "Measured": "**The floors** set from it: English rec
 | `tr` | follow-up | `words` | 14 | 0.286 | 0.286 | 0.357 | 0.304 |
 
 The rows by `vectors` and by `words` of the English questions, and of the Turkish clear and exact ones, are as they were: within one way every ranking weighs the same, so that a first question's one ranking orders as it did, and the constant moved no English follow-up's place that a figure counts. Those of the Turkish follow-ups moved with it: by `vectors` first 0.714 against 0.786, and an MRR of 0.806 against 0.833; by `words` an MRR of 0.304 against 0.298.
+
+### 2026-12-13: the answers were measured, apart from the eval
+
+What no longer holds, under "Consequences", "What it leaves": the answers as a step to come, "stuffing whole documents against retrieving passages, and the instructions' wording". They were measured on this knowledge base and 32 of these questions, with questions of three other kinds beside them, by a probe outside the repository, and what a model is told about its passages was written again from it ([ADR 0058](0058-a-turn-answers-from-the-documents-attached-on-its-branch.md), revision "the paragraph says each case apart"). The sentence under it stands: no answer is asked for by this eval, and nothing in the repository says how a model uses the passages it is shown.
