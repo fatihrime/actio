@@ -3,7 +3,8 @@ against a real Postgres with pgvector: what a search asks with, and the second t
 question that follows others, the ranking by vectors and the ranking by words, each on
 its own, a property over any question after any other, the fusion of two rankings and of
 four as a pure function, a ranking by vectors weighing four times one by words, a passage
-only the second text finds, each ranking weighed by its kind, and what a search reads.
+only the second text finds, each ranking weighed by its kind, and what a search reads;
+and what the statement that reads the documents' outlines gives, and how.
 
 Each passage's vector is the fake model's for what is embedded of it, and a question's
 the fake's for what a search asks with (`actio_fakellm.app.vector_of`), which is made of
@@ -35,6 +36,7 @@ from actio.knowledge.search import (
     VECTORS_WEIGH,
     WORDS_WEIGH,
     Found,
+    Outline,
     Place,
     Ranking,
     fused,
@@ -838,3 +840,93 @@ async def test_the_passages_of_documents_are_counted_together(db: AsyncSession) 
     await a_document(db, me, (None, "Not counted."))
 
     assert await search.passages_in(db, [one, two]) == 4
+
+
+# --- The documents' outlines ----------------------------------------------------------------
+
+
+async def test_an_outline_is_a_documents_headings_in_the_order_of_their_first_passages(
+    db: AsyncSession,
+) -> None:
+    """Each heading's path once, where its first passage stands, whatever its words or how
+    often it comes back, and how many passages the document has in all, those under no
+    heading counted too, which add nothing else. The documents in the order of the ids
+    given, which is not their ids' own, and one of no heading with none."""
+    me = await an_account(db)
+    tern = await a_document(
+        db,
+        me,
+        ("Tern > Saddle", "The saddle clamp takes five newton metres."),
+        (None, "Ring the bell twice."),
+        ("Tern > Chain", "Oil the chain every month."),
+        ("Tern > Saddle", "Lower the saddle for a child."),
+        ("Brakes", "Pads are worn at a millimetre."),
+        (None, "Keep the receipt."),
+        name="tern.md",
+        document_id=new_id(at_ms=2_000_000_000_000),
+    )
+    notes = await a_document(
+        db,
+        me,
+        (None, "Pump the tyres."),
+        (None, "Ring the bell."),
+        name="notes.md",
+        document_id=new_id(at_ms=1_000_000_000_000),
+    )
+
+    outlines = await search.outlines(db, [tern, notes])
+
+    assert notes < tern
+    assert outlines == [
+        Outline(tern, "tern.md", ("Tern > Saddle", "Tern > Chain", "Brakes"), 6),
+        Outline(notes, "notes.md", (), 2),
+    ]
+
+
+@pytest.mark.parametrize("state", ["waiting", "embedding", "failed"])
+async def test_a_document_that_isnt_ready_has_no_outline(db: AsyncSession, state: State) -> None:
+    """Named among those that are, as the search finds none of its passages."""
+    me = await an_account(db)
+    ready = await a_document(db, me, ("Saddle", "The saddle clamp takes five newton metres."))
+    not_ready = await a_document(db, me, ("Chain", "Oil the chain every month."), state=state)
+
+    assert await search.outlines(db, [not_ready, ready]) == [
+        Outline(ready, "handbook.md", ("Saddle",), 1)
+    ]
+
+
+async def test_the_outlines_are_one_statement_that_reads_no_passages_text_vector_or_words(
+    db: AsyncSession,
+) -> None:
+    """Of one document, and of three, one of them of 300 passages under 100 headings: one
+    statement each, which names neither a passage's text, its vector nor its words. No
+    ids, no statement."""
+    me = await an_account(db)
+    care = await a_document(db, me, *CARE)
+    long = await a_document(db, me, *[(f"Part {n // 3}", f"Line {n}.") for n in range(300)])
+    notes = await a_document(db, me, (None, "Ring the bell."))
+    said: list[str] = []
+
+    def noted(*args: Any) -> None:
+        said.append(args[2])  # the statement
+
+    read: list[list[Outline]] = []
+    sent: list[list[str]] = []
+    engine = db.bind.sync_engine  # type: ignore[union-attr]
+    event.listen(engine, "before_cursor_execute", noted)
+    try:
+        for ids in ([care], [care, long, notes], []):
+            said.clear()
+            read.append(await search.outlines(db, ids))
+            sent.append(list(said))
+    finally:
+        event.remove(engine, "before_cursor_execute", noted)
+
+    assert [len(statements) for statements in sent] == [1, 1, 0]
+    for statement in [*sent[0], *sent[1]]:
+        assert re.search(r"\b(text|embedding|words)\b", statement) is None, statement
+    assert read[0] == [Outline(care, "handbook.md", ("Saddle", "Chain", "Tyres"), 3)]
+    [_, of_long, of_notes] = read[1]
+    assert (of_long.passages, of_long.headings) == (300, tuple(f"Part {n}" for n in range(100)))
+    assert of_notes == Outline(notes, "handbook.md", (), 1)
+    assert read[2] == []

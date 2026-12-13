@@ -514,8 +514,9 @@ async def asked_with_documents(browser: httpx.AsyncClient, db: AsyncSession) -> 
     """A guest's first question, which brings two documents of its own, made through the
     database as an upload, a reading and an embedding would leave them: a PDF's manual of
     two sections, each a passage with its page and the path of its headings, and a note
-    of one passage under no heading. Its model is shown passages of both, and the fake
-    echoes what it was shown last: the blocks, a blank line and the question."""
+    of one passage under no heading. Its model is shown passages of both, after the
+    manual's outline, its headings, and the fake echoes what it was shown last: the
+    outline, a blank line, the blocks, a blank line and the question."""
     me = uuid.UUID((await browser.post("/api/session/guest")).json()["id"])
     await a_document(
         db,

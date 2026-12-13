@@ -20,6 +20,10 @@ revision "a question that follows others is searched with them too").
   `SHOWN_AT_MOST`: the vectors lead, and the words re-rank what they found (ADR 0058,
   revision "the vectors lead, and the words re-rank what they found").
 
+And beside the search, what a turn shown passages is shown of each document as a whole,
+before them (`outlines`): its headings, by one statement (ADR 0058, revision "an outline
+of each document stands before its passages").
+
 Only the passages of `ready` documents are found. Neither a passage's vector nor its
 words are ever loaded: the columns read are named. These functions never commit.
 """
@@ -127,6 +131,18 @@ class Sought:
     vector: Sequence[float]
 
 
+@dataclass(frozen=True, slots=True)
+class Outline:
+    """A document as a whole, as `outlines` reads it: its id and name, the paths of the
+    headings its passages stand under, each once, in the order of the first passage under
+    it, and how many passages it has in all, under a heading or not."""
+
+    document_id: uuid.UUID
+    name: str
+    headings: tuple[str, ...]
+    passages: int
+
+
 def asked_with(question: str) -> str:
     """What a search asks with, for both rankings: what is embedded of the question's
     text (`embedding.as_embedded`), its white space at either end taken away first. A
@@ -171,6 +187,49 @@ async def passages_in(db: AsyncSession, document_ids: Sequence[uuid.UUID]) -> in
         select(func.count()).select_from(Passage).where(Passage.document_id.in_(document_ids))
     )
     return counted or 0
+
+
+async def outlines(db: AsyncSession, document_ids: Sequence[uuid.UUID]) -> list[Outline]:
+    """The outlines of the `ready` documents among `document_ids`, in the order given:
+    each one's headings and how many passages it has (`Outline`). One statement, which
+    groups their passages by document and heading in Postgres, and reads neither a
+    passage's text, its vector nor its words; none, and no statement, for no ids. A
+    document that isn't `ready` gives none, and one none of whose passages stands under
+    a heading an outline of no heading.
+
+    Timed on a throwaway Postgres, among 40,000 passages of 80 other documents, beside a
+    model's run, the machine's load 4 to 6: 0.5 to 0.8 ms for 35 passages of a document;
+    for 20,000 passages of two documents, the bound (`PASSAGES_AT_MOST`), 14 ms with 40
+    headings a document, 10 ms with none, and 66 ms with a heading a passage (ADR 0058,
+    revision "an outline of each document stands before its passages")."""
+    if not document_ids:
+        return []
+    read = await db.execute(
+        select(Document.id, Document.name, Passage.heading, func.count())
+        .select_from(Passage)
+        .join(Document, Document.id == Passage.document_id)
+        .where(Passage.document_id.in_(document_ids), Document.state == "ready")
+        .group_by(Document.id, Passage.heading)
+        .order_by(Document.id, func.min(Passage.position))
+    )
+    names: dict[uuid.UUID, str] = {}
+    headings: dict[uuid.UUID, list[str]] = {}
+    counted: dict[uuid.UUID, int] = {}
+    for document_id, name, heading, passages in read:
+        names[document_id] = name
+        counted[document_id] = counted.get(document_id, 0) + passages
+        if heading is not None:
+            headings.setdefault(document_id, []).append(heading)
+    return [
+        Outline(
+            document_id,
+            names[document_id],
+            tuple(headings.get(document_id, ())),
+            counted[document_id],
+        )
+        for document_id in dict.fromkeys(document_ids)
+        if document_id in names
+    ]
 
 
 async def find(

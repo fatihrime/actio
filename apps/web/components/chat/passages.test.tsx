@@ -74,8 +74,8 @@ const NAMED = "(named in the answer)";
 // model was shown three passages of them. Its events: `start`, `start-step`,
 // `text-start`, the pieces of its words, then `text-end`, `finish-step` and `finish`,
 // and the line that ends the stream.
-const UP_TO_THE_WORDS = 64;
-const UP_TO_THE_FINISH = 67;
+const UP_TO_THE_WORDS = 77;
+const UP_TO_THE_FINISH = 80;
 /** How the fake model's echo ends: the question, after the passages it was shown. */
 const QUESTION = "How often do I oil the chain?";
 

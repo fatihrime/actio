@@ -1,8 +1,10 @@
 """Turns that answer from documents, over HTTP (ADR 0058): the documents a question
 brings, attached to it, and each refusal of them, keeping nothing; the documents of a
 turn's branch; a question that follows others, searched with the three before it, and
-the read of those questions; what its model is shown; what the guess at its prompt
-counts; the question embedded before the turn begins, with its second text, each way
+the read of those questions; what its model is shown, the outline of each document
+before the passages among it, and the one statement that reads the outlines; what the
+guess at its prompt counts; the question embedded before the turn begins, with its
+second text, each way
 that fails, with no database connection held meanwhile; and what the turn's record says
 its model was shown, and a conversation's read the documents each question brought (ADR
 0059).
@@ -22,8 +24,8 @@ import asyncio
 import logging
 import re
 import uuid
-from collections.abc import AsyncIterator, Iterable, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Iterable, Iterator, Sequence
+from contextlib import asynccontextmanager, contextmanager
 from datetime import timedelta
 from typing import Any, cast
 
@@ -40,7 +42,7 @@ from apps.api.tests.test_search import (
 )
 from apps.api.tests.test_turns_api import chunk, count, used_now
 from pydantic import ValidationError
-from sqlalchemy import CheckConstraint, Table, case, delete, select, update
+from sqlalchemy import CheckConstraint, Table, case, delete, event, select, update
 from sqlalchemy import text as sql
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.pool import QueuePool
@@ -108,6 +110,9 @@ TYRES = ((None, "Pump the tyres to four bar before a long ride."),)
 """A note of one passage, under no heading."""
 CHAIN = "How often do I oil the chain?"
 """A question the handbook's first section answers."""
+HANDBOOKS_OUTLINE = '<outline document="handbook.md" passages="2">\nChain care\nSaddle\n</outline>'
+"""The handbook's outline, under the name a document is made with unless told, as its
+model is shown it before the passages."""
 
 
 class Embedding(Embedder):
@@ -619,10 +624,11 @@ async def test_a_turns_documents_are_those_of_its_branch(
     guest: Any, lineup: Any, db: AsyncSession, embedding: Embedding, clock: Any
 ) -> None:
     """A later question of the branch, which brings none, is shown passages of the
-    document the first brought, and is searched with the first too; the first question
-    reworded, on a branch of its own without documents, is shown none, though the
-    conversation has some, which has its question embedded; and the first question
-    answered again is shown them again."""
+    document the first brought, after its outline, and is searched with the first too;
+    the first question reworded, on a branch of its own without documents, is shown none,
+    though the conversation has some, which has its question embedded; and the first
+    question answered again is shown them again, after the outline, as a new question
+    is."""
     model = lineup.add("standard", TextDelta("An answer."), DONE)
     browser, me = await guest()
     handbook = await a_document(db, me, *HANDBOOK)
@@ -639,15 +645,17 @@ async def test_a_turns_documents_are_those_of_its_branch(
     later_asked, reworded_asked, again_asked = model.requests[1:]
     # The earlier question goes back as it was asked, without the passages it was shown.
     assert later_asked.messages[:3] == [
-        System(f"{told}\n\n{context.PASSAGES}"),
+        System(f"{told}\n\n{context.OUTLINED}"),
         User("What does the handbook cover?"),
         Assistant("An answer."),
     ]
     assert "Oil the chain every month" in last_said(later_asked)
+    assert last_said(later_asked).startswith(f"{HANDBOOKS_OUTLINE}\n\n<passage ")
     assert last_said(later_asked).endswith(f"</passage>\n\n{CHAIN}")
     assert reworded_asked.messages == [System(told), User("What does the manual cover?")]
+    assert last_said(again_asked).startswith(f"{HANDBOOKS_OUTLINE}\n\n<passage ")
     assert last_said(again_asked).endswith("</passage>\n\nWhat does the handbook cover?")
-    assert again_asked.messages[0] == System(f"{told}\n\n{context.PASSAGES}")
+    assert again_asked.messages[0] == System(f"{told}\n\n{context.OUTLINED}")
     assert embedding.asked == [
         ["What does the handbook cover?"],
         [CHAIN, f"{CHAIN}\n\nWhat does the handbook cover?"],
@@ -1018,11 +1026,13 @@ async def test_an_answer_or_a_message_nobody_wrote_answered_again_has_nothing_em
 async def test_a_turn_with_documents_is_shown_their_passages_before_its_question(
     guest: Any, lineup: Any, db: AsyncSession, clock: Any
 ) -> None:
-    """The instructions with the documents' paragraph, the earlier messages as they were,
-    and a last message of blocks, a blank line and the question. The blocks are numbered
-    from 1 in the search's order, which `test_search.py` holds, the question searched
-    with the one before it, and say the document, the page of a PDF's passage and the
-    heading, each where there is one."""
+    """The instructions with the documents' paragraph that names the outline, the earlier
+    messages as they were, and a last message of the outlines, of the manual alone, the
+    notes having no heading, a blank line, the blocks, a blank line and the question. The
+    blocks are numbered from 1 in the search's order, which `test_search.py` holds, the
+    question searched with the one before it, and say the document, the page of a PDF's
+    passage and the heading, each where there is one. What an outline says is
+    `test_answering.py`'s."""
     model = lineup.add("standard", TextDelta("An answer."), DONE)
     browser, me = await guest()
     manual = await a_document(db, me, *HANDBOOK, name="manual.pdf", kind="pdf", pages=[3, 4])
@@ -1038,11 +1048,12 @@ async def test_a_turn_with_documents_is_shown_their_passages_before_its_question
         for number, passage in enumerate(found, start=1)
     ]
     request = model.requests[1]
+    outline = '<outline document="manual.pdf" passages="2">\nChain care\nSaddle\n</outline>'
     assert request.messages == [
-        System(f"{context.instructions(clock.now)}\n\n{context.PASSAGES}"),
+        System(f"{context.instructions(clock.now)}\n\n{context.OUTLINED}"),
         User("Name a part of the bike."),
         Assistant("An answer."),
-        User("\n\n".join(blocks) + f"\n\n{CHAIN}"),
+        User(f"{outline}\n\n" + "\n\n".join(blocks) + f"\n\n{CHAIN}"),
     ]
     assert len(found) == 3
     assert blocks[0] == (
@@ -1082,8 +1093,9 @@ async def test_a_turn_without_documents_is_asked_as_ever_and_nothing_is_embedded
 async def test_a_name_and_a_heading_cant_end_the_opening_line(
     guest: Any, lineup: Any, db: AsyncSession
 ) -> None:
-    """`"` becomes `'` and `<` becomes `(`, in the name and in the heading; a `>` stays,
-    the path's own among them. The text is as it is stored."""
+    """`"` becomes `'` and `<` becomes `(`, in the name and in the heading, of the block's
+    opening line and of the outline; a `>` stays, the path's own among them. The text is
+    as it is stored."""
     model = lineup.add("standard", TextDelta("An answer."), DONE)
     browser, me = await guest()
     odd = await a_document(
@@ -1093,10 +1105,159 @@ async def test_a_name_and_a_heading_cant_end_the_opening_line(
     await Chat(browser).ask(CHAIN, documents=[odd])
 
     assert last_said(model.requests[0]) == (
+        '<outline document="a\'b(c>.md" passages="1">\n'
+        "Tern '3' (new>\n"
+        "- Chain\n"
+        "</outline>\n\n"
         '<passage number="1" document="a\'b(c>.md" under="Tern \'3\' (new> > Chain">\n'
         'Oil it. "Then" <wipe> it.\n'
         "</passage>\n\n" + CHAIN
     )
+
+
+async def test_a_turns_outlines_stand_in_the_order_its_documents_were_attached(
+    guest: Any, lineup: Any, db: AsyncSession
+) -> None:
+    """By the branch's questions, then by where each stands in its question, which isn't
+    the order of their ids, by which their outlines are read; a document of no heading
+    has none."""
+    model = lineup.add("standard", TextDelta("An answer."), DONE)
+    browser, me = await guest()
+    handbook = await a_document(db, me, *HANDBOOK, document_id=new_id(at_ms=2_000_000_000_000))
+    bell = await a_document(
+        db,
+        me,
+        ("Bell", "The bell is on the left."),
+        name="bell.md",
+        document_id=new_id(at_ms=1_000_000_000_000),
+    )
+    tyres = await a_document(db, me, *TYRES, name="tyres.md")
+    chat = Chat(browser)
+    first = await chat.ask(CHAIN, documents=[handbook, tyres])
+
+    await chat.ask("And the bell?", documents=[bell], after=first)
+
+    assert bell < handbook
+    bells = '<outline document="bell.md" passages="1">\nBell\n</outline>'
+    assert last_said(model.requests[1]).startswith(
+        f'{HANDBOOKS_OUTLINE}\n\n{bells}\n\n<passage number="1" '
+    )
+
+
+@contextmanager
+def reading_passages(
+    resources: Resources, matching: str = r"\bFROM passages\b"
+) -> Iterator[list[str]]:
+    """The statements the app sends meanwhile that read the table of passages, in their
+    order; or those that hold `matching`, a pattern."""
+    statements: list[str] = []
+
+    def note(*args: Any) -> None:
+        # before_cursor_execute(conn, cursor, statement, parameters, …)
+        if re.search(matching, args[2]):
+            statements.append(args[2])
+
+    engine = resources.engine.sync_engine
+    event.listen(engine, "before_cursor_execute", note)
+    try:
+        yield statements
+    finally:
+        event.remove(engine, "before_cursor_execute", note)
+
+
+def kind_of(statement: str) -> str:
+    """Which statement of a turn that reads passages `statement` is: the outlines', a
+    ranking by vectors or by words, the attach's count, or the read of the passages
+    found."""
+    if "GROUP BY" in statement:
+        return "outlines"
+    if "<=>" in statement:
+        return "by vectors"
+    if "ts_rank" in statement:
+        return "by words"
+    if "count(*)" in statement:
+        return "count"
+    return "read"
+
+
+async def test_a_turn_shown_passages_reads_its_outlines_by_one_statement_more_however_many(
+    guest: Any, lineup: Any, db: AsyncSession, resources_opened: list[Resources]
+) -> None:
+    """A first question that brings one document, and one that brings three: the
+    statements that read passages are the attach's count, the search's three, and one
+    for the outlines, of each."""
+    model = lineup.add("standard", TextDelta("An answer."), DONE)
+    browser, me = await guest()
+    [resources] = resources_opened
+    handbook = await a_document(db, me, *HANDBOOK)
+    tyres = await a_document(db, me, *TYRES)
+    bell = await a_document(db, me, ("Bell", "The bell is on the left."), name="bell.md")
+
+    with reading_passages(resources) as of_one:
+        one = await Chat(browser).ask(CHAIN, documents=[handbook])
+    with reading_passages(resources) as of_three:
+        three = await Chat(browser).ask(CHAIN, documents=[handbook, tyres, bell])
+
+    assert (one.status_code, three.status_code) == (200, 200)
+    for statements in (of_one, of_three):
+        assert sorted(kind_of(statement) for statement in statements) == [
+            "by vectors",
+            "by words",
+            "count",
+            "outlines",
+            "read",
+        ]
+    assert last_said(model.requests[0]).startswith(f"{HANDBOOKS_OUTLINE}\n\n<passage ")
+    assert last_said(model.requests[1]).startswith(f"{HANDBOOKS_OUTLINE}\n\n<outline ")
+
+
+async def test_a_turns_outlines_are_read_before_its_row_is_changed(
+    guest: Any, lineup: Any, db: AsyncSession, resources_opened: list[Resources]
+) -> None:
+    """The outlines are read before the turn keeps where its passages came from
+    (`turns.show`): read after it, the session would write the turn's row for that
+    statement, and once more when the turn's transaction ends. So the turn's row, written
+    when the turn began, is changed by no statement before the outlines', and by one
+    after it, which keeps the passages."""
+    lineup.add("standard", TextDelta("An answer."), DONE)
+    browser, me = await guest()
+    [resources] = resources_opened
+    handbook = await a_document(db, me, *HANDBOOK)
+
+    with reading_passages(resources, r"\bFROM passages\b[\s\S]*GROUP BY|^UPDATE turns\b") as sent:
+        asked = await Chat(browser).ask(CHAIN, documents=[handbook])
+
+    assert asked.status_code == 200
+    assert [statement.split()[0] for statement in sent[:2]] == ["SELECT", "UPDATE"]
+    assert "passages=" in sent[1]
+
+
+async def test_a_turn_shown_no_passage_reads_no_outline_and_is_asked_as_ever(
+    guest: Any,
+    lineup: Any,
+    db: AsyncSession,
+    resources_opened: list[Resources],
+    clock: Any,
+) -> None:
+    """A turn whose documents have nothing to find, one `ready` and of no passage, and a
+    turn without documents: each is told and shown what it always was, to the character,
+    and no statement reads an outline. Of the passages, the first reads the attach's
+    count and the search's two rankings, as before, and the second nothing."""
+    model = lineup.add("standard", TextDelta("An answer."), DONE)
+    browser, me = await guest()
+    [resources] = resources_opened
+    empty = await a_document(db, me, name="empty.md")
+
+    with reading_passages(resources) as found_none:
+        nothing_found = await Chat(browser).ask(CHAIN, documents=[empty])
+    with reading_passages(resources) as without_documents:
+        plain = await Chat(browser).ask(CHAIN)
+
+    assert (nothing_found.status_code, plain.status_code) == (200, 200)
+    asked_as_ever = [System(context.instructions(clock.now)), User(CHAIN)]
+    assert [request.messages for request in model.requests] == [asked_as_ever] * 2
+    assert [kind_of(statement) for statement in found_none] == ["count", "by vectors", "by words"]
+    assert without_documents == []
 
 
 # --- What the guess counts -------------------------------------------------------------------
@@ -1154,6 +1315,37 @@ async def test_the_credits_are_held_for_the_question_with_its_passages(
     alone = held_for_prompt(prompt_tokens([System(context.instructions(clock.now)), User(CHAIN)]))
     assert during == [(0, held), (0, held)]
     assert held > alone + 512
+
+
+async def test_the_credits_are_held_for_the_question_with_its_outline_too(
+    guest: Any, lineup: Any, db: AsyncSession, clock: Any
+) -> None:
+    """The guess at the prompt counts the outline, and the paragraph that names it, as
+    they stand in the messages: the credits held are those of the request the model got,
+    and more than the same passages and question would hold without them."""
+    hold = asyncio.Event()
+    model = lineup.add("standard", TextDelta("Half"), hold, TextDelta(" an answer."), DONE)
+    browser, me = await guest()
+    handbook = await a_document(db, me, *HANDBOOK)
+
+    asking_now = asyncio.create_task(Chat(browser).ask(CHAIN, documents=[handbook]))
+    try:
+        await asyncio.wait_for(model.waiting.wait(), PATIENCE_S)
+        during = await used_now(browser)
+    finally:
+        hold.set()
+    assert (await asking_now).status_code == 200
+
+    [request] = model.requests
+    said = last_said(request)
+    assert said.startswith(f"{HANDBOOKS_OUTLINE}\n\n<passage ")
+    without: list[System | User] = [
+        System(f"{context.instructions(clock.now)}\n\n{context.PASSAGES}"),
+        User(said.removeprefix(f"{HANDBOOKS_OUTLINE}\n\n")),
+    ]
+    held = held_for_prompt(prompt_tokens(request.messages)) + 512
+    assert during == [(0, held), (0, held)]
+    assert held > held_for_prompt(prompt_tokens(without)) + 512
 
 
 # --- The question embedded ----------------------------------------------------------------
@@ -1559,8 +1751,9 @@ async def test_a_turns_record_keeps_a_name_and_a_heading_as_they_are_stored(
 
     [shown] = passages_of(answered, "start")
     assert (shown["document_name"], shown["heading"]) == ('a"b<c>.md', 'Tern "3" <new> > Chain')
-    assert last_said(model.requests[0]).startswith(
-        '<passage number="1" document="a\'b(c>.md" under="Tern \'3\' (new> > Chain">\n'
+    assert (
+        '\n\n<passage number="1" document="a\'b(c>.md" under="Tern \'3\' (new> > Chain">\n'
+        in last_said(model.requests[0])
     )
 
 
@@ -2064,6 +2257,8 @@ async def test_the_route_says_its_documents_and_their_refusals(api: httpx.AsyncC
     assert "`passages_at_most`" in said(turn["responses"]["409"])
     assert "documents can't be searched" in said(turn["responses"]["503"])
     assert "searched for with the three questions before it too" in said(turn)
+    assert "also shown an outline of each of the documents that has headings" in said(turn)
+    assert "unless the outlines are too long together" in said(turn)
     problem = " ".join(schemas["Problem"]["description"].split())
     for member in ("`document_id`", "`document_state`", "`passages`", "`passages_at_most`"):
         assert member in problem

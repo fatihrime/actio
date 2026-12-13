@@ -17,9 +17,9 @@ before the turn begins, its question is embedded, and for a question that follow
 others on its branch, the question with the three before it too, in one request,
 holding no database connection, and the passages of those documents are searched for
 both (`actio.knowledge.search`), which the model is shown before the question
-(`actio.chat.context`). The turn's record says
-where each came from, from the stream's first chunk on (ADR 0059). A turn whose question
-can't be embedded is refused, never answered without its documents.
+(`actio.chat.context`), after an outline of each document, its headings. The turn's
+record says where each passage came from, from the stream's first chunk on (ADR 0059). A
+turn whose question can't be embedded is refused, never answered without its documents.
 
 The turn runs apart from that request (`actio.chat.running`). The request only reads
 along: what the turn writes goes to a stream of events that is kept while it runs
@@ -309,11 +309,13 @@ async def start_turn(
     A question may bring documents of yours (`documents`). The answer to it, and to
     every later question of its branch, is then written from passages of the documents
     the branch's questions brought, found for each question by its meaning and by its
-    words, which the model is shown before the question. A question that follows others
-    on its branch is searched for with the three questions before it too, so that one
-    that doesn't name its subject finds what they named. The turn's `passages` say
-    which, from the stream's first event on. A question answered again is searched for
-    in the documents of its branch, with the questions before it."""
+    words, which the model is shown before the question. Before those passages it is
+    also shown an outline of each of the documents that has headings, its headings,
+    unless the outlines are too long together. A question that follows others on its
+    branch is searched for with the three questions before it too, so that one that
+    doesn't name its subject finds what they named. The turn's `passages` say which
+    passages, from the stream's first event on. A question answered again is searched
+    for in the documents of its branch, with the questions before it."""
     try:
         offered = catalog.get(body.model)
     except UnknownModelError:
@@ -348,10 +350,18 @@ async def start_turn(
         db, body, conversation_id, principal.user_id, offered, new_id(), now, plan.answers_at_once
     )
     found = await found_for(db, begun, searching)
+    # Before the passages, an outline of each of the turn's documents, its headings, in
+    # the order they were attached: one statement, for a turn shown passages alone (ADR
+    # 0058, revision "an outline of each document stands before its passages"). Read
+    # before the turn's row is changed, below: after it, the session would write the row
+    # for this statement, and once more when the transaction ends.
+    outlines = (
+        await search.outlines(db, [document.id for document in begun.documents]) if found else []
+    )
     # Where each passage its model is shown came from, on the turn's row, said from the
     # stream's first chunk on (ADR 0059).
     turns.show(begun.turn, found)
-    messages = context.for_model(begun.history, now=now, found=found)
+    messages = context.for_model(begun.history, now=now, found=found, outlines=outlines)
     # Actio's guess at the prompt: what the credits are held by, what each model's room
     # is held against, and what a request is first counted as in a model's budget.
     tokens = prompt_tokens(messages)

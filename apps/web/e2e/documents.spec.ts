@@ -8,10 +8,11 @@
 // batch a job, then `ready` (ADR 0057); or `failed` and why. A question that brings a
 // document is answered from its passages, and so is the next question of its branch,
 // until the document is deleted (ADR 0058), searched with the questions before it too,
-// so that a follow-up finds what they named: the fake model echoes the question, and so
-// what it was shown before it. The conversation's read says the document the question
-// brought, and where each passage its answer's model was shown is from, which stays when
-// the document is deleted (ADR 0059). A conversation's delete takes the documents its
+// so that a follow-up finds what they named, and shown the document's outline before the
+// passages: the fake model echoes the question, and so what it was shown before it. The
+// conversation's read says the document the question brought, and where each passage
+// its answer's model was shown is from, which stays when the document is deleted (ADR
+// 0059). A conversation's delete takes the documents its
 // questions brought that no other conversation holds (ADR 0060). Asked as a program
 // would, with this test's own guest session: what the page does with documents, files
 // attached to a question in its box, is attach.spec.ts's (ADR 0061). What each route
@@ -319,9 +320,14 @@ test("a question that brings a document is answered from its passages, and so is
     failed_for: null,
   });
   const conversation = randomUUID();
-  // Both passages are found, by their vectors: the one that shares the question's
-  // words, found by them too, first.
+  // The document's outline, its headings in the order of their passages, then both
+  // passages, found by their vectors: the one that shares the question's words, found
+  // by them too, first.
   const shown =
+    '<outline document="Velora Tern care.md" passages="2">\n' +
+    "Saddle\n" +
+    "Chain\n" +
+    "</outline>\n\n" +
     '<passage number="1" document="Velora Tern care.md" under="Chain">\n' +
     "Oil the chain of the Tern every month with a dry lubricant.\n" +
     "</passage>\n\n" +
@@ -329,7 +335,8 @@ test("a question that brings a document is answered from its passages, and so is
     "The saddle clamp of the Tern takes five newton metres.\n" +
     "</passage>";
 
-  // The fake echoes what it was shown last: the blocks, a blank line, the question.
+  // The fake echoes what it was shown last: the outline, a blank line, the blocks, a
+  // blank line, the question.
   const first = await asked(
     request,
     conversation,
