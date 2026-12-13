@@ -16,7 +16,9 @@ revision "a question that follows others is searched with them too").
   makes them with the folding of a passage's own (`models.WORDS`), by `ts_rank`,
   highest first.
 - **Fused** (`fused`): each text's two rankings, two or four in all, by reciprocal rank
-  fusion, the first `SHOWN_AT_MOST`.
+  fusion, a ranking by vectors weighing four times one by words, the first
+  `SHOWN_AT_MOST`: the vectors lead, and the words re-rank what they found (ADR 0058,
+  revision "the vectors lead, and the words re-rank what they found").
 
 Only the passages of `ready` documents are found. Neither a passage's vector nor its
 words are ever loaded: the columns read are named. These functions never commit.
@@ -50,16 +52,41 @@ too")."""
 EACH_GIVES = 20
 """How many passages each ranking gives the fusion: its first."""
 
-RRF_K = 60
-"""Reciprocal rank fusion's constant: a passage scores `1 / (RRF_K + place)` in each
-ranking that holds it, its place from 1, so that a passage near the top of both comes
-before one at the very top of one alone."""
+RRF_K = 10
+"""Reciprocal rank fusion's constant: a passage scores `weighs / (RRF_K + place)` in each
+ranking that holds it, its place from 1 (`fused`). With 10, a ranking's first place is
+worth nearly three times its twentieth, 1/11 against 1/30, where with 60 the two were
+nearly alike, 1/61 against 1/80, and every passage both rankings held came before the
+first of one alone, whatever its places. Set on the retrieval eval, with the weights
+below: the section first for 108 of its 120 questions, where the constant 5 put it first
+for 107 and 20 for 105 (ADR 0058, revision "the vectors lead, and the words re-rank what
+they found")."""
+
+VECTORS_WEIGH = 4
+"""What a ranking by vectors weighs in the fusion, four times a ranking by words: its
+first place scores 4/11 and its twentieth 4/30, more than the first of a ranking by words,
+1/11. So for a first question, whose rankings are two, the six shown are among the twenty
+nearest by vectors whenever those are six or more, and the words move a passage up among
+them: one fourth by vectors and first by words comes before the first by vectors that the
+words don't hold, and one fifth doesn't. On the retrieval eval the product's search put a
+question's section first for 108 of its 120 questions, against 82 with the rankings
+weighed alike and the constant 60, and 109 by vectors alone; with the vectors weighing
+three, five or eight times the words, 108 or 109, and twice, 99 (ADR 0058, revision "the
+vectors lead, and the words re-rank what they found")."""
+
+WORDS_WEIGH = 1
+"""What a ranking by words weighs in the fusion: a quarter of a ranking by vectors
+(`VECTORS_WEIGH`). Kept, and not taken out: on the probe's handbooks, whose follow-ups
+carry a model's code that the vectors blur among near twins, the search with the words
+weighed so found 0.732 of the follow-ups' sections among the six, where the vectors alone
+found 0.638 (ADR 0058, revision "the vectors lead, and the words re-rank what they
+found")."""
 
 SHOWN_AT_MOST = 6
-"""How many passages a search finds at the most, and a model is shown: the first three
-of each ranking when the two disagree entirely. Six passages of full length, with the
-instructions and a short question, were 1,775 to 2,251 tokens by the shipped model's
-server's count (ADR 0058, "Measured")."""
+"""How many passages a search finds at the most, and a model is shown: the first six of
+the rankings by vectors when they and the rankings by words disagree entirely. Six
+passages of full length, with the instructions and a short question, were 1,775 to 2,251
+tokens by the shipped model's server's count (ADR 0058, "Measured")."""
 
 type Place = tuple[uuid.UUID, int]
 """A passage, by its document's id and its position there."""
@@ -78,6 +105,16 @@ class Found:
     page: int | None
     heading: str | None
     text: str
+
+
+@dataclass(frozen=True, slots=True)
+class Ranking:
+    """A ranking the fusion is given (`fused`): its passages, best first, and what it
+    weighs, `VECTORS_WEIGH` for a ranking by vectors and `WORDS_WEIGH` for one by words,
+    which its caller says."""
+
+    places: Sequence[Place]
+    weighs: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,18 +184,19 @@ async def find(
     at the most, best first: ranked by the vector and by the words of `asked`, what the
     search asks with of the question (`asked_with`), and for a question that follows
     others, of `after` too, the question with those before it (`asked_after`), and the
-    rankings fused in that order. Five statements at the most: two rankings a text, and
-    the read of the passages found; three without `after`."""
+    rankings fused in that order, each by vectors weighing `VECTORS_WEIGH` and each by
+    words `WORDS_WEIGH`. Five statements at the most: two rankings a text, and the read of
+    the passages found; three without `after`."""
     if not document_ids:
         return []
     rankings = [
-        await by_vectors(db, document_ids, asked.vector),
-        await by_words(db, document_ids, asked.text),
+        Ranking(await by_vectors(db, document_ids, asked.vector), VECTORS_WEIGH),
+        Ranking(await by_words(db, document_ids, asked.text), WORDS_WEIGH),
     ]
     if after is not None:
         rankings += [
-            await by_vectors(db, document_ids, after.vector),
-            await by_words(db, document_ids, after.text),
+            Ranking(await by_vectors(db, document_ids, after.vector), VECTORS_WEIGH),
+            Ranking(await by_words(db, document_ids, after.text), WORDS_WEIGH),
         ]
     shown = fused(*rankings)
     if not shown:
@@ -241,33 +279,37 @@ def _any_word_of(asked: str) -> ColumnElement[Any]:
     return cast(func.replace(cast(every, Text()), " & ", " | "), TSQUERY())
 
 
-def fused(*rankings: Sequence[Place]) -> list[Place]:
+def fused(*rankings: Ranking) -> list[Place]:
     """The rankings fused, by reciprocal rank fusion, `SHOWN_AT_MOST` at the most: a
-    passage's score is the sum, over the rankings that hold it, of `1 / (RRF_K + place)`,
-    its place there from 1, each ranking weighed alike. Highest score first; of equal
-    scores, the better place in each ranking in turn, in the order given, a passage a
-    ranking doesn't hold counting as one place past that ranking's last; then by document
-    and position: the same order every time. The scores are fractions, kept exact, so
-    that two equal ones are equal.
+    passage's score is the sum, over the rankings that hold it, of `weighs / (RRF_K +
+    place)`, what that ranking weighs over its place there, from 1. Highest score first;
+    of equal scores, the better place in each ranking in turn, in the order given, a
+    passage a ranking doesn't hold counting as one place past that ranking's last; then
+    by document and position: the same order every time. The scores are fractions, kept
+    exact, so that two equal ones are equal.
 
     A search gives them in this order (`find`): the question's by vectors and by words,
     then, for a question that follows others, the second text's by vectors and by words.
     Of two rankings, equal scores go by the place by vectors alone, as they always did:
     two passages that score alike never share a place there.
 
-    Weighed alike so that a question that says what it asks about isn't made worse by
-    what was asked before it: one that named its model after questions about another
-    kept its section among the six 0.99 to 1.00 of the time, where with the second
-    text's vectors counted twice it fell to 0.91 (ADR 0058, revision "a question that
-    follows others is searched with them too")."""
+    The two texts of a question that follows others weigh alike, each its ranking by
+    vectors `VECTORS_WEIGH` and by words `WORDS_WEIGH`, so that a question that says
+    what it asks about isn't made worse by what was asked before it: one that named its
+    model after questions about another kept its section among the six every time on the
+    probe's handbooks, where with the second text's vectors weighing half as much again
+    such a question lost it 0.05 of the time (ADR 0058, revision "the vectors lead, and
+    the words re-rank what they found")."""
     scores: dict[Place, Fraction] = {}
     placed: list[tuple[dict[Place, int], int]] = []
     for ranking in rankings:
         at: dict[Place, int] = {}
-        for place, passage in enumerate(ranking, start=1):
-            scores[passage] = scores.get(passage, Fraction(0)) + Fraction(1, RRF_K + place)
+        for place, passage in enumerate(ranking.places, start=1):
+            scores[passage] = scores.get(passage, Fraction(0)) + Fraction(
+                ranking.weighs, RRF_K + place
+            )
             at.setdefault(passage, place)
-        placed.append((at, len(ranking) + 1))
+        placed.append((at, len(ranking.places) + 1))
     ordered = sorted(
         scores,
         key=lambda passage: (

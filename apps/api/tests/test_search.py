@@ -2,7 +2,8 @@
 against a real Postgres with pgvector: what a search asks with, and the second text of a
 question that follows others, the ranking by vectors and the ranking by words, each on
 its own, a property over any question after any other, the fusion of two rankings and of
-four as a pure function, a passage only the second text finds, and what a search reads.
+four as a pure function, a ranking by vectors weighing four times one by words, a passage
+only the second text finds, each ranking weighed by its kind, and what a search reads.
 
 Each passage's vector is the fake model's for what is embedded of it, and a question's
 the fake's for what a search asks with (`actio_fakellm.app.vector_of`), which is made of
@@ -27,7 +28,17 @@ from actio.core.ids import new_id
 from actio.knowledge import search
 from actio.knowledge.embedding import EMBEDDED_AT_MOST, as_embedded
 from actio.knowledge.models import Document, Kind, Passage, State
-from actio.knowledge.search import EACH_GIVES, RRF_K, SHOWN_AT_MOST, Found, Place, fused
+from actio.knowledge.search import (
+    EACH_GIVES,
+    RRF_K,
+    SHOWN_AT_MOST,
+    VECTORS_WEIGH,
+    WORDS_WEIGH,
+    Found,
+    Place,
+    Ranking,
+    fused,
+)
 from actio_fakellm.app import vector_of
 
 pytestmark = pytest.mark.anyio
@@ -437,108 +448,176 @@ def test_a_search_never_raises_and_a_question_of_no_word_finds_by_vectors_alone(
 
 # --- The fusion, as a pure function -------------------------------------------------------
 
-A, B, C, D = ((uuid.UUID(int=1), n) for n in range(4))
+A, B, C, D, E, F, G = ((uuid.UUID(int=1), n) for n in range(7))
 
 
-def test_a_passage_both_rankings_hold_comes_before_those_one_alone_holds() -> None:
-    """B, second in both, scores 2/62, before A and C, first in one each, 1/61."""
-    assert fused([A, B], [C, B]) == [B, A, C]
+def vectors(*places: Place) -> Ranking:
+    """A ranking by vectors of these passages, best first, weighing what `find` gives
+    one."""
+    return Ranking(places, VECTORS_WEIGH)
 
 
-def test_equal_scores_go_by_the_better_place_by_vectors_then_by_passage() -> None:
-    """A first by vectors alone and C first by words alone score 1/61 each, and the one
-    the vectors hold comes first; A and B, first and second in each but the other way
-    round, score the same, and the one better by vectors comes first. Of four in each,
-    the other way round, the first and the last score 1/61 + 1/64, more than the middle
-    two's 1/62 + 1/63: each pair by its place by vectors. The same order every time."""
-    assert fused([A], [C]) == [A, C]
-    assert fused([A, B], [B, A]) == [A, B]
-    assert fused([B, A], [A, B]) == [B, A]
-    assert fused([D, C, B, A], [A, B, C, D]) == fused([D, C, B, A], [A, B, C, D]) == [D, A, C, B]
+def words(*places: Place) -> Ranking:
+    """A ranking by words of these passages, best first, weighing what `find` gives
+    one."""
+    return Ranking(places, WORDS_WEIGH)
 
 
-def test_the_score_is_the_sum_of_a_reciprocal_of_each_place() -> None:
-    """A, first by vectors and third by words, 1/61 + 1/63, before B, second in both,
-    1/62 + 1/62: by the sum, not by the better place."""
-    assert RRF_K == 60
-    assert fused([A, B], [C, B, A]) == [A, B, C]
+def test_the_fusions_constant_is_10() -> None:
+    """A passage first by vectors alone, 4/11, comes after one fourth by vectors and
+    second by words, 4/14 + 1/12, and before one fourth by vectors and third by words,
+    4/14 + 1/13. With the constant 9 the first would come first, 4/10 against 4/13 +
+    1/11; with 11 the second would come second, 4/12 against 4/15 + 1/14; and so with
+    60, the constant as it was, 4/61 against 4/64 + 1/63."""
+    assert RRF_K == 10
+    assert fused(vectors(A, B, C, D), words(E, D)) == [D, A, B, C, E]
+    assert fused(vectors(A, B, C, D), words(E, F, D)) == [A, D, B, C, E, F]
 
 
-def test_a_place_counts_from_1() -> None:
-    """One passage first by vectors and twentieth by words scores 1/61 + 1/80; another,
-    fifth and fourteenth, 1/65 + 1/74, a little more, and comes first. Counted from 0,
-    1/60 + 1/79 against 1/64 + 1/73, it would come second."""
-    others = [(uuid.UUID(int=4), n) for n in range(40)]
-    apart, level = (uuid.UUID(int=5), 0), (uuid.UUID(int=5), 1)
-    by_vectors = [apart, *others[:3], level, *others[3:18]]
-    by_words = [*others[20:33], level, *others[33:38], apart]
+def test_a_passage_the_vectors_hold_comes_before_any_the_words_alone_hold(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Of two rankings that disagree entirely, every passage the ranking by vectors holds
+    comes first, the six shown made forty: its twentieth scores 4/30, more than the
+    first by words, 1/11. Weighed alike, the first by words, 1/11, would come before the
+    second by vectors, 1/12; the weights swapped, before the first."""
+    by_vectors = [(uuid.UUID(int=2), n) for n in range(20)]
+    by_words = [(uuid.UUID(int=3), n) for n in range(20)]
+    monkeypatch.setattr(search, "SHOWN_AT_MOST", 40)
 
-    assert (by_vectors.index(apart), by_words.index(apart)) == (0, 19)
-    assert (by_vectors.index(level), by_words.index(level)) == (4, 13)
-    assert fused(by_vectors, by_words)[:2] == [level, apart]
+    assert fused(vectors(*by_vectors), words(*by_words)) == [*by_vectors, *by_words]
 
 
-def test_six_at_the_most_the_first_three_of_each_when_they_disagree_entirely() -> None:
+def test_the_words_move_a_passage_up_among_those_the_vectors_found() -> None:
+    """One fourth by vectors and first by words, 4/14 + 1/11, comes before the first by
+    vectors, which the words don't hold, 4/11; one fifth by vectors and first by words,
+    4/15 + 1/11, comes after it, and before the second, 4/12. With the vectors weighing
+    five times the words, the fourth would come after the first, 5/14 + 1/11 against
+    5/11; three times, the fifth would come first, 3/15 + 1/11 against 3/11; and with the
+    words counting for nothing, neither would move."""
+    assert (VECTORS_WEIGH, WORDS_WEIGH) == (4, 1)
+    assert fused(vectors(A, B, C, D), words(D)) == [D, A, B, C]
+    assert fused(vectors(A, B, C, D, E), words(E)) == [A, E, B, C, D]
+
+
+def test_six_at_the_most_the_first_six_by_vectors_when_two_rankings_disagree_entirely() -> None:
+    """The sixth by vectors, 4/16, before the first by words, 1/11."""
     by_vectors = [(uuid.UUID(int=2), n) for n in range(20)]
     by_words = [(uuid.UUID(int=3), n) for n in range(20)]
 
     assert SHOWN_AT_MOST == 6
-    assert fused(by_vectors, by_words) == [
-        by_vectors[0],
-        by_words[0],
-        by_vectors[1],
-        by_words[1],
-        by_vectors[2],
-        by_words[2],
-    ]
+    assert fused(vectors(*by_vectors), words(*by_words)) == by_vectors[:6]
 
 
 def test_fewer_when_fewer_are_found() -> None:
-    assert fused([A, B], []) == [A, B]
-    assert fused([], [C]) == [C]
-    assert fused([], []) == []
+    assert fused(vectors(A, B), words()) == [A, B]
+    assert fused(vectors(), words(C)) == [C]
+    assert fused(vectors(), words()) == []
+
+
+def test_a_place_counts_from_1() -> None:
+    """One passage first by vectors and ninth by words scores 4/11 + 1/19; another,
+    second in both, 4/12 + 1/12, a little more, and comes first. Counted from 0, 4/10 +
+    1/18 against 4/11 + 1/11, it would come second."""
+    others = [(uuid.UUID(int=4), n) for n in range(7)]
+    nearest, in_both = (uuid.UUID(int=5), 0), (uuid.UUID(int=5), 1)
+    by_words = words(others[0], in_both, *others[1:], nearest)
+
+    assert (by_words.places.index(in_both), by_words.places.index(nearest)) == (1, 8)
+    assert fused(vectors(nearest, in_both), by_words)[:2] == [in_both, nearest]
+
+
+def test_equal_scores_of_two_rankings_go_by_the_better_place_by_vectors() -> None:
+    """Three passages that score a third each: the second by vectors, which the words
+    don't hold, 4/12; one fifth in both, 4/15 + 1/15; and one sixth by vectors and
+    second by words, 4/16 + 1/12. In the order of their places by vectors, where the
+    words, and their positions, put them the other way round. The same order every
+    time."""
+    others = [(uuid.UUID(int=4), n) for n in range(10, 16)]
+    second, fifth, sixth = ((uuid.UUID(int=4), n) for n in (3, 2, 1))
+    by_vectors = vectors(others[0], second, others[1], others[2], fifth, sixth)
+    by_words = words(others[3], sixth, others[4], others[5], fifth)
+
+    assert (
+        fused(by_vectors, by_words)
+        == fused(by_vectors, by_words)
+        == [others[0], second, fifth, sixth, others[1], others[2]]
+    )
 
 
 def test_four_rankings_are_fused_by_the_sum_over_all_four() -> None:
-    """A question's two rankings and its second text's two, each weighed alike. C,
-    second in all four, 4/62, before A and B, first in two each, 2/61. A and B, first and
-    second in the question's two the other way round, score the same there: the third
-    ranking, or the fourth, that holds A as well puts it first, a passage three rankings
-    hold before one two hold at the same places, though B is the better by the question's
-    vectors."""
-    assert fused([A, C], [A, C], [B, C], [B, C]) == [C, A, B]
-    assert fused([B, A], [A, B], [A], []) == [A, B]
-    assert fused([B, A], [A, B], [], [A]) == [A, B]
-    assert fused([B, A], [A, B]) == [B, A]
+    """A question's two rankings and its second text's two. C, second in all four, 4/12
+    + 1/12 + 4/12 + 1/12, comes before A and B, first in two each, 4/11 + 1/11, and of
+    those A, which the question's vectors hold. B, first by the question's vectors and
+    second by its words, 4/11 + 1/12, comes before A, second and first, 4/12 + 1/11; a
+    third ranking that holds A as well, 4/11 more, or a fourth, 1/11 more, puts A
+    first."""
+    assert fused(vectors(A, C), words(A, C), vectors(B, C), words(B, C)) == [C, A, B]
+    assert fused(vectors(B, A), words(A, B)) == [B, A]
+    assert fused(vectors(B, A), words(A, B), vectors(A), words()) == [A, B]
+    assert fused(vectors(B, A), words(A, B), vectors(), words(A)) == [A, B]
 
 
 def test_equal_scores_of_four_rankings_go_by_each_ranking_in_turn() -> None:
     """The better place by the question's vectors, then by its words, then by the second
     text's vectors, then by its words, a passage a ranking doesn't hold counting as one
-    place past that ranking's last. B and A, first and second in two rankings the other
-    way round, score the same: the first of the two in that order decides, and puts B,
-    the later passage, first."""
-    assert fused([B, A], [], [A, B], []) == [B, A]
-    assert fused([], [B, A], [A, B], []) == [B, A]
-    assert fused([], [B, A], [], [A, B]) == [B, A]
-    assert fused([], [], [B, A], [A, B]) == [B, A]
-    # B held by the question's vectors, A not: one place past their last.
-    assert fused([B], [A], [A], [B]) == [B, A]
+    place past that ranking's last. In each case B and A score the same, and the first
+    ranking in that order that places them apart puts B, the later passage, first."""
+    # The two by vectors, B first in one and A in the other: 4/11 + 4/12 each.
+    assert fused(vectors(B, A), words(), vectors(A, B), words()) == [B, A]
+    # The two by words: 1/11 + 1/12 each.
+    assert fused(vectors(), words(B, A), vectors(), words(A, B)) == [B, A]
+    # The question's words, B second and A fifth, before the second text's vectors, B
+    # sixth and A fifth: 1/12 + 4/16 and 1/15 + 4/15, a third each.
+    assert fused(vectors(), words(C, B, D, E, A), vectors(C, D, E, F, A, B), words()) == [
+        C,
+        D,
+        E,
+        B,
+        A,
+        F,
+    ]
+    # The second text's vectors, B second and A sixth, before its words, which hold A
+    # second: 4/12 and 4/16 + 1/12, a third each.
+    assert fused(vectors(), words(), vectors(C, B, D, E, F, A), words(G, A)) == [
+        C,
+        B,
+        A,
+        D,
+        E,
+        F,
+    ]
+    # B held by the question's vectors, A not: one place past their last. 4/11 + 1/11
+    # each.
+    assert fused(vectors(B), words(A), vectors(A), words(B)) == [B, A]
 
 
-def test_six_at_the_most_of_four_rankings_the_first_of_each_then_the_second_in_turn() -> None:
-    """Four rankings that disagree entirely: the first of each, all 1/61, in the order of
-    the rankings, then the second of the first two."""
+def test_equal_scores_are_equal_however_their_parts_are_summed() -> None:
+    """A and B score the same, 4/11 + 1/11 + 4/12, of parts met in another order: A is
+    first by the question's vectors and by its words, and second by the second text's
+    vectors; B second by the question's vectors, then first by the second text's vectors
+    and by its words. Kept as exact fractions the two are equal, and the question's
+    vectors put A first. Summed as floats, B's score would be the greater by its last
+    digit, and B would come first."""
+    assert fused(vectors(A, B), words(A), vectors(B, A), words(B)) == [A, B]
+
+
+def test_six_at_the_most_of_four_rankings_the_first_of_each_by_vectors_then_the_second() -> None:
+    """Four rankings that disagree entirely: the first of each ranking by vectors, 4/11,
+    the question's first, then their seconds, 4/12, then their thirds, 4/13. The first of
+    each ranking by words, 1/11, comes after all three."""
     rankings = [[(uuid.UUID(int=6 + ranking), n) for n in range(20)] for ranking in range(4)]
     first_vectors, first_words, then_vectors, then_words = rankings
 
-    assert fused(*rankings) == [
+    assert fused(
+        vectors(*first_vectors), words(*first_words), vectors(*then_vectors), words(*then_words)
+    ) == [
         first_vectors[0],
-        first_words[0],
         then_vectors[0],
-        then_words[0],
         first_vectors[1],
-        first_words[1],
+        then_vectors[1],
+        first_vectors[2],
+        then_vectors[2],
     ]
 
 
@@ -593,8 +672,9 @@ async def test_a_passage_only_the_second_text_finds_is_among_the_six(db: AsyncSe
 
 async def test_the_second_text_is_ranked_by_its_words_too(db: AsyncSession) -> None:
     """The search's six are the four rankings fused, the second text's words the last of
-    them: without that one, the Kestrel's section, which the second text's words find,
-    is seventh, after the nearest of the three that only vectors find."""
+    them, weighing a quarter of a ranking by vectors: without that one, the Kestrel's
+    section, which the second text's words find, is seventh, after the nearest of the
+    three that only vectors find."""
     handbook = await a_document(db, await an_account(db), *SECTIONS)
     asked = asked_for(WHEN_ARE_BRAKES_CHANGED)
     second = search.asked_after(WHEN_ARE_BRAKES_CHANGED, [ABOUT_THE_KESTREL])
@@ -603,17 +683,56 @@ async def test_the_second_text_is_ranked_by_its_words_too(db: AsyncSession) -> N
 
     found = await search.find(db, [handbook], asked=asked, after=after)
     the_other_three = [
-        await search.by_vectors(db, [handbook], asked.vector),
-        await search.by_words(db, [handbook], asked.text),
-        await search.by_vectors(db, [handbook], after.vector),
+        vectors(*await search.by_vectors(db, [handbook], asked.vector)),
+        words(*await search.by_words(db, [handbook], asked.text)),
+        vectors(*await search.by_vectors(db, [handbook], after.vector)),
     ]
-    by_its_words = await search.by_words(db, [handbook], after.text)
+    by_its_words = words(*await search.by_words(db, [handbook], after.text))
 
     kestrels = (handbook, THE_KESTRELS)
-    assert kestrels in by_its_words
+    assert kestrels in by_its_words.places
     assert places(found) == fused(*the_other_three, by_its_words)
     assert kestrels in places(found)
     assert kestrels not in fused(*the_other_three)
+
+
+WEIGHED = (
+    (None, "Red red red red."),
+    (None, "Red red red green."),
+    (None, "Red red green green."),
+    (None, "Red green green green."),
+    (None, "A blue bell."),
+)
+"""Five passages, by the fake's vectors each further from the word "red" than the one
+before, the last of which alone holds the word "blue"."""
+
+
+async def test_a_search_weighs_each_ranking_by_vectors_four_times_one_by_words(
+    db: AsyncSession,
+) -> None:
+    """Asked with the word "blue" and the vector of "red": the passage that holds the
+    word, last by vectors and first by words, 4/15 + 1/11, comes second, after the
+    nearest, 4/11, and before the next, 4/12. Asked so twice, as a question and as its
+    second text, so that the four rankings are its two twice, it keeps that place, twice
+    4/15 + 1/11 against twice 4/11 and twice 4/12. Were either text's two rankings
+    weighed the other way round, or alike, the passage would come first; and without
+    their words it would come later."""
+    shades = await a_document(db, await an_account(db), *WEIGHED)
+    asked = search.Sought("blue", vector_of("red"))
+    nearest, second, third, fourth, blue = ((shades, position) for position in range(5))
+
+    assert await search.by_vectors(db, [shades], asked.vector) == [
+        nearest,
+        second,
+        third,
+        fourth,
+        blue,
+    ]
+    assert await search.by_words(db, [shades], asked.text) == [blue]
+    once = await search.find(db, [shades], asked=asked)
+    twice = await search.find(db, [shades], asked=asked, after=asked)
+
+    assert places(once) == places(twice) == [nearest, blue, second, third, fourth]
 
 
 async def test_each_text_is_ranked_by_its_own_vector_and_the_questions_rankings_come_first(
@@ -621,11 +740,11 @@ async def test_each_text_is_ranked_by_its_own_vector_and_the_questions_rankings_
 ) -> None:
     """Three passages, and two texts of a word none of them holds, so that the vectors
     alone rank: the question's puts the passages one way round, the second text's the
-    other. The first and the last then score alike, 1/61 + 1/63, a little more than the
-    middle one's 2/62, and of the two the question's vectors put their own nearest
-    first. Were the second text ranked by the question's vector again, the middle one
-    would come second; were its rankings fused before the question's, the last would
-    come first."""
+    other. The first and the last then score alike, 4/11 + 4/13, a little more than the
+    middle one's 4/12 + 4/12, and of the two the question's vectors put their own
+    nearest first. Were the second text ranked by the question's vector again, the
+    middle one would come second; were its rankings fused before the question's, the
+    last would come first."""
     shades = await a_document(
         db,
         await an_account(db),

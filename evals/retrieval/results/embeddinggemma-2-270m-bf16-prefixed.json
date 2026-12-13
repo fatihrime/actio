@@ -28,21 +28,21 @@
     {
       "kind": "all",
       "language": "en",
-      "mrr": 0.7733,
+      "mrr": 0.9153,
       "questions": 60,
-      "recall_at_1": 0.65,
-      "recall_at_3": 0.9,
-      "recall_at_6": 0.9667,
+      "recall_at_1": 0.8667,
+      "recall_at_3": 0.9667,
+      "recall_at_6": 0.9833,
       "way": "both"
     },
     {
       "kind": "all",
       "language": "en",
-      "mrr": 0.9028,
+      "mrr": 0.9083,
       "questions": 60,
       "recall_at_1": 0.8667,
-      "recall_at_3": 0.9333,
-      "recall_at_6": 0.9667,
+      "recall_at_3": 0.9667,
+      "recall_at_6": 0.9833,
       "way": "vectors"
     },
     {
@@ -58,10 +58,10 @@
     {
       "kind": "clear",
       "language": "en",
-      "mrr": 0.8171,
+      "mrr": 0.9444,
       "questions": 36,
-      "recall_at_1": 0.6944,
-      "recall_at_3": 0.9444,
+      "recall_at_1": 0.9167,
+      "recall_at_3": 0.9722,
       "recall_at_6": 0.9722,
       "way": "both"
     },
@@ -88,9 +88,9 @@
     {
       "kind": "exact",
       "language": "en",
-      "mrr": 0.9333,
+      "mrr": 0.8833,
       "questions": 10,
-      "recall_at_1": 0.9,
+      "recall_at_1": 0.8,
       "recall_at_3": 1.0,
       "recall_at_6": 1.0,
       "way": "both"
@@ -118,21 +118,21 @@
     {
       "kind": "follow-up",
       "language": "en",
-      "mrr": 0.5464,
+      "mrr": 0.8631,
       "questions": 14,
-      "recall_at_1": 0.3571,
-      "recall_at_3": 0.7143,
-      "recall_at_6": 0.9286,
+      "recall_at_1": 0.7857,
+      "recall_at_3": 0.9286,
+      "recall_at_6": 1.0,
       "way": "both"
     },
     {
       "kind": "follow-up",
       "language": "en",
-      "mrr": 0.7857,
+      "mrr": 0.8095,
       "questions": 14,
       "recall_at_1": 0.7143,
-      "recall_at_3": 0.7857,
-      "recall_at_6": 0.9286,
+      "recall_at_3": 0.9286,
+      "recall_at_6": 1.0,
       "way": "vectors"
     },
     {
@@ -148,19 +148,19 @@
     {
       "kind": "all",
       "language": "tr",
-      "mrr": 0.7583,
+      "mrr": 0.8917,
       "questions": 60,
-      "recall_at_1": 0.6333,
-      "recall_at_3": 0.8833,
-      "recall_at_6": 0.9333,
+      "recall_at_1": 0.8333,
+      "recall_at_3": 0.95,
+      "recall_at_6": 0.9667,
       "way": "both"
     },
     {
       "kind": "all",
       "language": "tr",
-      "mrr": 0.9292,
+      "mrr": 0.9208,
       "questions": 60,
-      "recall_at_1": 0.9167,
+      "recall_at_1": 0.9,
       "recall_at_3": 0.9333,
       "recall_at_6": 0.95,
       "way": "vectors"
@@ -168,7 +168,7 @@
     {
       "kind": "all",
       "language": "tr",
-      "mrr": 0.5117,
+      "mrr": 0.5131,
       "questions": 60,
       "recall_at_1": 0.4333,
       "recall_at_3": 0.6,
@@ -178,10 +178,10 @@
     {
       "kind": "clear",
       "language": "tr",
-      "mrr": 0.7546,
+      "mrr": 0.8565,
       "questions": 36,
-      "recall_at_1": 0.6111,
-      "recall_at_3": 0.9167,
+      "recall_at_1": 0.7778,
+      "recall_at_3": 0.9444,
       "recall_at_6": 0.9444,
       "way": "both"
     },
@@ -208,9 +208,9 @@
     {
       "kind": "exact",
       "language": "tr",
-      "mrr": 0.9333,
+      "mrr": 1.0,
       "questions": 10,
-      "recall_at_1": 0.9,
+      "recall_at_1": 1.0,
       "recall_at_3": 1.0,
       "recall_at_6": 1.0,
       "way": "both"
@@ -238,19 +238,19 @@
     {
       "kind": "follow-up",
       "language": "tr",
-      "mrr": 0.6429,
+      "mrr": 0.9048,
       "questions": 14,
-      "recall_at_1": 0.5,
-      "recall_at_3": 0.7143,
-      "recall_at_6": 0.8571,
+      "recall_at_1": 0.8571,
+      "recall_at_3": 0.9286,
+      "recall_at_6": 1.0,
       "way": "both"
     },
     {
       "kind": "follow-up",
       "language": "tr",
-      "mrr": 0.9286,
+      "mrr": 0.8929,
       "questions": 14,
-      "recall_at_1": 0.9286,
+      "recall_at_1": 0.8571,
       "recall_at_3": 0.9286,
       "recall_at_6": 0.9286,
       "way": "vectors"
@@ -258,7 +258,7 @@
     {
       "kind": "follow-up",
       "language": "tr",
-      "mrr": 0.2976,
+      "mrr": 0.3036,
       "questions": 14,
       "recall_at_1": 0.2857,
       "recall_at_3": 0.2857,

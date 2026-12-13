@@ -28,10 +28,10 @@
     {
       "kind": "all",
       "language": "en",
-      "mrr": 0.7933,
+      "mrr": 0.9542,
       "questions": 60,
-      "recall_at_1": 0.6833,
-      "recall_at_3": 0.8833,
+      "recall_at_1": 0.9167,
+      "recall_at_3": 0.9833,
       "recall_at_6": 1.0,
       "way": "both"
     },
@@ -58,10 +58,10 @@
     {
       "kind": "clear",
       "language": "en",
-      "mrr": 0.8495,
+      "mrr": 0.9722,
       "questions": 36,
-      "recall_at_1": 0.75,
-      "recall_at_3": 0.9444,
+      "recall_at_1": 0.9444,
+      "recall_at_3": 1.0,
       "recall_at_6": 1.0,
       "way": "both"
     },
@@ -88,7 +88,7 @@
     {
       "kind": "exact",
       "language": "en",
-      "mrr": 0.9333,
+      "mrr": 0.95,
       "questions": 10,
       "recall_at_1": 0.9,
       "recall_at_3": 1.0,
@@ -118,10 +118,10 @@
     {
       "kind": "follow-up",
       "language": "en",
-      "mrr": 0.5488,
+      "mrr": 0.9107,
       "questions": 14,
-      "recall_at_1": 0.3571,
-      "recall_at_3": 0.6429,
+      "recall_at_1": 0.8571,
+      "recall_at_3": 0.9286,
       "recall_at_6": 1.0,
       "way": "both"
     },
@@ -148,10 +148,10 @@
     {
       "kind": "all",
       "language": "tr",
-      "mrr": 0.8381,
+      "mrr": 0.9333,
       "questions": 60,
-      "recall_at_1": 0.75,
-      "recall_at_3": 0.9333,
+      "recall_at_1": 0.9,
+      "recall_at_3": 0.9667,
       "recall_at_6": 0.9667,
       "way": "both"
     },
@@ -168,7 +168,7 @@
     {
       "kind": "all",
       "language": "tr",
-      "mrr": 0.5117,
+      "mrr": 0.5131,
       "questions": 60,
       "recall_at_1": 0.4333,
       "recall_at_3": 0.6,
@@ -178,10 +178,10 @@
     {
       "kind": "clear",
       "language": "tr",
-      "mrr": 0.8505,
+      "mrr": 0.9583,
       "questions": 36,
-      "recall_at_1": 0.75,
-      "recall_at_3": 0.9444,
+      "recall_at_1": 0.9167,
+      "recall_at_3": 1.0,
       "recall_at_6": 1.0,
       "way": "both"
     },
@@ -208,9 +208,9 @@
     {
       "kind": "exact",
       "language": "tr",
-      "mrr": 0.9333,
+      "mrr": 1.0,
       "questions": 10,
-      "recall_at_1": 0.9,
+      "recall_at_1": 1.0,
       "recall_at_3": 1.0,
       "recall_at_6": 1.0,
       "way": "both"
@@ -238,9 +238,9 @@
     {
       "kind": "follow-up",
       "language": "tr",
-      "mrr": 0.7381,
+      "mrr": 0.8214,
       "questions": 14,
-      "recall_at_1": 0.6429,
+      "recall_at_1": 0.7857,
       "recall_at_3": 0.8571,
       "recall_at_6": 0.8571,
       "way": "both"
@@ -258,7 +258,7 @@
     {
       "kind": "follow-up",
       "language": "tr",
-      "mrr": 0.2976,
+      "mrr": 0.3036,
       "questions": 14,
       "recall_at_1": 0.2857,
       "recall_at_3": 0.2857,

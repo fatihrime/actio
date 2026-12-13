@@ -28,20 +28,20 @@
     {
       "kind": "all",
       "language": "en",
-      "mrr": 0.8172,
+      "mrr": 0.9639,
       "questions": 60,
-      "recall_at_1": 0.7167,
-      "recall_at_3": 0.8833,
+      "recall_at_1": 0.9333,
+      "recall_at_3": 1.0,
       "recall_at_6": 1.0,
       "way": "both"
     },
     {
       "kind": "all",
       "language": "en",
-      "mrr": 0.95,
+      "mrr": 0.9625,
       "questions": 60,
-      "recall_at_1": 0.9167,
-      "recall_at_3": 0.9667,
+      "recall_at_1": 0.9333,
+      "recall_at_3": 0.9833,
       "recall_at_6": 1.0,
       "way": "vectors"
     },
@@ -58,10 +58,10 @@
     {
       "kind": "clear",
       "language": "en",
-      "mrr": 0.8588,
+      "mrr": 0.9722,
       "questions": 36,
-      "recall_at_1": 0.7778,
-      "recall_at_3": 0.9444,
+      "recall_at_1": 0.9444,
+      "recall_at_3": 1.0,
       "recall_at_6": 1.0,
       "way": "both"
     },
@@ -88,10 +88,10 @@
     {
       "kind": "exact",
       "language": "en",
-      "mrr": 0.925,
+      "mrr": 0.95,
       "questions": 10,
       "recall_at_1": 0.9,
-      "recall_at_3": 0.9,
+      "recall_at_3": 1.0,
       "recall_at_6": 1.0,
       "way": "both"
     },
@@ -118,20 +118,20 @@
     {
       "kind": "follow-up",
       "language": "en",
-      "mrr": 0.6333,
+      "mrr": 0.9524,
       "questions": 14,
-      "recall_at_1": 0.4286,
-      "recall_at_3": 0.7143,
+      "recall_at_1": 0.9286,
+      "recall_at_3": 1.0,
       "recall_at_6": 1.0,
       "way": "both"
     },
     {
       "kind": "follow-up",
       "language": "en",
-      "mrr": 0.9107,
+      "mrr": 0.9643,
       "questions": 14,
-      "recall_at_1": 0.8571,
-      "recall_at_3": 0.9286,
+      "recall_at_1": 0.9286,
+      "recall_at_3": 1.0,
       "recall_at_6": 1.0,
       "way": "vectors"
     },
@@ -148,17 +148,17 @@
     {
       "kind": "all",
       "language": "tr",
-      "mrr": 0.8256,
+      "mrr": 0.92,
       "questions": 60,
-      "recall_at_1": 0.7333,
-      "recall_at_3": 0.9333,
-      "recall_at_6": 0.95,
+      "recall_at_1": 0.8667,
+      "recall_at_3": 0.9667,
+      "recall_at_6": 0.9833,
       "way": "both"
     },
     {
       "kind": "all",
       "language": "tr",
-      "mrr": 0.9389,
+      "mrr": 0.9394,
       "questions": 60,
       "recall_at_1": 0.9,
       "recall_at_3": 0.9667,
@@ -168,7 +168,7 @@
     {
       "kind": "all",
       "language": "tr",
-      "mrr": 0.5117,
+      "mrr": 0.5131,
       "questions": 60,
       "recall_at_1": 0.4333,
       "recall_at_3": 0.6,
@@ -178,11 +178,11 @@
     {
       "kind": "clear",
       "language": "tr",
-      "mrr": 0.8389,
+      "mrr": 0.9306,
       "questions": 36,
-      "recall_at_1": 0.75,
-      "recall_at_3": 0.9444,
-      "recall_at_6": 0.9722,
+      "recall_at_1": 0.8611,
+      "recall_at_3": 1.0,
+      "recall_at_6": 1.0,
       "way": "both"
     },
     {
@@ -208,9 +208,9 @@
     {
       "kind": "exact",
       "language": "tr",
-      "mrr": 0.9333,
+      "mrr": 1.0,
       "questions": 10,
-      "recall_at_1": 0.9,
+      "recall_at_1": 1.0,
       "recall_at_3": 1.0,
       "recall_at_6": 1.0,
       "way": "both"
@@ -238,17 +238,17 @@
     {
       "kind": "follow-up",
       "language": "tr",
-      "mrr": 0.7143,
+      "mrr": 0.8357,
       "questions": 14,
-      "recall_at_1": 0.5714,
+      "recall_at_1": 0.7857,
       "recall_at_3": 0.8571,
-      "recall_at_6": 0.8571,
+      "recall_at_6": 0.9286,
       "way": "both"
     },
     {
       "kind": "follow-up",
       "language": "tr",
-      "mrr": 0.8452,
+      "mrr": 0.8476,
       "questions": 14,
       "recall_at_1": 0.7857,
       "recall_at_3": 0.8571,
@@ -258,7 +258,7 @@
     {
       "kind": "follow-up",
       "language": "tr",
-      "mrr": 0.2976,
+      "mrr": 0.3036,
       "questions": 14,
       "recall_at_1": 0.2857,
       "recall_at_3": 0.2857,

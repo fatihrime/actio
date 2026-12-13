@@ -325,6 +325,28 @@ def test_the_product_search_holds_its_floors(committed: Committed) -> None:
     assert scoring.below_floors(committed.rows, scoring.FLOORS, searching.PRODUCT) == []
 
 
+def test_each_floor_is_the_committed_figure_less_a_twentieth_rounded_down(model: str) -> None:
+    """The rule the floors are set by (ADR 0065, decision 9): the committed figure of
+    the product's search, over all kinds of question, less 0.05, rounded down to a
+    multiple of 0.05. A floor left where it was when the search got better, as one set
+    by hand to another number, fails here. Reckoned in ten-thousandths, as the results
+    file rounds its figures, so that no float decides a floor."""
+    data = results.read(results.path_of(runner.RESULTS, model))
+    figures = {
+        row["language"]: row
+        for row in data["rows"]
+        if (row["kind"], row["way"]) == (ALL, searching.PRODUCT)
+    }
+
+    def floor_of(figure: float) -> float:
+        return (round(figure * 10_000) - 500) // 500 * 500 / 10_000
+
+    assert {
+        language: scoring.Floor(recall_at_6=floor_of(row["recall_at_6"]), mrr=floor_of(row["mrr"]))
+        for language, row in figures.items()
+    } == scoring.FLOORS
+
+
 def test_the_committed_results_are_true_of_the_code(
     committed: Committed, knowledge: list[Document], questions: list[Question], model: str
 ) -> None:
@@ -430,6 +452,10 @@ def test_every_way_finds_what_it_must(postgres_url: str, tmp_path: Path) -> None
     # Asked after a question about the Osprey, the bell is the Osprey's; asked alone, the
     # Kestrel's comes first, which its document's order puts first.
     assert ranks["follow"] == {"both": 1, "vectors": 1, "words": 2}
+    # The words of the question before, which name the Osprey, find its brakes too: the
+    # second text's ranking by words is fused in that way, as its ranking by vectors is
+    # in the way by vectors.
+    assert OSPREY_BRAKES in found[2].found["words"]
     assert ranks["alone"] == {"both": 2, "vectors": 2, "words": 2}
     assert found[3].found["both"][0] == KESTREL_BELL
     # The right heading, in another document: no passage is under it.

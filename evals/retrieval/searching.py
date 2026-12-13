@@ -17,8 +17,10 @@ document, orders the same every run.
 
 **Every question is searched among all the documents together,** three ways, each cut to
 the six a model is shown (`search.SHOWN_AT_MOST`): `both`, the product's search,
-`search.find`; `vectors`, `search.fused` of `search.by_vectors` for each text's vector;
-`words`, `search.fused` of `search.by_words` for each text.
+`search.find`; `vectors`, `search.fused` of `search.by_vectors` for each text's vector,
+each ranking weighing `search.VECTORS_WEIGH`; `words`, `search.fused` of
+`search.by_words` for each text, each weighing `search.WORDS_WEIGH`. Within one way every
+ranking weighs the same, so that only the fusion's constant orders it.
 
 **A vector shorter than a passage keeps** (`VECTOR_LENGTH`), as another model than the
 shipped one may give, is padded with zeros where it is handed to the search, a passage's
@@ -206,8 +208,12 @@ async def searched(
                     by_words.append(await search.by_words(db, ids, after.text))
                 ways = {
                     "both": [(each.document_id, each.position) for each in both],
-                    "vectors": search.fused(*by_vectors),
-                    "words": search.fused(*by_words),
+                    "vectors": search.fused(
+                        *(search.Ranking(each, search.VECTORS_WEIGH) for each in by_vectors)
+                    ),
+                    "words": search.fused(
+                        *(search.Ranking(each, search.WORDS_WEIGH) for each in by_words)
+                    ),
                 }
                 found.append(
                     Searched(

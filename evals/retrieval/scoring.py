@@ -31,16 +31,20 @@ class Floor:
 
 
 FLOORS: Mapping[str, Floor] = {
-    "en": Floor(recall_at_6=0.85, mrr=0.70),
-    "tr": Floor(recall_at_6=0.90, mrr=0.75),
+    "en": Floor(recall_at_6=0.90, mrr=0.85),
+    "tr": Floor(recall_at_6=0.95, mrr=0.85),
 }
 """What the product's search (`both`) must keep on the committed knowledge base, questions
 and vectors, for each language over all its kinds of question: a run below one says
 which, and by how much, and ends with status 1, and so does a test; and so does a run
-that has no such row for a language of these. Each was set, after the vectors were
-recorded on 2026-12-12, at the measured figure less 0.05, rounded down to a multiple of
-0.05: English measured 0.917 and 0.762, Turkish 0.983 and 0.813. A change to the reader,
-the cut, what is embedded or the search that costs more than that fails."""
+that has no such row for a language of these. Each is the measured figure less 0.05,
+rounded down to a multiple of 0.05, set again on 2026-12-12 once the search's fusion was
+set on this eval, the vectors leading and the words re-ranking what they found (ADR 0058,
+revision "the vectors lead, and the words re-rank what they found"): English measured
+0.983 and 0.944, Turkish 1.000 and 0.929. They were set first from the vectors recorded
+that day, with the rankings weighed alike: English 0.917 and 0.762, Turkish 0.983 and
+0.813. A change to the reader, the cut, what is embedded or the search that costs more
+than that fails."""
 
 
 @dataclass(frozen=True, slots=True)

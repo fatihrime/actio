@@ -6,9 +6,9 @@ The eval scores how often Actio's search of documents finds the section that ans
 
 - **Whether the right section is found:** each question is searched among the passages of all the knowledge base's documents together, both languages', as a turn's route searches its documents, and each way is cut to the six passages a model is shown. A passage is right when it is under the question's section, in either language: the section's heading path, in its document.
 - **Three ways:**
-    - **`both`**, the product's search: the question's rankings by vectors and by words, fused, and for a follow-up the second text's two rankings as well ([ADR 0058](https://fatihrime.github.io/actio/adr/0058-a-turn-answers-from-the-documents-attached-on-its-branch/));
-    - **`vectors`**, the same rankings by vectors alone, fused;
-    - **`words`**, the same rankings by words alone, fused.
+    - **`both`**, the product's search: the question's rankings by vectors and by words, fused, a ranking by vectors weighing four times one by words, and for a follow-up the second text's two rankings as well ([ADR 0058](https://fatihrime.github.io/actio/adr/0058-a-turn-answers-from-the-documents-attached-on-its-branch/), and its revision "the vectors lead, and the words re-rank what they found");
+    - **`vectors`**, the same rankings by vectors alone, fused by the same rule, which weighs them alike;
+    - **`words`**, the same rankings by words alone, fused by the same rule.
 - **The figures,** for each language, each kind of question and all kinds together, and each way: a question's rank is the place, from 1, of the first right passage among the six, or none; **recall@k** is the share of questions ranked k or better, for k = 1, 3 and 6; **MRR** is the mean of 1 / rank, 0 for a question with none.
 - **What it doesn't measure:**
     - **answers:** no model is asked, and nothing says whether a model answers well from the passages it is shown, nor how it uses them;
@@ -18,7 +18,7 @@ The eval scores how often Actio's search of documents finds the section that ans
     - **a prefix the product sends:** a run compared may send its model what the model's maker says to send before a question or a passage, and the product sends none ([ADR 0054](https://fatihrime.github.io/actio/adr/0054-texts-are-embedded-by-a-model-the-models-file-names/)): such a run's figures are the product's only once it sends the same;
     - **the runs compared, in CI:** their vectors stay on the machine that recorded them, and nothing in CI scores them again;
     - **questions written by someone else:** the questions were written by the same hand as the knowledge base.
-- **What it leaves to later steps, which stand on it:** the search's settings, the words' ranking, the weights of a follow-up's rankings, and a floor for questions that aren't about the documents; and the answers, stuffing whole documents against retrieving passages, and the wording of the instructions.
+- **What it set, and what it leaves to later steps:** the search's settings were set on it, the fusion's constant and what each ranking weighs, the words' ranking kept and weighed a quarter of the vectors', the two texts of a follow-up weighed alike, six passages shown, and no floor for questions that aren't about the documents ([ADR 0058](https://fatihrime.github.io/actio/adr/0058-a-turn-answers-from-the-documents-attached-on-its-branch/), revision "the vectors lead, and the words re-rank what they found"). It leaves to later steps the answers, stuffing whole documents against retrieving passages, and the wording of the instructions; and what that revision leaves, a follow-up among near twins that still misses its section, and a words' ranking that knows no rare word from a common one.
 
 ## How to run it
 
@@ -127,7 +127,7 @@ passage_prefix = "title: none | text: "
 
 `make check` runs the eval's tests, `evals/retrieval/tests/`, which need Docker as the API's tests do, and no model: they score one run of the committed knowledge base, questions and vectors, shared by every test that needs it, and hold
 
-- **the floors:** the product's search, for each language over all its kinds of question, keeps its recall@6 and its MRR at the floors in `evals/retrieval/scoring.py` (`FLOORS`); a run below one ends with status 1, and so does one that searched no question of a language that has floors;
+- **the floors:** the product's search, for each language over all its kinds of question, keeps its recall@6 and its MRR at the floors in `evals/retrieval/scoring.py` (`FLOORS`); a run below one ends with status 1, and so does one that searched no question of a language that has floors; and each floor is the committed figure less 0.05, rounded down to a multiple of 0.05, so that a floor left behind when the search gets better fails too;
 - **the committed results:** a fresh score differs from `results/<model>.json` by one question at the most in any figure of any row, since a distance is a sum of floats that another processor may make otherwise in its last bit;
 - **the table:** `RESULTS.md` is the table of the committed results files, byte for byte, a run compared's among them, each of which is then a file a run wrote; with two files or more it has a summary, the models file's model first;
 - **the store:** it holds exactly the texts a run embeds, each with 1,024 numbers, recorded with no prefix; the same texts in another order write the same bytes, a vector read back is the float32 written, the index says the prefixes, and no file is over the bound; a text without a vector ends the run with the line that says to record;
