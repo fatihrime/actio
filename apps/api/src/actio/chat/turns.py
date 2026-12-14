@@ -156,6 +156,14 @@ class Ending:
     error: str | None = None
     usage: Usage | None = None
     timings: Timings | None = None
+    first_input_tokens: int | None = None
+    """For a turn that asked its model again after a call of a tool (ADR 0068), whose
+    `usage` is its last request's: what its first request read, by its model's server's
+    count, which what the conversation takes of the window is reckoned from
+    (`actio.chat.context.tokens_after`). `None` for a turn of one request, for one whose
+    first request's count can't be right or wasn't said (`actio.chat.answering`), for
+    every ending but `completed` with its model's last event, and for a turn that is
+    given up on, as for `first_word_at`."""
     first_word_at: datetime | None = None
     """When the first piece of the answer came, its reasoning included. `None` when the
     model wrote nothing, and for a turn that is given up on: its process said nothing of
@@ -761,10 +769,10 @@ async def _end(
     `finish`, and giving up.
 
     The answer is a message under `answer_id`, shown by the conversation, and dated
-    `answered_at`, or `now` when that isn't given. The turn ends at `now`, with the
-    moment its first word came, what its model's server had counted by then and the
-    model that wrote its answer, if the ending has them. Its draft is emptied in the
-    statement that writes the outcome."""
+    `answered_at`, or `now` when that isn't given. The turn ends at `now`, with its
+    counts and what its first request read, the moment its first word came, what its
+    model's server had counted by then and the model that wrote its answer, if the
+    ending has them. Its draft is emptied in the statement that writes the outcome."""
     if ending.parts:
         assert answer_id is not None  # noqa: S101 - whoever has parts has their message's id
         await tree.append(
@@ -784,6 +792,7 @@ async def _end(
         turn.input_tokens = ending.usage.input_tokens
         turn.cached_input_tokens = ending.usage.cached_input_tokens
         turn.output_tokens = ending.usage.output_tokens
+    turn.first_input_tokens = ending.first_input_tokens
     if ending.timings is not None:
         turn.load_ms = ending.timings.load_ms
         turn.prompt_ms = ending.timings.prompt_ms

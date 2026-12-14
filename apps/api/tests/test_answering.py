@@ -4,6 +4,7 @@ And one that needs Postgres and Valkey: a turn's `answer` cancelled from outside
 records how it ended all the same."""
 
 import asyncio
+import operator
 import re
 import uuid
 from dataclasses import replace
@@ -12,7 +13,7 @@ from typing import Any
 
 import anyio
 import pytest
-from hypothesis import given
+from hypothesis import given, settings
 from hypothesis import strategies as st
 from pydantic import ValidationError
 from sqlalchemy import select
@@ -67,6 +68,7 @@ from actio_llm import (
     TextDelta,
     TookTooLongError,
     ToolCall,
+    ToolResult,
     ToolUseFailedError,
     UnsupportedFeatureError,
     UnsupportedServerError,
@@ -240,6 +242,64 @@ def test_what_a_model_is_told_of_a_result_is_storable_and_cut_at_its_bound(
 ) -> None:
     assert answering.TOLD_AT_MOST == 8_000
     assert answering._told(given) == told
+
+
+def test_a_result_fitted_to_the_room_is_told_so_in_the_words_measured() -> None:
+    """To the character: what ends a result cut to its share of the room, and what a
+    model is told in the place of one left out."""
+    assert answering.ROOM_CUT == (
+        "[The rest of this result was left out: this conversation has no room left for it."
+        " If what was asked isn't in the part above, say that it wasn't read.]"
+    )
+    assert answering.NO_ROOM == (
+        "Nothing of this result could be told: this conversation is too long, and has no"
+        " room left for it. Don't guess at what it would have said. Tell the person that"
+        " there is no room left here, and to ask again in a new conversation."
+    )
+
+
+RESULT_TEXTS = st.one_of(
+    st.text(max_size=60),
+    st.builds(
+        operator.mul, st.text(min_size=1, max_size=20), st.integers(min_value=1, max_value=200)
+    ),
+)
+"""What a tool gives: a short text, or a longer one made of a piece repeated, up to 4,000
+characters, which can be some hundreds of tokens by Actio's guess, or over a thousand."""
+
+
+@settings(deadline=None)  # a long text is cut by halving, more slowly on a busy machine
+@given(texts=st.lists(RESULT_TEXTS, max_size=6), room=st.integers(min_value=-200, max_value=4_000))
+def test_what_calls_gave_is_fitted_to_the_room_by_its_rules(texts: list[str], room: int) -> None:
+    """Whatever the results and the room, none or less than none among it: one result a
+    call, in the calls' order, each by its call's id and name; a short one as it was; a
+    longer one as it was, its first characters and the line that says it was cut, or the
+    sentence that says it was left out; all as they were where they fit; and the longer
+    ones told take no more than the room the short ones leave, whatever changed."""
+    results = [ToolResult(f"call_{at}", f"tool_{at}", text) for at, text in enumerate(texts)]
+
+    fitted = answering._fitted(results, room)
+
+    assert [(r.call_id, r.name) for r in fitted] == [(r.call_id, r.name) for r in results]
+    sizes = [tokens_in(text) for text in texts]
+    if sum(sizes) <= room:
+        assert fitted == results
+    ending = "\n\n" + answering.ROOM_CUT
+    for result, told, size in zip(results, fitted, sizes, strict=True):
+        if size <= answering.TOLD_AT_LEAST:
+            assert told == result
+        elif told.content.endswith(ending) and told.content != result.content:
+            assert result.content.startswith(told.content.removesuffix(ending))
+        else:
+            assert told.content in (result.content, answering.NO_ROOM)
+    # Whether or not anything changed: a fit that changed nothing would pass otherwise.
+    short = sum(size for size in sizes if size <= answering.TOLD_AT_LEAST)
+    longer = sum(
+        tokens_in(told.content)
+        for told, size in zip(fitted, sizes, strict=True)
+        if size > answering.TOLD_AT_LEAST and told.content != answering.NO_ROOM
+    )
+    assert longer <= max(room - short, 0)
 
 
 def test_a_call_goes_back_to_its_model_as_it_came_but_for_arguments_that_cant_be_written() -> None:
@@ -1301,6 +1361,73 @@ def test_a_conversation_takes_at_least_what_was_read_and_at_most_all_that_was_wr
 
     assert figure is not None
     assert input_tokens <= figure <= input_tokens + output_tokens
+
+
+CALLED = CalledPart(tool_call_id="call-0", tool_name="look_up", input={}, output={})
+"""A call of a tool, run: no part of what goes back, nor of the window's figure."""
+
+
+@pytest.mark.parametrize(
+    ("answer", "from_the_first", "from_the_last"),
+    [
+        pytest.param([CALLED, SADDLE], 20 + 12, 30 + 12, id="words after the call"),
+        pytest.param(
+            [ReasoningPart(text="x" * 33), CALLED, SADDLE],
+            20 + 12,
+            30 + 12,
+            id="a thought before it, no part of what the last request wrote",
+        ),
+        # 11 characters of words of 44 in all: a quarter of the 12 tokens.
+        pytest.param(
+            [CALLED, ReasoningPart(text="x" * 33), SADDLE],
+            20 + 3,
+            30 + 3,
+            id="a thought after it: the words' share",
+        ),
+        # "ab" and "cd" are a token each, and "abcd" one.
+        pytest.param(
+            [TextPart(text="ab"), CALLED, TextPart(text="cd"), CALLED, SADDLE],
+            20 + 1 + 12,
+            30 + 12,
+            id="words before the last call, joined",
+        ),
+        pytest.param(
+            [TextPart(text="Let me look."), CALLED, ReasoningPart(text="Hm.")],
+            20 + tokens_in("Let me look."),
+            30,
+            id="words before it alone",
+        ),
+        pytest.param([CALLED, ReasoningPart(text="Hm.")], 20, 30, id="no words"),
+        pytest.param([TextPart(text=" \n"), CALLED, TextPart(text="\t")], 20, 30, id="blank"),
+    ],
+)
+def test_a_conversation_after_a_turn_that_asked_again_takes_what_its_first_request_read(
+    answer: list[Part], from_the_first: int, from_the_last: int
+) -> None:
+    """Its counts, 30 read and 12 written, are its last request's, which read the calls
+    and what they gave: the figure is what its first request read, 20, Actio's guess at
+    the words before the last call, and what goes back of what the last request wrote.
+    Without what the first read, it is the last request's, as it was."""
+    assert (
+        context.tokens_after(answer, input_tokens=30, output_tokens=12, first_input_tokens=20)
+        == from_the_first
+    )
+    assert context.tokens_after(answer, input_tokens=30, output_tokens=12) == from_the_last
+
+
+@pytest.mark.parametrize(("input_tokens", "output_tokens"), [(None, 12), (30, None)])
+def test_a_turn_that_asked_again_without_its_counts_says_nothing_of_the_window(
+    input_tokens: int | None, output_tokens: int | None
+) -> None:
+    """What its first request read is no figure without the last one's counts."""
+    figure = context.tokens_after(
+        [CALLED, SADDLE],
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        first_input_tokens=20,
+    )
+
+    assert figure is None
 
 
 def test_what_goes_back_to_a_model_is_what_the_conversation_takes() -> None:

@@ -48,6 +48,15 @@ streamed. Its provider's refusal of an answer for its use of tools, where the re
 offered them, fails the turn as `tool_call_failed`; the usage limit reached before a
 later request, as `usage_limit`: both counted all the same.
 
+What the calls of a request gave is fitted to what its model's room has left before the
+next request is made (`_fitted`, ADR 0068, revision of 2026-12-14): `ANSWER_ROOM` is kept
+for the answer, and what stands before the results, by the request before's own count,
+or else by Actio's guess at the next request without them; of what is left the results
+may take `ROOM_BY_GUESS`, by Actio's guess at each. A short one is told whole; the longer
+ones share the rest, each one cut ending in `ROOM_CUT`, and one given too little is told
+`NO_ROOM` in its place. A guess never refuses a request: the model is asked again
+whatever the room.
+
 However it ends, a turn that got some of the model's answer says when the first piece
 came, by the clock it is given: what the person waited for the first word, from the
 moment they asked, the wait at the gate below included (`Ending.first_word_at`). And it
@@ -58,7 +67,10 @@ piece, where the server counts as it writes and the count can be right
 its thoughts by then, and how fast it wrote after its first piece is told from what came
 after (ADR 0015, revision "how fast a model wrote is counted from its first piece on").
 Its counts and its times are those of its last request, which finished: what the window
-held when the answer ended.
+held when the answer ended. Of one of several requests it says too what its first
+request read, where that count can be right (`Ending.first_input_tokens`): what the
+conversation takes of the window after it is reckoned from that, since the calls and
+what they gave don't go back with the next question.
 
 Nobody has to be listening. A turn runs apart from the request that started it
 (`actio.chat.running`), and a reader who leaves ends nothing. So while a turn runs, it
@@ -109,11 +121,13 @@ turns the steps into that.
 
 import asyncio
 import logging
+import math
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import aclosing, asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
+from fractions import Fraction
 from functools import partial
 from typing import Any, Literal
 
@@ -164,6 +178,7 @@ from actio_llm import (
     TookTooLongError,
     ToolCall,
     ToolResult,
+    ToolSpec,
     ToolUseFailedError,
     Usage,
     Walk,
@@ -280,6 +295,51 @@ UNFINISHED = "It didn't finish."
 
 CUT = "[The result was longer, and was cut here.]"
 """The last line of what a model is told of a result longer than `TOLD_AT_MOST`."""
+
+ANSWER_ROOM = 1_024
+"""How many tokens of its model's room a later request keeps free for its answer, when
+what the calls before it gave is fitted to the room (`_room_for_results`): or a quarter of
+the room, where that is less. Of the shipped model's answers after a tool's result, 215
+with reasoning off, the median was 80 tokens, the ninth tenth 219 and the longest 610;
+with reasoning on, of 7, the longest was 285 (ADR 0068, revision of 2026-12-14)."""
+
+ROOM_BY_GUESS = Fraction(4, 5)
+"""What share of the room that is left for them, the answer's kept, the results of a
+request's calls may take together by Actio's guess at each one's text
+(`actio_llm.tokens_in`): a fifth is kept back for how far the guess is from a server's
+count. Over 135 later requests of the shipped model, after pages in English, Turkish and
+Japanese, its server's count grew by 0.80 to 1.20 times what the guess grew by, the
+median 0.92: 1.20 for a page of python.org, 1.13 to 1.15 for Turkish Wikipedia's."""
+
+TOLD_AT_LEAST = 100
+"""A result of this many tokens or fewer, by Actio's guess, is told whole whatever the
+room: so a tool's sentence, the time, and each sentence of a call that wasn't run always
+reach the model. And a longer one is told a part of itself only from a share of the room
+this large: given less, it is told `NO_ROOM`."""
+
+ROOM_CUT = (
+    "[The rest of this result was left out: this conversation has no room left for it. If"
+    " what was asked isn't in the part above, say that it wasn't read.]"
+)
+"""The last line of a result cut to its share of the room, after a blank line. Measured
+on the shipped model with four pages in English read in one request, each cut to its
+share and two made-up codes planted in each, one near its start and one near its end: 3
+of 3 answers named the four first codes, said of each closing one that it wasn't read,
+and made none up; with four in Turkish, the one answer of three that read the pages did
+the same (ADR 0068, revision of 2026-12-14)."""
+
+NO_ROOM = (
+    "Nothing of this result could be told: this conversation is too long, and has no room"
+    " left for it. Don't guess at what it would have said. Tell the person that there is no"
+    " room left here, and to ask again in a new conversation."
+)
+"""What a model is told in the place of a result whose share of the room is less than
+`TOLD_AT_LEAST`, whole. Measured on the shipped model with a page asked for after a long
+conversation: 8 of 8 answers said that the conversation has no room and to start a new
+one, and none guessed. With a first wording, "This result was left out: this
+conversation has no room left for it. Say that it couldn't be read here, and that a new
+conversation would have room.", 7 of 12 said so, 2 guessed at what the page held and 3
+refused in other words (ADR 0068, revision of 2026-12-14)."""
 
 
 class ToolNotOfferedError(ProviderError):
@@ -660,6 +720,14 @@ class _Request:
     """The model's calls in it, as they came."""
     finish: Finish | None = None
     """Its model's last event, once it came."""
+    kept: Usage | None = None
+    """What its model's server counted of it, said with its last event, unless that
+    can't be right (`believed`): judged once, when that event came, so that a count that
+    can't be right is said in the log once. What the next request's results are fitted
+    by (`_room_for_results`), what a turn of several requests' figure of the window is
+    reckoned from (`Ending.first_input_tokens`), and what it is counted by when the turn
+    ends (`_counted_as`). `None` before that event, and where it said no count, or one
+    that can't be right."""
     dropped_tokens: int = 0
     """The guess at a call its model made that is no part of the answer: a call by a model
     asked without tools, or in the turn's last request."""
@@ -698,13 +766,13 @@ async def answer(
 
     When the model that answered was offered tools, in its request, and calls them
     (`tooled`, whose toolbox runs them): after the request's `Finish` each call is run,
-    and the model is asked again, alone, with what they gave, until a request ends
-    without a call, `STEPS_AT_MOST` requests at the most, the last without tools. Each
-    later request holds credits of its own before it is asked (`Tooled`), under an id
-    from `tooled.new_id`, at its own guess at its prompt as that model reads it, which
-    its budget is counted by too, and goes out with the room for its answer that its
-    hold gives. A model asked without tools that calls one fails the turn
-    (`TOOL_NOT_OFFERED`), as without `tooled`.
+    and the model is asked again, alone, with what they gave, fitted to what its room has
+    left (`_fitted`), until a request ends without a call, `STEPS_AT_MOST` requests at
+    the most, the last without tools. Each later request holds credits of its own before
+    it is asked (`Tooled`), under an id from `tooled.new_id`, at its own guess at its
+    prompt as that model reads it, which its budget is counted by too, and goes out with
+    the room for its answer that its hold gives. A model asked without tools that calls
+    one fails the turn (`TOOL_NOT_OFFERED`), as without `tooled`.
 
     Each model is asked through a client that records each try of it in its breaker,
     notes a wait its provider names, and, for a model that has a budget, counts in
@@ -801,6 +869,14 @@ async def answer(
                             # Its last event has come: the request has finished, whatever
                             # comes while its stream is closed, a halt among it.
                             request.finish = collected.finish
+                            # Its count, judged once: one that can't be right is said once.
+                            request.kept = believed(
+                                request.finish.usage,
+                                collected.written,
+                                request.reserved,
+                                f"turn {turn_id}",
+                                calls=request.calls,
+                            )
                         if first_word is None and any(isinstance(step, Wrote) for step in steps):
                             first_word = clock()
                         await hand_on(steps)
@@ -811,14 +887,16 @@ async def answer(
                 results = await _run_calls(
                     request, collected, tooled.toolbox, clock, turn_id, hand_on
                 )
-                # The model that answered, asked again, alone, with what its calls gave.
-                messages: list[Message] = [
-                    *answering.request.messages,
-                    _wrote(collected.written, request.calls),
-                    *results,
-                ]
+                # The model that answered, asked again, alone, with what its calls gave,
+                # fitted to what its room has left.
                 offered = by_name[answering.name].offered
                 tools = () if len(asked) + 1 == STEPS_AT_MOST else answering.request.tools
+                before: list[Message] = [
+                    *answering.request.messages,
+                    _wrote(collected.written, request.calls),
+                ]
+                room = _room_for_results(offered, request.kept, before, tools)
+                messages: list[Message] = [*before, *_fit(results, room, turn_id)]
                 guess = offered.reads(prompt_tokens(messages, tools), signature_tokens(messages))
                 held = await _held_again(open_session, usage, tooled, model, guess, clock, turn_id)
                 if not isinstance(held, Reserved):
@@ -856,7 +934,7 @@ async def answer(
         elif last.finish is not None and not last.calls:
             # A request that finished without a call is the answer, though the turn was
             # halted while its stream was closed: a stop after the last word stops nothing.
-            kept = believed(last.finish.usage, collected.written, last.reserved, f"turn {turn_id}")
+            kept = last.kept
             ending = Ending(
                 "completed",
                 collected.parts,
@@ -868,6 +946,9 @@ async def answer(
                 ),
                 usage=kept,
                 timings=_kept(last.finish.timings, turn_id),
+                # Of a turn that asked again, whose counts are its last request's, which
+                # read the calls and what they gave: what the window's figure is of.
+                first_input_tokens=_first_read(asked),
                 first_word_at=first_word,
                 # Of its first piece, which a turn of several requests had in its first:
                 # what its server had counted then says nothing of its last request.
@@ -960,7 +1041,7 @@ async def answer(
                     answer_id,
                     finished,
                     usage,
-                    _counted_as(asked, collected.parts, ending, turn_id),
+                    _counted_as(asked, collected.parts, ending),
                     ask_for_title=ask_for_title,
                     counted_though_failed=counted_though_failed,
                 )
@@ -1112,6 +1193,123 @@ def _told(text: str) -> str:
     if len(text) <= TOLD_AT_MOST:
         return text
     return f"{text[:TOLD_AT_MOST]}\n{CUT}"
+
+
+def _room_for_results(
+    offered: OfferedModel,
+    kept: Usage | None,
+    before: Sequence[Message],
+    tools: Sequence[ToolSpec],
+) -> int:
+    """How many tokens, by Actio's guess, the results of a request's calls may take
+    together in the next request to `offered`, the model that answered: `ROOM_BY_GUESS`
+    of what is left of its room (`OfferedModel.room`) once `ANSWER_ROOM` is kept for the
+    answer, or a quarter of the room where that is less, and what the next request holds
+    before them; in whole tokens, and none where nothing or less is left.
+
+    What it holds before them is what the request before read and wrote together, by its
+    server's count, `kept`, where its last event came with one that can be right: the
+    server's own count holds what Actio's guess misses most, the tools' descriptions as
+    the model's template writes them. Otherwise Actio's guess at the next request
+    without them: `before`, its messages before them, the last of which is what the
+    model wrote, with `tools`, those it offers, as `offered` reads it."""
+    answer = min(ANSWER_ROOM, offered.room // 4)
+    if kept is not None:
+        holds = kept.input_tokens + kept.output_tokens
+    else:
+        holds = offered.reads(prompt_tokens(before, tools), signature_tokens(before))
+    return max(0, math.floor((offered.room - answer - holds) * ROOM_BY_GUESS))
+
+
+def _fit(results: Sequence[ToolResult], room: int, turn_id: uuid.UUID) -> list[ToolResult]:
+    """What a request's calls gave, fitted to `room` (`_fitted`), with a warning when
+    anything was cut or left out: numbers alone, never a word of a result."""
+    fitted = _fitted(results, room)
+    changed = [after for before, after in zip(results, fitted, strict=True) if after != before]
+    left_out = sum(1 for after in changed if after.content == NO_ROOM)
+    if changed:
+        logger.warning(
+            "turn %s: the results of %d calls were fitted to the %d tokens its model's room"
+            " had left for them: %d cut, %d left out",
+            turn_id,
+            len(results),
+            room,
+            len(changed) - left_out,
+            left_out,
+        )
+    return fitted
+
+
+def _fitted(results: Sequence[ToolResult], room: int) -> list[ToolResult]:
+    """`results`, each as its model is told it in the next request, fitted to `room`
+    tokens by Actio's guess at each one's text (`actio_llm.tokens_in`), in the calls'
+    order and each by its call's id and name: the longer ones that are told take no more
+    than the room the short ones leave. The short ones, and each `NO_ROOM`, are told
+    whatever the room, so that all of them together can pass it. Pure: it awaits nothing,
+    and raises nothing.
+
+    - **All of them within `room`:** each as it is.
+    - **A short one,** `TOLD_AT_LEAST` tokens or fewer, is told whole whatever the room,
+      and taken off what the longer ones may share.
+    - **The longer ones share what is left, equally,** the smallest first: each in turn
+      gets the lesser of its own size and an equal part of what is still left among
+      those not yet given, in the calls' order where two are alike, so that what one
+      doesn't need goes to those that need more. One whose share is its whole size is
+      told whole.
+    - **One cut** is its first characters, the most whose guess is within its share less
+      the guess at `ROOM_CUT`, a blank line and `ROOM_CUT` (`_cut`).
+    - **One whose share is under `TOLD_AT_LEAST`** is told nothing of itself: `NO_ROOM`,
+      whole.
+
+    Whatever the room, none, or less than none, there is one result a call: a guess
+    never refuses a request, and where its server then does, the turn fails as any whose
+    request was too large."""
+    sizes = [tokens_in(result.content) for result in results]
+    if sum(sizes) <= room:
+        return list(results)
+    longer = [at for at, size in enumerate(sizes) if size > TOLD_AT_LEAST]
+    left = room - sum(size for size in sizes if size <= TOLD_AT_LEAST)
+    shares: dict[int, int] = {}
+    # A stable sort: two alike stay in the calls' order.
+    for given, at in enumerate(sorted(longer, key=lambda at: sizes[at])):
+        shares[at] = min(sizes[at], max(left, 0) // (len(longer) - given))
+        left -= shares[at]
+    fitted: list[ToolResult] = []
+    for at, result in enumerate(results):
+        share = shares.get(at, sizes[at])
+        if share == sizes[at]:
+            fitted.append(result)
+        elif share < TOLD_AT_LEAST:
+            fitted.append(replace(result, content=NO_ROOM))
+        else:
+            fitted.append(replace(result, content=_cut(result.content, share)))
+    return fitted
+
+
+def _cut(text: str, share: int) -> str:
+    """`text` cut to `share` tokens by Actio's guess: its first characters, the most whose
+    guess is within `share` less the guess at `ROOM_CUT`, then a blank line and
+    `ROOM_CUT`. Found by halving, since the guess never shrinks as a text grows: as a
+    page's cut is found (`actio.chat.tools`), by bounds of its own."""
+    within = share - tokens_in(ROOM_CUT)
+    kept, past = 0, len(text)
+    while past - kept > 1:
+        middle = (kept + past) // 2
+        if tokens_in(text[:middle]) <= within:
+            kept = middle
+        else:
+            past = middle
+    return f"{text[:kept]}\n\n{ROOM_CUT}"
+
+
+def _first_read(asked: Sequence[_Request]) -> int | None:
+    """What the first of a turn's requests read, by its server's count where that can be
+    right, for a turn that asked its model again (`Ending.first_input_tokens`): `None`
+    for a turn of one request, and where its first count wasn't kept."""
+    first = asked[0].kept
+    if len(asked) == 1 or first is None:
+        return None
+    return first.input_tokens
 
 
 async def _held_again(
@@ -1559,12 +1757,13 @@ class _Counting:
 
 
 def _counted_as(
-    asked: Sequence[_Request], parts: Sequence[Part], ending: Ending, turn_id: uuid.UUID
+    asked: Sequence[_Request], parts: Sequence[Part], ending: Ending
 ) -> list[_Counting]:
     """Each request of a turn that ended as `ending`, as it is counted: one that
-    finished, by what its server counted of it, if that can be right (`believed`), and
-    otherwise by guess, as a completed answer is; one that didn't, the last, as the turn
-    ended. Each with its own parts, its calls and its hold."""
+    finished, by what its server counted of it, if that can be right (`_Request.kept`,
+    judged when its last event came), and otherwise by guess, as a completed answer is;
+    one that didn't, the last, as the turn ended. Each with its own parts, its calls and
+    its hold."""
     counting: list[_Counting] = []
     for number, request in enumerate(asked):
         end = asked[number + 1].begun if number + 1 < len(asked) else len(parts)
@@ -1574,14 +1773,7 @@ def _counted_as(
         elif number == len(asked) - 1 and ending.status == "completed":
             each = replace(ending, parts=written)  # its count is the turn's own
         else:
-            kept = believed(
-                request.finish.usage,
-                written,
-                request.reserved,
-                f"turn {turn_id}",
-                calls=request.calls,
-            )
-            each = Ending("completed", written, usage=kept)
+            each = Ending("completed", written, usage=request.kept)
         counting.append(
             _Counting(request.reserved, each, tuple(request.calls), request.dropped_tokens)
         )

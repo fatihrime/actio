@@ -1176,7 +1176,10 @@ def _ended(running: TurnOut, ended: Ended) -> TurnOut:
             "cached_input_tokens": usage.cached_input_tokens if usage else None,
             "output_tokens": output_tokens,
             "context_tokens": context.tokens_after(
-                ending.parts, input_tokens=input_tokens, output_tokens=output_tokens
+                ending.parts,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                first_input_tokens=ending.first_input_tokens,
             ),
             "load_ms": timings.load_ms if timings else None,
             "prompt_ms": timings.prompt_ms if timings else None,

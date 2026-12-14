@@ -171,6 +171,17 @@ class Turn(Base):
     """Token counts as the provider reported them. Empty when it reported none: a turn
     that was stopped, or failed, usually has none. Empty too when what it reported
     couldn't be right (`actio.chat.answering`)."""
+    first_input_tokens: Mapped[int | None]
+    """What the turn's first request read, by its model's server's count, for a turn
+    that asked its model again after a call of a tool (ADR 0068), whose counts above are
+    its last request's: written with the turn's outcome, beside them, for a completed
+    turn whose first request's count can be right (`actio.chat.answering`). What the
+    conversation takes of the window after it is reckoned from this
+    (`actio.chat.context.tokens_after`): the last request read the calls and what they
+    gave, which don't go back with the next question. Empty while the turn runs, for a
+    turn of one request, for one whose answer was cut at its time, for every other
+    ending, for a turn that was given up on, and for the turns recorded before it was
+    kept."""
     load_ms: Mapped[int | None]
     prompt_ms: Mapped[int | None]
     generation_ms: Mapped[int | None]

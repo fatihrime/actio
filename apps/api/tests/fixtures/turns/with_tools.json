@@ -78,7 +78,7 @@
           "input_tokens": 136,
           "cached_input_tokens": 0,
           "output_tokens": 9,
-          "context_tokens": 145,
+          "context_tokens": 119,
           "load_ms": null,
           "prompt_ms": null,
           "generation_ms": null,

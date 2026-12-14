@@ -3798,11 +3798,14 @@ export interface components {
              *     `answered_by`, the conversation takes after this turn: what the model was shown, and
              *     the words it answered with. What it only thought isn't kept for the next question,
              *     and isn't counted: where it thought and then answered, the words' share of what it
-             *     wrote is a guess, by characters. For an answer that used the chat's tools, it is of
-             *     the last time the model was asked: what it was shown then, its calls and what they
-             *     gave among it, and the words it wrote after them. Empty while the turn runs, and
-             *     when the model's server counted nothing, as for a stopped or failed turn, or one
-             *     whose answer was cut at its time.
+             *     wrote is a guess, by characters. For an answer that used the chat's tools, it is
+             *     what the model was shown the first time it was asked, and the words it answered
+             *     with: its calls of tools and what they gave aren't kept for the next question, and
+             *     aren't counted. Where the model's server said no count of that first time that can
+             *     be right, and for such answers recorded before this was kept, it is of the last time
+             *     the model was asked, their calls and what they gave among it. Empty while the turn
+             *     runs, and when the model's server counted nothing, as for a stopped or failed turn,
+             *     or one whose answer was cut at its time.
              */
             context_tokens: number | null;
             /** Load Ms */

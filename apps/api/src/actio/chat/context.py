@@ -22,7 +22,7 @@ from datetime import datetime
 from actio.chat.models import Message
 from actio.chat.parts import Part, ReasoningPart, TextPart, from_stored
 from actio.knowledge.search import Found, Outline
-from actio_llm import Assistant, System, User
+from actio_llm import Assistant, System, User, tokens_in
 from actio_llm import Message as ModelMessage
 
 NO_TOOLS = (
@@ -380,14 +380,19 @@ def asked_in(parts: Sequence[Part]) -> str:
 
 
 def tokens_after(
-    answer: Sequence[Part], *, input_tokens: int | None, output_tokens: int | None
+    answer: Sequence[Part],
+    *,
+    input_tokens: int | None,
+    output_tokens: int | None,
+    first_input_tokens: int | None = None,
 ) -> int | None:
     """About how many tokens of its model's context window a conversation takes after a
     turn: what the model was shown, and of what it wrote, what goes back to a model with
     the next question. `answer` is what the turn wrote, as the parts of its answer, and
-    empty when it wrote nothing; the two counts are its model server's.
+    empty when it wrote nothing; the counts are its model server's.
 
-    - Either count missing: nothing. A stopped or failed turn has none.
+    - Either of `input_tokens` and `output_tokens` missing: nothing. A stopped or failed
+      turn has none.
     - Nothing of the answer goes back (`for_model` sends it no more): what was shown.
     - Its words go back, and it thought nothing: what was shown, and all it wrote.
     - It thought, and its words go back: what was shown, and the words' share of what
@@ -400,33 +405,54 @@ def tokens_after(
     conversation takes".
 
     The two counts of a turn that asked its model again after a call of a tool are its
-    last request's (ADR 0068), which was shown the calls and what they gave, and what
-    the model wrote before them. So the share is taken of what that request wrote alone,
-    the parts after the answer's last call: an earlier request's thought is no part of
-    what the last one wrote.
+    last request's (ADR 0068), which read the calls and what they gave, though neither
+    goes back with the next question: so the figure of such a turn is reckoned from what
+    its first request read, `first_input_tokens`, which holds no call (ADR 0068,
+    revision of 2026-12-14). Nothing of the answer goes back: that alone. Otherwise
+    that, Actio's guess at the words the earlier requests wrote, the text parts before
+    the answer's last call, joined, which go back too, and what the rule above adds of
+    what the last request wrote, the parts after that call: all `output_tokens` where it
+    thought nothing, the words' share of them where it thought, and nothing where it
+    wrote no words there. Without `first_input_tokens`, for a turn of one request, one
+    whose first count wasn't kept, and the turns recorded before it was, the rule above
+    is taken of the last request alone, `input_tokens` and the parts after the last
+    call: an earlier request's thought is no part of what the last one wrote.
     """
     if input_tokens is None or output_tokens is None:
         return None
-    answer = _after_the_calls(answer)
-    said = _goes_back(answer)
+    before, after = _at_the_last_call(answer)
+    if first_input_tokens is None:
+        return input_tokens + _written_back(after, output_tokens)
+    if _goes_back(answer) is None:
+        return first_input_tokens
+    earlier = "".join(part.text for part in before if isinstance(part, TextPart))
+    return first_input_tokens + tokens_in(earlier) + _written_back(after, output_tokens)
+
+
+def _written_back(written: Sequence[Part], output_tokens: int) -> int:
+    """Of `output_tokens`, what a request wrote, `written`, the tokens that go back to a
+    model with the next question: none where nothing of it goes back, all of them where
+    it thought nothing, and otherwise the words' share by characters, rounded."""
+    said = _goes_back(written)
     if said is None:
-        return input_tokens
-    thought = sum(len(part.text) for part in answer if isinstance(part, ReasoningPart))
+        return 0
+    thought = sum(len(part.text) for part in written if isinstance(part, ReasoningPart))
     if thought == 0:
-        return input_tokens + output_tokens
+        return output_tokens
     # A share below one, rounded: never more than all that was written.
-    return input_tokens + round(output_tokens * len(said) / (len(said) + thought))
+    return round(output_tokens * len(said) / (len(said) + thought))
 
 
-def _after_the_calls(parts: Sequence[Part]) -> Sequence[Part]:
-    """The parts of an answer after its last call of a tool: what the turn's last request
-    wrote, for a turn that completed, whose last request made no call. All of them for an
-    answer without a call."""
+def _at_the_last_call(parts: Sequence[Part]) -> tuple[Sequence[Part], Sequence[Part]]:
+    """The parts of an answer before its last call of a tool, and after it: what its
+    earlier requests wrote, and what its last request wrote, for a turn that completed,
+    whose last request made no call. None before, and all of them after, for an answer
+    without a call."""
     last = max(
         (at for at, part in enumerate(parts) if not isinstance(part, TextPart | ReasoningPart)),
         default=-1,
     )
-    return parts[last + 1 :]
+    return parts[: max(last, 0)], parts[last + 1 :]
 
 
 def _goes_back(parts: Sequence[Part]) -> str | None:
