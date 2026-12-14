@@ -155,6 +155,29 @@ def test_ollamas_address_is_a_server_not_a_path_on_one(url: str) -> None:
 
 
 @pytest.mark.usefixtures("stores")
+def test_there_is_no_web_search_unless_the_settings_say_where_it_is(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`compose.yaml` tells the API where its SearXNG is, and `make dev` where the port
+    that publishes it is (ADR 0070)."""
+    monkeypatch.delenv("ACTIO_SEARXNG_URL", raising=False)  # a developer's shell may say it
+    assert Settings().searxng_url is None
+
+    monkeypatch.setenv("ACTIO_SEARXNG_URL", "http://searxng:8080")
+
+    assert Settings().searxng_url == "http://searxng:8080"
+
+
+@pytest.mark.usefixtures("stores")
+@pytest.mark.parametrize(
+    "url", ["searxng:8080", "searxng", "ftp://searxng:8080", "http://searxng:8080/search", ""]
+)
+def test_the_web_searchs_address_is_a_server_not_a_path_on_one(url: str) -> None:
+    with pytest.raises(ValidationError, match="searxng_url"):
+        Settings(searxng_url=url)
+
+
+@pytest.mark.usefixtures("stores")
 def test_the_worker_touches_no_file_unless_it_is_told_where(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

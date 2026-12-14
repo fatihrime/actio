@@ -8,9 +8,12 @@ The models are `ScriptedModel`s of a `lineup`, each request playing a script of 
 the tools are the test's own, in a toolbox the app is started with: one that looks a
 word up, one that says as many tokens as it is asked to, and others that refuse, fail,
 take their time or wait for the test; and the shipped `read_page`, through a fetcher with
-the seams of `test_fetching.py`.
-What the shipped tools, `current_time` and `read_page`, say is in `test_tools.py`; the
-stream of a turn that calls the first, recorded, in `test_turn_fixtures.py`.
+the seams of `test_fetching.py`, and `search_web`, through a searcher whose transport
+answers in SearXNG's form, as `test_searching.py` writes it, or, where the app makes the
+shipped tools itself from its settings, a server of the test's own.
+What the shipped tools, `current_time`, `read_page` and `search_web`, say is in
+`test_tools.py`; the stream of a turn that calls the first, recorded, in
+`test_turn_fixtures.py`.
 """
 
 import asyncio
@@ -25,6 +28,7 @@ import httpx
 import pytest
 from apps.api.tests.test_fetching import Names, Network, answer, no_way_out, serving
 from apps.api.tests.test_search import a_document
+from apps.api.tests.test_searching import Answering, found, json_answer
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from valkey.asyncio import Valkey
@@ -32,10 +36,19 @@ from valkey.asyncio import Valkey
 from actio.catalog import Catalog, Gate
 from actio.chat import answering, context, conversations, tools, turns
 from actio.chat.models import Conversation, Turn
-from actio.chat.tools import NOT_FETCHED, CurrentTime, Ran, ReadPage, Toolbox, ToolError
+from actio.chat.tools import (
+    NOT_FETCHED,
+    CurrentTime,
+    Ran,
+    ReadPage,
+    SearchWeb,
+    Toolbox,
+    ToolError,
+)
 from actio.core.budget import Budgets
 from actio.core.fetching import Fetcher, Why
 from actio.core.ids import new_id
+from actio.core.searching import Searcher
 from actio.core.settings import Settings
 from actio.usage.limits import UsageLimits, UsageUnavailableError, held_for_prompt
 from actio.usage.models import Uncounted, UsageEntry
@@ -1182,6 +1195,150 @@ async def test_a_call_of_read_page_for_an_address_inside_ends_in_its_sentence(
         "errorText": said,
     }
     assert turn_of(response)["status"] == "completed"
+
+
+# --- The shipped tool that searches the web -------------------------------------------
+
+
+SHOP = [
+    {
+        "url": "https://velora.example/saddles",
+        "title": "Saddles | Velora Cycles",
+        "content": "A saddle is the seat of a bicycle.",
+    },
+    {"url": "https://velora.example/bells", "title": "Bells | Velora Cycles", "content": ""},
+]
+"""What a search finds, in SearXNG's form: two results of a fictional shop, the second
+without an excerpt."""
+
+TOLD_OF_THE_SHOP = (
+    "Search results for: velora saddles\n\n"
+    "1. Saddles | Velora Cycles\nhttps://velora.example/saddles\n"
+    "A saddle is the seat of a bicycle.\n\n"
+    "2. Bells | Velora Cycles\nhttps://velora.example/bells"
+)
+"""What `search_web` tells the model of it."""
+
+SHOWN_OF_THE_SHOP = {
+    "query": "velora saddles",
+    "results": [
+        {"url": "https://velora.example/saddles", "title": "Saddles | Velora Cycles"},
+        {"url": "https://velora.example/bells", "title": "Bells | Velora Cycles"},
+    ],
+}
+"""What it shows, and the call's part keeps."""
+
+
+async def test_a_call_of_search_web_tells_the_model_the_results_and_keeps_their_addresses(
+    started: Any, lineup: Any
+) -> None:
+    """Through the shipped tools, with a searcher whose transport answers in SearXNG's
+    form: the model is offered the three, asked again with what the tool told it, and the
+    call's part keeps what is shown of it, the query and each result's address and title,
+    in the stream and in what is kept."""
+    model = lineup.add(
+        "standard",
+        calling("search_web", {"query": " velora\n saddles "}),
+        CALLED,
+        later=[[TextDelta(WORDS), ANSWERED]],
+    )
+    transport = Answering(json_answer(found(SHOP)))
+    searcher = Searcher("http://searxng:8080", transport=lambda: transport)
+    fetcher = Fetcher(resolve=Names(), transport=no_way_out)
+    chat = await started(lineup.catalog(), *tools.shipped(fetcher, searcher))
+
+    response = await chat.ask("Which saddles does Velora sell?")
+
+    assert model.requests[0].tools == (CurrentTime.spec, ReadPage.spec, SearchWeb.spec)
+    [asked] = transport.asked
+    assert asked.url.params["q"] == "velora saddles"
+    assert model.requests[1].messages[-1] == ToolResult("call_1", "search_web", TOLD_OF_THE_SHOP)
+    assert tool_chunks(response) == [
+        {
+            "type": "tool-input-available",
+            "toolCallId": "call-0",
+            "toolName": "search_web",
+            "input": {"query": " velora\n saddles "},
+            "dynamic": True,
+        },
+        {
+            "type": "tool-output-available",
+            "toolCallId": "call-0",
+            "output": SHOWN_OF_THE_SHOP,
+            "dynamic": True,
+        },
+    ]
+    assert (await chat.read())["messages"][1]["parts"][0] == {
+        "type": "dynamic-tool",
+        "toolCallId": "call-0",
+        "toolName": "search_web",
+        "state": "output-available",
+        "input": {"query": " velora\n saddles "},
+        "output": SHOWN_OF_THE_SHOP,
+    }
+    assert turn_of(response)["status"] == "completed"
+
+
+def searched_at(server_port: int, settings: Settings) -> Settings:
+    """`settings` with the web search at a server of the test's own."""
+    return settings.model_copy(update={"searxng_url": f"http://127.0.0.1:{server_port}"})
+
+
+async def test_the_app_asks_the_web_search_its_settings_name_for_the_shipped_tool(
+    start_app: Any, settings: Settings, migrated: str, lineup: Any
+) -> None:
+    """Made without a toolbox, as the API's process makes it, the app offers the shipped
+    tools, `search_web` third, which asks the SearXNG at the address the settings name:
+    here a server of the test's own, which answers in its form."""
+    assert migrated
+    model = lineup.add(
+        "standard",
+        calling("search_web", {"query": "velora saddles"}),
+        CALLED,
+        later=[[TextDelta(WORDS), ANSWERED]],
+    )
+    body = json.dumps(found(SHOP)).encode()
+    async with serving(answer(200, ("Content-Type", "application/json"), body=body)) as server:
+        browser = await start_app(searched_at(server.port, settings), catalog=lineup.catalog())
+        await browser.post("/api/session/guest")
+
+        response = await Chat(browser).ask()
+
+    assert model.requests[0].tools == (CurrentTime.spec, ReadPage.spec, SearchWeb.spec)
+    [asked] = server.asked
+    assert asked.target.startswith("/search?q=velora+saddles&format=json")
+    assert model.requests[1].messages[-1] == ToolResult("call_1", "search_web", TOLD_OF_THE_SHOP)
+    assert turn_of(response)["status"] == "completed"
+
+
+async def test_the_app_offers_no_web_search_where_its_settings_name_none(
+    start_app: Any, settings: Settings, migrated: str, lineup: Any
+) -> None:
+    assert migrated
+    model = lineup.add("standard", TextDelta(WORDS), ANSWERED)
+    unsearched = settings.model_copy(update={"searxng_url": None})
+    browser = await start_app(unsearched, catalog=lineup.catalog())
+    await browser.post("/api/session/guest")
+
+    await Chat(browser).ask()
+
+    assert model.requests[0].tools == (CurrentTime.spec, ReadPage.spec)
+
+
+async def test_a_toolbox_the_app_is_handed_is_offered_whatever_the_settings_say(
+    start_app: Any, settings: Settings, migrated: str, lineup: Any
+) -> None:
+    """As every test hands one: the settings' search is the shipped toolbox's alone."""
+    assert migrated
+    model = lineup.add("standard", TextDelta(WORDS), ANSWERED)
+    browser = await start_app(
+        searched_at(1, settings), catalog=lineup.catalog(), toolbox=Toolbox([LookUp()])
+    )
+    await browser.post("/api/session/guest")
+
+    await Chat(browser).ask()
+
+    assert model.requests[0].tools == (LookUp.spec,)
 
 
 async def test_a_tools_name_as_the_model_wrote_it_is_kept_made_storable_and_cut(

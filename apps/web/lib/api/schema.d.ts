@@ -3899,9 +3899,11 @@ export interface components {
             thinking: boolean;
             /**
              * Tools
-             * @description Let the model use the chat's tools for this answer, if it can. Today there are two:
-             *     one tells the current date and time in a time zone, and one reads the web page at an
-             *     address and gives the model the first part of its text. The model calls a tool when it
+             * @description Let the model use the chat's tools for this answer, if it can. Today there are two,
+             *     and a third where the installation has a web search: one tells the current date and
+             *     time in a time zone, one reads the web page at an address and gives the model the
+             *     first part of its text, and one searches the web and gives the model the first
+             *     results, each with its title, address and an excerpt. The model calls a tool when it
              *     chooses to; the server runs it, and asks the model again with what it gave: the model
              *     is asked five times in one answer at the most, the last time without tools. Each call
              *     is a part of the answer, and each time the model is asked costs credits, as a

@@ -10,12 +10,14 @@ told, and the person shown: never what the model wrote.
 
 The tools on offer are a `Toolbox`, by name, built once when the app is made, and handed
 to the routes as the catalog is (`actio.api.dependencies.Tools`), so that a test puts
-tools of its own in. The shipped one holds `current_time` and `read_page` (`shipped`).
+tools of its own in. The shipped one holds `current_time` and `read_page`, and
+`search_web` where the installation has a web search (`shipped`).
 
 How a turn offers them, runs a call, and what it does with what a tool gives or raises,
-are `actio.chat.answering`'s: nothing here counts or logs anything, and the one limit is
-`read_page`'s own, on how many pages are read at once in the whole installation
-(`FETCHES_AT_ONCE`). Adding a tool is one class here, with the three of its `spec` and
+are `actio.chat.answering`'s: nothing here counts or logs anything, and the only limits
+are `read_page`'s own and `search_web`'s, on how many pages are read and how many
+searches are made at once in the whole installation (`FETCHES_AT_ONCE`,
+`SEARCHES_AT_ONCE`). Adding a tool is one class here, with the three of its `spec` and
 its `run`, and a place in `shipped`.
 """
 
@@ -26,8 +28,9 @@ from datetime import UTC, datetime, tzinfo
 from typing import Any, Protocol
 from zoneinfo import ZoneInfo
 
-from actio.core import pages
+from actio.core import pages, searching
 from actio.core.fetching import Fetched, Fetcher, NotFetchedError, Why
+from actio.core.searching import NotSearchedError, Result, Searcher
 from actio_llm import ToolSpec, tokens_in
 
 
@@ -47,8 +50,9 @@ class Ran:
     told: str
     """What the model is told: text, which goes back to it as the call's result."""
     shown: Mapping[str, Any] = field(hash=False)
-    """What is shown and kept of it: a small JSON object, a few hundred characters at the
-    most, which the page draws. Never the text the model was told."""
+    """What is shown and kept of it: a small JSON object, a few kilobytes at the most, as
+    five results of a search at their bounds, which the page draws. Never the text the
+    model was told."""
 
 
 class Tool(Protocol):
@@ -343,7 +347,133 @@ def _kept(text: str) -> int:
     return within
 
 
-def shipped(fetcher: Fetcher) -> Toolbox:
-    """The tools a turn may offer, as Actio ships them: `current_time`, and `read_page`,
-    which reads through `fetcher`."""
-    return Toolbox([CurrentTime(), ReadPage(fetcher)])
+SEARCHES_AT_ONCE = 2
+"""How many calls of `search_web` search at once, in the whole installation, whoever
+asked: every search is three requests to search engines from the installation's
+address, and an engine that is asked too often answers with a CAPTCHA, and is then left
+out for an hour. A later call waits for a place, inside the 20 s its turn gives a
+tool."""
+
+QUERY_AT_MOST = 400
+"""How many characters of a query are searched for at the most, once its white space is
+run together."""
+
+SEARCHES_THE_WEB = (
+    "Searches the web and gives the first results: each one's title, address and a short"
+    " excerpt. Use it when a question needs something recent, or something you don't know,"
+    " or asks you to search. To read a result's page, call read_page with its address."
+)
+"""How `search_web` is described to a model, in the words that were measured (ADR 0070),
+on the shipped model, offered the three tools and a search that answered from results
+gathered once: 22 of 24 questions that ask for a search or need something recent
+brought the search, 17 of them a read of a result's page after it, every such page but
+one, which its question named, by a result's address to the character; and none of 45
+ordinary questions brought a call. Without "or something you don't know" and the last
+sentence, 18 of the 24 brought the search."""
+
+NO_QUERY = "Give what to search for as query."
+"""What `search_web` says of a call without a query it can take."""
+
+NO_RESULTS = "No results were found for that search."
+"""What `search_web` tells the model of a search that found nothing: a result, not an
+error. Told it, the shipped model answered that nothing was found, 4 times of 4 (ADR
+0070)."""
+
+NOT_SEARCHED: Mapping[searching.Why, str] = {
+    searching.Why.AWAY: (
+        "The web search isn't answering now. Say that you couldn't search, and answer from"
+        " what you know if you can."
+    ),
+    searching.Why.NOT_A_SEARCH: (
+        "The web search isn't answering now. Say that you couldn't search, and answer from"
+        " what you know if you can."
+    ),
+    searching.Why.NO_ENGINE: (
+        "The search engines aren't answering now. Say that you couldn't search, and answer"
+        " from what you know if you can."
+    ),
+}
+"""What `search_web` says of a search that gave no results for a reason, by why: one
+text a kind, which quotes nothing of the query or of what came, in the words that were
+measured (ADR 0070). Its second sentence is for the model, and a person who is shown a
+call's error reads it too. Told the first sentence alone, the shipped model said that
+the search couldn't be made in 6 of 13 answers, and in the others read a page it knew
+or made up, or answered as if a search had found nothing; told both, in 12 of 15, and
+it read no page."""
+
+
+class SearchWeb:
+    """`search_web`: the first results of a query a model gives, asked of the
+    installation's SearXNG through `actio.core.searching.Searcher` (ADR 0070).
+
+    The query has its white space run together, and is cut at `QUERY_AT_MOST`
+    characters. A call waits for one of `SEARCHES_AT_ONCE` places, kept by the instance
+    for the whole installation, which comes back whatever ends the call. It tells the
+    model `Search results for: <the query>`, then for each result a blank line, its
+    number and its title, its address on a line of its own, and its excerpt on the next
+    when there is one; or `NO_RESULTS`. And it shows `{"query": …, "results": [{"url": …,
+    "title": …}, …]}`: the excerpts never.
+
+    What it can't do is its `ToolError`, each a constant sentence that quotes nothing of
+    the query or of what came: `NO_QUERY`, and `NOT_SEARCHED` by why. It writes no log
+    line, and reads no `now`."""
+
+    spec = ToolSpec(
+        name="search_web",
+        description=SEARCHES_THE_WEB,
+        parameters={
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": (
+                        "What to search for, as you would type it into a search engine."
+                    ),
+                }
+            },
+            "required": ["query"],
+        },
+    )
+
+    def __init__(self, searcher: Searcher) -> None:
+        self._searcher = searcher
+        self._places = asyncio.Semaphore(SEARCHES_AT_ONCE)
+
+    async def run(self, arguments: Mapping[str, Any], *, now: datetime) -> Ran:  # noqa: ARG002 - a tool's, which this one doesn't read
+        query = arguments.get("query")
+        if not isinstance(query, str) or not query.strip():
+            raise ToolError(NO_QUERY)
+        # No space at the cut's end: a query cut after a word's space would end in one.
+        query = " ".join(query.split())[:QUERY_AT_MOST].rstrip()
+        async with self._places:
+            try:
+                results = await self._searcher.search(query)
+            except NotSearchedError as error:
+                raise ToolError(NOT_SEARCHED[error.why]) from None
+        return _found(query, results)
+
+
+def _found(query: str, results: tuple[Result, ...]) -> Ran:
+    """What `search_web` tells and shows of what `query` found: see `SearchWeb`."""
+    shown = {
+        "query": query,
+        "results": [{"url": result.url, "title": result.title} for result in results],
+    }
+    if not results:
+        return Ran(NO_RESULTS, shown)
+    told = f"Search results for: {query}"
+    for number, result in enumerate(results, start=1):
+        told += f"\n\n{number}. {result.title}\n{result.url}"
+        if result.excerpt:
+            told += f"\n{result.excerpt}"
+    return Ran(told, shown)
+
+
+def shipped(fetcher: Fetcher, searcher: Searcher | None = None) -> Toolbox:
+    """The tools a turn may offer, as Actio ships them: `current_time`; `read_page`,
+    which reads through `fetcher`; and, given a `searcher`, `search_web`, which asks it.
+    In that order."""
+    offered: list[Tool] = [CurrentTime(), ReadPage(fetcher)]
+    if searcher is not None:
+        offered.append(SearchWeb(searcher))
+    return Toolbox(offered)

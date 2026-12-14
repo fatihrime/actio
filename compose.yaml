@@ -1,12 +1,14 @@
 # The whole stack in containers, shaped like production: `make up` serves it at
 # http://localhost:8080. `make dev` adds compose.dev.yaml and runs only Postgres,
-# Valkey and Caddy here, with the API and the web app native.
+# Valkey, SearXNG and Caddy here, with the API and the web app native.
 # See docs/adr/0004-local-development-stack.md and 0005-container-images.md.
 #
 # Rules, checked by deploy/tests/test_compose_policy.py:
 #   - only Caddy publishes a port, on 127.0.0.1;
 #   - every image is pinned by digest, or built from Dockerfiles whose base images are;
 #   - the data services sit only on the internal network;
+#   - the web search, SearXNG, is reached by the API alone, and reaches the web through
+#     a network of its own;
 #   - every container runs as a non-root user, read-only, without Linux capabilities,
 #     with a memory limit and a health check. A job that runs once and exits, such as
 #     `migrate`, has no health check: what depends on it waits for it to succeed;
@@ -135,8 +137,11 @@ services:
     tmpfs: [/tmp]
     environment:
       <<: [*api-stores, *ollama, *cloud-keys]
-      # Only Caddy and the web app can reach the API here, so trust the client address
-      # and scheme that Caddy forwards.
+      # No client can reach the API here but through Caddy, so trust the client address
+      # and scheme that Caddy forwards. What shares a network with it besides Caddy and
+      # the web app is the stack's own: the data services, the worker, and since ADR 0070
+      # SearXNG, a program of another project's with a way out of its own, which could
+      # ask the API directly, and name any address as a client's, if it were taken over.
       ACTIO_FORWARDED_ALLOW_IPS: "*"
       # The address people open in their browser. Set ACTIO_PUBLIC_URL in .env when
       # Actio is served under another name, such as https://chat.example.com.
@@ -150,7 +155,11 @@ services:
       ACTIO_LIMIT_TURNS_PER_USER:
       ACTIO_LIMIT_WARM_UPS_PER_USER:
       ACTIO_LIMIT_UPLOADS_PER_USER:
-    networks: [edge, backend, models]
+      # The web search the chat's tool asks: SearXNG, below, by its name on `search`.
+      # Nothing waits for it: the API starts and is ready without it, and a search while
+      # it is away is answered as one the search couldn't make.
+      ACTIO_SEARXNG_URL: http://searxng:8080
+    networks: [edge, backend, models, search]
     mem_limit: 512m
     # Told to stop, the API first lets the answers that are being written come to an
     # end: they get 15 seconds, and what is unfinished then is halted and recorded as
@@ -241,6 +250,43 @@ services:
       timeout: 3s
       retries: 10
 
+  # The web search: SearXNG, a metasearch engine, which asks a few search engines for the
+  # chat's tool `search_web` and answers what they found, as JSON. It is a program of its
+  # own, under the AGPL: its project's image, pulled by digest and run unmodified, and
+  # spoken to over its HTTP API alone (THIRD_PARTY_NOTICES.md). Only the API reaches it,
+  # on `search`; it reaches the search engines through `outward`, its alone. See
+  # docs/adr/0070-the-chats-tool-that-searches-the-web-through-a-searxng-beside-actio.md.
+  searxng:
+    image: searxng/searxng:2026.12.12-24d2ed53d@sha256:2c7656ab9a5f6d50783c9345174d126c070de859ac784045b603b90db7effcd0
+    <<: *hardening
+    user: "977:977" # the image's own user, searxng: the image itself starts as root
+    # SearXNG won't start with the secret its defaults hold, and reads another from
+    # SEARXNG_SECRET. Nothing of Actio's uses what it signs, the answers in JSON alone
+    # are read: so it makes one of its own at each start, and .env holds none. Then the
+    # image's own entrypoint runs, as the image has it.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - 'SEARXNG_SECRET="$$(head -c 32 /dev/urandom | base64 | tr -dc a-zA-Z0-9)" exec /usr/local/searxng/entrypoint.sh'
+    # The image declares its folders of settings and of cache volumes: each is in memory
+    # here, its user's own, so that the read-only root holds, its user can write in them,
+    # and Docker makes no volume of its own there.
+    tmpfs:
+      - /etc/searxng:uid=977,gid=977,mode=700
+      - /var/cache/searxng:uid=977,gid=977,mode=700
+      - /tmp
+    volumes:
+      # Actio's settings for it: which engines, JSON alone, no limiter. A change takes
+      # effect when the container is started again.
+      - ./deploy/searxng/settings.yml:/etc/searxng/settings.yml:ro
+    networks: [search, outward]
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
   valkey:
     image: valkey/valkey:9.1.3-alpine@sha256:bf09d58e96d6b4524a15396b65b242bbe18beebbcc15a04d8ee75ddac62fae0b
     <<: *hardening
@@ -275,6 +321,9 @@ networks:
   backend:
     internal: true # no route out: only the API, migrate and the worker reach the data
   models: {} # the way out to the models' servers, such as Ollama: the API and the worker
+  search:
+    internal: true # no route out: the API and SearXNG alone
+  outward: {} # SearXNG's way out to the search engines: SearXNG alone
 
 volumes:
   postgres-data:

@@ -6,7 +6,10 @@
 // showing the words after the call, which the stored answer keeps as a part of its own.
 // And the tool that reads a web page (ADR 0069), asked for the stack's own entry point:
 // the API's fetcher, in its container, refuses the address as one inside, and the model
-// is told so in the tool's words. Nothing here reaches the web.
+// is told so in the tool's words. And the tool that searches the web (ADR 0070), asked
+// of the stack's own SearXNG, whose way out is internal there: it answers that none of
+// its search engines did, and the model is told so in the tool's words. Nothing here
+// reaches the web.
 // The rule's variants are the API's tests (apps/api/tests/test_turns_tools_api.py,
 // test_tools.py) and the component tests' (components/chat/tools.test.tsx).
 import type { Page } from "@playwright/test";
@@ -123,4 +126,59 @@ test("an answer whose model asked to read the stack's own address shows the tool
       errorText: INSIDE_SAID,
     }),
   ]);
+});
+
+/** What the tool says when no search engine answered, as the stack's SearXNG, cut off
+ * from the web, says of every search (`NOT_SEARCHED` in
+ * apps/api/src/actio/chat/tools.py). */
+const NO_ENGINE_SAID =
+  "The search engines aren't answering now. Say that you couldn't search, and answer from what you know if you can.";
+
+/** The calls of tools the last answer of the stored conversation `conversation` keeps. */
+async function storedCalls(
+  page: Page,
+  conversation: string,
+): Promise<StoredCall[]> {
+  const read = await page.request.get(`/api/conversations/${conversation}`);
+  expect(read.status()).toBe(200);
+  const stored = (await read.json()) as {
+    messages: { parts: StoredCall[] }[];
+  };
+  return (stored.messages.at(-1)?.parts ?? []).filter(
+    (part) => part.type === "dynamic-tool",
+  );
+}
+
+test("an answer whose model searched the web, which no engine answered, shows the tool's words", async ({
+  chat,
+  page,
+}) => {
+  await chat.open();
+  await expect(chat.box).toBeVisible(); // the page has its session
+  const asked = await askWithTools(
+    page,
+    '[[call: search_web {"query": "velora cycles"}]] Who sells Velora bicycles?',
+  );
+  expect(asked.status).toBe(200);
+
+  // The call was made, of the tool the stack offers: an installation without it would
+  // keep the call too, in the loop's own words.
+  const calls = await storedCalls(page, asked.conversation);
+  expect(calls.map((call) => call.toolName)).toEqual(["search_web"]);
+  expect(calls).toEqual([
+    expect.objectContaining({
+      state: "output-error",
+      input: { query: "velora cycles" },
+      errorText: NO_ENGINE_SAID,
+    }),
+  ]);
+
+  await chat.open(`/c/${asked.conversation}`);
+
+  await expect(chat.answers).toHaveCount(1);
+  await expect(chat.answers).toHaveText(`Echo: ${NO_ENGINE_SAID}`);
+  await chat.answered();
+  await expect(page.getByRole("button", { name: "Try again" })).toHaveCount(0);
+  const turn = await lastTurn(page);
+  expect([turn.status, turn.error]).toEqual(["completed", null]);
 });

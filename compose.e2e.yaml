@@ -104,3 +104,8 @@ networks:
   # way out, and the worker reaches the fake and nothing else.
   models:
     internal: true
+  # SearXNG's way out to the search engines, internal here too: the stack's SearXNG asks
+  # no engine, and answers every search that none of them answered. Nothing of the end-to-
+  # end tests reaches the web.
+  outward:
+    internal: true

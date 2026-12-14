@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs a command with the settings a natively running API needs in `make dev`: the
-# addresses of the Postgres and Valkey containers, which compose.dev.yaml publishes on
-# 127.0.0.1, with the passwords from .env.
+# addresses of the Postgres, Valkey and SearXNG containers, which compose.dev.yaml
+# publishes on 127.0.0.1, with the passwords from .env.
 # Usage: scripts/with-dev-env.sh COMMAND [ARGS...]
 set -euo pipefail
 
@@ -18,6 +18,8 @@ set +a
 
 export ACTIO_DATABASE_URL="postgresql://actio:${POSTGRES_PASSWORD}@127.0.0.1:${ACTIO_POSTGRES_PORT:-5432}/actio"
 export ACTIO_VALKEY_URL="valkey://:${VALKEY_PASSWORD}@127.0.0.1:${ACTIO_VALKEY_PORT:-6379}/0"
+# The web search the chat's tool asks.
+export ACTIO_SEARXNG_URL="http://127.0.0.1:${ACTIO_SEARXNG_PORT:-8088}"
 # The address the browser uses, through Caddy.
 export ACTIO_PUBLIC_URL="http://localhost:${ACTIO_HTTP_PORT:-8080}"
 exec "$@"

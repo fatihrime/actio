@@ -64,20 +64,33 @@ place (ADR 0068).
 """
 
 TOOLS = (
-    "You have the tools listed with this conversation, and no others: no web search, no way "
-    "to run code. Call a tool only when the question needs what it gives, and answer "
-    "everything else from what you know, without a tool. If asked for something no tool of "
-    "yours does, say that you can't, and answer from what you know."
+    "You have the tools listed with this conversation, and no others: no way to run code. "
+    "Call a tool only when the question needs what it gives, and answer everything else "
+    "from what you know, without a tool. If asked for something no tool of yours does, say "
+    "that you can't, and answer from what you know."
 )
 """What a model offered the chat's tools is told in the place of `NO_TOOLS`, the
 paragraph before it as it was (ADR 0068). It no longer says "no browser": a tool reads a
-web page (ADR 0069). It still says "no web search", and is measured again when a tool
-searches the web.
+web page (ADR 0069); nor "no web search": a tool searches the web (ADR 0070). It names
+nothing a tool does, so that it is one paragraph whether or not the installation has a
+search, in the words that were measured (ADR 0070).
 
-Measured on the shipped model, `qwen3.5:4b-q4_K_M` on Ollama 0.40, offered `current_time`
-and `read_page`, with reasoning off: none of 15 ordinary questions brought a call, each
-of 3 about the time brought `current_time`, and of 16 questions that name an address,
-asked three times over, 46 of 48 brought `read_page`. The first event of an ordinary
+Measured as it is on the shipped model, `qwen3.5:4b-q4_K_M` on Ollama, with reasoning
+off, offered `current_time`, `read_page` and `search_web`: none of 45 ordinary questions
+brought a call, three runs of 15, where a first run of them had brought two; each of 3
+about the time brought `current_time`; 5 of 6 that name an address brought `read_page`;
+and 22 of 24 that ask for a search or need something recent brought `search_web`. The
+first event of an ordinary answer came after 1.24 s, its prompt 664 tokens by the
+server's count. Offered the two tools without the search, the 3 about the time and 5 of
+the 6 with an address called their tool as before, and questions that ask for a search
+brought made-up addresses, as they had with "no web search" in it (ADR 0070 has the
+figures).
+
+Before the search, told the paragraph with "no web search", measured on the shipped
+model, `qwen3.5:4b-q4_K_M` on Ollama 0.40, offered `current_time` and `read_page`, with
+reasoning off: none of 15 ordinary questions brought a call, each of 3 about the time
+brought `current_time`, and of 16 questions that name an address, asked three times
+over, 46 of 48 brought `read_page`. The first event of an ordinary
 answer came after 1.3 s, its prompt 534 tokens by the server's count, where it is 433
 with `current_time` alone and 105 without tools. A paragraph that names nothing the
 model lacks, "…and no others. Call a tool only when…", which a tool that searches the

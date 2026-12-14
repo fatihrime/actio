@@ -35,6 +35,7 @@ from actio.chat.tools import Toolbox
 from actio.core import alive
 from actio.core.fetching import Fetcher
 from actio.core.resources import Resources, open_resources
+from actio.core.searching import Searcher
 from actio.core.settings import Settings
 from actio.core.signals import on_stop_signal
 from actio.identity.passwords import Passwords
@@ -95,7 +96,8 @@ def create_app(
     of their own. Without them, the models file and the plans file are read when the app
     starts, and a mistake in either stops the app from starting, and a turn that asks
     for tools is offered the shipped ones (`tools.shipped`), with the one fetcher the app
-    reads the web through.
+    reads the web through, and the web search where the settings name one
+    (`searxng_url`).
 
     `with_worker` runs the worker inside the app, on the app's resources and its
     catalog, for as long as the app runs (`actio.worker.run_inside`), and `/api/readyz`
@@ -123,9 +125,15 @@ def create_app(
                 priced = plans.require_prices_for(names)
             app.state.resources = resources
             app.state.catalog = offered
-            # The one fetcher of the shipped tools, made once: its TLS context is the
-            # costly part, the first time in a process.
-            app.state.toolbox = tools.shipped(Fetcher()) if toolbox is None else toolbox
+            if toolbox is None:
+                # The one fetcher of the shipped tools, made once: its TLS context is the
+                # costly part, the first time in a process. And the web search, where the
+                # settings say where the installation's is.
+                url = settings.searxng_url
+                searcher = None if url is None else Searcher(url)
+                app.state.toolbox = tools.shipped(Fetcher(), searcher)
+            else:
+                app.state.toolbox = toolbox
             app.state.usage = UsageLimits(resources.quota, priced)
             app.state.turn_events = TurnEvents(
                 resources.valkey, prefix=f"{settings.valkey_prefix}:turn"

@@ -103,7 +103,7 @@ Measured on 2026-12-09, at the end of Phase 2, on an Apple M1 Pro with 16 GB: th
 | 50 answers started at once: the first word of each | within 0.59 to 0.66 s for 95 of 100, none refused or lost |
 | 200 answers of the gateway at once, a short answer each, in each of its three forms | all over within 1.37 to 1.55 s, none refused or lost |
 | A conversation of 600 messages, read whole | 38 ms in the middle of twenty reads |
-| Memory of the stack's six containers at rest, without a model's server | 373 to 376 MiB |
+| Memory of the stack's containers at rest, without a model's server | 373 to 376 MiB in the six it had when it was measured; the web search's container, since then, takes 104 to 123 MiB more |
 | Five coding agents through the gateway, on eight small tasks each | 8 of 8 each on Gemini 3.5 Flash-Lite; 4 to 7 of 8 on the shipped local model |
 | Tests, counted on 2026-12-09 | 5,262 in Python, 1,094 of the web app, 137 end to end in a real browser |
 
@@ -115,6 +115,8 @@ Measured on 2026-12-09, at the end of Phase 2, on an Apple M1 Pro with 16 GB: th
 git clone https://github.com/fatihrime/actio.git && cd actio
 make up   # builds and starts every service in containers; open http://localhost:8080
 ```
+
+It pulls the images it doesn't build, SearXNG's among them, about 100 MB: the chat's web search, a program of its own under the AGPL, run unmodified beside Actio, which asks three search engines for the model's queries from your address ([third-party notices](THIRD_PARTY_NOTICES.md)).
 
 To chat, it needs a model: install [Ollama](https://ollama.com) and run `ollama pull qwen3.5:4b-q4_K_M` (3.3 GB). Until then the page says what is missing. Documents need a second one, which embeds their passages: `ollama pull bge-m3` (1.2 GB). See [getting started](https://fatihrime.github.io/actio/getting-started/#models), which also says how to offer the cloud models of [`config/examples/free-cloud`](config/examples/free-cloud) beside it.
 

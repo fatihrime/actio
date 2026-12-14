@@ -2,10 +2,11 @@
 
 compose.yaml is the production-shaped stack behind `make up`, and must follow every
 rule. compose.dev.yaml, the overlay behind `make dev`, publishes the data services'
-ports for the native processes, so it is held to the rule that matters there: those
-ports listen on 127.0.0.1 only. compose.e2e.yaml, the overlay behind `make e2e`, adds a
-fake model as one more container: the stack it makes is held to every rule again, so
-what the end-to-end tests drive is locked down like what people run.
+ports, and the web search's, for the native processes, so it is held to the rule that
+matters there: those ports listen on 127.0.0.1 only. compose.e2e.yaml, the overlay
+behind `make e2e`, adds a fake model as one more container: the stack it makes is held
+to every rule again, so what the end-to-end tests drive is locked down like what people
+run.
 """
 
 import fnmatch
@@ -246,8 +247,12 @@ def test_a_client_cannot_choose_the_address_it_is_counted_under(stack: dict[str,
     Here the API trusts that header from whoever reaches it, and takes the first address
     in it. That is sound only because of two other facts, so all three are held together:
 
-    - only Caddy and the web app can reach the API: it publishes no port (checked above)
-      and shares a network with nothing else;
+    - no client reaches the API but through Caddy: it publishes no port (checked above),
+      and shares the network clients come in by, `edge`, with Caddy and the web app
+      alone. Its other networks hold the stack's own containers: the data services and
+      the worker, and SearXNG, another project's program with a way out of its own,
+      which could ask the API directly and name any address if it were taken over (ADR
+      0070, "Known, and left");
     - Caddy writes the header itself. It keeps what a client sent only when
       `trusted_proxies` tells it to, and then the first address is the client's to choose.
 
@@ -950,7 +955,7 @@ def test_the_e2e_stack_is_the_real_one_with_a_fake_model_added(
     and that it waits for the fake (see
     `test_the_fake_model_is_reached_by_the_api_and_the_worker_alone_and_has_no_way_out`)."""
     assert set(e2e["services"]) == set(stack["services"]) | {"fakellm"}
-    for name in ("caddy", "web", "migrate", "postgres", "valkey"):
+    for name in ("caddy", "web", "migrate", "postgres", "valkey", "searxng"):
         assert e2e["services"][name] == stack["services"][name]
     without_its_folder_or_the_fake = [
         {key: value for key, value in svc["worker"].items() if key != "volumes"}
@@ -1134,3 +1139,194 @@ def test_the_e2e_tests_ask_their_stack_by_the_number_its_port_is_published_on(
     assert fallback == f"http://{host}:{port}"
     assert files
     assert named_in_a_test == []
+
+
+# --- The web search: SearXNG ------------------------------------------------------------
+
+
+SEARXNG_SETTINGS = ROOT / "deploy" / "searxng" / "settings.yml"
+"""Actio's settings for SearXNG: the one file of the repository its container reads."""
+
+SEARXNG_ENGINES = {"duckduckgo", "google cse", "yahoo"}
+"""The engines the settings keep, and no other."""
+
+
+def test_the_web_search_is_its_projects_own_image_never_built(stack: dict[str, Any]) -> None:
+    """SearXNG is under the AGPL, and runs beside Actio as its project publishes it:
+    pulled from its project's registry, unmodified, never built into an image of Actio's,
+    nor built here at all (ADR 0070). Its digest, its hardening and that it publishes no
+    port are held with every container's, above."""
+    searxng = stack["services"]["searxng"]
+    built = " ".join((ROOT / dockerfile).read_text() for dockerfile in DOCKERFILES)
+
+    assert "build" not in searxng
+    assert re.fullmatch(r"searxng/searxng:\S+@sha256:[0-9a-f]{64}", searxng["image"])
+    assert "searxng" not in built.lower()
+    assert not searxng.get("ports")
+
+
+def test_the_web_search_is_reached_by_the_api_alone_and_reaches_out_on_a_network_of_its_own(
+    stack: dict[str, Any],
+) -> None:
+    """`search` is internal and holds the API and SearXNG alone; `outward`, SearXNG's way
+    out to the search engines, holds SearXNG alone: the worker and every other service are
+    on neither. And nothing waits for it: the API starts and is ready without it."""
+
+    def on(network: str) -> set[str]:
+        return {name for name, svc in stack["services"].items() if network in svc["networks"]}
+
+    assert stack["networks"]["search"].get("internal") is True
+    assert not stack["networks"]["outward"].get("internal")
+    assert on("search") == {"api", "searxng"}
+    assert on("outward") == {"searxng"}
+    assert set(stack["services"]["searxng"]["networks"]) == {"search", "outward"}
+    assert [
+        name for name, svc in stack["services"].items() if "searxng" in svc.get("depends_on", {})
+    ] == []
+
+
+def test_the_api_is_told_where_the_web_search_is_and_the_worker_isnt(stack: dict[str, Any]) -> None:
+    """By its name on `search`, at the port its health check asks inside it. The worker
+    makes no search."""
+    told = urlsplit(stack["services"]["api"]["environment"]["ACTIO_SEARXNG_URL"])
+    asked = urlsplit(stack["services"]["searxng"]["healthcheck"]["test"][-1])
+
+    assert (told.scheme, told.hostname, told.port, told.path) == ("http", "searxng", 8080, "")
+    assert (asked.hostname, asked.port, asked.path) == ("127.0.0.1", told.port, "/healthz")
+    assert "ACTIO_SEARXNG_URL" not in stack["services"]["worker"]["environment"]
+
+
+def test_the_web_search_reads_actios_settings_read_only_and_nothing_else_of_the_repository(
+    stack: dict[str, Any],
+) -> None:
+    """Its settings, mounted read-only where the image reads them, are the one file of the
+    repository it is given. The image declares its folders of settings and of cache
+    volumes: each is in memory, and its user's own, so that its user can write there under
+    a read-only root, and Docker makes no volume of its own (`test_valkey_keeps_nothing_on_disk`
+    holds the stack's volumes)."""
+    searxng = stack["services"]["searxng"]
+    [mount] = searxng["volumes"]
+    uid, gid = searxng["user"].split(":")
+    in_memory = dict(each.partition(":")[::2] for each in searxng["tmpfs"])
+
+    assert mount["type"] == "bind"
+    assert Path(mount["source"]) == SEARXNG_SETTINGS
+    assert mount["target"] == "/etc/searxng/settings.yml"
+    assert mount["read_only"] is True
+    assert in_memory == {
+        "/etc/searxng": f"uid={uid},gid={gid},mode=700",
+        "/var/cache/searxng": f"uid={uid},gid={gid},mode=700",
+        "/tmp": "",  # noqa: S108 - a container's own folder, in memory
+    }
+    assert (uid, gid) != ("0", "0")
+
+
+def test_the_web_search_makes_its_secret_and_then_runs_the_images_own_entrypoint(
+    stack: dict[str, Any],
+) -> None:
+    """SearXNG refuses the secret its defaults hold: a shell makes one at each start, and
+    then hands the process over to the image's own entrypoint, unchanged, with nothing
+    after it. Which path that is, the image's own config says: `test_searxng.py` holds
+    the two alike. No secret is written in the file or in .env."""
+    searxng = stack["services"]["searxng"]
+    [shell, flag, script] = searxng["entrypoint"]
+    command = script.replace("$$", "$")  # as Compose writes a `$` it passes on
+
+    assert (shell, flag) == ("/bin/sh", "-c")
+    assert re.fullmatch(
+        r'SEARXNG_SECRET="\$\(head -c 32 /dev/urandom \| base64 \| tr -dc a-zA-Z0-9\)"'
+        r" exec /usr/local/searxng/entrypoint\.sh",
+        command,
+    )
+    assert searxng.get("command") is None
+    assert "SEARXNG_SECRET" not in searxng.get("environment", {})
+
+
+def read_as_searxng_does(image: str, path: Path) -> Any:
+    """`path`, read by the YAML reader SearXNG reads its settings with, in its own pinned
+    image, as its user, cut off from every network. No package of Actio's declares a YAML
+    reader: PyYAML is in the lock only as what uvicorn's `standard` extra and two dev
+    tools bring, and a test that imported it would rest on theirs."""
+    docker = ["docker"]
+    running = subprocess.run([*docker, "info"], capture_output=True, check=False)  # noqa: S603 - the docker CLI, with arguments fixed here
+    if running.returncode != 0:
+        if os.environ.get("ACTIO_REQUIRE_DOCKER") == "1":
+            pytest.fail("SearXNG's settings are read in its image, and Docker isn't running")
+        pytest.skip("SearXNG's settings are read in its image, which needs Docker")
+    read = "import json, sys, yaml; json.dump(yaml.safe_load(open('/settings.yml')), sys.stdout)"
+    offline = ["--rm", "--network", "none", "--read-only", "--cap-drop", "ALL"]
+    as_its_user = ["--security-opt", "no-new-privileges:true", "--user", "977:977"]
+    python = "/usr/local/searxng/.venv/bin/python"
+    result = subprocess.run(  # noqa: S603 - the docker CLI, with arguments fixed here
+        [
+            *docker,
+            "run",
+            *offline,
+            *as_its_user,
+            "--volume",
+            f"{path}:/settings.yml:ro",
+            "--entrypoint",
+            python,
+            image,
+            "-c",
+            read,
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=300,  # the image is pulled the first time
+    )
+    return json.loads(result.stdout)
+
+
+def test_the_web_searchs_settings_answer_json_alone_without_a_limiter(
+    stack: dict[str, Any],
+) -> None:
+    """JSON, which the API reads, and no other format: nobody browses it. No limit on how
+    often it is asked, which only the API does. The three engines kept, SafeSearch's
+    moderate setting. What SearXNG makes of them, running, is `test_searxng.py`'s."""
+    settings = read_as_searxng_does(stack["services"]["searxng"]["image"], SEARXNG_SETTINGS)
+
+    assert settings["search"]["formats"] == ["json"]
+    assert settings["server"]["limiter"] is False
+    assert settings["search"]["safe_search"] == 1
+    assert set(settings["use_default_settings"]["engines"]["keep_only"]) == SEARXNG_ENGINES
+
+
+def test_the_e2e_stacks_web_search_has_no_way_out(e2e: dict[str, Any]) -> None:
+    """Its way out is internal there, as the models' is: the stack's SearXNG asks no
+    search engine, and answers every search that none of them did. It is the same service
+    as `make up`'s otherwise (`test_the_e2e_stack_is_the_real_one_with_a_fake_model_added`)."""
+    internal = {name for name, network in e2e["networks"].items() if network.get("internal")}
+
+    assert set(e2e["services"]["searxng"]["networks"]) <= internal
+    assert e2e["networks"]["outward"].get("internal") is True
+
+
+def test_make_dev_runs_the_web_search_on_localhost_where_the_native_api_asks_it() -> None:
+    """The overlay publishes its port on 127.0.0.1 alone, by the port the script that
+    gives the native API its settings tells it, both by the same default; and `make dev`
+    starts it with the data services, on no network of theirs: its port is published
+    through its own way out, which isn't internal."""
+    dev = resolved_config("compose.yaml", "compose.dev.yaml")
+    [published] = dev["services"]["searxng"]["ports"]
+    its_networks = set(dev["services"]["searxng"]["networks"])
+    assert its_networks == {"search", "outward"}
+    assert not dev["networks"]["outward"].get("internal", False)
+    for service in DATA_SERVICES:
+        assert not its_networks & set(dev["services"][service]["networks"]), service
+    overlay = (ROOT / "compose.dev.yaml").read_text()
+    script = (ROOT / "scripts" / "with-dev-env.sh").read_text()
+    makefile = (ROOT / "Makefile").read_text()
+    default = r"\$\{ACTIO_SEARXNG_PORT:-(\d+)\}"
+    [port] = re.findall(default, overlay)
+    [started] = re.findall(
+        r"^\t\$\(DEV_COMPOSE\) up --detach --wait --build (.+?) #", makefile, re.M
+    )
+
+    assert (published["host_ip"], published["target"]) == ("127.0.0.1", 8080)
+    assert published["published"] == os.environ.get("ACTIO_SEARXNG_PORT", port)
+    assert re.findall(
+        rf'^export ACTIO_SEARXNG_URL="http://127\.0\.0\.1:{default}"$', script, re.M
+    ) == [port]
+    assert "searxng" in started.split()

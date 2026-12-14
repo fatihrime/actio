@@ -1,11 +1,14 @@
 """The chat's tools (`actio.chat.tools`): the toolbox; `current_time`, which says the
 date and time now in a time zone a model names, or in UTC, from the moment it is given;
-and `read_page`, which reads the web page at an address through the one fetcher, and
-tells the model the first part of its text.
+`read_page`, which reads the web page at an address through the one fetcher, and tells
+the model the first part of its text; and `search_web`, which asks the installation's
+SearXNG, and tells the model the first results.
 
 `read_page` reads through a `Fetcher` with the seams of `test_fetching.py`: a resolver
 and a network of the test's own, and a server on 127.0.0.1, so that no test resolves a
-real name or leaves the machine. Each test that waits has a time limit."""
+real name or leaves the machine. `search_web` asks through a `Searcher` whose transport
+is the test's own, which answers in SearXNG's form, as `test_searching.py` writes it.
+Each test that waits has a time limit."""
 
 import asyncio
 import contextlib
@@ -34,27 +37,36 @@ from apps.api.tests.test_fetching import (
     serving,
     unresolved,
 )
+from apps.api.tests.test_searching import Answering, found, json_answer
 
 from actio.chat import tools
 from actio.chat.tools import (
     ANSWERED_WITH_AN_ERROR,
     FETCHES_AT_ONCE,
     NO_ADDRESS,
+    NO_QUERY,
+    NO_RESULTS,
     NO_WORDS,
     NOT_FETCHED,
+    NOT_SEARCHED,
     NOT_TEXT,
     PAGE_CHARACTERS_AT_MOST,
     PAGE_CUT,
     PAGE_TOKENS_AT_MOST,
+    QUERY_AT_MOST,
     READS_A_PAGE,
+    SEARCHES_AT_ONCE,
+    SEARCHES_THE_WEB,
     CurrentTime,
     Ran,
     ReadPage,
+    SearchWeb,
     Toolbox,
     ToolError,
 )
-from actio.core import pages
+from actio.core import pages, searching
 from actio.core.fetching import BYTES_AT_MOST, Fetcher, Why
+from actio.core.searching import ADDRESS_AT_MOST, EXCERPT_AT_MOST, TITLE_AT_MOST, Searcher
 from actio.core.text import MARK as REPLACED
 from actio.core.text import storable
 from actio_llm import tokens_in
@@ -83,9 +95,21 @@ def test_the_shipped_toolbox_holds_current_time_and_read_page_in_that_order() ->
     reading = shipped.get("read_page")
     assert isinstance(reading, ReadPage)
     assert reading._fetcher is fetcher
-    assert shipped.get("search") is None
+    assert shipped.get("search_web") is None
     assert shipped
     assert not Toolbox()
+
+
+def test_the_shipped_toolbox_holds_search_web_third_where_the_installation_has_a_search() -> None:
+    fetcher, searcher = Fetcher(), Searcher("http://searxng:8080")
+    shipped = tools.shipped(fetcher, searcher)
+
+    assert [tool.spec.name for tool in shipped] == ["current_time", "read_page", "search_web"]
+    assert shipped.specs == (CurrentTime.spec, ReadPage.spec, SearchWeb.spec)
+    searching_tool = shipped.get("search_web")
+    assert isinstance(searching_tool, SearchWeb)
+    assert searching_tool._searcher is searcher
+    assert tools.shipped(fetcher, None).specs == (CurrentTime.spec, ReadPage.spec)
 
 
 def test_current_time_is_shown_to_a_model_in_the_words_that_were_measured() -> None:
@@ -727,3 +751,341 @@ async def test_a_pages_text_is_made_off_the_loop(monkeypatch: pytest.MonkeyPatch
 
     assert released == [True]
     assert ran.shown == {"url": URL, "title": "Velora Cycles"}
+
+
+# --- search_web -------------------------------------------------------------------------
+
+
+SEARXNG = "http://searxng:8080"
+"""Where the searcher of the tests below is told SearXNG is: its transport is the test's
+own, and no request goes there."""
+
+SHOP = [
+    {
+        "url": f"https://velora.example/{n}",
+        "title": f"Velora Cycles {n}",
+        "content": f"Saddles, chains and bells, page {n}.",
+    }
+    for n in range(1, 6)
+]
+"""Five results in SearXNG's form, of a fictional shop."""
+
+NO_BREAK = chr(0xA0)
+"""A space that is white space, and no ASCII."""
+
+
+def search_tool(*answers: Any) -> tuple[SearchWeb, Answering]:
+    """`search_web` through a searcher whose searches are answered by `answers`."""
+    transport = Answering(*answers)
+    return SearchWeb(Searcher(SEARXNG, transport=lambda: transport)), transport
+
+
+async def searched_for(tool: SearchWeb, arguments: Mapping[str, Any]) -> Ran:
+    async with asyncio.timeout(PATIENCE_S):
+        return await tool.run(arguments, now=NOW)
+
+
+async def search_refused(tool: SearchWeb, arguments: Mapping[str, Any]) -> ToolError:
+    async with asyncio.timeout(PATIENCE_S):
+        with pytest.raises(ToolError) as refused:
+            await tool.run(arguments, now=NOW)
+    return refused.value
+
+
+def asked_for(transport: Answering) -> list[str]:
+    """The query of each search the searcher asked."""
+    return [request.url.params["q"] for request in transport.asked]
+
+
+def test_search_web_is_shown_to_a_model_in_the_words_that_were_measured() -> None:
+    spec = SearchWeb.spec
+
+    assert spec.name == "search_web"
+    assert spec.description == SEARCHES_THE_WEB
+    assert SEARCHES_THE_WEB == (
+        "Searches the web and gives the first results: each one's title, address and a short"
+        " excerpt. Use it when a question needs something recent, or something you don't"
+        " know, or asks you to search. To read a result's page, call read_page with its"
+        " address."
+    )
+    assert spec.parameters == {
+        "type": "object",
+        "properties": {
+            "query": {
+                "type": "string",
+                "description": "What to search for, as you would type it into a search engine.",
+            }
+        },
+        "required": ["query"],
+    }
+
+
+async def test_a_search_is_told_by_its_query_and_each_results_title_address_and_excerpt() -> None:
+    """And shown by its query and each result's address and title: the excerpts never."""
+    tool, transport = search_tool(json_answer(found(SHOP)))
+
+    ran = await searched_for(tool, {"query": "velora cycles"})
+
+    assert ran.told == (
+        "Search results for: velora cycles\n\n"
+        "1. Velora Cycles 1\nhttps://velora.example/1\nSaddles, chains and bells, page 1.\n\n"
+        "2. Velora Cycles 2\nhttps://velora.example/2\nSaddles, chains and bells, page 2.\n\n"
+        "3. Velora Cycles 3\nhttps://velora.example/3\nSaddles, chains and bells, page 3.\n\n"
+        "4. Velora Cycles 4\nhttps://velora.example/4\nSaddles, chains and bells, page 4.\n\n"
+        "5. Velora Cycles 5\nhttps://velora.example/5\nSaddles, chains and bells, page 5."
+    )
+    assert ran.shown == {
+        "query": "velora cycles",
+        "results": [
+            {"url": f"https://velora.example/{n}", "title": f"Velora Cycles {n}"}
+            for n in range(1, 6)
+        ],
+    }
+    assert asked_for(transport) == ["velora cycles"]
+
+
+async def test_a_result_without_an_excerpt_is_told_without_one() -> None:
+    results = [{"url": "https://velora.example/bells"}, SHOP[0]]
+    tool, _ = search_tool(json_answer(found(results)))
+
+    ran = await searched_for(tool, {"query": "bells"})
+
+    assert ran.told == (
+        "Search results for: bells\n\n"
+        "1. velora.example\nhttps://velora.example/bells\n\n"
+        "2. Velora Cycles 1\nhttps://velora.example/1\nSaddles, chains and bells, page 1."
+    )
+    assert ran.shown == {
+        "query": "bells",
+        "results": [
+            {"url": "https://velora.example/bells", "title": "velora.example"},
+            {"url": "https://velora.example/1", "title": "Velora Cycles 1"},
+        ],
+    }
+
+
+async def test_a_search_that_found_nothing_is_told_so_as_a_result() -> None:
+    tool, _ = search_tool(json_answer(found([])))
+
+    ran = await searched_for(tool, {"query": "velora tandem"})
+
+    assert ran.told == NO_RESULTS == "No results were found for that search."
+    assert ran.shown == {"query": "velora tandem", "results": []}
+
+
+def test_every_kind_of_search_that_gave_nothing_has_a_sentence_of_its_own() -> None:
+    """In the words that were measured, to the character. A new kind without one fails
+    here, and the call that met it would be "The tool failed."."""
+    assert set(NOT_SEARCHED) == set(searching.Why)
+    assert NOT_SEARCHED == {
+        searching.Why.AWAY: (
+            "The web search isn't answering now. Say that you couldn't search, and answer"
+            " from what you know if you can."
+        ),
+        searching.Why.NOT_A_SEARCH: (
+            "The web search isn't answering now. Say that you couldn't search, and answer"
+            " from what you know if you can."
+        ),
+        searching.Why.NO_ENGINE: (
+            "The search engines aren't answering now. Say that you couldn't search, and"
+            " answer from what you know if you can."
+        ),
+    }
+
+
+NOT_SEARCHED_BY: dict[searching.Why, Callable[[], Any]] = {
+    searching.Why.AWAY: lambda: httpx2.ConnectError(f"can't reach {MARK}"),
+    searching.Why.NOT_A_SEARCH: lambda: json_answer(found(SHOP), 403),
+    searching.Why.NO_ENGINE: lambda: json_answer(found([], [(MARK, "CAPTCHA")])),
+}
+"""How the searcher is brought to each kind: an error in the answer's place, or an
+answer."""
+
+
+@pytest.mark.parametrize("why", list(searching.Why))
+async def test_a_search_that_gave_nothing_is_said_by_the_sentence_of_its_kind_quoting_nothing(
+    why: searching.Why,
+) -> None:
+    """Neither the query nor anything that came, in the error's text, its trace or
+    anything chained to it."""
+    tool, _ = search_tool(NOT_SEARCHED_BY[why]())
+
+    refused = await search_refused(tool, {"query": f"{MARK} velora"})
+
+    assert refused.said == NOT_SEARCHED[why]
+    assert MARK not in said(refused)
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        pytest.param({}, id="missing"),
+        pytest.param({"query": None}, id="null"),
+        pytest.param({"query": 5}, id="a number"),
+        pytest.param({"query": ["velora"]}, id="a list"),
+        pytest.param({"query": ""}, id="empty"),
+        pytest.param({"query": " \n\t" + NO_BREAK}, id="white space"),
+        pytest.param({"q": "velora"}, id="by another name"),
+    ],
+)
+async def test_a_call_without_a_query_is_told_how_to_give_one(arguments: dict[str, Any]) -> None:
+    tool, transport = search_tool()
+
+    refused = await search_refused(tool, arguments)
+
+    assert refused.said == NO_QUERY == "Give what to search for as query."
+    assert transport.asked == []
+
+
+async def test_a_query_has_its_white_space_run_together_and_is_cut() -> None:
+    tool, transport = search_tool(json_answer(found(SHOP[:1])), json_answer(found([])))
+
+    ran = await searched_for(tool, {"query": f"  velora \n\t cycles{NO_BREAK} saddles  "})
+    long = await searched_for(tool, {"query": "x" * (QUERY_AT_MOST + 100)})
+
+    assert asked_for(transport) == ["velora cycles saddles", "x" * 400]
+    assert ran.told.startswith("Search results for: velora cycles saddles\n\n1. ")
+    assert ran.shown["query"] == "velora cycles saddles"
+    assert long.shown == {"query": "x" * 400, "results": []}
+
+
+async def test_a_query_cut_after_a_words_space_ends_in_no_space() -> None:
+    tool, transport = search_tool(json_answer(found([])))
+
+    ran = await searched_for(tool, {"query": "x" * (QUERY_AT_MOST - 1) + " and more"})
+
+    assert asked_for(transport) == ["x" * 399]
+    assert ran.shown == {"query": "x" * 399, "results": []}
+
+
+def test_search_webs_bounds_are_the_numbers_that_were_decided() -> None:
+    assert (SEARCHES_AT_ONCE, QUERY_AT_MOST) == (2, 400)
+
+
+async def test_what_search_web_shows_is_small_and_can_be_stored() -> None:
+    """Five results at their bounds, a U+0000 in each: the excerpts aren't shown."""
+    host = "https://velora.example/"
+    results = [
+        {
+            "url": host + f"{n}\x00" + "p" * (ADDRESS_AT_MOST - len(host) - 2),
+            "title": "\x00" + "t" * TITLE_AT_MOST,
+            "content": "e" * EXCERPT_AT_MOST,
+        }
+        for n in range(5)
+    ]
+    tool, _ = search_tool(json_answer(found(results)))
+
+    ran = await searched_for(tool, {"query": "q" * QUERY_AT_MOST})
+
+    shown = json.dumps(ran.shown, ensure_ascii=False)
+    assert storable(shown) == shown
+    assert "e" * 10 not in shown
+    assert len(shown) < 4_000
+
+
+class HeldSearches(httpx2.AsyncBaseTransport):
+    """A transport of the test's own that holds each search until the test answers it."""
+
+    def __init__(self) -> None:
+        self.held: list[asyncio.Future[httpx2.Response]] = []
+        self._more = asyncio.Event()
+
+    async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:  # noqa: ARG002
+        answered: asyncio.Future[httpx2.Response] = asyncio.get_running_loop().create_future()
+        self.held.append(answered)
+        self._more.set()
+        return await answered
+
+    async def asked(self, count: int) -> None:
+        """Wait until `count` searches have been held."""
+        async with asyncio.timeout(PATIENCE_S):
+            while len(self.held) < count:
+                self._more.clear()
+                await self._more.wait()
+
+    def answer_all(self) -> None:
+        for answered in self.held:
+            if not answered.done():
+                answered.set_result(json_answer(found([])))
+
+
+@pytest.mark.parametrize("ending", ["a ToolError", "a cancellation", "results"])
+async def test_two_searches_are_made_at_once_and_a_place_comes_back_however_a_call_ends(
+    ending: str,
+) -> None:
+    """With two calls held at their search, a third waits for a place, and its search
+    starts once one of the two ends: by its tool's error, a cancellation, or results."""
+    holding = HeldSearches()
+    tool = SearchWeb(Searcher(SEARXNG, transport=lambda: holding))
+    calls = [
+        asyncio.create_task(tool.run({"query": f"velora {n}"}, now=NOW))
+        for n in range(SEARCHES_AT_ONCE + 1)
+    ]
+    try:
+        await holding.asked(SEARCHES_AT_ONCE)
+        await settled()
+        assert len(holding.held) == SEARCHES_AT_ONCE
+
+        if ending == "a ToolError":
+            holding.held[0].set_result(json_answer(found([]), 500))
+            expected: type[BaseException] | None = ToolError
+        elif ending == "a cancellation":
+            calls[0].cancel()
+            expected = asyncio.CancelledError
+        else:
+            holding.held[0].set_result(json_answer(found(SHOP)))
+            expected = None
+        await holding.asked(SEARCHES_AT_ONCE + 1)
+
+        async with asyncio.timeout(PATIENCE_S):
+            if expected is None:
+                assert (await calls[0]).shown["results"][0]["url"] == "https://velora.example/1"
+            else:
+                with pytest.raises(expected):
+                    await calls[0]
+        assert len(holding.held) == SEARCHES_AT_ONCE + 1
+    finally:
+        holding.answer_all()
+        async with asyncio.timeout(PATIENCE_S):
+            await asyncio.gather(*calls, return_exceptions=True)
+
+
+async def test_a_search_cancelled_while_it_waits_for_a_place_takes_none() -> None:
+    """A third call, cancelled before a place was its own, leaves both places as they
+    were: once the two that held them end, two more search at once."""
+    holding = HeldSearches()
+    tool = SearchWeb(Searcher(SEARXNG, transport=lambda: holding))
+    calls = [
+        asyncio.create_task(tool.run({"query": f"velora {n}"}, now=NOW))
+        for n in range(SEARCHES_AT_ONCE + 1)
+    ]
+    later: list[asyncio.Task[Ran]] = []
+    try:
+        await holding.asked(SEARCHES_AT_ONCE)
+        await settled()
+        waiting = calls[-1]
+        assert not waiting.done()
+        assert len(holding.held) == SEARCHES_AT_ONCE
+
+        waiting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiting
+        holding.answer_all()
+        async with asyncio.timeout(PATIENCE_S):
+            await asyncio.gather(*calls[:-1])
+        assert len(holding.held) == SEARCHES_AT_ONCE  # the cancelled one never searched
+
+        later = [
+            asyncio.create_task(tool.run({"query": f"bells {n}"}, now=NOW))
+            for n in range(SEARCHES_AT_ONCE + 1)
+        ]
+        await holding.asked(2 * SEARCHES_AT_ONCE)
+        await settled()
+        assert len(holding.held) == 2 * SEARCHES_AT_ONCE  # two at once again: no more, no fewer
+    finally:
+        # The third of the later ones searches only once a place is free: answered in
+        # rounds, until none is left waiting.
+        async with asyncio.timeout(PATIENCE_S):
+            while not all(call.done() for call in (*calls, *later)):
+                holding.answer_all()
+                await settled()

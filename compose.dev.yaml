@@ -1,9 +1,11 @@
-# Overlay for `make dev`, on top of compose.yaml. Only Postgres, Valkey and Caddy run in
-# Docker; the API and the web app run natively, so:
+# Overlay for `make dev`, on top of compose.yaml. Only Postgres, Valkey, SearXNG and Caddy
+# run in Docker; the API and the web app run natively, so:
 #   - Caddy routes to the host. Docker Desktop resolves host.docker.internal to it,
 #     including services bound to the host's 127.0.0.1;
 #   - Postgres and Valkey publish their ports on 127.0.0.1 for the native processes,
-#     through a network that isn't internal (an internal one can't publish ports).
+#     through a network that isn't internal (an internal one can't publish ports);
+#   - SearXNG publishes its port there too, through its own way out, `outward`, which
+#     isn't internal: it joins no network here that the data services are on.
 services:
   caddy:
     environment:
@@ -19,6 +21,12 @@ services:
     networks: [host-access]
     ports:
       - "127.0.0.1:${ACTIO_VALKEY_PORT:-6379}:6379"
+
+  # scripts/with-dev-env.sh tells the native API this address. Its networks are as in
+  # compose.yaml: never `host-access`, where it would stand beside the data services.
+  searxng:
+    ports:
+      - "127.0.0.1:${ACTIO_SEARXNG_PORT:-8088}:8080"
 
 networks:
   host-access: {}

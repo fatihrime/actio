@@ -2,7 +2,7 @@
 
 Actio's own code is [MIT-licensed](LICENSE). Its dependencies are declared in the `pyproject.toml` files and `uv.lock` (Python), and in the `package.json` files and `pnpm-lock.yaml` (JavaScript). They are installed from the package registries: none of their code is copied into this repository.
 
-This file records what Actio's three container images ship: the API's, the web app's, and the proxy's. The API image was checked on 2026-11-11, on 2026-11-14 for the one package it gained since (`tzdata`), and on 2026-11-18 for the seven that came with the job queue, and on 2026-12-06 for the one that came with the counts at `/metrics` (`prometheus-client`), and on 2026-12-10 for the one that came with the reading of documents (`pypdfium2`); the web image on 2026-11-14, and on 2026-11-21 for the one package it lost (`@streamdown/code`, whose work a plugin written here does, with Shiki, which the image had already); the proxy image on 2026-11-18. Each check read the installed packages' own metadata, inside the built image.
+This file records what Actio's three container images ship: the API's, the web app's, and the proxy's; and the program that runs beside them under the AGPL, SearXNG, whose image Actio pulls and never builds (below). The API image was checked on 2026-11-11, on 2026-11-14 for the one package it gained since (`tzdata`), and on 2026-11-18 for the seven that came with the job queue, and on 2026-12-06 for the one that came with the counts at `/metrics` (`prometheus-client`), and on 2026-12-10 for the one that came with the reading of documents (`pypdfium2`); the web image on 2026-11-14, and on 2026-11-21 for the one package it lost (`@streamdown/code`, whose work a plugin written here does, with Shiki, which the image had already); the proxy image on 2026-11-18. Each check read the installed packages' own metadata, inside the built image.
 
 ## Components under the LGPL
 
@@ -59,6 +59,18 @@ Actio allows LGPL libraries that are used unmodified, as separate libraries ([AD
 
 **The proxy image** (`deploy/caddy/Dockerfile`) is the official Caddy image, `caddy:2.11.9-alpine`, unmodified, with Actio's config file added. It ships Caddy 2.11.9, under Apache-2.0, as its project builds it.
 
+## A program beside Actio, under the AGPL: SearXNG
+
+The chat's web search is SearXNG, a metasearch engine, which runs beside Actio as a program of its own, in a container of its own ([ADR 0070](docs/adr/0070-the-chats-tool-that-searches-the-web-through-a-searxng-beside-actio.md)). None of Actio's code includes, links or builds any of it: the API asks it over its HTTP API alone, for answers in JSON. Actio's own code stays MIT-licensed. The maintainer said yes to it on 2026-12-10, for this use alone (the root `AGENTS.md`, "Written from scratch").
+
+| Component | Version | License | Source |
+|---|---|---|---|
+| SearXNG | 2026.12.12-24d2ed53d, revision `24d2ed53d4df3d2693700beae5c2db3a610e67e3` | AGPL-3.0-or-later | <https://github.com/searxng/searxng> |
+
+- `compose.yaml` pulls its project's own image from its project's registry, `searxng/searxng:2026.12.12-24d2ed53d`, pinned by its digest, `sha256:2c7656ab9a5f6d50783c9345174d126c070de859ac784045b603b90db7effcd0`, and runs it unmodified. None of Actio's images holds any of it, and no file of SearXNG's is in this repository: the one file of Actio's it reads is its settings, `deploy/searxng/settings.yml`, mounted read-only.
+- The source of that version is the revision above: <https://github.com/searxng/searxng/tree/24d2ed53d4df3d2693700beae5c2db3a610e67e3>. The license's text is at <https://www.gnu.org/licenses/agpl-3.0.html>.
+- Checked on 2026-12-14, from the image's own labels: its license, its version, its revision and its source.
+
 ## Not covered here
 
 - **Development tools,** such as the test and lint tools, which no image ships. Among them is Playwright (Apache-2.0), which downloads a Chromium browser to the machine that runs the end-to-end tests.
@@ -66,4 +78,5 @@ Actio allows LGPL libraries that are used unmodified, as separate libraries ([AD
 - **The base images' own operating systems:** Debian's packages in the API and web images, which start from the official Python and Node.js images, and Alpine's in the proxy image, which starts from the official Caddy image. They come with those images unmodified, under their distributions' licenses, some of them the GPL (such as BusyBox, in Alpine). Each base image is pinned by digest in its Dockerfile.
 - **The language runtimes that come with those base images:** CPython and pip in the API image, Node.js and npm in the web image.
 - **The Go modules compiled into Caddy's program,** in the proxy image. Its entry above names Caddy alone.
+- **What SearXNG's image holds besides SearXNG:** its Python packages and its operating system's, which come with its project's image unmodified, under their own licenses.
 - **Models.** Model weights are not part of this repository or of its images. You download them yourself, with Ollama, under each model's own license.

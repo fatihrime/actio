@@ -1,0 +1,38 @@
+# Actio's settings for its web search, SearXNG, which compose.yaml mounts read-only in
+# the place of the image's own. What isn't said here is SearXNG's own default
+# (`use_default_settings`). A change takes effect when the container is started again:
+# `make up`, or `make dev`. See
+# docs/adr/0070-the-chats-tool-that-searches-the-web-through-a-searxng-beside-actio.md.
+use_default_settings:
+  engines:
+    # The general web engines that answered from the network the stack was measured on,
+    # on 2026-12-14: Yahoo every time, Google's custom search most times, DuckDuckGo
+    # until it answered with a CAPTCHA, after which SearXNG leaves it out for an hour.
+    # Brave gave addresses without a host, and the others refused, timed out or gave
+    # results of another subject. An installation that wants another engine adds it
+    # here, with what it needs: Wikipedia's two, among the defaults, refuse to load
+    # without `general.contact_url`.
+    keep_only:
+      - duckduckgo
+      - google cse
+      - yahoo
+server:
+  # No limit on how often it is asked: the API alone reaches it, on a network of its
+  # own, and holds the searches to two at once itself.
+  limiter: false
+  public_instance: false
+  # Nobody browses it: no image is fetched through it.
+  image_proxy: false
+search:
+  # SafeSearch's moderate setting, which a search asks for too.
+  safe_search: 1
+  # Nobody types into it.
+  autocomplete: ""
+  # JSON alone, which the API reads: nobody browses it, so no page, and no CSV or RSS.
+  # Without it here a search in JSON is refused, 403.
+  formats:
+    - json
+engines:
+  # Off among the defaults.
+  - name: yahoo
+    disabled: false

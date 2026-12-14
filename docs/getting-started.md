@@ -5,7 +5,7 @@ There are two ways to run Actio on your machine. Both serve it at <http://localh
 | | Just run it | Develop it |
 |---|---|---|
 | Commands | `make up` | `make bootstrap`, then `make dev` |
-| In containers | Everything | Postgres, Valkey and Caddy |
+| In containers | Everything | Postgres, Valkey, SearXNG and Caddy |
 | Native, with hot reload | Nothing | The API and the web app |
 | Works on | macOS and Linux | macOS with Docker Desktop |
 | You need | Docker, `make`, `openssl` | Also git, uv and pnpm 12 |
@@ -17,7 +17,7 @@ git clone https://github.com/fatihrime/actio.git && cd actio
 make up
 ```
 
-The first run builds the images, which takes a few minutes; later runs take seconds. When `make up` returns, every container reports healthy. Then open:
+The first run builds the images, and pulls the others, which takes a few minutes; later runs take seconds. Among the others is SearXNG's, the chat's web search, about 100 MB: a program of its own, under the AGPL, run unmodified beside Actio, which asks DuckDuckGo, Google's custom search and Yahoo for the chat's model's queries, from your machine's address ([ADR 0070](adr/0070-the-chats-tool-that-searches-the-web-through-a-searxng-beside-actio.md)). When `make up` returns, every container reports healthy. Then open:
 
 - <http://localhost:8080>: the chat. It needs a model to answer: see [Models](#models);
 - <http://localhost:8080/api/docs>: the API's interactive documentation;
@@ -655,7 +655,7 @@ The answer streams to your terminal, followed by its token counts and speed. `uv
 | `make down` | Stop all containers; their data is kept |
 | `make plan` | Say which plan an account is on, or put it on another: see [Usage limits](#usage-limits) |
 | `make check` | Run what CI's main job runs: static checks, tests and builds |
-| `make e2e` | Run the end-to-end tests: a stack of its own with a fake model, driven in a real browser |
+| `make e2e` | Run the end-to-end tests: a stack of its own with a fake model and a web search cut off from the web, driven in a real browser |
 | `make docs` | Preview this documentation site at <http://localhost:8001> |
 
 `make help` lists every command.
@@ -668,6 +668,7 @@ The answer streams to your terminal, followed by its token counts and speed. `uv
 ACTIO_HTTP_PORT=8080      # the web app and the API, through Caddy
 ACTIO_POSTGRES_PORT=5432  # make dev only
 ACTIO_VALKEY_PORT=6379    # make dev only
+ACTIO_SEARXNG_PORT=8088   # make dev only: the web search
 ```
 
 If people reach Actio under another address than `http://localhost:8080`, say so in `.env` too:

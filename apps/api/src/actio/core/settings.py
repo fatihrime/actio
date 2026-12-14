@@ -65,7 +65,8 @@ class Settings(PlanSettings):
     """Proxies trusted to report the client's address and scheme (``X-Forwarded-*``).
 
     Comma-separated addresses, or ``*`` for any. ``compose.yaml`` sets ``*``, because in
-    that stack only the reverse proxy and the web app can reach the API.
+    that stack no client reaches the API but through the reverse proxy: what else shares
+    a network with it is the stack's own containers.
 
     The rate limits count by the address this yields. Behind a further proxy or a CDN,
     name the proxies here instead of ``*``, or a client could choose its own address.
@@ -92,6 +93,12 @@ class Settings(PlanSettings):
     ollama_url: str = Field(default="http://127.0.0.1:11434", pattern=r"^https?://[^\s/]+/?$")
     """Where the Ollama server is, as seen from this process. From inside a container,
     ``127.0.0.1`` is the container itself: ``compose.yaml`` points at the host instead."""
+
+    searxng_url: str | None = Field(default=None, pattern=r"^https?://[^\s/]+/?$")
+    """Where the installation's SearXNG is, the web search the chat's tool `search_web`
+    asks (ADR 0070), as seen from this process. Unset, the chat has no web search.
+    ``compose.yaml`` points at its container, and ``make dev`` at the port that publishes
+    it on 127.0.0.1."""
 
     alive_file: Path | None = None
     """A file the worker touches while it works, for a health check to look at
