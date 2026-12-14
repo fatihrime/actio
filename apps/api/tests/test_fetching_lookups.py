@@ -1,6 +1,7 @@
 """How the fetcher looks a name up (`actio.core.fetching.addresses_of`): on a daemon
 thread of its own, never on the loop's threads, `RESOLVING_AT_ONCE` at once in the whole
-process, each keeping its place until its thread returns.
+process, each keeping its place until the system's resolver has returned on its thread,
+and giving it back before its fetch is told.
 
 The system's resolver is `socket.getaddrinfo`, which each test here replaces with one of
 its own (`Hanging`): a name under `hangs.example` hangs as one whose server never answers,
@@ -264,3 +265,34 @@ async def test_what_the_systems_resolver_raises_on_its_thread_is_raised_to_the_f
     assert raised.value is error
     assert (await refused(Fetcher(transport=no_way_out), "http://pages.example/")).why == why
     assert fetching._resolving._free == RESOLVING_AT_ONCE
+
+
+@pytest.mark.parametrize("gives", [True, False], ids=["addresses", "an error"])
+def test_a_lookup_gives_its_place_back_before_its_fetch_is_told(
+    gives: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In that order. Told first, a fetch went on while its place was still taken: the
+    name its next hop led to found a place fewer, and two tests that counted the places
+    right after a fetch saw 7 of 8 on a slower machine. The thread's own function is run
+    here on the test's thread, with a loop of the test's own, which notes how many
+    places are free at the moment it is handed what came."""
+    free_when_told: list[int] = []
+
+    class Loop:
+        def call_soon_threadsafe(self, *_: Any) -> None:
+            free_when_told.append(fetching._resolving._free)
+
+    def resolver(_host: str, port: int, *_: Any, **__: Any) -> Any:
+        if not gives:
+            raise socket.gaierror(socket.EAI_NONAME, "no such name")
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", port))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", resolver)
+    loop: Any = Loop()
+    found: Any = None
+    assert fetching._resolving._free == RESOLVING_AT_ONCE
+    assert fetching._resolving.take()
+
+    fetching._look_up("pages.example", 80, loop, found)
+
+    assert free_when_told == [RESOLVING_AT_ONCE]

@@ -275,22 +275,25 @@ async def addresses_of(host: str, port: int) -> list[str]:
 def _look_up(
     host: str, port: int, loop: asyncio.AbstractEventLoop, found: asyncio.Future[list[str]]
 ) -> None:
-    """On a thread of its own: look `host` up, hand the loop what came, and give the place
-    back once the system's resolver has returned. Lets nothing out of the thread."""
+    """On a thread of its own: look `host` up, give the place back once the system's
+    resolver has returned, and then hand the loop what came. In that order: a fetch that
+    is told its addresses finds the place free again, for the name its next hop leads
+    to, and for whoever counts the places. Handed over first, the place came back a
+    moment after the fetch went on (two tests saw 7 of 8 free on a slower machine).
+    Lets nothing out of the thread."""
+    outcome: list[str] | Exception
     try:
-        outcome: list[str] | Exception
-        try:
-            given = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-            outcome = [str(address[0]) for *_, address in given]
-        # Whatever it raised is the fetch's to read: `OSError` and `UnicodeError` for a
-        # name, and any other as the fetch reads any other error.
-        except Exception as error:  # noqa: BLE001
-            outcome = error
-        # A loop that is closed by now has nobody to hand it to.
-        with suppress(RuntimeError):
-            loop.call_soon_threadsafe(_settle, found, outcome)
+        given = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        outcome = [str(address[0]) for *_, address in given]
+    # Whatever it raised is the fetch's to read: `OSError` and `UnicodeError` for a
+    # name, and any other as the fetch reads any other error.
+    except Exception as error:  # noqa: BLE001
+        outcome = error
     finally:
         _resolving.give_back()
+    # A loop that is closed by now has nobody to hand it to.
+    with suppress(RuntimeError):
+        loop.call_soon_threadsafe(_settle, found, outcome)
 
 
 def _settle(found: asyncio.Future[list[str]], outcome: list[str] | Exception) -> None:
