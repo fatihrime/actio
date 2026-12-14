@@ -1529,8 +1529,10 @@ async def test_a_turn_shown_passages_offers_no_tools_though_asked(
     catalog: Catalog,
     db: AsyncSession,
 ) -> None:
-    """What a turn shown passages is told was measured without tools: nothing of the two
-    together was."""
+    """Measured together, the tools cost such a turn more than they gave it: the shipped
+    model named its passages less often, and all but never read a page it was asked to
+    (ADR 0068, revision "a turn shown passages still offers no tools, and now by a
+    measurement")."""
     assert migrated
     model = lineup.add("standard", TextDelta(WORDS), ANSWERED)
     browser = await start_app(

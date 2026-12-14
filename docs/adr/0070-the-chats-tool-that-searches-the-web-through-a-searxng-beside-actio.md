@@ -151,3 +151,28 @@ Before the step was built, on the development machine (a MacBook Pro, M1 Pro, 16
 - **A search's transport** was made in 4.4 ms in the API's image while each read the authorities itself, and 0.2 ms on macOS: why the context is made once.
 
 **Planted mistakes,** in a scratch copy of the tree, one at a time, each run against the tests that should notice it: on the first build 88 of 91 failed a test. Of the three that failed none, two were no mistakes (a transport reads no proxy from the environment whatever its `trust_env` says, and an address without a host is refused a line later too), and one was a hole: no test sent the client a query with spaces around it, to hold that it is sent as it is given. On the tree as committed, with the tests the review and the planting brought, 95 of 95.
+
+## Revisions
+
+### 2026-12-14: the first search after a start was counted, and nothing is built for it
+
+What no longer holds: of "Measured", "On the stack", the count of a first search that gets no engine, "seen three times in these trials", which is counted below, and that nothing is known of its cause: the network's start and a wait after the container's are ruled out, and the cause itself still isn't found. Nothing of the decision changes.
+
+**A search that gets no engine was a first search after SearXNG's start, about one in seven of them, or one asked again seconds after such a one; neither a second try nor a longer time limit was shown to mend it, and neither is built.** The model is told that the engines aren't answering, as before; a search a minute later was answered each time it was tried.
+
+Counted on the development machine the same evening, by scripts outside the repository, each SearXNG the pinned image run as `compose.yaml` runs it, with Actio's settings, on a Docker network of the trial's own, the starts a minute apart, no two searches at once and none sooner than 8 s after another, every query another:
+
+- **A first search after a start,** 21 of them, each in a new container: none of the three engines answered in 3, one in 3, two in 11 and all three in 4. Google's custom search was missing in 15 of the 21, Yahoo in 6 and DuckDuckGo in 5, each time a timeout at SearXNG's 3 s. Of the first 20, ten were searched as soon as the container said it was healthy and ten 45 s after that: one of each got no engine, so waiting after the start isn't what helps.
+- **A later search,** 19 of them, a minute apart in one SearXNG that was kept running after its first search, which got no engine: each got at least one engine, nine all three, nine two and one one; Google's custom search answered all 19, DuckDuckGo timed out in 8, and Yahoo failed in 3. With all three it took 0.84 to 1.67 s, and with an engine timing out, 3.0 s.
+- **A first request that isn't answered in 3 s wasn't answered in 10 s either,** the one time it was tried: with `outgoing.request_timeout` at 10 s in a copy of the settings, one start, Google's custom search hadn't answered its first request after 10 s, where DuckDuckGo and Yahoo had, and 20 s later the three answered in 0.94 s.
+- **A second search 20 s after one that got no engine,** twice: none again once, and Yahoo alone once.
+- **Not the network's start:** from a container on a Docker network made a second before, connections to an address and to a name's address were made in under half a second, and names were looked up in 0.05 s or less, from the first of 20 rounds on, 2 s apart, as on a network that had been there for twenty minutes.
+- **No engine answered a CAPTCHA** in those 44 searches.
+
+What was weighed:
+
+1. **Nothing built.** Chosen: the fault is at the first requests the pinned SearXNG makes after its start, which this project doesn't change: the network and the names' lookups were ruled out, and what in SearXNG it is wasn't found. A person meets it at the first search after the search's container starts, under `make up` or `make dev`, and at one asked again seconds later.
+2. **The client asks once more when every engine timed out.**
+    - Con: not shown to help. SearXNG leaves an engine that failed out for 5 s (`ban_time_on_fail`), so a second search at once is answered with no engine again, without one being asked. One after that wait, about 11 s in all, would fit the 20 s a tool is given, though not the 8 s the client gives a search, and wasn't tried: of the two second searches that were, 20 s later, one got an engine. Its price would be a failed search that takes 11 s where it takes 3.
+3. **A longer `outgoing.request_timeout`.**
+    - Con: the one first request that was given 10 s wasn't answered in them; and every later search in which an engine times out, 8 of the 19, would wait that long where it waits 3 s.

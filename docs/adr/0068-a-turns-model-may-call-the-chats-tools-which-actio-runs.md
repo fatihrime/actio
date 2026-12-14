@@ -253,3 +253,35 @@ A third tool searches the web, `search_web`, through the installation's SearXNG 
 > You have the tools listed with this conversation, and no others: no way to run code. Call a tool only when the question needs what it gives, and answer everything else from what you know, without a tool. If asked for something no tool of yours does, say that you can't, and answer from what you know.
 
 It names nothing a tool does, so that it is one paragraph whether or not the installation has a search: what was measured of it on the shipped model is in ADR 0070. `NO_TOOLS` is unchanged, to the character. The shipped toolbox is `tools.shipped(fetcher, searcher)`: `current_time`, `read_page` and, where the settings name the installation's search (`ACTIO_SEARXNG_URL`), `search_web`, in that order; without the setting, the two as before. The loop is unchanged: a search's results are a tool's result, fitted to the model's room as any other. The test of the paragraph to the character in `test_answering.py` changed on purpose, and so did the recordings of a turn that used `current_time`, `tools.sse` and `with_tools.json`, whose fake counts the paragraph's words: three fewer, so 133 tokens read where they were 136, 116 of the window where it was 119, and 262 credits where they were 268.
+
+### 2026-12-14: a turn shown passages still offers no tools, and now by a measurement
+
+What no longer holds: of decision 3 and of "Known, and left", that nothing was measured of passages and tools together. The rule itself stands: a turn shown passages of documents offers no tools, though its request asks.
+
+**Measured together on the shipped model, the tools cost a turn shown passages more than they gave it: its answers named their passages less often, and a page it was asked to read was almost never read. So such a turn is asked as before, without tools.**
+
+Measured on the development machine, by a script outside the repository that runs the product's loop on the shipped model, `qwen3.5:4b-q4_K_M` on Ollama, reasoning off: the 116 cases the paragraph on passages was measured with ([ADR 0058](0058-a-turn-answers-from-the-documents-attached-on-its-branch.md), revision "an outline of each document stands before its passages"), each with one document attached, its outline and the six passages found for the question, in English and in Turkish, the three tools offered, `current_time` and `read_page` run for real and `search_web` answering from results gathered once ([ADR 0070](0070-the-chats-tool-that-searches-the-web-through-a-searxng-beside-actio.md)); told what `context.instructions` makes of the two, `TOOLS` in the place of `NO_TOOLS` and then the paragraph on passages. Two runs, beside the runs of the same cases without tools, one of all 116 and a second of the 80 among them that the passages answer or that ask about a document as a whole:
+
+- **No call where none was needed:** none of the 232 turns called a tool.
+- **The fact as often, the passage named less often.** Of 64 questions the passages answer, the answer stated the fact in 61 and 62, where it does in 62 without tools; it named a passage of the question's section by its number in 48 and 49, where it names one in 61 and 59. The page makes its buttons of those numbers ([ADR 0064](0064-a-passages-number-in-an-answer-leads-to-its-passage.md)).
+- **The other cases as before:** of 20 questions about the documents' subject that they don't answer, 20 and 20 answers said so, 19 and 18 of them with no guess and no figure of their own, where 17 did; the 16 that have nothing to do with the documents were answered, twice; a summary named 0.69 and 0.75 of its document's parts, where it names 0.74 and 0.77.
+- **The price of the offer:** 556 tokens more a turn by the server's count, 2,218 in the mean where they are 1,662.
+
+And 19 questions that need a tool, each asked with a document attached and six of its passages shown, as a turn with documents always is, whatever is asked: the same six for each, those of one of the cases above, not the six a search would find for it. One run under that wording:
+
+- **The time:** each of 3 called `current_time`.
+- **A search:** 8 of 10 called `search_web`: 6 of the 8 questions that ask for a search or need something recent, which without a document brought 22 searches in 24 turns, three runs (ADR 0070), and both of 2 more that ask for a search about the documents' subject.
+- **A page named by its address:** none of 6 called `read_page`, where 5 of the same 6 do without a document (ADR 0070): the model answered from what it knows, said that the passages don't hold the page, said that it has no tool that reads one, or, once, searched for the page instead.
+- **No wording that was tried changed that.** Seven others, ten runs of the 19: the paragraph on tools after the one on passages; a tool named in the passages' sentence on questions about something else, in two wordings, and with the paragraph on tools last; a last sentence that says the tools are still there and when to call them, with and without the tool named in that sentence; and a paragraph that says to look for a tool first. `read_page` was called in 10 of those 60 turns, none to 2 of 6 a run, 6 of the 10 for the one address that doesn't exist: a page was read in 4. A search was made for 7 to 9 of 10, and the time asked for 3 of 3.
+
+What was weighed:
+
+1. **No tools for a turn shown passages, as before.** Chosen: what the documents' answers do on the shipped model is what was measured for them, and the numbers the page makes buttons of stay.
+2. **Offer them all the same.**
+    - Con: the passage named in about 48 answers of 64 where it is about 60; a page all but never read; 556 tokens more on every turn that asks for tools in a conversation with documents.
+3. **Offer `current_time` and `search_web` alone to such a turn.**
+    - Con: not measured: the fewer numbers may come with any tool listed.
+
+Left: only the shipped model was asked; a larger model may hold the two apart, and no setting offers both to an installation whose models do. A question asked with tools in a conversation that has documents gets none, and nothing tells its sender so.
+
+The test's words say the measurement now (`test_a_turn_shown_passages_offers_no_tools_though_asked`); no code changed.
