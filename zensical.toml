@@ -98,6 +98,7 @@ nav = [
     { "0066. The model that embeds stays bge-m3, after a comparison" = "adr/0066-the-model-that-embeds-stays-bge-m3-after-a-comparison-on-the-retrieval-eval.md" },
     { "0067. What Actio reads from the web connects only to public addresses" = "adr/0067-what-actio-reads-from-the-web-is-fetched-by-one-function-which-connects-only-to-public-addresses.md" },
     { "0068. A turn's model may call the chat's tools, which Actio runs" = "adr/0068-a-turns-model-may-call-the-chats-tools-which-actio-runs.md" },
+    { "0069. The chat's tool that reads a web page" = "adr/0069-the-chats-tool-that-reads-a-web-page.md" },
     { "Template" = "adr/0000-template.md" },
   ] },
 ]

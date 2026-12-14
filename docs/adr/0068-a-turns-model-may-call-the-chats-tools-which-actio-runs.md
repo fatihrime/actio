@@ -134,3 +134,15 @@ After it was built, on the stack built from the tree (`make up`), by a guest, th
 - **What it cost there:** an answer with one call 182 credits, its two requests' together, the second of which read 509 tokens; an ordinary question asked with tools 118 credits, 433 tokens read, where it reads 107 without. After each turn the account's windows had counted the turn's credits, and held nothing.
 - **Three cloud models, the cloud example's configuration,** three questions each, on the first build, before the review's fixes, which change nothing a model is sent: the Gemini API's Flash-Lite, whose call's thought signature went back with it and whose second request was answered, a call 0.6 to 0.8 s after the request and the answer whole after 1.0 to 1.2 s; Groq's `gpt-oss-20b`, and its `gpt-oss-120b` with reasoning, each call after a thought, 0.2 to 0.7 s after the request. All nine turns completed, six of them with one call, and none was refused.
 - **The page,** in Chromium, Firefox and WebKit, opened on a conversation of three such answers, one with two calls and one whose call wasn't run: each answer's words and what it took under it, no notice, no "Try again", and nothing said to the console but WebKit's own lines about a connection.
+
+## Revisions
+
+### 2026-12-14: the paragraph no longer says "no browser"
+
+What no longer holds: decision 4's paragraph, "You have the tools listed with this conversation, and no others: no web search, no browser, no way to run code. …"; under decisions 1 and "Known, and left", that the shipped toolbox holds `current_time` alone ("One tool, which needs no web"), and `tools.shipped()` without an argument.
+
+A second tool reads a web page ([ADR 0069](0069-the-chats-tool-that-reads-a-web-page.md)), which made "no browser" half untrue. A model offered the chat's tools is told (`context.TOOLS`):
+
+> You have the tools listed with this conversation, and no others: no web search, no way to run code. Call a tool only when the question needs what it gives, and answer everything else from what you know, without a tool. If asked for something no tool of yours does, say that you can't, and answer from what you know.
+
+Measured on the shipped model, both tools offered, reasoning off, 16 questions that name an address asked three times over: 46 of 48 brought the call with this paragraph, 41 of 48 with one that names nothing the model lacks ("…and no others. Call a tool only when…"); on 15 ordinary questions and 3 about the time the two did the same, no call and the clock each time. It still says "no web search", and is measured again when a tool searches the web. `NO_TOOLS` is unchanged, to the character. The shipped toolbox is `tools.shipped(fetcher)`, `current_time` and `read_page`, with the one `Fetcher` the app makes. The test of the paragraph to the character in `test_answering.py` changed on purpose, and so did the recordings of a turn that used `current_time`, `tools.sse` and `with_tools.json`, whose fake counts the paragraph's words: two fewer, so 136 tokens read where they were 138, and 268 credits where they were 272.
