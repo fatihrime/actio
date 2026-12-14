@@ -29,6 +29,23 @@ from version 7.0.166 of the `ai` package. A test in
 `apps/web` parses recorded streams with that package itself, so a chunk it wouldn't
 accept fails there.
 
+A turn whose model calls the chat's tools (ADR 0068) says each call when it comes, as a
+tool the library wasn't told of beforehand (`dynamic`), and its end once its tool has
+run, or was not; then, before the model is asked again, the step's end and the next's
+start. Its parts' numbers go on counting across its requests:
+
+    data: {"type":"reasoning-start","id":"reasoning-0"}
+    …
+    data: {"type":"tool-input-available","toolCallId":"call-1","toolName":"current_time","input":{"timezone":"Asia/Tokyo"},"dynamic":true}
+    data: {"type":"tool-output-available","toolCallId":"call-1","output":{…},"dynamic":true}
+    data: {"type":"finish-step"}
+    data: {"type":"start-step"}
+    data: {"type":"text-start","id":"text-2"}
+    …
+
+A call that wasn't run, or whose tool couldn't do what was asked, ends with
+`{"type":"tool-output-error","toolCallId":…,"errorText":"…","dynamic":true}`.
+
 Between two events there can be a line that is no event, `: keep-alive`. A reader gets
 one whenever the turn has had nothing to say for a while, which keeps a proxy from
 closing a connection it takes for dead. The format calls it a comment, and whoever
@@ -40,7 +57,16 @@ from collections.abc import Mapping
 from typing import Any
 
 from actio.api.no_store import NO_STORE
-from actio.chat.answering import Closed, Opened, Step, Waits
+from actio.chat.answering import (
+    AskedAgain,
+    CallAnswered,
+    CallAsked,
+    CallFailed,
+    Closed,
+    Opened,
+    Step,
+    Waits,
+)
 
 MEDIA_TYPE = "text/event-stream"
 
@@ -123,14 +149,52 @@ def waits(behind: int) -> dict[str, Any]:
     return {"type": "data-waits", "id": WAITS_ID, "data": {"behind": behind}}
 
 
-def for_step(step: Step) -> dict[str, Any]:
-    """The chunk for one step of an answer: the turn waits at a gate, or a part opens,
-    grows, or closes."""
-    if isinstance(step, Waits):
-        return waits(step.behind)
-    part = f"{step.kind}-{step.number}"
-    if isinstance(step, Opened):
-        return {"type": f"{step.kind}-start", "id": part}
-    if isinstance(step, Closed):
-        return {"type": f"{step.kind}-end", "id": part}
-    return {"type": f"{step.kind}-delta", "id": part, "delta": step.text}
+def for_step(step: Step) -> list[dict[str, Any]]:
+    """The chunks for one step of an answer: the turn waits at a gate; a part opens,
+    grows, or closes; a call of a tool is asked for, and ends; or the model is asked
+    again, which ends one step of the library's and starts the next."""
+    match step:
+        case Waits(behind=behind):
+            return [waits(behind)]
+        case CallAsked(id=call_id, name=name, input=given):
+            return [
+                {
+                    "type": "tool-input-available",
+                    "toolCallId": call_id,
+                    "toolName": name,
+                    "input": given,
+                    "dynamic": True,
+                }
+            ]
+        case CallAnswered(id=call_id, output=output):
+            return [
+                {
+                    "type": "tool-output-available",
+                    "toolCallId": call_id,
+                    "output": output,
+                    "dynamic": True,
+                }
+            ]
+        case CallFailed(id=call_id, said=said):
+            return [
+                {
+                    "type": "tool-output-error",
+                    "toolCallId": call_id,
+                    "errorText": said,
+                    "dynamic": True,
+                }
+            ]
+        case AskedAgain():
+            return [{"type": "finish-step"}, {"type": "start-step"}]
+        case Opened(kind=kind, number=number):
+            return [{"type": f"{kind}-start", "id": f"{kind}-{number}"}]
+        case Closed(kind=kind, number=number):
+            return [{"type": f"{kind}-end", "id": f"{kind}-{number}"}]
+        case _:
+            return [
+                {
+                    "type": f"{step.kind}-delta",
+                    "id": f"{step.kind}-{step.number}",
+                    "delta": step.text,
+                }
+            ]

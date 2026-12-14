@@ -36,13 +36,20 @@ export type ChatMetadata = Pick<MessageMetadata, "turn" | "documents">;
  * into it. */
 export type ChatMessage = UIMessage<ChatMetadata, ChatData>;
 
-/** Messages as the API stores them, for the library to start from. */
+/** Messages as the API stores them, for the library to start from. A call of one of the
+ * chat's tools is handed on as it is: the API keeps it in the shape the library keeps a
+ * call of a tool it wasn't told of beforehand (`dynamic-tool`), with exactly its
+ * members (ADR 0068). */
 export function fromStored(messages: StoredMessage[]): ChatMessage[] {
   return messages.map((message) => ({
     id: message.id,
     role: message.role,
     metadata: message.metadata,
-    parts: message.parts.map((part) => ({ type: part.type, text: part.text })),
+    parts: message.parts.map((part) =>
+      part.type === "dynamic-tool"
+        ? part
+        : { type: part.type, text: part.text },
+    ),
   }));
 }
 

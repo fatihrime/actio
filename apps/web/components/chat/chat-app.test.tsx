@@ -62,7 +62,7 @@ const STOOD_IN_FILLED =
   "Another model answered in place of the one you asked, and the conversation has filled its context window: the answer stops here. Try again, or start a new chat to go on.";
 const STOOD_IN_FILLED_EMPTY =
   "Another model answered in place of the one you asked, and the conversation has filled its context window: it wrote no answer. Try again, or start a new chat to go on.";
-/** The code of a turn whose model tried to use a tool, which a turn never offers, and
+/** The code of a turn whose model tried to use a tool, which its turn didn't offer, and
  * what the page says of it: then, where the server counted it all the same, more. */
 const TOOL_NOT_OFFERED = "tool_not_offered";
 const NO_TOOLS =
@@ -1054,7 +1054,7 @@ describe("an answer that doesn't arrive whole", () => {
   });
 
   it("says that a model tried to use a tool, and that what it wrote was counted, under its stored thought, with what it cost", async () => {
-    // Its model thought, then called a tool, which a turn never offers: the turn failed,
+    // Its model thought, then called a tool, which its turn didn't offer: the turn failed,
     // and the server counted the thought all the same.
     fakeApi().on(CONVERSATION, () =>
       json(

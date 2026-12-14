@@ -16,6 +16,7 @@ from collections.abc import (
     Iterable,
     Iterator,
     Mapping,
+    Sequence,
 )
 from contextlib import (
     AbstractAsyncContextManager,
@@ -53,6 +54,7 @@ from actio.catalog import (
 )
 from actio.chat import running as turn_runner
 from actio.chat.events import TurnEvents
+from actio.chat.tools import Toolbox
 from actio.core import jobs, schema
 from actio.core.database import create_engine, create_session_factory
 from actio.core.settings import Settings
@@ -561,13 +563,23 @@ class ScriptedModel:
     The script is a list of what to do in order: an event to yield, an error to raise,
     an `asyncio.Event` to wait for, which lets a test hold the answer half-way, or a
     function to call, such as one that moves the test's `clock` between two events.
+    Every request plays it, unless `later` gives the scripts of the requests after the
+    first, in order, as a turn whose model calls the chat's tools asks it again: the
+    second request plays `later[0]`, and a request after the last of them plays that
+    one again.
 
     `closes_when` makes closing its stream take a while, as closing the connection to a
     real model's server does: the stream ends only once that event is set.
     """
 
-    def __init__(self, *script: Any, closes_when: asyncio.Event | None = None) -> None:
+    def __init__(
+        self,
+        *script: Any,
+        closes_when: asyncio.Event | None = None,
+        later: Sequence[Sequence[Any]] = (),
+    ) -> None:
         self.script = list(script)
+        self.later = [list(each) for each in later]
         self.closes_when = closes_when
         self.requests: list[ChatRequest] = []
         self.started = asyncio.Event()
@@ -584,8 +596,12 @@ class ScriptedModel:
     async def stream(self, request: ChatRequest) -> AsyncGenerator[StreamEvent]:
         self.requests.append(request)
         self.started.set()
+        asked = len(self.requests) - 1
+        script = (
+            self.later[min(asked, len(self.later)) - 1] if asked and self.later else self.script
+        )
         try:
-            for item in self.script:
+            for item in script:
                 if isinstance(item, BaseException):
                     raise item
                 if isinstance(item, asyncio.Event):
@@ -729,10 +745,11 @@ class Lineup:
         budget: Mapping[str, int] | None = None,
         on_server: str | None = None,
         thought_signatures: bool = False,
+        later: Sequence[Sequence[Any]] = (),
     ) -> ScriptedModel:
         """Offer a model called `name` that follows `script`, behind `gate` if any. See
-        `ScriptedModel` for `closes_when`, and `offer` for the rest."""
-        model = ScriptedModel(*script, closes_when=closes_when)
+        `ScriptedModel` for `closes_when` and `later`, and `offer` for the rest."""
+        model = ScriptedModel(*script, closes_when=closes_when, later=later)
         self.offer(
             name,
             model,
@@ -1017,6 +1034,7 @@ class OpenApp(Protocol):
         catalog: Catalog | None = None,
         plans: Plans | None = None,
         with_worker: bool = False,
+        toolbox: Toolbox | None = None,
     ) -> AbstractAsyncContextManager[httpx.AsyncClient]: ...
 
 
@@ -1031,7 +1049,8 @@ def open_app(clock: Clock, catalog: Catalog, server_ids: ServerIds) -> OpenApp:
     reads the time from `clock`, and takes the ids of the turns and answers it creates
     from `server_ids`. `address` is the network address the app sees the requests come
     from. `passwords` replaces the cheap password hasher, to watch it, `catalog` the
-    fake models, and `plans` the usage limits, which are otherwise out of reach.
+    fake models, `plans` the usage limits, which are otherwise out of reach, and
+    `toolbox` the chat's tools, which are otherwise the shipped ones.
     `with_worker=True` runs the worker inside the app, as `actio --role all` does.
     """
     fake_models = catalog
@@ -1045,6 +1064,7 @@ def open_app(clock: Clock, catalog: Catalog, server_ids: ServerIds) -> OpenApp:
         catalog: Catalog | None = None,
         plans: Plans | None = None,
         with_worker: bool = False,
+        toolbox: Toolbox | None = None,
     ) -> AsyncIterator[httpx.AsyncClient]:
         offered = catalog or fake_models
         app = create_app(
@@ -1053,6 +1073,7 @@ def open_app(clock: Clock, catalog: Catalog, server_ids: ServerIds) -> OpenApp:
             catalog=offered,
             plans=plans or plans_for_tests(models=[model.name for model in offered]),
             with_worker=with_worker,
+            toolbox=toolbox,
         )
         app.dependency_overrides[get_clock] = lambda: lambda: clock.now
         app.dependency_overrides[get_new_id] = lambda: server_ids
@@ -1077,6 +1098,7 @@ class StartApp(Protocol):
         passwords: Passwords | None = None,
         catalog: Catalog | None = None,
         plans: Plans | None = None,
+        toolbox: Toolbox | None = None,
     ) -> Awaitable[httpx.AsyncClient]: ...
 
 
@@ -1093,10 +1115,16 @@ async def start_app(open_app: OpenApp) -> AsyncIterator[StartApp]:
             passwords: Passwords | None = None,
             catalog: Catalog | None = None,
             plans: Plans | None = None,
+            toolbox: Toolbox | None = None,
         ) -> httpx.AsyncClient:
             return await stack.enter_async_context(
                 open_app(
-                    settings, address=address, passwords=passwords, catalog=catalog, plans=plans
+                    settings,
+                    address=address,
+                    passwords=passwords,
+                    catalog=catalog,
+                    plans=plans,
+                    toolbox=toolbox,
                 )
             )
 

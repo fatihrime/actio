@@ -152,34 +152,47 @@ class TurnOut(Described):
     error: str | None
     """For a failed turn, what went wrong, as a code: `model_unavailable`,
     `model_missing`, `context_overflow`, `model_refused`, `answer_interrupted`,
-    `model_too_slow`, `model_error`, `tool_not_offered`, `internal_error`.
-    `model_too_slow`: its server's time for a whole answer was over before the model had
-    written anything. `tool_not_offered`: the model tried to use a tool, such as a web
-    search, which the chat doesn't have; what it wrote is counted all the same, as
-    `credits` says."""
+    `model_too_slow`, `model_error`, `tool_not_offered`, `tool_call_failed`,
+    `too_many_steps`, `usage_limit`, `internal_error`. `model_too_slow`: its server's
+    time for a whole answer was over before the model had written anything.
+    `tool_not_offered`: the model tried to use a tool, such as a web search, which the
+    chat doesn't have, or didn't offer it. `tool_call_failed`: the model tried to use one
+    of the chat's tools, and its server refused the call. `too_many_steps`: the model
+    kept using tools and didn't get to an answer. `usage_limit`: the usage limit was
+    reached before the model could be asked again after a tool. What the model wrote for
+    any of these four is counted all the same, as `credits` says."""
     input_tokens: int | None
+    """What the model read, by its server's count: of the last time it was asked, for an
+    answer of the chat's tools that asked it several times."""
     cached_input_tokens: int | None
     output_tokens: int | None
+    """What the model wrote, by its server's count: of the last time it was asked, as
+    `input_tokens`."""
     context_tokens: int | None
     """About how many tokens of the context window of the model that answered,
     `answered_by`, the conversation takes after this turn: what the model was shown, and
     the words it answered with. What it only thought isn't kept for the next question,
     and isn't counted: where it thought and then answered, the words' share of what it
-    wrote is a guess, by characters. Empty while the turn runs, and when the model's
-    server counted nothing, as for a stopped or failed turn, or one whose answer was cut
-    at its time."""
+    wrote is a guess, by characters. For an answer that used the chat's tools, it is of
+    the last time the model was asked: what it was shown then, its calls and what they
+    gave among it, and the words it wrote after them. Empty while the turn runs, and
+    when the model's server counted nothing, as for a stopped or failed turn, or one
+    whose answer was cut at its time."""
     load_ms: int | None
     prompt_ms: int | None
     generation_ms: int | None
     credits: int | None
-    """What the turn cost you, in credits: see `GET /api/usage`. `0` for a model that
-    costs nothing. Empty while it runs, and when nothing was counted for it: a turn that
-    failed, but for one whose model tried to use a tool (`tool_not_offered`), a turn
-    that was interrupted, or one that wrote nothing and whose model's server counted
-    nothing."""
+    """What the turn cost you, in credits, every time its model was asked together: see
+    `GET /api/usage`. `0` for a model that costs nothing. Empty while it runs, and when
+    nothing was counted for it: a turn that failed, but for one whose model tried to use
+    a tool (`tool_not_offered`, `tool_call_failed`, `too_many_steps`) or that reached the
+    usage limit after a tool (`usage_limit`), a turn that was interrupted, or one that
+    wrote nothing and whose model's server counted nothing."""
     capped_by_usage: bool
     """Whether a usage limit left the answer less room than the model allows. With the
-    `finish_reason` `length`, that is why the answer was cut."""
+    `finish_reason` `length`, that is why the answer was cut. For an answer that used
+    the chat's tools, once it has ended: of the last time the model was asked, as
+    `finish_reason` is."""
     started_at: datetime
     first_word_at: datetime | None
     """When the first piece of the answer came, its reasoning included, by the server's
@@ -194,8 +207,9 @@ class TurnOut(Described):
     time from `first_word_at` to `finished_at`. Never more than `output_tokens`. Empty
     while the turn runs, when the server said no count with its first piece, or one
     that can't be right, wherever `output_tokens` is empty, wherever `first_word_at` is
-    empty, and for turns recorded before this was kept: for those, how fast the model
-    wrote can't be told this way."""
+    empty, for an answer of the chat's tools that asked the model more than once, and
+    for turns recorded before this was kept: for those, how fast the model wrote can't
+    be told this way."""
     finished_at: datetime | None
     passages: list[ShownPassage]
     """The passages of documents the model was shown before the question, in the order

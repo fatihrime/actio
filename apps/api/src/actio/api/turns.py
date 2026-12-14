@@ -21,6 +21,11 @@ both (`actio.knowledge.search`), which the model is shown before the question
 record says where each passage came from, from the stream's first chunk on (ADR 0059). A
 turn whose question can't be embedded is refused, never answered without its documents.
 
+A request may ask for the chat's tools (`tools`, ADR 0068): the models of its chain
+that can call them are offered them, and told so, unless the turn is shown passages; the
+others are asked as without them. The guess at the prompt is then the larger of the two
+readings. The turn runs the tools its model calls, and asks it again (`answering`).
+
 The turn runs apart from that request (`actio.chat.running`). The request only reads
 along: what the turn writes goes to a stream of events that is kept while it runs
 (`actio.chat.events`), and the response follows that stream. Whoever leaves ends
@@ -85,6 +90,7 @@ from actio.api.dependencies import (
     Now,
     Readers,
     Runner,
+    Tools,
     Usage,
 )
 from actio.api.described import Described
@@ -222,6 +228,16 @@ class TurnRequest(Body):
     """A model's `id` from `GET /api/models`. Left out: the default one."""
     thinking: bool = False
     """Ask the model to reason before it answers, if it can."""
+    tools: bool = False
+    """Let the model use the chat's tools for this answer, if it can. Today there is one,
+    which tells the current date and time in a time zone. The model calls a tool when it
+    chooses to; the server runs it, and asks the model again with what it gave: the model
+    is asked five times in one answer at the most, the last time without tools. Each call
+    is a part of the answer, and each time the model is asked costs credits, as a
+    question does. A model that can't call tools is asked without them, and so is every
+    model of an answer shown passages of documents. Asking for tools makes the question
+    longer to the model, by the tools' descriptions, whether or not it calls one. Left
+    out: no tools."""
 
     @model_validator(mode="after")
     def _asks_or_answers_again(self) -> Self:
@@ -295,6 +311,7 @@ async def start_turn(
     clock: Clock,
     now: Now,
     new_id: NewId,
+    toolbox: Tools,
 ) -> StreamingResponse:
     """Ask a model something, and stream its answer.
 
@@ -315,7 +332,10 @@ async def start_turn(
     branch is searched for with the three questions before it too, so that one that
     doesn't name its subject finds what they named. The turn's `passages` say which
     passages, from the stream's first event on. A question answered again is searched
-    for in the documents of its branch, with the questions before it."""
+    for in the documents of its branch, with the questions before it.
+
+    With `tools`, the model may call the chat's tools, which the server runs: each call
+    streams as a part of the answer, and the model goes on with what it gave."""
     try:
         offered = catalog.get(body.model)
     except UnknownModelError:
@@ -365,6 +385,14 @@ async def start_turn(
     # Actio's guess at the prompt: what the credits are held by, what each model's room
     # is held against, and what a request is first counted as in a model's budget.
     tokens = prompt_tokens(messages)
+    # The chat's tools, offered to each ready model that can call them, when the request
+    # asks and the turn is shown no passages (ADR 0068): those models are told so, and
+    # the others are asked as without them. Where the chain has both, the guess is the
+    # larger of the two readings.
+    offering = body.tools and bool(toolbox) and not found
+    told_of_tools = context.for_model(begun.history, now=now, tools=True) if offering else messages
+    if offering and any(status.tools for _, status in chain.ready):
+        tokens = max(tokens, prompt_tokens(told_of_tools, toolbox.specs))
     # What the providers' plans have left for the request, for each ready model that has
     # a budget (ADR 0030). A look that can't be had refuses nothing by itself, and has
     # nobody asked last for a budget's count: the log says so below, with the turn's id,
@@ -487,7 +515,8 @@ async def start_turn(
             model,
             ChatRequest(
                 model=model.model,
-                messages=messages,
+                messages=told_of_tools if offering and status.tools else messages,
+                tools=toolbox.specs if offering and status.tools else (),
                 # No more than was held for the asked model, whoever answers.
                 max_output_tokens=min(model.max_output_tokens, reserved.max_output_tokens),
                 context_window=model.context_window,
@@ -498,6 +527,19 @@ async def start_turn(
         )
         for model, status in asked.models
     ]
+    # What a later request of the turn needs, when its model calls a tool: the tools,
+    # and whose credits it holds, for the asked model's longest answer, under an id of
+    # the route's maker.
+    tooled = (
+        answering.Tooled(
+            toolbox,
+            Account(principal.user_id, is_guest=principal.is_guest, own_plan=principal.own_plan),
+            offered.max_output_tokens,
+            new_id,
+        )
+        if offering
+        else None
+    )
     runner.start(
         turn.id,
         lambda halt: _write(
@@ -514,6 +556,7 @@ async def start_turn(
             budgets=resources.budgets,
             tokens=tokens,
             ask_for_title=catalog.titles is not None,
+            tooled=tooled,
         ),
     )
     # The turn has started: its own reader is part of it, however many the account has.
@@ -993,6 +1036,7 @@ async def _write(
     budgets: Budgets,
     tokens: int,
     ask_for_title: bool,
+    tooled: answering.Tooled | None = None,
 ) -> None:
     """The turn itself: ask the models of `asking`, the one it names and those that
     stand in for it, that are ready, and send what the one that answers writes as
@@ -1001,11 +1045,17 @@ async def _write(
     it. What each request to a model takes of its budget is counted in `budgets`, from
     `tokens`, the guess at the prompt. `ask_for_title`: a model is named for titles, and
     the conversation's first turn that completes asks it for one (`turns.finish`).
+    `tooled`: what the turn needs to run the tools its model calls, and to ask it again.
 
     This runs in a task of its own (`actio.chat.running`), whoever reads."""
     turn = begun.turn
     running = TurnOut.of(turn, answer=None)
     await out.send({"type": "start-step"})
+
+    async def emit(step: answering.Step) -> None:
+        for chunk in ui_stream.for_step(step):
+            await out.send(chunk)
+
     try:
         ended = await answering.answer(
             asking,
@@ -1020,10 +1070,11 @@ async def _write(
             reserved=reserved,
             budgets=budgets,
             tokens=tokens,
-            emit=lambda step: out.send(ui_stream.for_step(step)),
+            emit=emit,
             halt=halt,
             on_beat=out.keep,
             ask_for_title=ask_for_title,
+            tooled=tooled,
         )
     except Exception:
         # Something of Actio's own failed. Readers are told, and read the conversation.
@@ -1130,6 +1181,10 @@ def _ended(running: TurnOut, ended: Ended) -> TurnOut:
             "prompt_ms": timings.prompt_ms if timings else None,
             "generation_ms": timings.generation_ms if timings else None,
             "credits": ended.credits,
+            # Of its last request's hold, for a turn that asked its model again.
+            "capped_by_usage": running.capped_by_usage
+            if ending.capped_by_usage is None
+            else ending.capped_by_usage,
             "first_word_at": ending.first_word_at,
             "first_word_tokens": ending.first_word_tokens,
             "answered_by": ending.answered_by,

@@ -27,9 +27,11 @@ from actio.api.no_store import NoStore
 from actio.api.request_ids import NamedRequests
 from actio.api.same_origin import SameOriginOnly
 from actio.catalog import Catalog, open_catalog
+from actio.chat import tools
 from actio.chat.events import TurnEvents
 from actio.chat.readers import TurnReaders
 from actio.chat.running import TurnRunner
+from actio.chat.tools import Toolbox
 from actio.core import alive
 from actio.core.resources import Resources, open_resources
 from actio.core.settings import Settings
@@ -83,13 +85,15 @@ def create_app(
     catalog: Catalog | None = None,
     plans: Plans | None = None,
     with_worker: bool = False,
+    toolbox: Toolbox | None = None,
 ) -> FastAPI:
     """The application. Without `settings`, they are read from the environment.
 
-    Tests replace three parts: `passwords`, with a cheap hasher, `catalog`, with models
-    served by a fake, and `plans`, with limits a test can reach. Without them, the
-    models file and the plans file are read when the app starts, and a mistake in
-    either stops the app from starting.
+    Tests replace four parts: `passwords`, with a cheap hasher, `catalog`, with models
+    served by a fake, `plans`, with limits a test can reach, and `toolbox`, with tools
+    of their own. Without them, the models file and the plans file are read when the app
+    starts, and a mistake in either stops the app from starting, and a turn that asks
+    for tools is offered the shipped ones (`tools.shipped`).
 
     `with_worker` runs the worker inside the app, on the app's resources and its
     catalog, for as long as the app runs (`actio.worker.run_inside`), and `/api/readyz`
@@ -117,6 +121,7 @@ def create_app(
                 priced = plans.require_prices_for(names)
             app.state.resources = resources
             app.state.catalog = offered
+            app.state.toolbox = tools.shipped() if toolbox is None else toolbox
             app.state.usage = UsageLimits(resources.quota, priced)
             app.state.turn_events = TurnEvents(
                 resources.valkey, prefix=f"{settings.valkey_prefix}:turn"

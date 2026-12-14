@@ -382,6 +382,9 @@ export interface paths {
          *     doesn't name its subject finds what they named. The turn's `passages` say which
          *     passages, from the stream's first event on. A question answered again is searched
          *     for in the documents of its branch, with the questions before it.
+         *
+         *     With `tools`, the model may call the chat's tools, which the server runs: each call
+         *     streams as a part of the answer, and the model goes on with what it gave.
          */
         post: operations["start_turn"];
         delete?: never;
@@ -1431,6 +1434,91 @@ export interface components {
              * @description The tokens read that its server read again from its cache.
              */
             cache_read_input_tokens: number;
+        };
+        /**
+         * CallFailedPart
+         * @description A call that wasn't run, or whose tool couldn't do what was asked: with the one
+         *     sentence that says why.
+         */
+        CallFailedPart: {
+            /**
+             * Type
+             * @default dynamic-tool
+             * @constant
+             */
+            type: "dynamic-tool";
+            /** Toolcallid */
+            toolCallId: string;
+            /** Toolname */
+            toolName: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            state: "output-error";
+            /** Input */
+            input: {
+                [key: string]: unknown;
+            };
+            /** Errortext */
+            errorText: string;
+        };
+        /**
+         * CalledPart
+         * @description A call its tool ran: with what is shown of what it gave.
+         */
+        CalledPart: {
+            /**
+             * Type
+             * @default dynamic-tool
+             * @constant
+             */
+            type: "dynamic-tool";
+            /** Toolcallid */
+            toolCallId: string;
+            /** Toolname */
+            toolName: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            state: "output-available";
+            /** Input */
+            input: {
+                [key: string]: unknown;
+            };
+            /** Output */
+            output: {
+                [key: string]: unknown;
+            };
+        };
+        /**
+         * CallingPart
+         * @description A call that is asked for, and hasn't been run: what an answer holds while its tool
+         *     runs. An answer that ended as its turn recorded it holds none: a call still waiting
+         *     then is kept as one that didn't finish. Only an answer that was given up on, its
+         *     process gone while the tool ran, keeps one.
+         */
+        CallingPart: {
+            /**
+             * Type
+             * @default dynamic-tool
+             * @constant
+             */
+            type: "dynamic-tool";
+            /** Toolcallid */
+            toolCallId: string;
+            /** Toolname */
+            toolName: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            state: "input-available";
+            /** Input */
+            input: {
+                [key: string]: unknown;
+            };
         };
         /**
          * ChatCompletion
@@ -3359,7 +3447,7 @@ export interface components {
              */
             total_tokens: number;
         };
-        Part: components["schemas"]["TextPart"] | components["schemas"]["ReasoningPart"];
+        Part: components["schemas"]["TextPart"] | components["schemas"]["ReasoningPart"] | components["schemas"]["ToolPart"];
         /**
          * PassageOut
          * @description A passage of one of your documents, with its text: a part of the document's text,
@@ -3624,6 +3712,7 @@ export interface components {
             /** Text */
             text: string;
         };
+        ToolPart: components["schemas"]["CallingPart"] | components["schemas"]["CalledPart"] | components["schemas"]["CallFailedPart"];
         /**
          * TurnOut
          * @description One attempt to answer a question: which model was asked, and how it ended.
@@ -3678,18 +3767,30 @@ export interface components {
              * Error
              * @description For a failed turn, what went wrong, as a code: `model_unavailable`,
              *     `model_missing`, `context_overflow`, `model_refused`, `answer_interrupted`,
-             *     `model_too_slow`, `model_error`, `tool_not_offered`, `internal_error`.
-             *     `model_too_slow`: its server's time for a whole answer was over before the model had
-             *     written anything. `tool_not_offered`: the model tried to use a tool, such as a web
-             *     search, which the chat doesn't have; what it wrote is counted all the same, as
-             *     `credits` says.
+             *     `model_too_slow`, `model_error`, `tool_not_offered`, `tool_call_failed`,
+             *     `too_many_steps`, `usage_limit`, `internal_error`. `model_too_slow`: its server's
+             *     time for a whole answer was over before the model had written anything.
+             *     `tool_not_offered`: the model tried to use a tool, such as a web search, which the
+             *     chat doesn't have, or didn't offer it. `tool_call_failed`: the model tried to use one
+             *     of the chat's tools, and its server refused the call. `too_many_steps`: the model
+             *     kept using tools and didn't get to an answer. `usage_limit`: the usage limit was
+             *     reached before the model could be asked again after a tool. What the model wrote for
+             *     any of these four is counted all the same, as `credits` says.
              */
             error: string | null;
-            /** Input Tokens */
+            /**
+             * Input Tokens
+             * @description What the model read, by its server's count: of the last time it was asked, for an
+             *     answer of the chat's tools that asked it several times.
+             */
             input_tokens: number | null;
             /** Cached Input Tokens */
             cached_input_tokens: number | null;
-            /** Output Tokens */
+            /**
+             * Output Tokens
+             * @description What the model wrote, by its server's count: of the last time it was asked, as
+             *     `input_tokens`.
+             */
             output_tokens: number | null;
             /**
              * Context Tokens
@@ -3697,9 +3798,11 @@ export interface components {
              *     `answered_by`, the conversation takes after this turn: what the model was shown, and
              *     the words it answered with. What it only thought isn't kept for the next question,
              *     and isn't counted: where it thought and then answered, the words' share of what it
-             *     wrote is a guess, by characters. Empty while the turn runs, and when the model's
-             *     server counted nothing, as for a stopped or failed turn, or one whose answer was cut
-             *     at its time.
+             *     wrote is a guess, by characters. For an answer that used the chat's tools, it is of
+             *     the last time the model was asked: what it was shown then, its calls and what they
+             *     gave among it, and the words it wrote after them. Empty while the turn runs, and
+             *     when the model's server counted nothing, as for a stopped or failed turn, or one
+             *     whose answer was cut at its time.
              */
             context_tokens: number | null;
             /** Load Ms */
@@ -3710,17 +3813,20 @@ export interface components {
             generation_ms: number | null;
             /**
              * Credits
-             * @description What the turn cost you, in credits: see `GET /api/usage`. `0` for a model that
-             *     costs nothing. Empty while it runs, and when nothing was counted for it: a turn that
-             *     failed, but for one whose model tried to use a tool (`tool_not_offered`), a turn
-             *     that was interrupted, or one that wrote nothing and whose model's server counted
-             *     nothing.
+             * @description What the turn cost you, in credits, every time its model was asked together: see
+             *     `GET /api/usage`. `0` for a model that costs nothing. Empty while it runs, and when
+             *     nothing was counted for it: a turn that failed, but for one whose model tried to use
+             *     a tool (`tool_not_offered`, `tool_call_failed`, `too_many_steps`) or that reached the
+             *     usage limit after a tool (`usage_limit`), a turn that was interrupted, or one that
+             *     wrote nothing and whose model's server counted nothing.
              */
             credits: number | null;
             /**
              * Capped By Usage
              * @description Whether a usage limit left the answer less room than the model allows. With the
-             *     `finish_reason` `length`, that is why the answer was cut.
+             *     `finish_reason` `length`, that is why the answer was cut. For an answer that used
+             *     the chat's tools, once it has ended: of the last time the model was asked, as
+             *     `finish_reason` is.
              */
             capped_by_usage: boolean;
             /**
@@ -3745,8 +3851,9 @@ export interface components {
              *     time from `first_word_at` to `finished_at`. Never more than `output_tokens`. Empty
              *     while the turn runs, when the server said no count with its first piece, or one
              *     that can't be right, wherever `output_tokens` is empty, wherever `first_word_at` is
-             *     empty, and for turns recorded before this was kept: for those, how fast the model
-             *     wrote can't be told this way.
+             *     empty, for an answer of the chat's tools that asked the model more than once, and
+             *     for turns recorded before this was kept: for those, how fast the model wrote can't
+             *     be told this way.
              */
             first_word_tokens: number | null;
             /** Finished At */
@@ -3787,6 +3894,20 @@ export interface components {
              * @default false
              */
             thinking: boolean;
+            /**
+             * Tools
+             * @description Let the model use the chat's tools for this answer, if it can. Today there is one,
+             *     which tells the current date and time in a time zone. The model calls a tool when it
+             *     chooses to; the server runs it, and asks the model again with what it gave: the model
+             *     is asked five times in one answer at the most, the last time without tools. Each call
+             *     is a part of the answer, and each time the model is asked costs credits, as a
+             *     question does. A model that can't call tools is asked without them, and so is every
+             *     model of an answer shown passages of documents. Asking for tools makes the question
+             *     longer to the model, by the tools' descriptions, whether or not it calls one. Left
+             *     out: no tools.
+             * @default false
+             */
+            tools: boolean;
         };
         /** UsageOut */
         UsageOut: {

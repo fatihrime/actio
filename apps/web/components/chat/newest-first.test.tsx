@@ -181,7 +181,7 @@ function answers(from: number, to: number): string[] {
 /** What each of `messages` says. */
 function textsOf(messages: StoredMessage[]): string[] {
   return messages.map((message) =>
-    message.parts.map((part) => part.text).join(""),
+    message.parts.map((part) => ("text" in part ? part.text : "")).join(""),
   );
 }
 

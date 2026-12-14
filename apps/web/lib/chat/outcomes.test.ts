@@ -297,7 +297,7 @@ describe("meetsInShort", () => {
 });
 
 describe("outcomeOf, of a turn that failed", () => {
-  /** What the page says of a model that tried to use a tool, which a turn never offers. */
+  /** What the page says of a model that tried to use a tool, which its turn didn't offer. */
   const NO_TOOLS =
     "The model tried to use a tool, such as a web search, which this chat doesn't have. Try again, or ask in other words.";
   /** What it says after that, when the server counted the turn all the same. */
@@ -326,6 +326,32 @@ describe("outcomeOf, of a turn that failed", () => {
 
       expect(outcomeOf(counted, answered)).toBe(`${NO_TOOLS} ${COUNTED}`);
       expect(canRetry(counted, answered)).toBe(true);
+    },
+  );
+
+  it.each([
+    [
+      "tool_call_failed",
+      "The model tried to use a tool, and its server refused the call. Try again, or ask in other words.",
+    ],
+    [
+      "too_many_steps",
+      "The model kept using tools and didn't get to an answer. Try again, or ask in other words.",
+    ],
+    [
+      "usage_limit",
+      "You reached your usage limit while this answer was being written.",
+    ],
+  ])(
+    "says how a turn that offered the chat's tools failed, %s, in the API's words, and that it was counted",
+    (error, words) => {
+      // The API's own words for the code, which it streams: a turn reads the same live
+      // and after a reload.
+      expect(outcomeOf(turn({ status: "failed", error }), true)).toBe(words);
+      expect(
+        outcomeOf(turn({ status: "failed", error, credits: 140 }), true),
+      ).toBe(`${words} ${COUNTED}`);
+      expect(canRetry(turn({ status: "failed", error }), true)).toBe(true);
     },
   );
 

@@ -23,7 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from actio.chat import conversations, tree
 from actio.chat.conversations import Cursor
 from actio.chat.models import Conversation, Message
-from actio.chat.parts import ReasoningPart, TextPart, from_stored
+from actio.chat.parts import Part, ReasoningPart, TextPart, from_stored
 from actio.chat.tree import NoSuchMessageError, OutOfTurnError
 from actio.core.database import create_engine, create_session_factory
 from actio.core.ids import new_id
@@ -442,7 +442,7 @@ async def test_a_branch_ends_at_a_message_of_its_own_conversation(
 
 async def test_a_message_keeps_its_parts_in_order(db: AsyncSession, talk: Talk) -> None:
     question = await talk.ask("Why is the sky blue?")
-    parts: list[TextPart | ReasoningPart] = [
+    parts: list[Part] = [
         ReasoningPart(text="Scattering."),
         TextPart(text="Air scatters blue light most."),
     ]

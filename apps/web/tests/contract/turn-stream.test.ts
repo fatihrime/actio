@@ -560,6 +560,77 @@ describe("a recorded turn, read by the ai package", () => {
     expect(message.metadata?.versions).toEqual([ANSWER_ID]); // the thought was kept
   });
 
+  it("keeps each call of the chat's tools as a part of its own, between the model's two steps, as the conversation's read keeps it", async () => {
+    // Recorded with the shipped `current_time`, at the test's fixed clock: the fake
+    // model thought, called it twice, for a zone there is none of and for Tokyo, and
+    // asked again with the results, echoed the last.
+    const { states, errors } = await replay("tools.sse");
+
+    expect(errors).toEqual([]);
+    const message = last(states);
+    expect(message.parts.map((part) => part.type)).toEqual([
+      "step-start",
+      "reasoning",
+      "dynamic-tool",
+      "dynamic-tool",
+      "step-start",
+      "text",
+    ]);
+    const calls = message.parts.filter((part) => part.type === "dynamic-tool");
+    expect(calls).toEqual([
+      {
+        type: "dynamic-tool",
+        toolCallId: "call-1",
+        toolName: "current_time",
+        state: "output-error",
+        input: { timezone: "Mars/Olympus_Mons" },
+        errorText:
+          "No time zone is called that. Name one as Europe/Istanbul is named, or leave it out for UTC.",
+      },
+      {
+        type: "dynamic-tool",
+        toolCallId: "call-2",
+        toolName: "current_time",
+        state: "output-available",
+        input: { timezone: "Asia/Tokyo" },
+        output: { time: "2026-11-10T21:00:00+09:00", timezone: "Asia/Tokyo" },
+      },
+    ]);
+    expect(message.parts.at(-1)).toEqual({
+      type: "text",
+      text: "Echo: Tuesday, 10 November 2026, 21:00 in Asia/Tokyo (UTC+09:00)",
+      state: "done",
+    });
+
+    // The same answer read back: stream and store agree, member for member, and the
+    // read is the library's own kind of message.
+    const conversation = JSON.parse(recorded("with_tools.json")) as {
+      messages: unknown;
+    };
+    const checked = await safeValidateUIMessages<Message>({
+      messages: conversation.messages,
+    });
+    expect(checked.success).toBe(true);
+    if (!checked.success) {
+      return;
+    }
+    const stored = checked.data[1]?.parts.filter(
+      (part) => part.type === "dynamic-tool",
+    );
+    expect(stored).toEqual(calls);
+    expect(checked.data[1]?.parts.map((part) => part.type)).toEqual([
+      "reasoning",
+      "dynamic-tool",
+      "dynamic-tool",
+      "text",
+    ]);
+    expect(last(states).metadata?.turn).toMatchObject({
+      status: "completed",
+      // Every time the model was asked, together.
+      credits: checked.data[1]?.metadata?.turn.credits,
+    });
+  });
+
   it("carries in the metadata the passages the turn's model was shown, from before its first word to the end, and no part of its own", async () => {
     // Recorded with a question that brought two documents, whose model was shown
     // passages of both, after the outline of the one with headings: the fake model

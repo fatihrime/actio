@@ -1,41 +1,69 @@
-"""Following a model's answer as it streams, and making sure the turn gets recorded.
+"""Following a model's answer as it streams, running the tools it calls, and making sure
+the turn gets recorded.
 
 `answer` asks a model and hands on what it writes, as `Step`s: a part of the answer
-opens, grows, closes; and before that, at a model's gate, how many answers it waits
+opens, grows, closes; a call of a tool is asked for, and answered or not; the model is
+asked again; and before each request, at a model's gate, how many answers it waits
 behind. It returns `Ended`, after the turn was written to the database, or was found
 given up on or deleted meanwhile (`Ended.recorded`). Whatever happens on the way, the
 turn doesn't stay `running`:
 
-- the model finishes: `completed`, with the whole answer;
+- the model finishes, with no call of a tool: `completed`, with the whole answer;
 - the model is still writing when its server's time for a whole answer is over
   (`actio_llm.TookTooLongError`): `completed` too, with what it had written, and the
-  reason `time_limit`, counted by guess. With nothing written, the models that stand in
-  were asked already, and the turn is `failed`, as `model_too_slow`;
+  reason `time_limit`, counted by guess. With nothing written in that request, the turn
+  is `failed`, as `model_too_slow`: at its first request the models that stand in were
+  asked already, and at a later one none stands in;
 - the model fails: `failed`, with a short code for what went wrong, and whatever it
   had written until then;
-- the model calls a tool, which a turn never offers: `failed` too, with a code of its
-  own, `tool_not_offered`, whether its provider refused the answer for it
+- a model asked without tools calls one: `failed` too, with a code of its own,
+  `tool_not_offered`, whether its provider refused the answer for it
   (`actio_llm.ToolUseFailedError`) or its client handed the call over
   (`ToolNotOfferedError`). A question's words alone can bring it about, so what the
   model wrote is counted all the same, by guess (`used`'s `counted_though_failed`);
 - the turn is halted (`Halt`): `stopped`, when whoever asked stopped it, or
   `interrupted`, when the process is shutting down. Either way with what had arrived.
-  Halting closes the connection to the model, which stops generating.
+  Halting closes the connection to the model, which stops generating, and cancels a tool
+  that runs.
+
+**A turn whose request asks for tools** offers the chat's tools (`actio.chat.tools`) to
+the models of its chain that can call them, and the turn is a loop (ADR 0068). One
+*request* is one asking of a model. After a request's `Finish`, if its model called
+tools in it, each call is run, in the order made, one after another, at most
+`CALLS_AT_ONCE` of them, each given `RUN_FOR_AT_MOST`; then the model is asked again,
+with that request's messages, an `Assistant` of what it wrote in it, its calls as they
+came, signatures included, and one `ToolResult` for each call, by the model's own id
+and name. And so on until a request ends with no call, `STEPS_AT_MOST` requests at the
+most: the last is asked without tools, and a call in it fails the turn as
+`too_many_steps`. The first request walks the chain; every later one asks the model that
+answered the first, alone, through its gate and its counted client again, asked once
+more for a failure that may be gone in a moment, as a walk of one link does: no model
+stands in in the middle of a loop, and its failure is the turn's. A call is a part of the
+answer (`actio.chat.parts`), said when its event comes and when it has run; what a tool
+gave or raised is what its model is told, made storable and cut at `TOLD_AT_MOST`, and
+a call that wasn't run tells it why: a tool the chat hasn't got, arguments that can't be
+kept, one call too many, a tool too slow, a tool that failed. A call still waiting when
+the turn ends is `output-error`, "It didn't finish.", in what is kept and in what is
+streamed. Its provider's refusal of an answer for its use of tools, where the request
+offered them, fails the turn as `tool_call_failed`; the usage limit reached before a
+later request, as `usage_limit`: both counted all the same.
 
 However it ends, a turn that got some of the model's answer says when the first piece
 came, by the clock it is given: what the person waited for the first word, from the
 moment they asked, the wait at the gate below included (`Ending.first_word_at`). And it
-says which model wrote that answer (`Ending.answered_by`). A completed one says too how
-many of its tokens the model's server had counted by that first piece, where the server
-counts as it writes and the count can be right (`Ending.first_word_tokens`): a model that
-reasons before it sends anything has counted its thoughts by then, and how fast it wrote
-after its first piece is told from what came after (ADR 0015, revision "how fast a model
-wrote is counted from its first piece on").
+says which model wrote that answer (`Ending.answered_by`). A completed one of one
+request says too how many of its tokens the model's server had counted by that first
+piece, where the server counts as it writes and the count can be right
+(`Ending.first_word_tokens`): a model that reasons before it sends anything has counted
+its thoughts by then, and how fast it wrote after its first piece is told from what came
+after (ADR 0015, revision "how fast a model wrote is counted from its first piece on").
+Its counts and its times are those of its last request, which finished: what the window
+held when the answer ended.
 
 Nobody has to be listening. A turn runs apart from the request that started it
 (`actio.chat.running`), and a reader who leaves ends nothing. So while a turn runs, it
 says every few seconds that it is alive, saves what it has written so far, and renews
-the hold on its credits: see `_beat`.
+the holds on its credits: see `_beat`.
 
 A model's server that writes only so many answers at once has a gate in front of it
 (`actio.catalog.Gate`). A turn waits there, running like any other, and the model is
@@ -46,7 +74,7 @@ place that comes free goes to the account that has had the least (ADR 0023, revi
 it hands on how many answers have to end before it starts, as the gate tells it, and
 then that its turn has come (`Waits`, ADR 0023, revision "a turn says that it waits,
 and behind how many answers"). The turn gives its place back as soon as the model's
-stream is closed, however it ended.
+stream is closed, however it ended, and waits again for each later request.
 
 A turn asks the model it names, and when that one can't answer, the models that stand in
 for it, one after the other, each behind its own gate (`actio.catalog.Catalog.chain`):
@@ -69,9 +97,11 @@ names is noted, which counts as its budget spent until it is over: the order the
 asks its models in was decided from those when it started
 (`actio.catalog.asked_through`, ADR 0030, ADR 0031).
 
-Recording a turn also settles what it cost. Credits were held for it before it started
-(`actio.usage.limits`). What it used goes into the usage ledger in the transaction that
-records its outcome, and only then are the counters told: see `_record`.
+Recording a turn also settles what it cost. Credits were held for its first request
+before it started, and are held for each later one before it is asked
+(`actio.usage.limits`). What each request used goes into the usage ledger, a row each,
+in the transaction that records the turn's outcome, and only then are the counters
+told: see `_record`.
 
 Nothing here knows about HTTP, or about the format a browser reads: `actio.api.turns`
 turns the steps into that.
@@ -82,10 +112,10 @@ import logging
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import aclosing, asynccontextmanager
-from dataclasses import dataclass, replace
-from datetime import datetime
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta
 from functools import partial
-from typing import Literal
+from typing import Any, Literal
 
 import anyio
 from sqlalchemy.exc import SQLAlchemyError
@@ -93,18 +123,35 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from actio.catalog import Gate, OfferedModel, asked_through
 from actio.chat import turns
-from actio.chat.parts import Part, ReasoningPart, TextPart
+from actio.chat.parts import (
+    CalledPart,
+    CallFailedPart,
+    CallingPart,
+    Part,
+    ReasoningPart,
+    TextPart,
+)
+from actio.chat.tools import Tool, Toolbox, ToolError
 from actio.chat.turns import Ending
 from actio.core.budget import Budgets
-from actio.core.text import storable
-from actio.usage.limits import Reserved, UsageLimits, can_be_recorded
+from actio.core.text import storable, storable_json
+from actio.usage.limits import (
+    Account,
+    LimitReachedError,
+    Reserved,
+    UsageLimits,
+    UsageUnavailableError,
+    can_be_recorded,
+)
 from actio_llm import (
+    Assistant,
     ChatRequest,
     ContextOverflowError,
     Finish,
     FinishReason,
     Link,
     LLMError,
+    Message,
     ModelNotFoundError,
     ProviderError,
     ProviderUnavailableError,
@@ -116,10 +163,13 @@ from actio_llm import (
     Timings,
     TookTooLongError,
     ToolCall,
+    ToolResult,
     ToolUseFailedError,
     Usage,
     Walk,
     call_tokens,
+    prompt_tokens,
+    signature_tokens,
     tokens_in,
 )
 from actio_quota import UsageWarning
@@ -129,13 +179,28 @@ logger = logging.getLogger(__name__)
 type Kind = Literal["reasoning", "text"]
 
 TOOL_NOT_OFFERED = "tool_not_offered"
-"""The code a turn fails with when its model called a tool, which a turn never offers:
-its provider refused the answer for it (`actio_llm.ToolUseFailedError`), or its client
-handed the call over (`ToolNotOfferedError`). A turn's alone, decided in `answer`:
-`code_for` never gives it, so that a request of the developer gateway's, which may offer
-tools, answers both as `model_error`, in that code's words (ADR 0037, revisions of
-2026-12-03). A question's words alone can bring it about: what the model wrote for it is
-counted all the same, as it is for that request."""
+"""The code a turn fails with when a model asked without tools called one: its provider
+refused the answer for it (`actio_llm.ToolUseFailedError`), or its client handed the
+call over (`ToolNotOfferedError`). A turn's alone, decided in `answer`: `code_for` never
+gives it, so that a request of the developer gateway's, which may offer tools, answers
+both as `model_error`, in that code's words (ADR 0037, revisions of 2026-12-03). A
+question's words alone can bring it about: what the model wrote for it is counted all
+the same, as it is for that request."""
+
+TOOL_CALL_FAILED = "tool_call_failed"
+"""The code a turn fails with when its request offered the chat's tools, and its model's
+provider refused the answer for its use of them (`actio_llm.ToolUseFailedError`), as
+Groq's refuses a call its tool's schema doesn't take. Counted all the same."""
+
+TOO_MANY_STEPS = "too_many_steps"
+"""The code a turn fails with when its model called a tool in its last request
+(`STEPS_AT_MOST`), which is asked without tools, or its provider refused that request's
+answer for its use of tools. Counted all the same."""
+
+USAGE_LIMIT = "usage_limit"
+"""The code a turn fails with when the credits for one of its later requests don't fit
+what its account's plan has left (`actio.usage.limits.LimitReachedError`). Counted all
+the same: its requests before ran."""
 
 EXPLANATIONS = {
     "model_unavailable": "The model's server can't be reached, or is too busy. Try again in a moment.",
@@ -155,32 +220,94 @@ EXPLANATIONS = {
         "The model tried to use a tool, such as a web search, which this chat doesn't have. "
         "Try again, or ask in other words."
     ),
+    TOOL_CALL_FAILED: (
+        "The model tried to use a tool, and its server refused the call. "
+        "Try again, or ask in other words."
+    ),
+    TOO_MANY_STEPS: (
+        "The model kept using tools and didn't get to an answer. Try again, or ask in other words."
+    ),
+    USAGE_LIMIT: "You reached your usage limit while this answer was being written.",
     "internal_error": "Something went wrong while the answer was being written.",
 }
 """What went wrong in a failed turn: the code that is stored, and what to tell a person."""
 
 COUNTED = "What the model wrote was counted against your usage."
 """Said after a failed turn's explanation when the turn was counted all the same, and
-cost credits: a turn whose model called a tool, and wrote something
-(`TOOL_NOT_OFFERED`). Not of a model that costs nothing, whose turn is counted for no
-credits: nothing was taken from the usage."""
+cost credits: a turn whose model called a tool it wasn't offered and wrote something
+(`TOOL_NOT_OFFERED`), and one of the chat's tools that failed so (`TOOL_CALL_FAILED`,
+`TOO_MANY_STEPS`, `USAGE_LIMIT`). Not of a model that costs nothing, whose turn is
+counted for no credits: nothing was taken from the usage."""
+
+STEPS_AT_MOST = 5
+"""How many requests a turn asks of its model at the most: the last of them is asked
+without tools, so that the model has to answer in words (ADR 0068)."""
+
+CALLS_AT_ONCE = 4
+"""How many calls of one request are run at the most: a later one is not, and its
+model is told so (`TOO_MANY_AT_ONCE`)."""
+
+RUN_FOR_AT_MOST = timedelta(seconds=20)
+"""How long a tool is given to run. After that it is cancelled, and its model is told
+`TOO_SLOW`."""
+
+TOLD_AT_MOST = 8_000
+"""How many characters of what a tool gave its model is told at the most: a longer
+result is cut there, and a last line says so (`CUT`)."""
+
+NAMED_AT_MOST = 64
+"""How many characters of a tool's name, as a model wrote it, a call's part keeps."""
+
+NO_SUCH_TOOL = "No tool is called that here."
+"""What a model is told of a call of a tool the chat hasn't got."""
+
+UNREADABLE = "The call's arguments couldn't be read."
+"""What a model is told of a call whose arguments can't be kept (`storable_json`)."""
+
+TOO_MANY_AT_ONCE = (
+    f"Too many calls at once: this one wasn't run. Call at most {CALLS_AT_ONCE} tools at a time."
+)
+"""What a model is told of a call after the first `CALLS_AT_ONCE` of one request."""
+
+TOO_SLOW = "The tool took too long, and was stopped."
+"""What a model is told of a call whose tool ran past `RUN_FOR_AT_MOST`."""
+
+TOOL_FAILED = "The tool failed."
+"""What a model is told of a call whose tool raised anything but its own `ToolError`."""
+
+UNFINISHED = "It didn't finish."
+"""What a call's part says when its turn ended before the call was run, or while it ran."""
+
+CUT = "[The result was longer, and was cut here.]"
+"""The last line of what a model is told of a result longer than `TOLD_AT_MOST`."""
 
 
 class ToolNotOfferedError(ProviderError):
     """The model's client handed over a call of a tool, and the model was offered none:
-    a turn offers none, and a request of the developer gateway's may offer none, by its
-    model's own request. Its model's failure, which `answer` and `actio.chat.relay` each
-    raise where they read the model's events, with the words `Answer.take` says it in.
-    `tokens` is Actio's guess at the call, as it came (`actio_llm.call_tokens`), which is
-    what is counted of it, as a call the gateway drops is. Nothing else of the call is
-    kept, so one whose arguments JSON can't write, or that can't be stored, fails nothing
-    more.
+    a turn's model asked without tools, and a request of the developer gateway's may offer
+    none, by its model's own request. Its model's failure, which `answer` and
+    `actio.chat.relay` each raise where they read the model's events, with the words
+    `Answer.take` says it in. `tokens` is Actio's guess at the call, as it came
+    (`actio_llm.call_tokens`), which is what is counted of it, as a call the gateway drops
+    is. Nothing else of the call is kept, so one whose arguments JSON can't write, or that
+    can't be stored, fails nothing more.
 
     A turn fails for it with a code of its own (`TOOL_NOT_OFFERED`), and a gateway's
     request as `model_error` (`code_for`): each is counted for what its model wrote."""
 
     def __init__(self, call: ToolCall) -> None:
         super().__init__("the model asked for a tool, and none was offered to it")
+        self.tokens = call_tokens(call)
+        """Actio's guess at the call, its name and its arguments' text."""
+
+
+class TooManyStepsError(ProviderError):
+    """The model called a tool in a turn's last request (`STEPS_AT_MOST`), which is asked
+    without tools: its failure, `TOO_MANY_STEPS`, raised where the call comes, and counted
+    as `ToolNotOfferedError` is, by the call's guess (`tokens`) and nothing else of it."""
+
+    def __init__(self, call: ToolCall) -> None:
+        super().__init__("the model asked for a tool in its last request, which offers none")
         self.tokens = call_tokens(call)
         """Actio's guess at the call, its name and its arguments' text."""
 
@@ -238,7 +365,7 @@ class Opened:
 
     kind: Kind
     number: int
-    """The part's place in the answer, from 0."""
+    """The part's place in the answer, from 0, across all its requests."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -262,9 +389,43 @@ class Closed:
 class Waits:
     """The turn waits at a model's gate, and `behind` answers have to end before it
     starts. 0: its turn has come. Only a turn that waited says it, at each gate it waited
-    at."""
+    at, for each request."""
 
     behind: int
+
+
+@dataclass(frozen=True, slots=True)
+class CallAsked:
+    """The model called a tool: a part of the answer of its own, which waits to be run."""
+
+    id: str
+    """Actio's own id for the call's part, unique within the answer."""
+    name: str
+    """The tool's name as the model wrote it, made storable and cut (`NAMED_AT_MOST`)."""
+    input: dict[str, Any] = field(hash=False)
+    """Its arguments, made storable, or an empty object for arguments that can't be."""
+
+
+@dataclass(frozen=True, slots=True)
+class CallAnswered:
+    """A call's tool ran: `output` is what is shown of what it gave."""
+
+    id: str
+    output: dict[str, Any] = field(hash=False)
+
+
+@dataclass(frozen=True, slots=True)
+class CallFailed:
+    """A call wasn't run, or its tool couldn't do what was asked: `said` says why."""
+
+    id: str
+    said: str
+
+
+@dataclass(frozen=True, slots=True)
+class AskedAgain:
+    """The request before is over, and the model is asked again with what its calls
+    gave."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -281,8 +442,8 @@ class Ended:
     giving up wrote, not `ending`. `gone`: its conversation was deleted meanwhile, and
     nothing of it is left to record anything in."""
     credits: int | None = None
-    """What the turn cost its account. `None`: nothing, and nothing was written to the
-    usage ledger."""
+    """What the turn cost its account, every request of it together. `None`: nothing,
+    and nothing was written to the usage ledger."""
     warnings: tuple[UsageWarning, ...] = ()
     """The shares of a usage window, such as 75 percent of the session, that this turn
     was the first to pass."""
@@ -291,8 +452,23 @@ class Ended:
 type Written = Opened | Wrote | Closed
 """What an answer's text does: a part opens, grows, closes."""
 
-type Step = Written | Waits
+type Called = CallAsked | CallAnswered | CallFailed
+"""What a call of a tool does: it is asked for, then answered or not."""
+
+type Step = Written | Waits | Called | AskedAgain
 """What a turn hands on to its readers, in order."""
+
+
+@dataclass(slots=True)
+class _Pieces:
+    """A part of reasoning or text that is being written, by its pieces."""
+
+    kind: Kind
+    number: int
+    pieces: list[str] = field(default_factory=list)
+
+
+type _Entry = _Pieces | CallingPart | CalledPart | CallFailedPart
 
 
 class Answer:
@@ -300,17 +476,24 @@ class Answer:
 
     Pieces of the same kind that follow each other are one part. When the kind changes,
     the open part closes and a new one opens: reasoning first, then the text, as most
-    models write; or back and forth, as some do.
+    models write; or back and forth, as some do. A call of a tool closes the open part,
+    and is a part of its own (`call`), which its run changes (`answered`, `failed`). The
+    answer goes on across a turn's requests: `next_request` begins another, whose parts
+    are numbered after the others.
     """
 
     def __init__(self) -> None:
-        self._parts: list[tuple[Kind, list[str]]] = []
-        self._open = False
+        self._parts: list[_Entry] = []
+        self._writing: _Pieces | None = None
+        """The part that is open."""
+        self._begun = 0
+        """Where the request under way began, among the parts."""
         self.finish: Finish | None = None
-        """The model's last event, once it has come."""
+        """The model's last event in the request under way, once it has come."""
 
     def take(self, event: StreamEvent) -> list[Written]:
-        """Add one event from the model, and return the steps it amounts to."""
+        """Add one event from the model, and return the steps it amounts to. A call of
+        a tool is no event of this: whoever reads the model's events takes it first."""
         match event:
             case TextDelta(text=text):
                 return self._write("text", text)
@@ -324,19 +507,78 @@ class Answer:
 
     def close(self) -> list[Written]:
         """Close the open part, if there is one."""
-        if not self._open:
+        if self._writing is None:
             return []
-        self._open = False
-        return [Closed(self._parts[-1][0], len(self._parts) - 1)]
+        closed = Closed(self._writing.kind, self._writing.number)
+        self._writing = None
+        return [closed]
+
+    def call(self, name: str, given: dict[str, Any]) -> list[Step]:
+        """Add a call of a tool, called `name` with `given`, both as they are kept: the
+        open part closes first. Returns the steps it amounts to, the call's last, which
+        names its part by Actio's own id, made of its place."""
+        steps: list[Step] = [*self.close()]
+        number = len(self._parts)
+        part = CallingPart(tool_call_id=f"call-{number}", tool_name=name, input=given)
+        self._parts.append(part)
+        steps.append(CallAsked(part.tool_call_id, name, given))
+        return steps
+
+    def answered(self, call_id: str, output: dict[str, Any]) -> CallAnswered:
+        """The call `call_id` was run: `output` is what is shown of what its tool gave."""
+        place, part = self._calling(call_id)
+        self._parts[place] = CalledPart(
+            tool_call_id=call_id, tool_name=part.tool_name, input=part.input, output=output
+        )
+        return CallAnswered(call_id, output)
+
+    def failed(self, call_id: str, said: str) -> CallFailed:
+        """The call `call_id` wasn't run, or its tool couldn't do what was asked: `said`
+        says why."""
+        place, part = self._calling(call_id)
+        self._parts[place] = CallFailedPart(
+            tool_call_id=call_id, tool_name=part.tool_name, input=part.input, error_text=said
+        )
+        return CallFailed(call_id, said)
+
+    def unfinished(self) -> list[CallFailed]:
+        """Each call that is still waiting to be run, or running, ended as one that
+        didn't finish (`UNFINISHED`): for a turn that ends."""
+        waiting = [entry for entry in self._parts if isinstance(entry, CallingPart)]
+        return [self.failed(part.tool_call_id, UNFINISHED) for part in waiting]
+
+    def next_request(self) -> None:
+        """Begin the answer's next request: its parts come after those of the ones
+        before, and it has no last event yet."""
+        self.close()
+        self.finish = None
+        self._begun = len(self._parts)
 
     @property
     def parts(self) -> list[Part]:
         """What has been written so far, as the parts of a message."""
         made: list[Part] = []
-        for kind, pieces in self._parts:
-            text = "".join(pieces)
-            made.append(TextPart(text=text) if kind == "text" else ReasoningPart(text=text))
+        for entry in self._parts:
+            if isinstance(entry, _Pieces):
+                text = "".join(entry.pieces)
+                made.append(
+                    TextPart(text=text) if entry.kind == "text" else ReasoningPart(text=text)
+                )
+            else:
+                made.append(entry)
         return made
+
+    @property
+    def written(self) -> list[Part]:
+        """The parts of the request under way."""
+        return self.parts[self._begun :]
+
+    def _calling(self, call_id: str) -> tuple[int, CallingPart]:
+        """The place and the part of a call that waits to be run, by its id."""
+        for place, entry in enumerate(self._parts):
+            if isinstance(entry, CallingPart) and entry.tool_call_id == call_id:
+                return place, entry
+        raise KeyError(call_id)
 
     def _write(self, kind: Kind, text: str) -> list[Written]:
         if not text:
@@ -345,13 +587,13 @@ class Answer:
         # that can't be stored would keep the whole answer from being recorded.
         text = storable(text)
         steps: list[Written] = []
-        if not self._open or self._parts[-1][0] != kind:
+        if self._writing is None or self._writing.kind != kind:
             steps += self.close()
-            self._parts.append((kind, []))
-            self._open = True
-            steps.append(Opened(kind, len(self._parts) - 1))
-        self._parts[-1][1].append(text)
-        steps.append(Wrote(kind, len(self._parts) - 1, text))
+            self._writing = _Pieces(kind, len(self._parts))
+            self._parts.append(self._writing)
+            steps.append(Opened(kind, self._writing.number))
+        self._writing.pieces.append(text)
+        steps.append(Wrote(kind, self._writing.number, text))
         return steps
 
 
@@ -363,13 +605,13 @@ class Halt:
 
     Two things end a turn early: whoever asked stops it, or the process that writes it
     is shutting down. Either calls the turn's `Halt`, from any task. The model's stream
-    is closed at whatever it was waiting for, and the turn is recorded with what had
-    arrived: as `stopped`, or as `interrupted`.
+    is closed at whatever it was waiting for, or the tool that runs is cancelled, and
+    the turn is recorded with what had arrived: as `stopped`, or as `interrupted`.
     """
 
     def __init__(self) -> None:
         self.scope = anyio.CancelScope()
-        """What a halt cancels: `answer` waits for the model inside it."""
+        """What a halt cancels: `answer` waits for the model, and for a tool, inside it."""
         self.reason: Literal["stopped", "interrupted"] | None = None
         """Why the turn was halted, once it was."""
 
@@ -384,10 +626,43 @@ class Halt:
 @dataclass(frozen=True, slots=True)
 class Asking:
     """A model a turn asks, and the request it is asked with: with the model's own name
-    on its server, window and limits."""
+    on its server, window and limits, and the chat's tools when it is offered them."""
 
     offered: OfferedModel
     request: ChatRequest
+
+
+@dataclass(frozen=True, slots=True)
+class Tooled:
+    """What a turn whose models may be offered the chat's tools needs to run their calls
+    and to ask its model again (ADR 0068)."""
+
+    toolbox: Toolbox
+    """The tools on offer, which a call is run by, by its name."""
+    account: Account
+    """Whose credits each later request holds, by the account's plan."""
+    longest: int
+    """The asked model's longest answer: what each later request holds credits for."""
+    new_id: Callable[[], uuid.UUID]
+    """Where each later request's reservation takes its id: the route's maker, so that a
+    test knows it."""
+
+
+@dataclass(slots=True)
+class _Request:
+    """One request of a turn, and what it is counted by when the turn ends."""
+
+    reserved: Reserved
+    """The credits held for it, at its own guess at its prompt."""
+    begun: int
+    """Where its parts begin among the answer's."""
+    calls: list[ToolCall] = field(default_factory=list)
+    """The model's calls in it, as they came."""
+    finish: Finish | None = None
+    """Its model's last event, once it came."""
+    dropped_tokens: int = 0
+    """The guess at a call its model made that is no part of the answer: a call by a model
+    asked without tools, or in the turn's last request."""
 
 
 async def answer(
@@ -408,47 +683,72 @@ async def answer(
     halt: Halt,
     on_beat: Callable[[], Awaitable[None]] | None = None,
     ask_for_title: bool = False,
+    tooled: Tooled | None = None,
 ) -> Ended:
     """Ask the models of `chain`, in order, until one answers, hand its answer to `emit`
-    step by step, and record the turn at the end.
+    step by step, run the tools it calls and ask it again, and record the turn at the
+    end.
 
     `chain` holds the models that can be asked now: the one the turn names, `model`,
-    when it is ready, and those that stand in for it. A later one is asked only when the
-    one before it failed before anything of its answer was handed on, and was asked once
-    more first when its failure could be gone in a moment. When every one of them
-    failed, the turn records the error `actio_llm.Walk` raises.
+    when it is ready, and those that stand in for it, each with its own request, which
+    offers the chat's tools to a model that is offered them. A later one is asked only
+    when the one before it failed before anything of its answer was handed on, and was
+    asked once more first when its failure could be gone in a moment. When every one of
+    them failed, the turn records the error `actio_llm.Walk` raises.
+
+    When the model that answered was offered tools, in its request, and calls them
+    (`tooled`, whose toolbox runs them): after the request's `Finish` each call is run,
+    and the model is asked again, alone, with what they gave, until a request ends
+    without a call, `STEPS_AT_MOST` requests at the most, the last without tools. Each
+    later request holds credits of its own before it is asked (`Tooled`), under an id
+    from `tooled.new_id`, at its own guess at its prompt as that model reads it, which
+    its budget is counted by too, and goes out with the room for its answer that its
+    hold gives. A model asked without tools that calls one fails the turn
+    (`TOOL_NOT_OFFERED`), as without `tooled`.
 
     Each model is asked through a client that records each try of it in its breaker,
     notes a wait its provider names, and, for a model that has a budget, counts in
     `budgets` what each of its requests takes, from `tokens`, the guess at the prompt
-    that the turn was started with, each by `clock` (`actio.catalog.asked_through`, ADR
-    0030, ADR 0031).
+    that the turn was started with, and for a later request from its own, each by
+    `clock` (`actio.catalog.asked_through`, ADR 0030, ADR 0031).
 
-    The turn was started before (`turns.ask`), and `reserved` holds the credits it may
-    cost. This writes its outcome, and what it used, in a transaction of its own, from
-    `open_session`. It returns once that is done: whoever is told that the turn has
-    ended can rely on the answer being stored, and counted. `ask_for_title`, that a
-    model is named for titles, goes to `turns.finish` with it.
+    The turn was started before (`turns.ask`), and `reserved` holds the credits its first
+    request may cost. This writes its outcome, and what each request used, in a
+    transaction of its own, from `open_session`. It returns once that is done: whoever is
+    told that the turn has ended can rely on the answer being stored, and counted.
+    `ask_for_title`, that a model is named for titles, goes to `turns.finish` with it.
 
     When a model's server is busy with other answers, the turn first waits at its gate,
     saying all the while that it is alive: as the answer of `account`, the id of the
-    account that asked it, at the gate of each model it asks. Meanwhile it hands on, as
-    `Waits`, how many answers have to end before it starts, each time that changes, and
-    `Waits(0)` once its turn has come: only at a gate it waited at.
+    account that asked it, at the gate of each model it asks, for each request.
+    Meanwhile it hands on, as `Waits`, how many answers have to end before it starts,
+    each time that changes, and `Waits(0)` once its turn has come: only at a gate it
+    waited at.
 
-    `halt` ends it early. `on_beat` is called with every beat, after the turn has said
-    that it is alive: for whatever else has to be kept while the turn runs. Neither it
-    nor `emit` may raise.
+    `halt` ends it early: while it waits for a gate, for its model or for a tool. A step
+    that has come is handed on whole. `on_beat` is called with every beat, after the
+    turn has said that it is alive: for whatever else has to be kept while the turn
+    runs. Neither it nor `emit` may raise.
     """
     collected = Answer()
     ending: Ending | None = None
     # When the first piece of the answer was taken: noted once, before it is handed on.
     first_word: datetime | None = None
-    # Whether the model called a tool, and the turn is counted all the same (`used`): a
-    # question's words alone can have it do so. And the guess at a call its client
-    # handed over, which is never kept, and is counted as a call the gateway drops is.
+    # Whether the model's failure is one a question's words can bring about, and the turn
+    # is counted all the same (`used`).
     counted_though_failed = False
-    dropped_tokens = 0
+    # Every request asked, the first one's credits held by the route, and each later
+    # one's here: the beat renews each hold, and the record counts each request.
+    asked = [_Request(reserved, begun=0)]
+    holds = [reserved]
+    # The model that answered: the link of the first request's walk that handed something
+    # on, and then the link of each later request.
+    answering: Link | None = None
+    # The request a walk's failure is of when nothing was handed on: the chain's last
+    # model's, whose failure the walk raises when no other is in `FOR_NOW`, and a later
+    # request's own.
+    failing: ChatRequest = chain[-1].request
+    by_name = {asking.offered.name: asking for asking in chain}
     # Each model is asked only once the turn has passed its gate, and gives its place
     # back as soon as its last try's stream is closed: before the next one's gate is
     # waited at.
@@ -466,51 +766,127 @@ async def answer(
         on_again=partial(_asked_again, turn_id),
     )
     beats = asyncio.create_task(
-        _beat(open_session, turn_id, answer_id, collected, clock, usage, reserved, on_beat)
+        _beat(open_session, turn_id, answer_id, collected, clock, usage, holds, on_beat)
     )
+    refused: Ending | None = None
+
+    async def hand_on(steps: Sequence[Step]) -> None:
+        # Only waiting can be halted. A step that has come is handed on whole, so what
+        # readers were shown is what gets stored.
+        for step in steps:
+            with anyio.CancelScope(shield=True):
+                await emit(step)
+
     try:
-        # Only waiting, for a gate or for a model, can be halted. A step that has come
-        # is handed on whole, so what readers were shown is what gets stored.
         with halt.scope:
-            async with aclosing(walk.stream()) as events:
-                async for event in events:
-                    if isinstance(event, ToolCall):
-                        # A turn offers no tools: a call is its model's failure, of a kind
-                        # of its own, which the turn counts by the call's guess.
-                        raise ToolNotOfferedError(event)
-                    steps = collected.take(event)
-                    if first_word is None and any(isinstance(step, Wrote) for step in steps):
-                        first_word = clock()
-                    for step in steps:
-                        with anyio.CancelScope(shield=True):
-                            await emit(step)
-        if collected.finish is not None:
-            kept = believed(collected.finish.usage, collected.parts, reserved, f"turn {turn_id}")
-            # The window of the request that was answered: a stand-in's is its own.
-            answered = walk.answered
+            while True:
+                request = asked[-1]
+                async with aclosing(walk.stream()) as events:
+                    async for event in events:
+                        if walk.answered is not None:
+                            answering = walk.answered
+                        if isinstance(event, ToolCall):
+                            offering = tooled is not None and _offers_tools(walk, failing)
+                            if not offering and len(asked) == STEPS_AT_MOST:
+                                raise TooManyStepsError(event)
+                            if not offering:
+                                # Asked without tools: a call is its model's failure, of a
+                                # kind of its own, which the turn counts by the call's guess.
+                                raise ToolNotOfferedError(event)
+                            request.calls.append(event)
+                            await hand_on(collected.call(*_kept_call(event)))
+                            continue
+                        steps = collected.take(event)
+                        if collected.finish is not None:
+                            # Its last event has come: the request has finished, whatever
+                            # comes while its stream is closed, a halt among it.
+                            request.finish = collected.finish
+                        if first_word is None and any(isinstance(step, Wrote) for step in steps):
+                            first_word = clock()
+                        await hand_on(steps)
+                if request.finish is None or not request.calls:
+                    break  # answered; or a stream that ended without its last event: below
+                assert tooled is not None  # noqa: S101 - a call is kept only when tools were offered
+                assert answering is not None  # noqa: S101 - a call is something handed on
+                results = await _run_calls(
+                    request, collected, tooled.toolbox, clock, turn_id, hand_on
+                )
+                # The model that answered, asked again, alone, with what its calls gave.
+                messages: list[Message] = [
+                    *answering.request.messages,
+                    _wrote(collected.written, request.calls),
+                    *results,
+                ]
+                offered = by_name[answering.name].offered
+                tools = () if len(asked) + 1 == STEPS_AT_MOST else answering.request.tools
+                guess = offered.reads(prompt_tokens(messages, tools), signature_tokens(messages))
+                held = await _held_again(open_session, usage, tooled, model, guess, clock, turn_id)
+                if not isinstance(held, Reserved):
+                    refused = Ending(
+                        "failed", collected.parts, error=held, first_word_at=first_word
+                    )
+                    counted_though_failed = held == USAGE_LIMIT
+                    break
+                holds.append(held)
+                asked.append(_Request(held, begun=len(collected.parts)))
+                collected.next_request()
+                await hand_on([AskedAgain()])
+                failing = replace(
+                    answering.request,
+                    messages=messages,
+                    tools=tools,
+                    # No more than its own hold, as the first request.
+                    max_output_tokens=min(offered.max_output_tokens, held.max_output_tokens),
+                )
+                walk = Walk(
+                    [
+                        Link(
+                            offered.name,
+                            asked_through(offered, budgets, guess, clock),
+                            failing,
+                            _through(offered.gate, account, turn_id, clock, emit),
+                        )
+                    ],
+                    on_failed=partial(_passed_over, turn_id, several=False),
+                    on_again=partial(_asked_again, turn_id),
+                )
+        last = asked[-1]
+        if refused is not None:
+            ending = refused
+        elif last.finish is not None and not last.calls:
+            # A request that finished without a call is the answer, though the turn was
+            # halted while its stream was closed: a stop after the last word stops nothing.
+            kept = believed(last.finish.usage, collected.written, last.reserved, f"turn {turn_id}")
             ending = Ending(
                 "completed",
                 collected.parts,
                 finish_reason=reason_for(
-                    collected.finish,
+                    last.finish,
                     kept,
-                    context_window=None if answered is None else answered.request.context_window,
+                    # The window of the request that was answered: a stand-in's is its own.
+                    context_window=None if answering is None else answering.request.context_window,
                 ),
                 usage=kept,
-                timings=_kept(collected.finish.timings, turn_id),
+                timings=_kept(last.finish.timings, turn_id),
                 first_word_at=first_word,
+                # Of its first piece, which a turn of several requests had in its first:
+                # what its server had counted then says nothing of its last request.
                 first_word_tokens=_first_word_tokens(
-                    collected.finish.first_piece_tokens, kept, first_word, turn_id
-                ),
+                    last.finish.first_piece_tokens, kept, first_word, turn_id
+                )
+                if len(asked) == 1
+                else None,
             )
         elif halt.reason is not None:
+            closing: list[Step] = [*collected.close(), *collected.unfinished()]
             ending = Ending(halt.reason, collected.parts, first_word_at=first_word)
-            for step in collected.close():
-                await emit(step)
+            await hand_on(closing)
         else:
             raise StreamInterruptedError("the model's answer ended without saying why")
     except LLMError as error:
-        if isinstance(error, TookTooLongError) and collected.parts:
+        request = asked[-1]
+        wrote = bool(collected.written) or bool(request.calls)
+        if isinstance(error, TookTooLongError) and wrote:
             # Its model was still writing when its server's time for a whole answer was
             # over: an answer that reached a limit, as one at its longest does, and is
             # paid for, by guess, since a stream that is closed sends no count. Never a
@@ -519,20 +895,21 @@ async def answer(
                 "turn %s: model %s was still writing when its server's time for an answer "
                 "was over, and the answer stops here",
                 turn_id,
-                model if walk.answered is None else walk.answered.name,
+                model if answering is None else answering.name,
             )
+            closing = [*collected.close(), *collected.unfinished()]
             ending = Ending(
                 "completed", collected.parts, finish_reason="time_limit", first_word_at=first_word
             )
         else:
-            # A model that called a tool, which a turn never offers, by its provider's
-            # refusal or by its client's call: the turn's own code, decided here and never
-            # by `code_for`, which the gateway answers by too.
-            called = isinstance(error, ToolUseFailedError | ToolNotOfferedError)
-            failed_as = TOOL_NOT_OFFERED if called else code_for(error)
-            counted_though_failed = called
-            if isinstance(error, ToolNotOfferedError):
-                dropped_tokens = error.tokens
+            # A model that called a tool, or whose provider refused its answer for it: the
+            # turn's own codes, decided here and never by `code_for`, which the gateway
+            # answers by too. All of them a question's words can bring about.
+            failed_as, counted_though_failed = _failed_as(
+                error, walk, failing, last=len(asked) == STEPS_AT_MOST
+            )
+            if isinstance(error, ToolNotOfferedError | TooManyStepsError):
+                request.dropped_tokens = error.tokens
             # Its kind, never its text: that can quote what the model had written, or
             # what its server said of the request (ADR 0008, revision of 2026-11-23).
             logger.warning(
@@ -541,28 +918,34 @@ async def answer(
                 type(error).__name__,
                 failed_as,
             )
+            closing = [*collected.close(), *collected.unfinished()]
             ending = Ending("failed", collected.parts, error=failed_as, first_word_at=first_word)
-        for step in collected.close():
-            await emit(step)
+        await hand_on(closing)
     except Exception:
+        collected.unfinished()
         ending = Ending("failed", collected.parts, error="internal_error", first_word_at=first_word)
         raise
     except BaseException:
         # Cancelled from outside, without a `Halt`: the process is going down faster
         # than it could say so.
+        collected.unfinished()
         ending = Ending("interrupted", collected.parts, first_word_at=first_word)
         raise
     finally:
         beats.cancel()
-        if walk.answered is not None and walk.answered.name != model:
+        if answering is not None and answering.name != model:
             logger.warning(
-                "turn %s: model %s answered in place of %s", turn_id, walk.answered.name, model
+                "turn %s: model %s answered in place of %s", turn_id, answering.name, model
             )
         if ending is not None:
             # Whatever ended it, its record names the model whose answer it holds: the
             # one that handed something on, if one did.
+            # And, of a turn that asked again, whether its last request's hold left its
+            # answer less room: the request its reason for stopping is of.
             ending = replace(
-                ending, answered_by=None if walk.answered is None else walk.answered.name
+                ending,
+                answered_by=None if answering is None else answering.name,
+                capped_by_usage=asked[-1].reserved.capped if len(asked) > 1 else None,
             )
             # Shielded: if this task is being cancelled, an unshielded write would be
             # cancelled with it, leaving the turn `running`.
@@ -577,12 +960,199 @@ async def answer(
                     answer_id,
                     finished,
                     usage,
-                    reserved,
+                    _counted_as(asked, collected.parts, ending, turn_id),
                     ask_for_title=ask_for_title,
-                    dropped_tokens=dropped_tokens,
                     counted_though_failed=counted_though_failed,
                 )
     return Ended(ending, finished, recorded, credits, warnings)
+
+
+def _offers_tools(walk: Walk, failing: ChatRequest) -> bool:
+    """Whether the request a call, or a refusal, came in offered tools: the request of
+    the model that answered, or, when nothing was handed on, `failing`, the request the
+    walk's failure is of."""
+    request = walk.answered.request if walk.answered is not None else failing
+    return bool(request.tools)
+
+
+def _failed_as(
+    error: LLMError, walk: Walk, failing: ChatRequest, *, last: bool
+) -> tuple[str, bool]:
+    """The code a turn's model's failure is recorded under, and whether the turn is
+    counted all the same: a call or a refusal for its use of tools, which a question's
+    words alone can bring about. Every other failure is `code_for`'s, and free.
+
+    - a call where none was offered: `TOOL_NOT_OFFERED`; in the turn's last request,
+      which offers none, `TOO_MANY_STEPS`;
+    - its provider's refusal for its use of tools, where its request offered them:
+      `TOOL_CALL_FAILED`; in the last request, `TOO_MANY_STEPS`; where the turn offered
+      none, `TOOL_NOT_OFFERED`."""
+    if isinstance(error, TooManyStepsError):
+        return TOO_MANY_STEPS, True
+    if isinstance(error, ToolNotOfferedError):
+        return TOOL_NOT_OFFERED, True
+    if isinstance(error, ToolUseFailedError):
+        if last:
+            return TOO_MANY_STEPS, True
+        if _offers_tools(walk, failing):
+            return TOOL_CALL_FAILED, True
+        return TOOL_NOT_OFFERED, True
+    return code_for(error), False
+
+
+def _kept_call(call: ToolCall) -> tuple[str, dict[str, Any]]:
+    """What a call's part keeps of it: the tool's name as the model wrote it, made
+    storable and cut at `NAMED_AT_MOST`, and its arguments made storable, or an empty
+    object when they can't be (`storable_json`)."""
+    return storable(call.name)[:NAMED_AT_MOST], _readable(call) or {}
+
+
+def _readable(call: ToolCall) -> dict[str, Any] | None:
+    """A call's arguments, made storable at every level, or `None` when they can't be: a
+    number JSON's text can't write, or more levels than are looked through."""
+    try:
+        made: dict[str, Any] = storable_json(dict(call.arguments))
+    except ValueError:  # a `TooDeepError` too
+        return None
+    return made
+
+
+def _sent_back(call: ToolCall) -> ToolCall:
+    """A call as it goes back to its model, in the next request's messages: as it came,
+    its id, its name and its signature, made storable, so that the request can be
+    written, and its arguments too, or none where they can't be."""
+    return ToolCall(
+        storable(call.id), storable(call.name), _readable(call) or {}, storable(call.signature)
+    )
+
+
+def _wrote(written: Sequence[Part], calls: Sequence[ToolCall]) -> Assistant:
+    """What a model wrote in a request, as it goes back to it in the next: its words, its
+    calls as they came and its reasoning."""
+    text = "".join(part.text for part in written if isinstance(part, TextPart))
+    thought = "".join(part.text for part in written if isinstance(part, ReasoningPart))
+    return Assistant(text, tuple(_sent_back(call) for call in calls), thought)
+
+
+async def _run_calls(
+    request: _Request,
+    collected: Answer,
+    toolbox: Toolbox,
+    clock: Callable[[], datetime],
+    turn_id: uuid.UUID,
+    hand_on: Callable[[Sequence[Step]], Awaitable[None]],
+) -> list[ToolResult]:
+    """Run the calls of `request`, in the order made, one after another, and say how each
+    ended, in its part and to the readers. Returns what the model is told of each, by its
+    own id and name, in that order. Each tool's run can be halted: the call stays waiting,
+    and the turn ends."""
+    numbers = [
+        part.tool_call_id
+        for part in collected.written
+        if isinstance(part, CallingPart | CalledPart | CallFailedPart)
+    ]
+    results: list[ToolResult] = []
+    for place, (call, call_id) in enumerate(zip(request.calls, numbers, strict=True)):
+        given = _readable(call)
+        tool = toolbox.get(call.name)
+        step: CallAnswered | CallFailed
+        if place >= CALLS_AT_ONCE:
+            told, step = TOO_MANY_AT_ONCE, collected.failed(call_id, TOO_MANY_AT_ONCE)
+        elif given is None:
+            told, step = UNREADABLE, collected.failed(call_id, UNREADABLE)
+        elif tool is None:
+            told, step = NO_SUCH_TOOL, collected.failed(call_id, NO_SUCH_TOOL)
+        else:
+            told, step = await _run(tool, given, call_id, collected, clock, turn_id)
+        await hand_on([step])
+        sent = _sent_back(call)
+        results.append(ToolResult(sent.id, sent.name, told))
+    return results
+
+
+async def _run(
+    tool: Tool,
+    given: dict[str, Any],
+    call_id: str,
+    collected: Answer,
+    clock: Callable[[], datetime],
+    turn_id: uuid.UUID,
+) -> tuple[str, CallAnswered | CallFailed]:
+    """Run one call's tool with its arguments, given `RUN_FOR_AT_MOST`, at the moment it
+    starts, and say how it ended in the call's part: what its model is told, and the
+    step. A cancellation, a halt's among them, passes through as it came."""
+    try:
+        with anyio.move_on_after(RUN_FOR_AT_MOST.total_seconds()) as timed:
+            ran = await tool.run(given, now=clock())
+        if timed.cancelled_caught:
+            return TOO_SLOW, collected.failed(call_id, TOO_SLOW)
+        told = _told(ran.told)
+        shown: dict[str, Any] = storable_json(dict(ran.shown))
+    except ToolError as error:
+        said = _told(error.said)
+        return said, collected.failed(call_id, said)
+    # Whatever else a tool raises is its failure, which the model is told of: never a
+    # mistake that ends the turn.
+    except Exception as error:  # noqa: BLE001
+        # Actio's own name for the tool, and the error's kind: never its text.
+        logger.warning(
+            "turn %s: tool %s failed (%s), and its model is told so",
+            turn_id,
+            tool.spec.name,
+            type(error).__name__,
+        )
+        return TOOL_FAILED, collected.failed(call_id, TOOL_FAILED)
+    return told, collected.answered(call_id, shown)
+
+
+def _told(text: str) -> str:
+    """What a model is told of a result: made storable, and cut at `TOLD_AT_MOST`
+    characters, with a last line that says so (`CUT`)."""
+    text = storable(text)
+    if len(text) <= TOLD_AT_MOST:
+        return text
+    return f"{text[:TOLD_AT_MOST]}\n{CUT}"
+
+
+async def _held_again(
+    open_session: async_sessionmaker[AsyncSession],
+    usage: UsageLimits,
+    tooled: Tooled,
+    model: str,
+    guess: int,
+    clock: Callable[[], datetime],
+    turn_id: uuid.UUID,
+) -> Reserved | str:
+    """The credits held for a turn's next request, under an id of their own, for the
+    asked model, `model`, at its price, up to its longest answer, for a prompt of about
+    `guess` tokens; or, when they can't be, the code the turn fails with: `USAGE_LIMIT`
+    when they don't fit what the plan has left, and `internal_error` when Valkey doesn't
+    answer, with a warning. Shielded: holding is no waiting a halt ends. The session is
+    read only when the account's counters have to be rebuilt from the ledger."""
+    try:
+        with anyio.CancelScope(shield=True):
+            async with open_session() as db:
+                held = await usage.reserve(
+                    db,
+                    tooled.account,
+                    tooled.new_id(),
+                    key_id=None,  # a session asked: a turn names no API key
+                    model=model,
+                    prompt_tokens=guess,
+                    max_output_tokens=tooled.longest,
+                    hold_for=turns.STALE_AFTER,
+                    now=clock(),
+                )
+    except LimitReachedError:
+        return USAGE_LIMIT
+    except UsageUnavailableError:
+        logger.warning(
+            "turn %s: the credits for its model's next request couldn't be held, Valkey"
+            " not answering, and it ends here",
+            turn_id,
+        )
+        return "internal_error"
+    return held
 
 
 @asynccontextmanager
@@ -741,7 +1311,7 @@ async def _beat(
     collected: Answer,
     clock: Callable[[], datetime],
     usage: UsageLimits,
-    reserved: Reserved,
+    holds: list[Reserved],
     on_beat: Callable[[], Awaitable[None]] | None,
 ) -> None:
     """Say every `turns.BEAT` that the turn is alive, for as long as it runs.
@@ -750,12 +1320,14 @@ async def _beat(
     each must not outlast a process that died:
 
     - the turn itself, which is given up on when it has been silent (`turns.STALE_AFTER`);
-    - the hold on its credits (`UsageLimits.extend`);
+    - the holds on its credits, one for each request asked so far (`UsageLimits.extend`):
+      `holds`, which grows as the turn asks again;
     - whatever `on_beat` keeps: what the turn streams.
 
     With the same statement that says it is alive, the turn saves what `collected` holds
     by then, as its draft, under `answer_id`: what a process that dies leaves as its
-    answer. Nothing while the model has written nothing.
+    answer, a call that waits for its tool among it. Nothing while the model has written
+    nothing.
 
     A beat that fails is tried again at the next: one or two may be missed.
     """
@@ -772,7 +1344,8 @@ async def _beat(
             logger.warning(
                 "turn %s: couldn't say that it is alive (%s)", turn_id, type(error).__name__
             )
-        await usage.extend(reserved, hold_for=turns.STALE_AFTER, now=now)
+        for held in list(holds):
+            await usage.extend(held, hold_for=turns.STALE_AFTER, now=now)
         if on_beat is not None:
             await on_beat()
 
@@ -781,8 +1354,9 @@ def _costs_nothing(ending: Ending, *, counted_though_failed: bool = False) -> bo
     """Whether a turn, or a gateway's request, that ended this way is free whatever it
     wrote: one that a shutdown interrupted, always, and one that failed, unless it is told
     that its failure is one whoever asked can bring about (`counted_though_failed`): a
-    turn whose model called a tool, or a gateway's request that failed for its use of
-    tools. The others are the model's, its server's or Actio's own."""
+    turn whose model called a tool, or whose provider refused its answer for it, or that
+    reached its usage limit between two requests, or a gateway's request that failed for
+    its use of tools. The others are the model's, its server's or Actio's own."""
     if ending.status == "interrupted":
         return True
     return ending.status == "failed" and not counted_though_failed
@@ -790,8 +1364,8 @@ def _costs_nothing(ending: Ending, *, counted_though_failed: bool = False) -> bo
 
 @dataclass(frozen=True, slots=True)
 class Used:
-    """The tokens to count for a turn, or for a request of the developer gateway's
-    (`actio.chat.relay`): what goes into its row of the usage ledger."""
+    """The tokens to count for a turn's request, or for a request of the developer
+    gateway's (`actio.chat.relay`): what goes into its row of the usage ledger."""
 
     input_tokens: int
     cached_input_tokens: int
@@ -800,29 +1374,37 @@ class Used:
     """Whether they are Actio's guess, because the provider reported none."""
 
 
+def _written_tokens(written: Sequence[Part]) -> int:
+    """Actio's guess at what a model wrote of `written`: its reasoning and its words. A
+    call's part is no text: a call is counted as it came (`call_tokens`)."""
+    return sum(
+        tokens_in(part.text) for part in written if isinstance(part, TextPart | ReasoningPart)
+    )
+
+
 def believed(
     reported: Usage | None,
-    written: list[Part],
+    written: Sequence[Part],
     reserved: Reserved,
     whose: str,
     *,
     calls: Sequence[ToolCall] = (),
     dropped_tokens: int = 0,
 ) -> Usage | None:
-    """What the model's server counted for a turn, or for a gateway's request, unless
-    that can't be right. Then nothing, as if the server had counted nothing: it keeps
-    no count, and is counted by guess (`used`). The log says what the server reported,
-    in the line of `whose`: `turn <id>`, or `request <id>`.
+    """What the model's server counted for a turn's request, or for a gateway's request,
+    unless that can't be right. Then nothing, as if the server had counted nothing: it
+    keeps no count, and is counted by guess (`used`). The log says what the server
+    reported, in the line of `whose`: `turn <id>`, or `request <id>`.
 
     A count can't be right when it can't be recorded at all, as a negative one can't,
     or one beyond what a row holds (`can_be_recorded`); or when it says that nothing was
     written, beside an answer that has words: one that Actio's own guess counts tokens
-    in, or that holds `calls`, the calls of tools a gateway's request was answered with,
-    or beside calls its request dropped, of which it is told their guess alone,
+    in, or that holds `calls`, the calls of tools the request was answered with, or
+    beside calls its request dropped, of which it is told their guess alone,
     `dropped_tokens` (`actio.chat.relay`). Such counts are someone else's mistake, and
     must not keep an answer that was written from being recorded. Whether a count that
-    passes is true, nothing here can tell: it is taken as it is. A turn has no calls,
-    and is told of none, kept or dropped.
+    passes is true, nothing here can tell: it is taken as it is. A turn's request is told
+    of its calls of the chat's tools, and of none dropped.
     """
     if reported is None:
         return None
@@ -835,7 +1417,7 @@ def believed(
     # By the guess that would count the turn instead: an answer of nothing but line
     # breaks has no tokens by it, and would then cost nothing at all. A call always has,
     # kept or dropped.
-    has_words = any(tokens_in(part.text) for part in written) or bool(calls) or dropped_tokens > 0
+    has_words = _written_tokens(written) > 0 or bool(calls) or dropped_tokens > 0
     if possible and (reported.output_tokens > 0 or not has_words):
         return reported
     logger.warning(
@@ -908,15 +1490,15 @@ def used(
     prompt_tokens: int | None = None,
     counted_though_failed: bool = False,
 ) -> Used | None:
-    """What to count for a turn that ended this way, or a gateway's request, which may
-    have been answered with `calls` of tools beside its parts, and whose model may have
-    made calls that its request dropped, or a call though it was offered no tools, of
-    which it is told their guess alone, `dropped_tokens`. `prompt_tokens` is the guess at
-    the prompt to count by guess, and the reservation's when left out
+    """What to count for a turn's request that ended this way, or a gateway's request,
+    which may have been answered with `calls` of tools beside its parts, and whose model
+    may have made calls that its request dropped, or a call though it was offered no
+    tools, of which it is told their guess alone, `dropped_tokens`. `prompt_tokens` is
+    the guess at the prompt to count by guess, and the reservation's when left out
     (`Reserved.prompt_tokens`): a gateway's request gives the prompt as the model that
     answered was sent it, with the thoughts' signatures of its earlier calls when that
-    model is sent them, and without them otherwise (`OfferedModel.reads`). `None`:
-    nothing.
+    model is sent them, and without them otherwise (`OfferedModel.reads`); a turn's
+    request was held at its own. `None`: nothing.
 
     - **A failed turn costs nothing,** and neither does one that a shutdown
       interrupted. The fault was the model's, its server's, or Actio's own.
@@ -924,32 +1506,34 @@ def used(
       told so (`counted_though_failed`): of a gateway's request, a call of a tool
       required and not made, an answer its model's server refused for its use of
       tools, or a call by a model that was offered no tools (`actio.chat.relay`); and
-      of a turn, its model's call of a tool, which a turn never offers, its provider's
-      refusal for it or the call its client handed over (`TOOL_NOT_OFFERED`), which a
-      question's words alone can bring about. What its model wrote is counted as the
-      same answer would have been, had it been given, by the rules below: by its count
-      when it holds one, and otherwise by guess. It is counted for what its model
-      wrote, so one whose model wrote nothing costs nothing: by its server's count,
-      when that says nothing was written and nothing was kept or dropped, the reading
-      alone; and without a count, when nothing was kept or dropped. A shutdown is never
-      counted, whatever it is told.
+      of a turn, its model's call of a tool it wasn't offered, its provider's refusal
+      for its use of tools, a call in its last request, or its usage limit reached
+      before a later request (`TOOL_NOT_OFFERED`, `TOOL_CALL_FAILED`, `TOO_MANY_STEPS`,
+      `USAGE_LIMIT`), which a question's words alone can bring about. What its model
+      wrote is counted as the same answer would have been, had it been given, by the
+      rules below: by its count when it holds one, and otherwise by guess. It is counted
+      for what its model wrote, so one whose model wrote nothing costs nothing: by its
+      server's count, when that says nothing was written and nothing was kept or
+      dropped, the reading alone; and without a count, when nothing was kept or
+      dropped. A shutdown is never counted, whatever it is told.
     - **A provider's count is taken as it is.** One that couldn't be right was dropped
       when the turn ended (`believed`), and never gets here.
     - **Without one, what was written is counted by guess,** with the guess at the
-      prompt that was made before the turn started, or `prompt_tokens`: its parts, each
-      call kept as its name and its arguments' text are (`call_tokens`), and the calls
-      dropped, counted by the same rule as they were dropped, so that an answer that is
-      a call alone, kept or dropped, is never free. That is every stopped turn: a stream
-      that is closed never sends its count. So stopping an answer at its last word
-      doesn't make it free.
-    - **A turn that wrote nothing, and has no count, costs nothing.** Nobody can say
-      whether the model had even begun to read. A turn keeps no calls, and is told of a
-      dropped one only for a call its model's client handed over, by its guess alone
-      (`ToolNotOfferedError.tokens`).
+      prompt that was made before the request was asked, or `prompt_tokens`: its parts,
+      each call kept as its name and its arguments' text are (`call_tokens`), and the
+      calls dropped, counted by the same rule as they were dropped, so that an answer
+      that is a call alone, kept or dropped, is never free. That is every stopped turn: a
+      stream that is closed never sends its count. So stopping an answer at its last
+      word doesn't make it free.
+    - **A request that wrote nothing, and has no count, costs nothing.** Nobody can say
+      whether the model had even begun to read. A turn's request is told of its calls of
+      the chat's tools, and of a dropped one only for a call its model's client handed
+      over where none was offered, by its guess alone (`ToolNotOfferedError.tokens`,
+      `TooManyStepsError.tokens`).
     """
     if _costs_nothing(ending, counted_though_failed=counted_though_failed):
         return None
-    written = sum(tokens_in(part.text) for part in ending.parts)
+    written = _written_tokens(ending.parts)
     written += sum(call_tokens(call) for call in calls)
     written += dropped_tokens
     if ending.usage is not None:
@@ -963,6 +1547,47 @@ def used(
     return Used(read, 0, written, estimated=True)
 
 
+@dataclass(frozen=True, slots=True)
+class _Counting:
+    """One request of a turn, as it is counted: its hold, how it ended, its calls and the
+    guess at a call that is no part of the answer."""
+
+    reserved: Reserved
+    ending: Ending
+    calls: tuple[ToolCall, ...] = ()
+    dropped_tokens: int = 0
+
+
+def _counted_as(
+    asked: Sequence[_Request], parts: Sequence[Part], ending: Ending, turn_id: uuid.UUID
+) -> list[_Counting]:
+    """Each request of a turn that ended as `ending`, as it is counted: one that
+    finished, by what its server counted of it, if that can be right (`believed`), and
+    otherwise by guess, as a completed answer is; one that didn't, the last, as the turn
+    ended. Each with its own parts, its calls and its hold."""
+    counting: list[_Counting] = []
+    for number, request in enumerate(asked):
+        end = asked[number + 1].begun if number + 1 < len(asked) else len(parts)
+        written = list(parts[request.begun : end])
+        if request.finish is None:
+            each = Ending(ending.status, written, error=ending.error)
+        elif number == len(asked) - 1 and ending.status == "completed":
+            each = replace(ending, parts=written)  # its count is the turn's own
+        else:
+            kept = believed(
+                request.finish.usage,
+                written,
+                request.reserved,
+                f"turn {turn_id}",
+                calls=request.calls,
+            )
+            each = Ending("completed", written, usage=kept)
+        counting.append(
+            _Counting(request.reserved, each, tuple(request.calls), request.dropped_tokens)
+        )
+    return counting
+
+
 async def _record(
     open_session: async_sessionmaker[AsyncSession],
     conversation_id: uuid.UUID,
@@ -971,45 +1596,63 @@ async def _record(
     answer_id: uuid.UUID,
     now: datetime,
     usage: UsageLimits,
-    reserved: Reserved,
+    requests: Sequence[_Counting],
     *,
     ask_for_title: bool = False,
-    dropped_tokens: int = 0,
     counted_though_failed: bool = False,
 ) -> tuple[turns.Recorded, int | None, tuple[UsageWarning, ...]]:
-    """Write how the turn ended, and what it used, in one transaction, with the job that
-    asks for the conversation's title when it is due (`turns.finish`). Then tell the
-    counters, and once they were told, note that they were, in a transaction of its
-    own. Returns what became of the outcome, as `turns.finish` says it, what the turn
-    cost, and the warnings the counters gave.
+    """Write how the turn ended, and what each of its `requests` used, in one
+    transaction, with the job that asks for the conversation's title when it is due
+    (`turns.finish`). Then tell the counters, and once they were told, note that they
+    were, in a transaction of its own. Returns what became of the outcome, as
+    `turns.finish` says it, what the turn cost, every request together, and the warnings
+    the counters gave, each once.
 
-    A turn that failed is counted only when `counted_though_failed` says that its model
-    called a tool (`used`), with `dropped_tokens`, the guess at a call its model's client
-    handed over, in what was written; and the log says so, once its row is written.
+    A turn that costs nothing, interrupted, or failed and not counted all the same,
+    costs nothing for any of its requests. Otherwise each request is counted as a turn
+    of one request is (`used`), a row of the ledger each under its own reservation, and
+    a request that used nothing is released. A turn that failed is counted only when
+    `counted_though_failed` says its failure is one a question's words can bring about,
+    and the log says so, once its rows are written.
 
     In that order, because the counters can be lost and are then rebuilt from the
     ledger: what they have counted must be in the ledger already. What they weren't
-    told, the worker tells them later: the ledger's row is still noted as not counted.
+    told, the worker tells them later: the ledger's rows are still noted as not counted.
     """
-    counts = used(
-        ending,
-        reserved,
-        dropped_tokens=dropped_tokens,
-        counted_though_failed=counted_though_failed,
-    )
+    free = _costs_nothing(ending, counted_though_failed=counted_though_failed)
+    counts = [
+        (
+            request,
+            None
+            if free
+            else used(
+                request.ending,
+                request.reserved,
+                calls=request.calls,
+                dropped_tokens=request.dropped_tokens,
+                counted_though_failed=counted_though_failed,
+            ),
+        )
+        for request in requests
+    ]
+    charged: list[tuple[_Counting, Used, int]] = []
     credits = None
     try:
         async with open_session() as db:
-            if counts is not None:
-                credits = usage.record(
-                    db,
-                    reserved,
-                    input_tokens=counts.input_tokens,
-                    cached_input_tokens=counts.cached_input_tokens,
-                    output_tokens=counts.output_tokens,
-                    estimated=counts.estimated,
-                    now=now,
-                )
+            for request, counted in counts:
+                if counted is not None:
+                    cost = usage.record(
+                        db,
+                        request.reserved,
+                        input_tokens=counted.input_tokens,
+                        cached_input_tokens=counted.cached_input_tokens,
+                        output_tokens=counted.output_tokens,
+                        estimated=counted.estimated,
+                        now=now,
+                    )
+                    charged.append((request, counted, cost))
+            if charged:
+                credits = sum(cost for _, _, cost in charged)
             recorded = await turns.finish(
                 db,
                 conversation_id,
@@ -1026,6 +1669,7 @@ async def _record(
                 logger.warning("turn %s: it ended after it had been given up on", turn_id)
                 await db.rollback()
                 credits = None
+                charged = []
             else:
                 await db.commit()
     except (SQLAlchemyError, OSError) as error:
@@ -1034,41 +1678,55 @@ async def _record(
         logger.error(
             "turn %s: its outcome couldn't be recorded (%s)", turn_id, type(error).__name__
         )
-        await usage.release(reserved, now=now)
+        for request in requests:
+            await usage.release(request.reserved, now=now)
         raise
+    kept = {request.reserved.id for request, _, _ in charged}
+    for request in requests:
+        if request.reserved.id not in kept:
+            await usage.release(request.reserved, now=now)
     if credits is None:
-        await usage.release(reserved, now=now)
         return recorded, None, ()
-    if ending.status == "failed" and counts is not None:  # counted: its row is written
-        # Once its row is written, and after the line that says how it failed: numbers
-        # alone. A failed turn holds no count of its server's, so it is a guess.
-        logger.warning(
-            "turn %s: what its model wrote is counted all the same (read %d, wrote %d, by guess)",
-            turn_id,
-            counts.input_tokens,
-            counts.output_tokens,
-        )
-    warnings = await usage.settle(reserved, credits, now=now)
-    if warnings is None:
-        return recorded, credits, ()  # the counters weren't told: `settle` said so in the log
-    await _counted(open_session, turn_id, usage, reserved)
-    return recorded, credits, warnings
+    if ending.status == "failed":  # counted: its rows are written
+        # Once its rows are written, and after the line that says how it failed: numbers
+        # alone, a line for each request.
+        for _, counted, _ in charged:
+            logger.warning(
+                "turn %s: what its model wrote is counted all the same (read %d, wrote %d, %s)",
+                turn_id,
+                counted.input_tokens,
+                counted.output_tokens,
+                "by guess" if counted.estimated else "by its server's count",
+            )
+    warnings: list[UsageWarning] = []
+    told: list[Reserved] = []
+    for request, _, cost in charged:
+        said = await usage.settle(request.reserved, cost, now=now)
+        if said is None:
+            continue  # the counters weren't told: `settle` said so in the log
+        told.append(request.reserved)
+        warnings += [warning for warning in said if warning not in warnings]
+    if told:
+        await _counted(open_session, turn_id, usage, told)
+    return recorded, credits, tuple(warnings)
 
 
 async def _counted(
     open_session: async_sessionmaker[AsyncSession],
     turn_id: uuid.UUID,
     usage: UsageLimits,
-    reserved: Reserved,
+    told: Sequence[Reserved],
 ) -> None:
-    """Note that the counters were told of what the turn used.
+    """Note that the counters were told of what the turn's requests used, each of
+    `told`.
 
     A note that can't be written fails nothing: the turn is recorded, and counted. The
-    worker finds its ledger row still noted as not counted, settles it again, is told
-    that it was settled already, and takes the note away."""
+    worker finds its ledger rows still noted as not counted, settles them again, is told
+    that they were settled already, and takes the notes away."""
     try:
         async with open_session() as db:
-            await usage.counted(db, reserved)
+            for reserved in told:
+                await usage.counted(db, reserved)
             await db.commit()
     except (SQLAlchemyError, OSError) as error:
         logger.warning(

@@ -32,14 +32,16 @@ interface Asked {
   documents?: readonly string[];
 }
 
-/** The body to post to `/api/conversations/{id}/turns`. */
+/** The body to post to `/api/conversations/{id}/turns`. Without `tools`: the page asks
+ * for none of the chat's tools yet, and its turns are as a turn that asks for none
+ * (ADR 0068). */
 export function turnRequest({
   messages,
   trigger,
   thinking,
   model,
   documents = [],
-}: Asked): TurnRequest {
+}: Asked): Omit<TurnRequest, "tools"> {
   const question = messages.at(-1);
   if (question?.role !== "user") {
     throw new Error(

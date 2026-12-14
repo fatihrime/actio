@@ -16,6 +16,7 @@ from actio.catalog import Catalog
 from actio.chat.events import TurnEvents
 from actio.chat.readers import TurnReaders
 from actio.chat.running import TurnRunner
+from actio.chat.tools import Toolbox
 from actio.core.ids import new_id
 from actio.core.resources import Resources
 from actio.core.settings import Settings
@@ -86,6 +87,11 @@ def get_catalog(request: Request) -> Catalog:
     return catalog
 
 
+def get_toolbox(request: Request) -> Toolbox:
+    toolbox: Toolbox = request.app.state.toolbox
+    return toolbox
+
+
 def get_usage_limits(request: Request) -> UsageLimits:
     usage: UsageLimits = request.app.state.usage
     return usage
@@ -107,6 +113,8 @@ def get_turn_readers(request: Request) -> TurnReaders:
 
 
 Models = Annotated[Catalog, Depends(get_catalog)]
+Tools = Annotated[Toolbox, Depends(get_toolbox)]
+"""The chat's tools, which a turn that asks for them offers its model (ADR 0068)."""
 Events = Annotated[TurnEvents, Depends(get_turn_events)]
 """What running turns stream, to append to and to follow."""
 Runner = Annotated[TurnRunner, Depends(get_turn_runner)]

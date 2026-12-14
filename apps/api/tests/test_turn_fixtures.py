@@ -1,9 +1,10 @@
 """Recorded turns: what the API streams, kept as files, for the web app's tests to read.
 
 Each scenario runs a turn with known ids and a fixed clock, and compares the stream,
-byte for byte, with a file in `fixtures/turns/`. Four of the files are not streams: a
-conversation read back, one whose question brought documents read back, the refusal of
-a turn at a usage limit, and the refusal of one that no model has budget left for. The
+byte for byte, with a file in `fixtures/turns/`. Five of the files are not streams: a
+conversation read back, one whose question brought documents read back, one whose answer
+used the chat's tools read back, the refusal of a turn at a usage limit, and the refusal
+of one that no model has budget left for. The
 web app's test
 suite (`apps/web/tests/contract/`) parses the same files with the real `ai` package,
 the library the browser will read them with, and its component tests answer with them.
@@ -498,6 +499,43 @@ async def test_a_question_no_model_has_budget_for_answers_what_was_recorded(
 
     assert refused.status_code == 429
     as_recorded("no_budget.json", json.dumps(refused.json(), indent=2) + "\n")
+
+
+TIMES = (
+    "[[think: They want the time in two places.]]"
+    ' [[call: current_time {"timezone": "Mars/Olympus_Mons"}]]'
+    ' [[call: current_time {"timezone": "Asia/Tokyo"}]]'
+    " What time is it on Mars, and in Tokyo?"
+)
+"""A question that has the fake think, then call the shipped `current_time` twice in one
+request, for a zone there is none of and for one there is, as a model asked for tools
+would; asked again with the results, the fake echoes the last one, Tokyo's time."""
+
+
+async def test_an_answer_that_used_the_chats_tools_streams_what_was_recorded(
+    api: httpx.AsyncClient,
+) -> None:
+    """A turn that asks for tools, at the test's fixed clock: the model thinks, calls
+    `current_time` twice, the calls are run, one refused for its zone and one answered,
+    the step ends and the next begins, and the model answers in words. Each call is a
+    part of the answer of its own, as the library keeps a tool it wasn't told of. For the
+    web app, which reads the parts as it reads them back (`with_tools.json`)."""
+    response = await turn(api, TIMES, thinking=True, tools=True)
+
+    as_recorded("tools.sse", response.text)
+
+
+async def test_a_conversation_whose_answer_used_the_chats_tools_reads_back_as_it_was_recorded(
+    api: httpx.AsyncClient,
+) -> None:
+    """The conversation above, read back: the answer's parts, its calls among them, as
+    they were streamed. The web app's test checks that the `ai` package accepts them as
+    its own kind of message, and that they are the stream's."""
+    await turn(api, TIMES, thinking=True, tools=True)
+
+    conversation = (await api.get(f"/api/conversations/{CONVERSATION}")).json()
+
+    as_recorded("with_tools.json", json.dumps(conversation, indent=2) + "\n")
 
 
 async def test_a_conversation_reads_back_as_it_was_recorded(api: httpx.AsyncClient) -> None:

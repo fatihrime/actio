@@ -1,0 +1,62 @@
+data: {"type":"start","messageId":"01900000-0000-7000-8000-000000000002","messageMetadata":{"parent_id":"01900000-0000-7000-8000-0000000000a1","created_at":"2026-11-10T12:00:00Z","versions":["01900000-0000-7000-8000-000000000002"],"turn":{"id":"01900000-0000-7000-8000-000000000001","model":"standard","answered_by":null,"thinking":true,"status":"running","finish_reason":null,"error":null,"input_tokens":null,"cached_input_tokens":null,"output_tokens":null,"context_tokens":null,"load_ms":null,"prompt_ms":null,"generation_ms":null,"credits":null,"capped_by_usage":false,"started_at":"2026-11-10T12:00:00Z","first_word_at":null,"first_word_tokens":null,"finished_at":null,"passages":[]},"documents":[]}}
+
+data: {"type":"start-step"}
+
+data: {"type":"reasoning-start","id":"reasoning-0"}
+
+data: {"type":"reasoning-delta","id":"reasoning-0","delta":"They "}
+
+data: {"type":"reasoning-delta","id":"reasoning-0","delta":"want "}
+
+data: {"type":"reasoning-delta","id":"reasoning-0","delta":"the "}
+
+data: {"type":"reasoning-delta","id":"reasoning-0","delta":"time "}
+
+data: {"type":"reasoning-delta","id":"reasoning-0","delta":"in "}
+
+data: {"type":"reasoning-delta","id":"reasoning-0","delta":"two "}
+
+data: {"type":"reasoning-delta","id":"reasoning-0","delta":"places."}
+
+data: {"type":"reasoning-end","id":"reasoning-0"}
+
+data: {"type":"tool-input-available","toolCallId":"call-1","toolName":"current_time","input":{"timezone":"Mars/Olympus_Mons"},"dynamic":true}
+
+data: {"type":"tool-input-available","toolCallId":"call-2","toolName":"current_time","input":{"timezone":"Asia/Tokyo"},"dynamic":true}
+
+data: {"type":"tool-output-error","toolCallId":"call-1","errorText":"No time zone is called that. Name one as Europe/Istanbul is named, or leave it out for UTC.","dynamic":true}
+
+data: {"type":"tool-output-available","toolCallId":"call-2","output":{"time":"2026-11-10T21:00:00+09:00","timezone":"Asia/Tokyo"},"dynamic":true}
+
+data: {"type":"finish-step"}
+
+data: {"type":"start-step"}
+
+data: {"type":"text-start","id":"text-3"}
+
+data: {"type":"text-delta","id":"text-3","delta":"Echo: "}
+
+data: {"type":"text-delta","id":"text-3","delta":"Tuesday, "}
+
+data: {"type":"text-delta","id":"text-3","delta":"10 "}
+
+data: {"type":"text-delta","id":"text-3","delta":"November "}
+
+data: {"type":"text-delta","id":"text-3","delta":"2026, "}
+
+data: {"type":"text-delta","id":"text-3","delta":"21:00 "}
+
+data: {"type":"text-delta","id":"text-3","delta":"in "}
+
+data: {"type":"text-delta","id":"text-3","delta":"Asia/Tokyo "}
+
+data: {"type":"text-delta","id":"text-3","delta":"(UTC+09:00)"}
+
+data: {"type":"text-end","id":"text-3"}
+
+data: {"type":"finish-step"}
+
+data: {"type":"finish","finishReason":"stop","messageMetadata":{"parent_id":"01900000-0000-7000-8000-0000000000a1","created_at":"2026-11-10T12:00:00Z","versions":["01900000-0000-7000-8000-000000000002"],"turn":{"id":"01900000-0000-7000-8000-000000000001","model":"standard","answered_by":"standard","thinking":true,"status":"completed","finish_reason":"stop","error":null,"input_tokens":138,"cached_input_tokens":0,"output_tokens":9,"context_tokens":147,"load_ms":null,"prompt_ms":null,"generation_ms":null,"credits":272,"capped_by_usage":false,"started_at":"2026-11-10T12:00:00Z","first_word_at":"2026-11-10T12:00:00Z","first_word_tokens":null,"finished_at":"2026-11-10T12:00:00Z","passages":[]},"documents":[]}}
+
+data: [DONE]
+

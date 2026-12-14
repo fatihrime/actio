@@ -143,7 +143,7 @@ from actio.api.openai_format import (
     string_or_list,
 )
 from actio.chat.answering import Kind
-from actio.chat.parts import Part, ReasoningPart
+from actio.chat.parts import Part, ReasoningPart, TextPart
 from actio.chat.relay import Called, Handed, Piece
 from actio.core.rate_limit import Left
 from actio_llm import (
@@ -1113,7 +1113,9 @@ def message(
         role="assistant",
         model=model,
         content=[
-            *(_block(part) for part in parts),
+            # A request's answer holds no part of a call of the chat's tools: its calls
+            # are its program's, below.
+            *(_block(part) for part in parts if isinstance(part, TextPart | ReasoningPart)),
             *(_called(call, dict(call.arguments)) for call in calls),
         ],
         stop_reason=_stop_reason(finish_reason, called=bool(calls)),
@@ -1134,7 +1136,7 @@ def _stop_reason(finish_reason: str | None, *, called: bool) -> AnthropicStopRea
     return STOP_REASONS.get(finish_reason or "", "end_turn")
 
 
-def _block(part: Part) -> AnthropicTextBlock | AnthropicThinkingBlock:
+def _block(part: TextPart | ReasoningPart) -> AnthropicTextBlock | AnthropicThinkingBlock:
     """A part of what the model wrote, as a block of the answer's content: a thought, with
     no signature, or words."""
     if isinstance(part, ReasoningPart):

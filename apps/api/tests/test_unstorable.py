@@ -20,6 +20,7 @@ from fastapi.routing import APIRoute
 from actio.api.body import Body
 from actio.app import create_app
 from actio.chat.answering import Answer, Closed, Opened, Wrote
+from actio.chat.parts import ReasoningPart, TextPart
 from actio.core.ids import new_id
 from actio.core.settings import Settings
 from actio.core.text import NESTED_AT_MOST, TooDeepError, storable, storable_json
@@ -421,7 +422,10 @@ def test_a_piece_of_an_answer_with_such_a_character_is_written_with_the_mark(bad
         Wrote("text", 1, MARK),
         Closed("text", 1),
     ]
-    assert [part.text for part in answer.parts] == [f"Clamp{MARK}s.", f"Six{MARK} Nm{MARK}"]
+    assert answer.parts == [
+        ReasoningPart(text=f"Clamp{MARK}s."),
+        TextPart(text=f"Six{MARK} Nm{MARK}"),
+    ]
 
 
 @UNSTORABLE

@@ -14,6 +14,7 @@ import anyio
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from valkey.asyncio import Valkey
@@ -30,7 +31,16 @@ from actio.chat.answering import (
     used,
 )
 from actio.chat.models import Message, Turn
-from actio.chat.parts import Part, ReasoningPart, TextPart
+from actio.chat.parts import (
+    CalledPart,
+    CallFailedPart,
+    CallingPart,
+    Part,
+    ReasoningPart,
+    TextPart,
+    from_stored,
+    to_stored,
+)
 from actio.chat.turns import Ending
 from actio.core.budget import Budgets
 from actio.core.database import create_engine, create_session_factory
@@ -159,6 +169,89 @@ def test_a_tool_call_nobody_asked_for_is_the_models_error() -> None:
         answer.take(ToolCall("call-1", "get_weather", {"city": "Izmir"}))
 
 
+def test_a_call_closes_the_open_part_and_is_a_part_named_by_its_place() -> None:
+    """Asked for, it waits; run, it is answered or failed, in its place; the parts after
+    it are numbered after it, across the answer's requests; and those of the request
+    under way are what it wrote."""
+    answer = Answer()
+    steps_of(answer, ReasoningDelta("Hm. "), TextDelta("Let me look."))
+
+    called = answer.call("look_up", {"word": "saddle"})
+    second = answer.call("look_up", {})
+    answered = answer.answered("call-2", {"word": "saddle"})
+    failed = answer.failed("call-3", "No word is called that.")
+    answer.take(STOP)
+    answer.next_request()
+    later = steps_of(answer, TextDelta("A saddle."))
+
+    assert called == [
+        Closed("text", 1),
+        answering.CallAsked("call-2", "look_up", {"word": "saddle"}),
+    ]
+    assert second == [answering.CallAsked("call-3", "look_up", {})]
+    assert answered == answering.CallAnswered("call-2", {"word": "saddle"})
+    assert failed == answering.CallFailed("call-3", "No word is called that.")
+    assert later == [Opened("text", 4), Wrote("text", 4, "A saddle.")]
+    assert answer.finish is None
+    assert answer.parts == [
+        ReasoningPart(text="Hm. "),
+        TextPart(text="Let me look."),
+        CalledPart(
+            tool_call_id="call-2",
+            tool_name="look_up",
+            input={"word": "saddle"},
+            output={"word": "saddle"},
+        ),
+        CallFailedPart(
+            tool_call_id="call-3",
+            tool_name="look_up",
+            input={},
+            error_text="No word is called that.",
+        ),
+        TextPart(text="A saddle."),
+    ]
+    assert answer.written == [TextPart(text="A saddle.")]
+
+
+def test_a_call_still_waiting_when_its_turn_ends_didnt_finish() -> None:
+    answer = Answer()
+    answer.call("look_up", {"word": "saddle"})
+    answer.call("look_up", {"word": "chain"})
+    answer.answered("call-0", {"word": "saddle"})
+
+    ended = answer.unfinished()
+
+    assert ended == [answering.CallFailed("call-1", "It didn't finish.")]
+    assert [type(part) for part in answer.parts] == [CalledPart, CallFailedPart]
+    assert answer.unfinished() == []  # once
+
+
+@pytest.mark.parametrize(
+    ("given", "told"),
+    [
+        ("x" * 8_000, "x" * 8_000),
+        ("x" * 8_001, "x" * 8_000 + "\n[The result was longer, and was cut here.]"),
+        ("half a pair: \ud800, and a null: \x00", "half a pair: �, and a null: �"),
+    ],
+    ids=["at the bound", "one past it", "what can't be stored"],
+)
+def test_what_a_model_is_told_of_a_result_is_storable_and_cut_at_its_bound(
+    given: str, told: str
+) -> None:
+    assert answering.TOLD_AT_MOST == 8_000
+    assert answering._told(given) == told
+
+
+def test_a_call_goes_back_to_its_model_as_it_came_but_for_arguments_that_cant_be_written() -> None:
+    """Its id, its name and its signature as they came, made storable, so that the next
+    request can be written; and arguments a request can't write go back as none."""
+    signed = ToolCall("call_1", "look_up", {"word": "saddle"}, "c2ln")
+    odd = ToolCall("call\x00", "look_up", {"depth": float("nan")}, "half: \ud800")
+
+    assert answering._sent_back(signed) == signed
+    assert answering._sent_back(odd) == ToolCall("call�", "look_up", {}, "half: �")
+
+
 def test_a_call_handed_to_a_turn_is_a_failure_of_its_own_kind_that_says_its_guess_alone() -> None:
     """In the same words, and with Actio's guess at the call, which a turn counts, and
     nothing else of it."""
@@ -207,8 +300,10 @@ def test_every_failure_of_a_model_call_has_a_code_and_an_explanation(
 
 
 def test_every_code_a_turn_fails_with_has_words_for_a_person() -> None:
-    """Those `code_for` gives, and the two a turn decides itself: a model that called a
-    tool, and a mistake of Actio's own."""
+    """Those `code_for` gives, and those a turn decides itself: a model that called a
+    tool it wasn't offered, a refusal of a call of the chat's tools, a model that kept
+    calling them, the usage limit reached between two requests, and a mistake of Actio's
+    own."""
     codes = {
         "model_unavailable",
         "model_missing",
@@ -218,6 +313,9 @@ def test_every_code_a_turn_fails_with_has_words_for_a_person() -> None:
         "model_too_slow",
         "model_error",
         "tool_not_offered",
+        "tool_call_failed",
+        "too_many_steps",
+        "usage_limit",
         "internal_error",
     }
 
@@ -227,6 +325,21 @@ def test_every_code_a_turn_fails_with_has_words_for_a_person() -> None:
     assert answering.EXPLANATIONS["tool_not_offered"] == (
         "The model tried to use a tool, such as a web search, which this chat doesn't have."
         " Try again, or ask in other words."
+    )
+    assert (answering.TOOL_CALL_FAILED, answering.TOO_MANY_STEPS, answering.USAGE_LIMIT) == (
+        "tool_call_failed",
+        "too_many_steps",
+        "usage_limit",
+    )
+    assert answering.EXPLANATIONS["tool_call_failed"] == (
+        "The model tried to use a tool, and its server refused the call. Try again, or ask in"
+        " other words."
+    )
+    assert answering.EXPLANATIONS["too_many_steps"] == (
+        "The model kept using tools and didn't get to an answer. Try again, or ask in other words."
+    )
+    assert answering.EXPLANATIONS["usage_limit"] == (
+        "You reached your usage limit while this answer was being written."
     )
     assert answering.COUNTED == "What the model wrote was counted against your usage."
 
@@ -639,6 +752,112 @@ def test_a_model_is_told_last_that_the_chat_has_no_tools() -> None:
         "You are a helpful assistant.\n\nToday's date is Thursday, 3 December 2026. Use it"
         " when a question depends on the date. Otherwise, don't mention it.\n\n" + no_tools
     )
+
+
+def test_a_model_offered_the_chats_tools_is_told_so_in_the_place_of_having_none() -> None:
+    """The words that were measured on the shipped model, to the character (ADR 0068), in
+    the place of the third paragraph; the two before it as they were."""
+    now = datetime(2026, 12, 14, 9, 0, tzinfo=UTC)
+
+    told = context.instructions(now, tools=True)
+
+    *rest, tools = told.split("\n\n")
+    *same, no_tools = context.instructions(now).split("\n\n")
+    assert rest == same
+    assert no_tools == context.NO_TOOLS
+    assert (
+        tools
+        == context.TOOLS
+        == (
+            "You have the tools listed with this conversation, and no others: no web search,"
+            " no browser, no way to run code. Call a tool only when the question needs what"
+            " it gives, and answer everything else from what you know, without a tool. If"
+            " asked for something no tool of yours does, say that you can't, and answer from"
+            " what you know."
+        )
+    )
+    assert context.instructions(now, tools=False) == context.instructions(now)
+
+
+def test_an_earlier_answers_calls_never_go_back_to_a_model_and_take_nothing_of_the_window() -> None:
+    """An earlier answer goes back as its words, without its calls and what they gave, as
+    without its reasoning: so a turn's first request holds no call. And what the
+    conversation takes after a turn is what its words take."""
+    called = CalledPart(
+        tool_call_id="call-0", tool_name="current_time", input={}, output={"timezone": "UTC"}
+    )
+    history = [
+        message("user", TextPart(text="What time is it?")),
+        message("assistant", called, TextPart(text="It is noon.")),
+        message("user", TextPart(text="And in Tokyo?")),
+    ]
+
+    shown = context.for_model(history, now=NOON, tools=True)
+
+    assert shown == [
+        System(context.instructions(NOON, tools=True)),
+        User("What time is it?"),
+        Assistant("It is noon."),
+        User("And in Tokyo?"),
+    ]
+    assert context.tokens_after(
+        [called, TextPart(text="It is noon.")], input_tokens=30, output_tokens=12
+    ) == context.tokens_after([TextPart(text="It is noon.")], input_tokens=30, output_tokens=12)
+
+
+def test_a_calls_part_is_kept_in_one_of_three_shapes_and_no_other() -> None:
+    """In the library's names, with no member null nor one of another shape's: asked for,
+    run, or not run."""
+    stored = [
+        {
+            "type": "dynamic-tool",
+            "toolCallId": "call-0",
+            "toolName": "current_time",
+            "state": "input-available",
+            "input": {"timezone": "Asia/Tokyo"},
+        },
+        {
+            "type": "dynamic-tool",
+            "toolCallId": "call-1",
+            "toolName": "current_time",
+            "state": "output-available",
+            "input": {},
+            "output": {"timezone": "UTC"},
+        },
+        {
+            "type": "dynamic-tool",
+            "toolCallId": "call-2",
+            "toolName": "current_time",
+            "state": "output-error",
+            "input": {},
+            "errorText": "It didn't finish.",
+        },
+    ]
+
+    assert to_stored(from_stored(stored)) == stored
+    for wrong in (
+        stored[0] | {"output": {}},
+        stored[1] | {"errorText": "No."},
+        stored[1] | {"output": None},
+        {key: value for key, value in stored[2].items() if key != "errorText"},
+        stored[0] | {"state": "output-streaming"},
+    ):
+        with pytest.raises(ValidationError):
+            from_stored([wrong])
+
+
+def test_a_calls_part_is_no_text_written_and_counts_nothing_beside_its_call() -> None:
+    """What a request wrote is its reasoning and its words, by guess, and its calls as
+    they came: a call's part adds nothing to that, and a count of nothing written beside
+    one is believed, as beside no part at all."""
+    asked = CallingPart(tool_call_id="call-0", tool_name="look_up", input={"word": "x" * 400})
+    nothing = Usage(input_tokens=12, output_tokens=0)
+
+    counted = used(Ending("stopped", [asked, *WRITTEN]), RESERVED)
+
+    assert counted == Used(40, 0, tokens_in("Hm.") + tokens_in("It is sunny."), estimated=True)
+    assert used(Ending("stopped", [asked]), RESERVED) is None
+    assert answering.believed(nothing, [asked], RESERVED, "turn 7") == nothing
 
 
 def test_a_model_shown_passages_is_told_last_what_they_are() -> None:

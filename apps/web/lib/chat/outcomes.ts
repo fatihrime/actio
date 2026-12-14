@@ -22,6 +22,12 @@ const FAILURES: Record<string, string> = {
   model_error: "The model's server failed.",
   tool_not_offered:
     "The model tried to use a tool, such as a web search, which this chat doesn't have. Try again, or ask in other words.",
+  tool_call_failed:
+    "The model tried to use a tool, and its server refused the call. Try again, or ask in other words.",
+  too_many_steps:
+    "The model kept using tools and didn't get to an answer. Try again, or ask in other words.",
+  usage_limit:
+    "You reached your usage limit while this answer was being written.",
   internal_error: "Something went wrong while the answer was being written.",
 };
 
@@ -44,7 +50,8 @@ export function keptNothing(error: unknown): boolean {
 
 /** Said after a failed turn's words when the server counted it all the same, and it
  * cost credits, as it counts a turn whose model tried to use a tool and wrote something
- * (ADR 0037, revision of 2026-12-03). */
+ * (ADR 0037, revision of 2026-12-03), and one of the chat's tools that failed so, or
+ * that reached the usage limit between two of its model's requests (ADR 0068). */
 const COUNTED = "What the model wrote was counted against your usage.";
 
 /** Why a turn left no answer, or not all of one. Nothing when it went well, or is

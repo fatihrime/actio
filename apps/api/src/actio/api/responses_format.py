@@ -89,7 +89,7 @@ from actio.api.openai_format import (
     string_or_list,
 )
 from actio.chat.answering import Kind
-from actio.chat.parts import Part, ReasoningPart
+from actio.chat.parts import Part, ReasoningPart, TextPart
 from actio.chat.relay import Called, Handed, Piece
 from actio_llm import Assistant, Message, MustCall, System, ToolCall, ToolResult, ToolSpec, User
 
@@ -1119,6 +1119,9 @@ def response(
         if isinstance(part, ReasoningPart)
         else _words(request_id, index, part.text, "completed")
         for index, part in enumerate(parts)
+        # A request's answer holds no part of a call of the chat's tools: its calls are
+        # its program's, below.
+        if isinstance(part, TextPart | ReasoningPart)
     ]
     output.extend(
         _call(request_id, len(parts) + number, call, whole=True)

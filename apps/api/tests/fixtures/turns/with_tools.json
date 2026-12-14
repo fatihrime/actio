@@ -1,0 +1,104 @@
+{
+  "id": "01900000-0000-7000-8000-0000000000c1",
+  "title": "[[think: They want the time in two places.]] [[call\u2026",
+  "title_pending": false,
+  "created_at": "2026-11-10T12:00:00Z",
+  "last_active_at": "2026-11-10T12:00:00Z",
+  "current_leaf_id": "01900000-0000-7000-8000-000000000002",
+  "messages": [
+    {
+      "id": "01900000-0000-7000-8000-0000000000a1",
+      "role": "user",
+      "parts": [
+        {
+          "type": "text",
+          "text": "[[think: They want the time in two places.]] [[call: current_time {\"timezone\": \"Mars/Olympus_Mons\"}]] [[call: current_time {\"timezone\": \"Asia/Tokyo\"}]] What time is it on Mars, and in Tokyo?"
+        }
+      ],
+      "metadata": {
+        "parent_id": null,
+        "created_at": "2026-11-10T12:00:00Z",
+        "versions": [
+          "01900000-0000-7000-8000-0000000000a1"
+        ],
+        "turn": null,
+        "documents": []
+      }
+    },
+    {
+      "id": "01900000-0000-7000-8000-000000000002",
+      "role": "assistant",
+      "parts": [
+        {
+          "type": "reasoning",
+          "text": "They want the time in two places."
+        },
+        {
+          "type": "dynamic-tool",
+          "toolCallId": "call-1",
+          "toolName": "current_time",
+          "state": "output-error",
+          "input": {
+            "timezone": "Mars/Olympus_Mons"
+          },
+          "errorText": "No time zone is called that. Name one as Europe/Istanbul is named, or leave it out for UTC."
+        },
+        {
+          "type": "dynamic-tool",
+          "toolCallId": "call-2",
+          "toolName": "current_time",
+          "state": "output-available",
+          "input": {
+            "timezone": "Asia/Tokyo"
+          },
+          "output": {
+            "time": "2026-11-10T21:00:00+09:00",
+            "timezone": "Asia/Tokyo"
+          }
+        },
+        {
+          "type": "text",
+          "text": "Echo: Tuesday, 10 November 2026, 21:00 in Asia/Tokyo (UTC+09:00)"
+        }
+      ],
+      "metadata": {
+        "parent_id": "01900000-0000-7000-8000-0000000000a1",
+        "created_at": "2026-11-10T12:00:00Z",
+        "versions": [
+          "01900000-0000-7000-8000-000000000002"
+        ],
+        "turn": {
+          "id": "01900000-0000-7000-8000-000000000001",
+          "model": "standard",
+          "answered_by": "standard",
+          "thinking": true,
+          "status": "completed",
+          "finish_reason": "stop",
+          "error": null,
+          "input_tokens": 138,
+          "cached_input_tokens": 0,
+          "output_tokens": 9,
+          "context_tokens": 147,
+          "load_ms": null,
+          "prompt_ms": null,
+          "generation_ms": null,
+          "credits": 272,
+          "capped_by_usage": false,
+          "started_at": "2026-11-10T12:00:00Z",
+          "first_word_at": "2026-11-10T12:00:00Z",
+          "first_word_tokens": null,
+          "finished_at": "2026-11-10T12:00:00Z",
+          "passages": []
+        },
+        "documents": []
+      }
+    }
+  ],
+  "unanswered": null,
+  "models": [
+    {
+      "id": "standard",
+      "title": "Qwen 3.5 4B"
+    }
+  ]
+}

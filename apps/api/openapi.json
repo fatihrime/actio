@@ -984,7 +984,7 @@
           "conversations"
         ],
         "summary": "Start Turn",
-        "description": "Ask a model something, and stream its answer.\n\nWhen the model can't answer before its first word, a model asked in its place does,\nas `GET /api/models` lists them (`then`). The turn is the asked model's all the\nsame, and costs what a question to it costs: its `answered_by` says which model\nwrote the answer.\n\nThe answer is written whether or not this response is read to its end. To stop it,\ncancel the turn: closing the connection doesn't.\n\nA question may bring documents of yours (`documents`). The answer to it, and to\nevery later question of its branch, is then written from passages of the documents\nthe branch's questions brought, found for each question by its meaning and by its\nwords, which the model is shown before the question. Before those passages it is\nalso shown an outline of each of the documents that has headings, its headings,\nunless the outlines are too long together. A question that follows others on its\nbranch is searched for with the three questions before it too, so that one that\ndoesn't name its subject finds what they named. The turn's `passages` say which\npassages, from the stream's first event on. A question answered again is searched\nfor in the documents of its branch, with the questions before it.",
+        "description": "Ask a model something, and stream its answer.\n\nWhen the model can't answer before its first word, a model asked in its place does,\nas `GET /api/models` lists them (`then`). The turn is the asked model's all the\nsame, and costs what a question to it costs: its `answered_by` says which model\nwrote the answer.\n\nThe answer is written whether or not this response is read to its end. To stop it,\ncancel the turn: closing the connection doesn't.\n\nA question may bring documents of yours (`documents`). The answer to it, and to\nevery later question of its branch, is then written from passages of the documents\nthe branch's questions brought, found for each question by its meaning and by its\nwords, which the model is shown before the question. Before those passages it is\nalso shown an outline of each of the documents that has headings, its headings,\nunless the outlines are too long together. A question that follows others on its\nbranch is searched for with the three questions before it too, so that one that\ndoesn't name its subject finds what they named. The turn's `passages` say which\npassages, from the stream's first event on. A question answered again is searched\nfor in the documents of its branch, with the questions before it.\n\nWith `tools`, the model may call the chat's tools, which the server runs: each call\nstreams as a part of the answer, and the model goes on with what it gave.",
         "operationId": "start_turn",
         "parameters": [
           {
@@ -3122,6 +3122,131 @@
         ],
         "title": "AnthropicUsage",
         "description": "The tokens counted for the request, which its account's usage was counted by: the\nmodel's server's own count where it gave one that can be right, otherwise Actio's\nguess, and zeros when nothing was counted. The three members of what was read\ntogether are all of it."
+      },
+      "CallFailedPart": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "dynamic-tool",
+            "title": "Type",
+            "default": "dynamic-tool"
+          },
+          "toolCallId": {
+            "type": "string",
+            "title": "Toolcallid"
+          },
+          "toolName": {
+            "type": "string",
+            "title": "Toolname"
+          },
+          "state": {
+            "type": "string",
+            "const": "output-error",
+            "title": "State",
+            "default": "output-error"
+          },
+          "input": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Input"
+          },
+          "errorText": {
+            "type": "string",
+            "title": "Errortext"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "toolCallId",
+          "toolName",
+          "input",
+          "errorText"
+        ],
+        "title": "CallFailedPart",
+        "description": "A call that wasn't run, or whose tool couldn't do what was asked: with the one\nsentence that says why."
+      },
+      "CalledPart": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "dynamic-tool",
+            "title": "Type",
+            "default": "dynamic-tool"
+          },
+          "toolCallId": {
+            "type": "string",
+            "title": "Toolcallid"
+          },
+          "toolName": {
+            "type": "string",
+            "title": "Toolname"
+          },
+          "state": {
+            "type": "string",
+            "const": "output-available",
+            "title": "State",
+            "default": "output-available"
+          },
+          "input": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Input"
+          },
+          "output": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Output"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "toolCallId",
+          "toolName",
+          "input",
+          "output"
+        ],
+        "title": "CalledPart",
+        "description": "A call its tool ran: with what is shown of what it gave."
+      },
+      "CallingPart": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "dynamic-tool",
+            "title": "Type",
+            "default": "dynamic-tool"
+          },
+          "toolCallId": {
+            "type": "string",
+            "title": "Toolcallid"
+          },
+          "toolName": {
+            "type": "string",
+            "title": "Toolname"
+          },
+          "state": {
+            "type": "string",
+            "const": "input-available",
+            "title": "State",
+            "default": "input-available"
+          },
+          "input": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Input"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "toolCallId",
+          "toolName",
+          "input"
+        ],
+        "title": "CallingPart",
+        "description": "A call that is asked for, and hasn't been run: what an answer holds while its tool\nruns. An answer that ended as its turn recorded it holds none: a call still waiting\nthen is kept as one that didn't finish. Only an answer that was given up on, its\nprocess gone while the tool ran, keeps one."
       },
       "ChatCompletion": {
         "properties": {
@@ -6038,11 +6163,15 @@
           },
           {
             "$ref": "#/components/schemas/ReasoningPart"
+          },
+          {
+            "$ref": "#/components/schemas/ToolPart"
           }
         ],
         "discriminator": {
           "propertyName": "type",
           "mapping": {
+            "dynamic-tool": "#/components/schemas/ToolPart",
             "reasoning": "#/components/schemas/ReasoningPart",
             "text": "#/components/schemas/TextPart"
           }
@@ -6465,6 +6594,27 @@
         "title": "TextPart",
         "description": "Text for the reader: a person's message, or a model's answer."
       },
+      "ToolPart": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/CallingPart"
+          },
+          {
+            "$ref": "#/components/schemas/CalledPart"
+          },
+          {
+            "$ref": "#/components/schemas/CallFailedPart"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "state",
+          "mapping": {
+            "input-available": "#/components/schemas/CallingPart",
+            "output-available": "#/components/schemas/CalledPart",
+            "output-error": "#/components/schemas/CallFailedPart"
+          }
+        }
+      },
       "TurnOut": {
         "properties": {
           "id": {
@@ -6528,7 +6678,7 @@
               }
             ],
             "title": "Error",
-            "description": "For a failed turn, what went wrong, as a code: `model_unavailable`,\n`model_missing`, `context_overflow`, `model_refused`, `answer_interrupted`,\n`model_too_slow`, `model_error`, `tool_not_offered`, `internal_error`.\n`model_too_slow`: its server's time for a whole answer was over before the model had\nwritten anything. `tool_not_offered`: the model tried to use a tool, such as a web\nsearch, which the chat doesn't have; what it wrote is counted all the same, as\n`credits` says."
+            "description": "For a failed turn, what went wrong, as a code: `model_unavailable`,\n`model_missing`, `context_overflow`, `model_refused`, `answer_interrupted`,\n`model_too_slow`, `model_error`, `tool_not_offered`, `tool_call_failed`,\n`too_many_steps`, `usage_limit`, `internal_error`. `model_too_slow`: its server's\ntime for a whole answer was over before the model had written anything.\n`tool_not_offered`: the model tried to use a tool, such as a web search, which the\nchat doesn't have, or didn't offer it. `tool_call_failed`: the model tried to use one\nof the chat's tools, and its server refused the call. `too_many_steps`: the model\nkept using tools and didn't get to an answer. `usage_limit`: the usage limit was\nreached before the model could be asked again after a tool. What the model wrote for\nany of these four is counted all the same, as `credits` says."
           },
           "input_tokens": {
             "anyOf": [
@@ -6539,7 +6689,8 @@
                 "type": "null"
               }
             ],
-            "title": "Input Tokens"
+            "title": "Input Tokens",
+            "description": "What the model read, by its server's count: of the last time it was asked, for an\nanswer of the chat's tools that asked it several times."
           },
           "cached_input_tokens": {
             "anyOf": [
@@ -6561,7 +6712,8 @@
                 "type": "null"
               }
             ],
-            "title": "Output Tokens"
+            "title": "Output Tokens",
+            "description": "What the model wrote, by its server's count: of the last time it was asked, as\n`input_tokens`."
           },
           "context_tokens": {
             "anyOf": [
@@ -6573,7 +6725,7 @@
               }
             ],
             "title": "Context Tokens",
-            "description": "About how many tokens of the context window of the model that answered,\n`answered_by`, the conversation takes after this turn: what the model was shown, and\nthe words it answered with. What it only thought isn't kept for the next question,\nand isn't counted: where it thought and then answered, the words' share of what it\nwrote is a guess, by characters. Empty while the turn runs, and when the model's\nserver counted nothing, as for a stopped or failed turn, or one whose answer was cut\nat its time."
+            "description": "About how many tokens of the context window of the model that answered,\n`answered_by`, the conversation takes after this turn: what the model was shown, and\nthe words it answered with. What it only thought isn't kept for the next question,\nand isn't counted: where it thought and then answered, the words' share of what it\nwrote is a guess, by characters. For an answer that used the chat's tools, it is of\nthe last time the model was asked: what it was shown then, its calls and what they\ngave among it, and the words it wrote after them. Empty while the turn runs, and\nwhen the model's server counted nothing, as for a stopped or failed turn, or one\nwhose answer was cut at its time."
           },
           "load_ms": {
             "anyOf": [
@@ -6618,12 +6770,12 @@
               }
             ],
             "title": "Credits",
-            "description": "What the turn cost you, in credits: see `GET /api/usage`. `0` for a model that\ncosts nothing. Empty while it runs, and when nothing was counted for it: a turn that\nfailed, but for one whose model tried to use a tool (`tool_not_offered`), a turn\nthat was interrupted, or one that wrote nothing and whose model's server counted\nnothing."
+            "description": "What the turn cost you, in credits, every time its model was asked together: see\n`GET /api/usage`. `0` for a model that costs nothing. Empty while it runs, and when\nnothing was counted for it: a turn that failed, but for one whose model tried to use\na tool (`tool_not_offered`, `tool_call_failed`, `too_many_steps`) or that reached the\nusage limit after a tool (`usage_limit`), a turn that was interrupted, or one that\nwrote nothing and whose model's server counted nothing."
           },
           "capped_by_usage": {
             "type": "boolean",
             "title": "Capped By Usage",
-            "description": "Whether a usage limit left the answer less room than the model allows. With the\n`finish_reason` `length`, that is why the answer was cut."
+            "description": "Whether a usage limit left the answer less room than the model allows. With the\n`finish_reason` `length`, that is why the answer was cut. For an answer that used\nthe chat's tools, once it has ended: of the last time the model was asked, as\n`finish_reason` is."
           },
           "started_at": {
             "type": "string",
@@ -6653,7 +6805,7 @@
               }
             ],
             "title": "First Word Tokens",
-            "description": "How many of `output_tokens` the model's server had counted when the first piece\nof the answer came, that piece's included, for a server that counts as it writes. A\nserver that reasons before it sends anything has counted its thoughts by then. How\nfast the model wrote after `first_word_at` is `output_tokens` less this, over the\ntime from `first_word_at` to `finished_at`. Never more than `output_tokens`. Empty\nwhile the turn runs, when the server said no count with its first piece, or one\nthat can't be right, wherever `output_tokens` is empty, wherever `first_word_at` is\nempty, and for turns recorded before this was kept: for those, how fast the model\nwrote can't be told this way."
+            "description": "How many of `output_tokens` the model's server had counted when the first piece\nof the answer came, that piece's included, for a server that counts as it writes. A\nserver that reasons before it sends anything has counted its thoughts by then. How\nfast the model wrote after `first_word_at` is `output_tokens` less this, over the\ntime from `first_word_at` to `finished_at`. Never more than `output_tokens`. Empty\nwhile the turn runs, when the server said no count with its first piece, or one\nthat can't be right, wherever `output_tokens` is empty, wherever `first_word_at` is\nempty, for an answer of the chat's tools that asked the model more than once, and\nfor turns recorded before this was kept: for those, how fast the model wrote can't\nbe told this way."
           },
           "finished_at": {
             "anyOf": [
@@ -6759,6 +6911,12 @@
             "type": "boolean",
             "title": "Thinking",
             "description": "Ask the model to reason before it answers, if it can.",
+            "default": false
+          },
+          "tools": {
+            "type": "boolean",
+            "title": "Tools",
+            "description": "Let the model use the chat's tools for this answer, if it can. Today there is one,\nwhich tells the current date and time in a time zone. The model calls a tool when it\nchooses to; the server runs it, and asks the model again with what it gave: the model\nis asked five times in one answer at the most, the last time without tools. Each call\nis a part of the answer, and each time the model is asked costs credits, as a\nquestion does. A model that can't call tools is asked without them, and so is every\nmodel of an answer shown passages of documents. Asking for tools makes the question\nlonger to the model, by the tools' descriptions, whether or not it calls one. Left\nout: no tools.",
             "default": false
           }
         },

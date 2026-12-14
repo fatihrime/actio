@@ -1,0 +1,1411 @@
+"""A turn whose request asks for the chat's tools (ADR 0068): the models of its chain that
+can call them are offered them, a call is run, its result goes back to the model, and
+the model is asked again, until it answers in words.
+
+The models are `ScriptedModel`s of a `lineup`, each request playing a script of its own
+(`later`), and the tools are the test's own, in a toolbox the app is started with: one
+that looks a word up, and others that refuse, fail, take their time or wait for the
+test. What the shipped tool, `current_time`, says is in `test_tools.py`; the stream of a
+turn that calls it, recorded, in `test_turn_fixtures.py`.
+"""
+
+import asyncio
+import json
+import uuid
+from collections.abc import Mapping
+from datetime import datetime, timedelta
+from typing import Any
+
+import httpx
+import pytest
+from apps.api.tests.test_search import a_document
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from valkey.asyncio import Valkey
+
+from actio.catalog import Catalog, Gate
+from actio.chat import answering, context, conversations, turns
+from actio.chat.models import Conversation, Turn
+from actio.chat.tools import Ran, Toolbox, ToolError
+from actio.core.budget import Budgets
+from actio.core.ids import new_id
+from actio.core.settings import Settings
+from actio.usage.limits import UsageLimits, UsageUnavailableError, held_for_prompt
+from actio.usage.models import Uncounted, UsageEntry
+from actio_llm import (
+    Assistant,
+    Finish,
+    FinishReason,
+    Message,
+    ProviderUnavailableError,
+    ReasoningDelta,
+    StreamInterruptedError,
+    System,
+    TextDelta,
+    ToolCall,
+    ToolResult,
+    ToolSpec,
+    ToolUseFailedError,
+    Usage,
+    User,
+    call_tokens,
+    prompt_tokens,
+    signature_tokens,
+    tokens_in,
+)
+
+pytestmark = pytest.mark.anyio
+
+PATIENCE_S = 5.0
+"""How long a test waits for the app to get somewhere. It takes milliseconds; this only
+keeps a broken app from hanging the test run."""
+SECRET = "my door code is 4471"
+"""What an error's text may hold: never in the log."""
+QUESTION = "What is a saddle?"
+CALLED = Finish(FinishReason.TOOL_CALLS, Usage(input_tokens=30, output_tokens=8))
+"""The end of a request in which the model called tools, with its server's count."""
+ANSWERED = Finish(FinishReason.STOP, Usage(input_tokens=50, output_tokens=9))
+"""The end of a request answered in words, with its server's count."""
+WORDS = "A saddle is a part of a bike."
+
+
+# --- Tools of the test's own ----------------------------------------------------------
+
+
+class LookUp:
+    """Looks a word up: tells the model what it is, and shows the word."""
+
+    spec = ToolSpec(
+        name="look_up",
+        description="Says what a word means.",
+        parameters={"type": "object", "properties": {"word": {"type": "string"}}},
+    )
+
+    def __init__(self) -> None:
+        self.asked: list[tuple[dict[str, Any], datetime]] = []
+
+    async def run(self, arguments: Mapping[str, Any], *, now: datetime) -> Ran:
+        self.asked.append((dict(arguments), now))
+        word = arguments.get("word")
+        return Ran(f"A {word} is a part of a bike.", {"word": word})
+
+
+class Refusing:
+    """A tool that can't do what it is asked, and says so in its own words."""
+
+    spec = ToolSpec(name="refuse", description="Refuses.", parameters={"type": "object"})
+
+    async def run(self, *_: Any, **__: Any) -> Ran:
+        raise ToolError("No word is called that.")
+
+
+class Failing:
+    """A tool with a mistake in it, whose error's text quotes what it was given."""
+
+    spec = ToolSpec(name="fail", description="Fails.", parameters={"type": "object"})
+
+    async def run(self, *_: Any, **__: Any) -> Ran:
+        raise RuntimeError(f"couldn't: {SECRET}")
+
+
+class Waiting:
+    """A tool that runs until the test lets it go, and notes whether it was cancelled."""
+
+    spec = ToolSpec(name="wait", description="Waits.", parameters={"type": "object"})
+
+    def __init__(self) -> None:
+        self.running = asyncio.Event()
+        self.go = asyncio.Event()
+        self.cancelled = False
+
+    async def run(self, *_: Any, **__: Any) -> Ran:
+        self.running.set()
+        try:
+            await self.go.wait()
+        except asyncio.CancelledError:
+            self.cancelled = True
+            raise
+        return Ran("Waited.", {"waited": True})
+
+
+class Long:
+    """A tool whose result is longer than a model is told."""
+
+    spec = ToolSpec(name="long", description="Says much.", parameters={"type": "object"})
+
+    async def run(self, *_: Any, **__: Any) -> Ran:
+        return Ran("x" * 9_000 + "\x00", {"length": 9_001})
+
+
+def calling(name: str, arguments: Mapping[str, Any] | None = None, **more: Any) -> ToolCall:
+    """A call of a tool, as a model's client hands it over."""
+    return ToolCall(more.pop("id", "call_1"), name, dict(arguments or {}), **more)
+
+
+SADDLE = calling("look_up", {"word": "saddle"}, signature="c2ln")
+"""The model's call: with a thought's signature, which goes back with it."""
+
+
+# --- Helpers --------------------------------------------------------------------------
+
+
+def chunks(response: httpx.Response) -> list[Any]:
+    """The chunks of a stream, in order, without the lines that are no events. The last
+    one is the text `[DONE]`."""
+    events = [event for event in response.text.split("\n\n") if event.startswith("data: ")]
+    payloads = [event.removeprefix("data: ") for event in events]
+    return [payload if payload == "[DONE]" else json.loads(payload) for payload in payloads]
+
+
+def kinds(response: httpx.Response) -> list[str]:
+    return [chunk if isinstance(chunk, str) else chunk["type"] for chunk in chunks(response)]
+
+
+def chunk(response: httpx.Response, kind: str) -> dict[str, Any]:
+    [found] = [c for c in chunks(response)[:-1] if c["type"] == kind]
+    return found  # type: ignore[no-any-return]
+
+
+def tool_chunks(response: httpx.Response) -> list[dict[str, Any]]:
+    return [c for c in chunks(response)[:-1] if c["type"].startswith("tool-")]
+
+
+def turn_of(response: httpx.Response) -> dict[str, Any]:
+    """The turn as the stream's last metadata says it."""
+    last = [c for c in chunks(response)[:-1] if "messageMetadata" in c][-1]
+    return last["messageMetadata"]["turn"]  # type: ignore[no-any-return]
+
+
+class Chat:
+    """One conversation, as a browser would hold it, that asks for the chat's tools."""
+
+    def __init__(self, browser: httpx.AsyncClient) -> None:
+        self.browser = browser
+        self.id = new_id()
+        self.path = f"/api/conversations/{self.id}"
+
+    def asking(self, text: str = QUESTION, **more: Any) -> asyncio.Task[httpx.Response]:
+        """Ask, with `tools: true` unless `more` says otherwise, and go on without
+        waiting: the response comes when its stream has ended."""
+        message = {"id": str(new_id()), "parts": [{"type": "text", "text": text}]}
+        body = {"message": message, "tools": True} | more
+        return asyncio.create_task(self.browser.post(f"{self.path}/turns", json=body))
+
+    async def ask(self, text: str = QUESTION, **more: Any) -> httpx.Response:
+        return await asyncio.wait_for(self.asking(text, **more), PATIENCE_S)
+
+    async def read(self) -> dict[str, Any]:
+        response = await self.browser.get(self.path)
+        assert response.status_code == 200, response.text
+        return response.json()  # type: ignore[no-any-return]
+
+    async def stop(self, turn_id: str) -> httpx.Response:
+        return await self.browser.post(f"{self.path}/turns/{turn_id}/cancel")
+
+
+async def a_chat(
+    start_app: Any,
+    settings: Settings,
+    catalog: Catalog,
+    *tools: Any,
+    plans: Any = None,
+) -> Chat:
+    """A guest's browser on an app that offers `catalog`, with `tools` as its toolbox,
+    about to start a conversation."""
+    browser = await start_app(settings, catalog=catalog, plans=plans, toolbox=Toolbox(tools))
+    await browser.post("/api/session/guest")
+    return Chat(browser)
+
+
+async def entries(db: AsyncSession) -> list[UsageEntry]:
+    """The ledger's rows, as the database has them now, by their reservations' ids: the
+    order the test's ids were made in."""
+    found = await db.scalars(
+        select(UsageEntry)
+        .order_by(UsageEntry.reservation_id)
+        .execution_options(populate_existing=True)
+    )
+    rows = list(found.all())
+    await db.commit()
+    return rows
+
+
+async def used_now(browser: httpx.AsyncClient) -> list[tuple[int, int]]:
+    """What the session and the week have used and hold, as `GET /api/usage` says."""
+    usage = (await browser.get("/api/usage")).json()
+    return [(window["used"], window["reserved"]) for window in usage["windows"]]
+
+
+async def until(condition: Any) -> None:
+    """Wait until `condition` holds: the app gets there in a moment."""
+    async with asyncio.timeout(PATIENCE_S):
+        while True:
+            if condition():
+                return
+            await asyncio.sleep(0.005)
+
+
+def told_of_turns(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.name == "actio.chat.answering"]
+
+
+@pytest.fixture
+def started(start_app: Any, settings: Settings, migrated: str) -> Any:
+    """Call it with a catalog and the toolbox's tools for a guest's chat on that app."""
+    assert migrated
+
+    async def make(catalog: Catalog, *tools: Any, plans: Any = None) -> Chat:
+        return await a_chat(start_app, settings, catalog, *tools, plans=plans)
+
+    return make
+
+
+# --- A call, run, and its result sent back --------------------------------------------
+
+
+async def test_a_call_is_run_and_the_model_is_asked_again_with_what_it_gave(
+    started: Any, lineup: Any, clock: Any
+) -> None:
+    """The model thinks, says a few words, calls a tool; the tool is run with what it
+    gave, at the turn's time; the model is asked again with the request's messages, an
+    answer of what it wrote, its call as it came, signature and all, and the tool's
+    result by the model's own id and name; and it answers in words. Both requests offer
+    the tool, and the turn completes."""
+    look_up = LookUp()
+    model = lineup.add(
+        "standard",
+        ReasoningDelta("A part? "),
+        TextDelta("Let me look. "),
+        SADDLE,
+        CALLED,
+        later=[[TextDelta(WORDS), ANSWERED]],
+    )
+    chat = await started(lineup.catalog(), look_up)
+
+    response = await chat.ask()
+
+    assert look_up.asked == [({"word": "saddle"}, clock.now)]
+    first, second = model.requests
+    assert first.tools == second.tools == (LookUp.spec,)
+    assert first.messages[0] == System(context.instructions(clock.now, tools=True))
+    assert second.messages == [
+        *first.messages,
+        Assistant("Let me look. ", (SADDLE,), "A part? "),
+        ToolResult("call_1", "look_up", "A saddle is a part of a bike."),
+    ]
+    assert kinds(response) == [
+        "start",
+        "start-step",
+        "reasoning-start",
+        "reasoning-delta",
+        "reasoning-end",
+        "text-start",
+        "text-delta",
+        "text-end",
+        "tool-input-available",
+        "tool-output-available",
+        "finish-step",
+        "start-step",
+        "text-start",
+        "text-delta",
+        "text-end",
+        "finish-step",
+        "finish",
+        "[DONE]",
+    ]
+    assert tool_chunks(response) == [
+        {
+            "type": "tool-input-available",
+            "toolCallId": "call-2",
+            "toolName": "look_up",
+            "input": {"word": "saddle"},
+            "dynamic": True,
+        },
+        {
+            "type": "tool-output-available",
+            "toolCallId": "call-2",
+            "output": {"word": "saddle"},
+            "dynamic": True,
+        },
+    ]
+    # The ids of text and reasoning go on counting across the requests.
+    assert [
+        c["id"] for c in chunks(response)[:-1] if c["type"].endswith("-start") and "id" in c
+    ] == [
+        "reasoning-0",
+        "text-1",
+        "text-3",
+    ]
+    answer = (await chat.read())["messages"][1]
+    assert answer["parts"] == [
+        {"type": "reasoning", "text": "A part? "},
+        {"type": "text", "text": "Let me look. "},
+        {
+            "type": "dynamic-tool",
+            "toolCallId": "call-2",
+            "toolName": "look_up",
+            "state": "output-available",
+            "input": {"word": "saddle"},
+            "output": {"word": "saddle"},
+        },
+        {"type": "text", "text": WORDS},
+    ]
+    turn = turn_of(response)
+    assert turn == answer["metadata"]["turn"]
+    assert (turn["status"], turn["finish_reason"], turn["answered_by"]) == (
+        "completed",
+        "stop",
+        "standard",
+    )
+
+
+async def test_a_turn_of_two_requests_says_the_last_ones_counts_and_costs_both(
+    started: Any, lineup: Any, server_ids: Any, db: AsyncSession
+) -> None:
+    """Its record is of the request that ended the answer: what the window held then.
+    Its credits are both requests': two rows of the ledger, the first under the turn's
+    own id and the second under the id the route's maker gave its hold, each by its
+    server's count; the windows count their sum, and nothing stays held. And it keeps no
+    count by the first word: that was of its first request."""
+    lineup.add(
+        "standard",
+        SADDLE,
+        Finish(FinishReason.TOOL_CALLS, Usage(30, 8), first_piece_tokens=3),
+        later=[
+            [
+                TextDelta(WORDS),
+                Finish(FinishReason.STOP, Usage(50, 9), first_piece_tokens=2),
+            ]
+        ],
+    )
+    chat = await started(lineup.catalog(), LookUp())
+
+    response = await chat.ask()
+
+    turn = turn_of(response)
+    assert (turn["input_tokens"], turn["output_tokens"]) == (50, 9)
+    # Its words, and no thought: all that the last request wrote.
+    assert turn["context_tokens"] == 50 + 9
+    assert turn["credits"] == (30 + 8) + (50 + 9)
+    assert turn["first_word_tokens"] is None
+    first, second = await entries(db)
+    turn_id, _, held_again = server_ids.made
+    assert (first.reservation_id, first.input_tokens, first.output_tokens) == (turn_id, 30, 8)
+    assert (second.reservation_id, second.input_tokens, second.output_tokens) == (held_again, 50, 9)
+    assert (first.estimated, second.estimated) == (False, False)
+    assert await used_now(chat.browser) == [(97, 0), (97, 0)]
+    # The counters were told of both rows, and both are noted as counted.
+    assert await db.scalar(select(func.count()).select_from(Uncounted)) == 0
+    assert (await chat.read())["messages"][1]["metadata"]["turn"] == turn
+
+
+async def test_what_a_turn_of_two_requests_takes_of_the_window_is_its_last_requests(
+    started: Any, lineup: Any
+) -> None:
+    """The last request was shown what the first one thought and called: its count of
+    what it read holds them. So the words' share is taken of what the last request wrote
+    alone: the first one's thought is no part of that."""
+    thought, words = "Hm. ", "A saddle."
+    lineup.add(
+        "standard",
+        ReasoningDelta("What is that? Let me look it up. "),
+        SADDLE,
+        CALLED,
+        later=[[ReasoningDelta(thought), TextDelta(words), ANSWERED]],
+    )
+    chat = await started(lineup.catalog(), LookUp())
+
+    response = await chat.ask()
+
+    turn = turn_of(response)
+    assert turn["context_tokens"] == 50 + round(9 * len(words) / (len(words) + len(thought)))
+    assert (await chat.read())["messages"][1]["metadata"]["turn"] == turn
+
+
+@pytest.mark.parametrize("tools", [False, True])
+async def test_a_turn_stopped_once_its_models_last_event_has_come_is_whole(
+    started: Any, lineup: Any, db: AsyncSession, tools: bool
+) -> None:
+    """Closing a model's stream takes a moment. A stop that lands in it stops nothing:
+    the answer's last event was taken, so the turn completed, and is counted by its
+    server's count, whether or not it asked for tools."""
+    never = asyncio.Event()
+    model = lineup.add("standard", TextDelta(WORDS), ANSWERED, closes_when=never)
+    chat = await started(lineup.catalog(), LookUp())
+    asked = chat.asking(tools=tools)
+    await asyncio.wait_for(model.closing.wait(), PATIENCE_S)
+    turn_id = (await chat.read())["unanswered"]["id"]
+
+    await chat.stop(turn_id)
+    response = await asyncio.wait_for(asked, PATIENCE_S)
+
+    turn = turn_of(response)
+    assert (turn["status"], turn["finish_reason"]) == ("completed", "stop")
+    assert (turn["input_tokens"], turn["output_tokens"], turn["credits"]) == (50, 9, 59)
+    [row] = await entries(db)
+    assert (row.input_tokens, row.output_tokens, row.estimated) == (50, 9, False)
+    assert (await chat.read())["messages"][1]["parts"] == [{"type": "text", "text": WORDS}]
+
+
+async def test_a_turn_stopped_while_a_request_that_called_is_closed_counts_it_by_its_count(
+    started: Any, lineup: Any, db: AsyncSession
+) -> None:
+    """The request's last event had come, with its call: stopped before the tool was
+    run, the turn is `stopped`, the call didn't finish, and the request is counted by
+    its server's count, which it gave."""
+    never = asyncio.Event()
+    model = lineup.add("standard", SADDLE, CALLED, closes_when=never)
+    tool = LookUp()
+    chat = await started(lineup.catalog(), tool)
+    asked = chat.asking()
+    await asyncio.wait_for(model.closing.wait(), PATIENCE_S)
+    turn_id = (await chat.read())["unanswered"]["id"]
+
+    await chat.stop(turn_id)
+    response = await asyncio.wait_for(asked, PATIENCE_S)
+
+    assert turn_of(response)["status"] == "stopped"
+    assert tool.asked == []
+    assert tool_chunks(response)[-1]["errorText"] == "It didn't finish."
+    [row] = await entries(db)
+    assert (row.input_tokens, row.output_tokens, row.estimated) == (30, 8, False)
+
+
+async def test_two_calls_of_one_request_are_run_in_order_each_with_its_result(
+    started: Any, lineup: Any
+) -> None:
+    look_up = LookUp()
+    chain = calling("look_up", {"word": "chain"}, id="call_2")
+    model = lineup.add("standard", SADDLE, chain, CALLED, later=[[TextDelta(WORDS), ANSWERED]])
+    chat = await started(lineup.catalog(), look_up)
+
+    response = await chat.ask()
+
+    assert [given for given, _ in look_up.asked] == [{"word": "saddle"}, {"word": "chain"}]
+    assert model.requests[1].messages[-3:] == [
+        Assistant("", (SADDLE, chain), ""),
+        ToolResult("call_1", "look_up", "A saddle is a part of a bike."),
+        ToolResult("call_2", "look_up", "A chain is a part of a bike."),
+    ]
+    assert [(c["type"], c["toolCallId"]) for c in tool_chunks(response)] == [
+        ("tool-input-available", "call-0"),
+        ("tool-input-available", "call-1"),
+        ("tool-output-available", "call-0"),
+        ("tool-output-available", "call-1"),
+    ]
+    assert turn_of(response)["status"] == "completed"
+
+
+async def test_a_fifth_call_of_one_request_is_not_run_and_says_so(
+    started: Any, lineup: Any
+) -> None:
+    look_up = LookUp()
+    calls = [calling("look_up", {"word": f"w{n}"}, id=f"call_{n}") for n in range(5)]
+    model = lineup.add("standard", *calls, CALLED, later=[[TextDelta(WORDS), ANSWERED]])
+    chat = await started(lineup.catalog(), look_up)
+
+    response = await chat.ask()
+
+    assert [given["word"] for given, _ in look_up.asked] == ["w0", "w1", "w2", "w3"]
+    told = model.requests[1].messages[-5:]
+    assert told[-1] == ToolResult("call_4", "look_up", answering.TOO_MANY_AT_ONCE)
+    assert answering.TOO_MANY_AT_ONCE == (
+        "Too many calls at once: this one wasn't run. Call at most 4 tools at a time."
+    )
+    assert tool_chunks(response)[-1] == {
+        "type": "tool-output-error",
+        "toolCallId": "call-4",
+        "errorText": answering.TOO_MANY_AT_ONCE,
+        "dynamic": True,
+    }
+    assert turn_of(response)["status"] == "completed"
+
+
+@pytest.mark.parametrize(
+    ("call", "said"),
+    [
+        pytest.param(
+            calling("search_4471", {"q": SECRET}), "No tool is called that here.", id="no such tool"
+        ),
+        pytest.param(calling("refuse"), "No word is called that.", id="the tool's own error"),
+        pytest.param(calling("fail", {"q": SECRET}), "The tool failed.", id="a tool that raises"),
+        pytest.param(
+            calling("look_up", {"depth": float("nan")}),
+            "The call's arguments couldn't be read.",
+            id="arguments that can't be kept",
+        ),
+    ],
+)
+async def test_a_call_that_isnt_run_says_why_and_the_loop_goes_on(
+    started: Any,
+    lineup: Any,
+    caplog: pytest.LogCaptureFixture,
+    call: ToolCall,
+    said: str,
+) -> None:
+    """The model is told why, by its own id and name, and asked again: none of these
+    fails the turn. Its part ends as not run, in the same words, and keeps an empty
+    object for arguments that can't be. Nothing of an error's text, nor the model's own
+    word for a tool, reaches the log: a tool that raises is one warning, by Actio's own
+    name for it and the error's kind."""
+    model = lineup.add("standard", call, CALLED, later=[[TextDelta(WORDS), ANSWERED]])
+    chat = await started(lineup.catalog(), LookUp(), Refusing(), Failing())
+
+    response = await chat.ask()
+
+    assert model.requests[1].messages[-1] == ToolResult("call_1", call.name, said)
+    given = {} if call.name == "look_up" else call.arguments
+    assert tool_chunks(response) == [
+        {
+            "type": "tool-input-available",
+            "toolCallId": "call-0",
+            "toolName": call.name,
+            "input": given,
+            "dynamic": True,
+        },
+        {"type": "tool-output-error", "toolCallId": "call-0", "errorText": said, "dynamic": True},
+    ]
+    turn = turn_of(response)
+    assert turn["status"] == "completed"
+    part = (await chat.read())["messages"][1]["parts"][0]
+    assert part == {
+        "type": "dynamic-tool",
+        "toolCallId": "call-0",
+        "toolName": call.name,
+        "state": "output-error",
+        "input": given,
+        "errorText": said,
+    }
+    assert SECRET not in caplog.text
+    assert "search_4471" not in caplog.text
+    failed = [line for line in told_of_turns(caplog) if "tool" in line]
+    if call.name == "fail":
+        assert failed == [
+            f"turn {turn['id']}: tool fail failed (RuntimeError), and its model is told so"
+        ]
+    else:
+        assert failed == []
+
+
+async def test_a_tool_that_takes_too_long_is_stopped_and_the_loop_goes_on(
+    started: Any, lineup: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(answering, "RUN_FOR_AT_MOST", timedelta(milliseconds=50))
+    waiting = Waiting()
+    model = lineup.add("standard", calling("wait"), CALLED, later=[[TextDelta(WORDS), ANSWERED]])
+    chat = await started(lineup.catalog(), waiting)
+
+    response = await chat.ask()
+
+    assert waiting.cancelled
+    assert model.requests[1].messages[-1] == ToolResult(
+        "call_1", "wait", "The tool took too long, and was stopped."
+    )
+    assert tool_chunks(response)[-1]["errorText"] == "The tool took too long, and was stopped."
+    assert turn_of(response)["status"] == "completed"
+
+
+async def test_what_a_model_is_told_of_a_long_result_is_cut_and_made_storable(
+    started: Any, lineup: Any
+) -> None:
+    model = lineup.add("standard", calling("long"), CALLED, later=[[TextDelta(WORDS), ANSWERED]])
+    chat = await started(lineup.catalog(), Long())
+
+    await chat.ask()
+
+    told = model.requests[1].messages[-1]
+    assert isinstance(told, ToolResult)
+    assert told.content == "x" * 8_000 + "\n[The result was longer, and was cut here.]"
+
+
+async def test_a_tools_name_as_the_model_wrote_it_is_kept_made_storable_and_cut(
+    started: Any, lineup: Any
+) -> None:
+    name = "\x00" + "n" * 100
+    lineup.add("standard", calling(name), CALLED, later=[[TextDelta(WORDS), ANSWERED]])
+    chat = await started(lineup.catalog(), LookUp())
+
+    response = await chat.ask()
+
+    kept = "�" + "n" * 63
+    assert tool_chunks(response)[0]["toolName"] == kept
+    assert (await chat.read())["messages"][1]["parts"][0]["toolName"] == kept
+
+
+async def test_two_requests_whose_model_gives_one_call_id_get_two_parts_of_their_own(
+    started: Any, lineup: Any
+) -> None:
+    """As the fake model gives `call_fake_000001` in every answer: the parts' ids are
+    Actio's own, and the model's goes back to it alone."""
+    again = calling("look_up", {"word": "chain"})
+    model = lineup.add(
+        "standard",
+        SADDLE,
+        CALLED,
+        later=[[again, CALLED], [TextDelta(WORDS), ANSWERED]],
+    )
+    chat = await started(lineup.catalog(), LookUp())
+
+    response = await chat.ask()
+
+    parts = (await chat.read())["messages"][1]["parts"]
+    assert [part.get("toolCallId") for part in parts] == ["call-0", "call-1", None]
+    assert [c["toolCallId"] for c in tool_chunks(response)] == [
+        "call-0",
+        "call-0",
+        "call-1",
+        "call-1",
+    ]
+    assert [m.call_id for m in model.requests[2].messages if isinstance(m, ToolResult)] == [
+        "call_1",
+        "call_1",
+    ]
+
+
+async def test_the_fifth_request_offers_no_tools_and_a_call_in_it_fails_the_turn_counted(
+    started: Any, lineup: Any, db: AsyncSession, clock: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A model that keeps calling: the fifth request is asked without tools, with the
+    same instructions and the calls before it; a call in it fails the turn as
+    `too_many_steps`, counted all the same, a row of the ledger for each request, the
+    fifth by guess with its call's."""
+    look_up = LookUp()
+    call = calling("look_up", {"word": "saddle"})
+    unsigned = Finish(FinishReason.TOOL_CALLS, None)
+    model = lineup.add("standard", call, unsigned, later=[[call, unsigned]])
+    chat = await started(lineup.catalog(), look_up)
+
+    response = await chat.ask()
+
+    assert len(model.requests) == answering.STEPS_AT_MOST == 5
+    assert [len(request.tools) for request in model.requests] == [1, 1, 1, 1, 0]
+    assert {request.messages[0] for request in model.requests} == {
+        System(context.instructions(clock.now, tools=True))
+    }
+    assert len(look_up.asked) == 4
+    turn = turn_of(response)
+    assert (turn["status"], turn["error"]) == ("failed", "too_many_steps")
+    assert chunk(response, "error")["errorText"] == (
+        "The model kept using tools and didn't get to an answer. Try again, or ask in other"
+        f" words. {answering.COUNTED}"
+    )
+    rows = await entries(db)
+    assert len(rows) == 5
+    assert all(row.estimated for row in rows)
+    assert rows[-1].output_tokens == call_tokens(call)
+    assert rows[-1].input_tokens == prompt_tokens(model.requests[4].messages)
+    assert turn["credits"] == sum(row.credits for row in rows)
+    # Four calls ran: the fifth is no part of the answer.
+    parts = (await chat.read())["messages"][1]["parts"]
+    assert [part["state"] for part in parts] == ["output-available"] * 4
+    assert told_of_turns(caplog)[0] == (
+        f"turn {turn['id']}: the model failed (TooManyStepsError), recorded as too_many_steps"
+    )
+
+
+# --- Who is offered tools -------------------------------------------------------------
+
+
+@pytest.mark.parametrize("asked", [{}, {"tools": False}], ids=["left out", "false"])
+async def test_a_turn_that_doesnt_ask_offers_no_tools_and_tells_the_model_it_has_none(
+    started: Any, lineup: Any, clock: Any, asked: dict[str, Any]
+) -> None:
+    model = lineup.add("standard", TextDelta(WORDS), ANSWERED)
+    chat = await started(lineup.catalog(), LookUp())
+    message = {"id": str(new_id()), "parts": [{"type": "text", "text": QUESTION}]}
+
+    response = await chat.browser.post(f"{chat.path}/turns", json={"message": message} | asked)
+
+    assert response.status_code == 200
+    [request] = model.requests
+    assert request.tools == ()
+    assert request.messages == [System(context.instructions(clock.now)), User(QUESTION)]
+
+
+async def test_a_turn_that_asks_tells_a_model_it_has_the_tools_listed(
+    started: Any, lineup: Any, clock: Any
+) -> None:
+    """The third paragraph of the instructions is the one that says so, to the character,
+    in the place of the one that says there are none; the rest is as it was."""
+    model = lineup.add("standard", TextDelta(WORDS), ANSWERED)
+    chat = await started(lineup.catalog(), LookUp())
+
+    await chat.ask()
+
+    [request] = model.requests
+    instructions = request.messages[0]
+    assert isinstance(instructions, System)
+    assert instructions.content == context.instructions(clock.now).replace(
+        context.NO_TOOLS, context.TOOLS
+    )
+    assert request.messages[1:] == [User(QUESTION)]
+
+
+async def test_a_model_that_cant_call_tools_is_asked_without_beside_one_that_can(
+    started: Any, lineup: Any, clock: Any
+) -> None:
+    """Each model of the chain is asked as it can be: the one that can't call tools
+    with today's request and instructions, the one that can with the tools and the
+    paragraph that says so. The credits are held by the larger reading of the two."""
+    hold = asyncio.Event()
+    plain = lineup.add("standard", ProviderUnavailableError("busy"), tools=False, then=["second"])
+    tooled = lineup.add("second", hold, TextDelta(WORDS), ANSWERED)
+    chat = await started(lineup.catalog(), LookUp())
+
+    asked = chat.asking()
+    await asyncio.wait_for(tooled.waiting.wait(), PATIENCE_S)
+    held = await used_now(chat.browser)
+    hold.set()
+    response = await asyncio.wait_for(asked, PATIENCE_S)
+
+    [unoffered] = plain.requests
+    assert unoffered.tools == ()
+    assert unoffered.messages[0] == System(context.instructions(clock.now))
+    [offered] = tooled.requests
+    assert offered.tools == (LookUp.spec,)
+    assert offered.messages[0] == System(context.instructions(clock.now, tools=True))
+    larger = prompt_tokens(offered.messages, offered.tools)
+    assert larger > prompt_tokens(unoffered.messages)
+    assert held == [(0, held_for_prompt(larger) + 512)] * 2
+    assert turn_of(response)["answered_by"] == "second"
+
+
+async def test_a_model_asked_without_tools_that_calls_one_fails_as_before(
+    started: Any, lineup: Any
+) -> None:
+    """A model that can't call tools, of a turn that asks: `tool_not_offered`, as a turn
+    that doesn't ask."""
+    lineup.add("standard", SADDLE, CALLED, tools=False)
+    chat = await started(lineup.catalog(), LookUp())
+
+    response = await chat.ask()
+
+    assert (turn_of(response)["status"], turn_of(response)["error"]) == (
+        "failed",
+        "tool_not_offered",
+    )
+
+
+async def test_an_empty_toolbox_offers_no_tools(started: Any, lineup: Any, clock: Any) -> None:
+    model = lineup.add("standard", TextDelta(WORDS), ANSWERED)
+    chat = await started(lineup.catalog())
+
+    await chat.ask()
+
+    [request] = model.requests
+    assert request.tools == ()
+    assert request.messages[0] == System(context.instructions(clock.now))
+
+
+async def test_a_turn_shown_passages_offers_no_tools_though_asked(
+    start_app: Any,
+    settings: Settings,
+    migrated: str,
+    lineup: Any,
+    plans_with: Any,
+    catalog: Catalog,
+    db: AsyncSession,
+) -> None:
+    """What a turn shown passages is told was measured without tools: nothing of the two
+    together was."""
+    assert migrated
+    model = lineup.add("standard", TextDelta(WORDS), ANSWERED)
+    browser = await start_app(
+        settings,
+        catalog=lineup.catalog(embedder=catalog.embedder),
+        plans=plans_with(models=lineup.names, documents=3),
+        toolbox=Toolbox([LookUp()]),
+    )
+    me = uuid.UUID((await browser.post("/api/session/guest")).json()["id"])
+    document = await a_document(db, me, ("Saddle", "The saddle clamp takes five newton metres."))
+    message = {
+        "id": str(new_id()),
+        "parts": [{"type": "text", "text": "How tight is the saddle clamp?"}],
+        "documents": [str(document)],
+    }
+
+    response = await asyncio.wait_for(
+        browser.post(
+            f"/api/conversations/{new_id()}/turns", json={"message": message, "tools": True}
+        ),
+        PATIENCE_S,
+    )
+
+    assert response.status_code == 200, response.text
+    [request] = model.requests
+    assert request.tools == ()
+    instructions = request.messages[0]
+    assert isinstance(instructions, System)
+    assert context.NO_TOOLS in instructions.content
+    assert context.TOOLS not in instructions.content
+
+
+# --- What a turn of several requests costs --------------------------------------------
+
+
+async def test_a_turn_that_fails_at_its_second_request_for_its_models_fault_costs_nothing(
+    started: Any, lineup: Any, db: AsyncSession, caplog: pytest.LogCaptureFixture
+) -> None:
+    """No model stands in in the middle of a loop: the turn fails with what it has, its
+    call's part among it, as any turn whose model failed, which is free: no row of the
+    ledger, and nothing held, the first request's hold given back with the second's."""
+    lineup.add("standard", SADDLE, CALLED, later=[[ProviderUnavailableError("busy")]])
+    chat = await started(lineup.catalog(), LookUp())
+
+    response = await chat.ask()
+
+    turn = turn_of(response)
+    assert (turn["status"], turn["error"], turn["credits"]) == ("failed", "model_unavailable", None)
+    assert await entries(db) == []
+    assert await used_now(chat.browser) == [(0, 0), (0, 0)]
+    parts = (await chat.read())["messages"][1]["parts"]
+    assert [part["state"] for part in parts] == ["output-available"]
+    assert told_of_turns(caplog) == [
+        f"turn {turn['id']}: the model failed (ProviderUnavailableError), recorded as"
+        " model_unavailable"
+    ]
+
+
+async def test_a_turn_stopped_while_its_tool_runs_cancels_it_and_counts_its_first_request(
+    started: Any, lineup: Any, db: AsyncSession
+) -> None:
+    """The tool is cancelled, the turn is `stopped`, and the call's part says that it
+    didn't finish, in the stream and in what is kept. What the model wrote is counted by
+    its server's count of the one request that finished. Nothing of the turn is left
+    running."""
+    waiting = Waiting()
+    model = lineup.add("standard", calling("wait"), CALLED, later=[[TextDelta(WORDS), ANSWERED]])
+    chat = await started(lineup.catalog(), waiting)
+    asked = chat.asking()
+    await asyncio.wait_for(waiting.running.wait(), PATIENCE_S)
+    turn_id = (await chat.read())["unanswered"]["id"]
+    # The task the app's runner writes the turn in, found by its name while it runs.
+    [writing] = [task for task in asyncio.all_tasks() if task.get_name() == f"turn-{turn_id}"]
+
+    stopped = await chat.stop(turn_id)
+    response = await asyncio.wait_for(asked, PATIENCE_S)
+    ended, _ = await asyncio.wait({writing}, timeout=PATIENCE_S)
+
+    assert ended == {writing}
+    assert waiting.cancelled
+    assert len(model.requests) == 1
+    assert stopped.json()["status"] == "stopped"
+    assert tool_chunks(response)[-1] == {
+        "type": "tool-output-error",
+        "toolCallId": "call-0",
+        "errorText": "It didn't finish.",
+        "dynamic": True,
+    }
+    assert kinds(response)[-3:] == ["finish-step", "finish", "[DONE]"]
+    assert turn_of(response)["status"] == "stopped"
+    [part] = (await chat.read())["messages"][1]["parts"]
+    assert (part["state"], part["errorText"]) == ("output-error", "It didn't finish.")
+    [row] = await entries(db)
+    assert (row.input_tokens, row.output_tokens, row.estimated) == (30, 8, False)
+    assert turn_of(response)["credits"] == 38
+
+
+async def test_a_turn_stopped_while_its_second_request_is_written_counts_both(
+    started: Any, lineup: Any, db: AsyncSession, server_ids: Any
+) -> None:
+    """The first by its server's count, the second by guess, with its own guess at its
+    prompt, which its hold was made with, and what it wrote."""
+    hold = asyncio.Event()
+    model = lineup.add(
+        "standard",
+        SADDLE,
+        CALLED,
+        later=[[TextDelta("A saddle "), hold, TextDelta("is."), ANSWERED]],
+    )
+    chat = await started(lineup.catalog(), LookUp())
+    asked = chat.asking()
+    await asyncio.wait_for(model.waiting.wait(), PATIENCE_S)
+    turn_id = (await chat.read())["unanswered"]["id"]
+
+    await chat.stop(turn_id)
+    response = await asyncio.wait_for(asked, PATIENCE_S)
+
+    first, second = await entries(db)
+    assert (first.input_tokens, first.output_tokens, first.estimated) == (30, 8, False)
+    later = model.requests[1]
+    assert second.reservation_id == server_ids.made[2]
+    assert (second.input_tokens, second.output_tokens, second.estimated) == (
+        prompt_tokens(later.messages, later.tools),
+        tokens_in("A saddle "),
+        True,
+    )
+    assert turn_of(response)["credits"] == first.credits + second.credits
+    assert await used_now(chat.browser) == [(first.credits + second.credits, 0)] * 2
+
+
+def first_prompt(clock: Any) -> int:
+    """Actio's guess at the first request of a conversation's first question that asks
+    for `LookUp`: the instructions that say so, the question, and the tool."""
+    told: list[Message] = [System(context.instructions(clock.now, tools=True)), User(QUESTION)]
+    return prompt_tokens(told, [LookUp.spec])
+
+
+def second_prompt(clock: Any) -> int:
+    """The same of the request after `SADDLE` was run."""
+    told: list[Message] = [
+        System(context.instructions(clock.now, tools=True)),
+        User(QUESTION),
+        Assistant("", (SADDLE,), ""),
+        ToolResult("call_1", "look_up", "A saddle is a part of a bike."),
+    ]
+    return prompt_tokens(told, [LookUp.spec])
+
+
+async def test_the_usage_limit_reached_before_a_later_request_fails_the_turn_counted(
+    started: Any, lineup: Any, db: AsyncSession, plans_with: Any, clock: Any
+) -> None:
+    """A session that holds what the first request may cost, and a few credits more:
+    the second doesn't fit. The model isn't asked again, the turn fails as
+    `usage_limit`, counted all the same for its first request, by its count, and its
+    stream's error says so."""
+    session = held_for_prompt(first_prompt(clock)) + 512 + 10
+    model = lineup.add("standard", SADDLE, CALLED, later=[[TextDelta(WORDS), ANSWERED]])
+    chat = await started(lineup.catalog(), LookUp(), plans=plans_with(guest=(session, 100_000)))
+
+    response = await chat.ask()
+
+    assert len(model.requests) == 1
+    turn = turn_of(response)
+    assert (turn["status"], turn["error"], turn["credits"]) == ("failed", "usage_limit", 38)
+    assert chunk(response, "error")["errorText"] == (
+        "You reached your usage limit while this answer was being written. What the model"
+        " wrote was counted against your usage."
+    )
+    [row] = await entries(db)
+    assert (row.input_tokens, row.output_tokens, row.estimated) == (30, 8, False)
+    assert await used_now(chat.browser) == [(38, 0), (38, 0)]
+
+
+async def test_a_later_requests_room_for_its_answer_is_what_its_hold_gives(
+    started: Any, lineup: Any, plans_with: Any, clock: Any
+) -> None:
+    """Near a limit: the first request's hold is still held when the second's is made,
+    and the second's leaves 200 tokens for its answer, which its request goes out
+    with."""
+    first = held_for_prompt(first_prompt(clock)) + 512
+    session = first + held_for_prompt(second_prompt(clock)) + 200
+    model = lineup.add("standard", SADDLE, CALLED, later=[[TextDelta(WORDS), ANSWERED]])
+    chat = await started(lineup.catalog(), LookUp(), plans=plans_with(guest=(session, 100_000)))
+
+    response = await chat.ask()
+
+    assert [request.max_output_tokens for request in model.requests] == [512, 200]
+    # The turn's record says so of its last request, whose reason for stopping it holds:
+    # its first hold left the first request its whole room.
+    assert chunk(response, "start")["messageMetadata"]["turn"]["capped_by_usage"] is False
+    assert turn_of(response)["capped_by_usage"] is True
+    assert (await chat.read())["messages"][1]["metadata"]["turn"]["capped_by_usage"] is True
+
+
+async def test_valkey_away_before_a_later_request_fails_the_turn_free(
+    started: Any,
+    lineup: Any,
+    db: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    reserve = UsageLimits.reserve
+    asked: list[uuid.UUID] = []
+
+    async def first_alone(usage: UsageLimits, *args: Any, **kwargs: Any) -> Any:
+        asked.append(args[2])
+        if len(asked) > 1:
+            raise UsageUnavailableError
+        return await reserve(usage, *args, **kwargs)
+
+    monkeypatch.setattr(UsageLimits, "reserve", first_alone)
+    model = lineup.add("standard", SADDLE, CALLED, later=[[TextDelta(WORDS), ANSWERED]])
+    chat = await started(lineup.catalog(), LookUp())
+
+    response = await chat.ask()
+
+    assert len(model.requests) == 1
+    turn = turn_of(response)
+    assert (turn["status"], turn["error"], turn["credits"]) == ("failed", "internal_error", None)
+    assert chunk(response, "error")["errorText"] == answering.EXPLANATIONS["internal_error"]
+    assert await entries(db) == []
+    assert await used_now(chat.browser) == [(0, 0), (0, 0)]
+    assert (
+        f"turn {turn['id']}: the credits for its model's next request couldn't be held,"
+        " Valkey not answering, and it ends here"
+    ) in told_of_turns(caplog)
+
+
+@pytest.mark.parametrize("signed", [True, False], ids=["sent signatures", "sent none"])
+async def test_a_later_request_is_held_and_counted_as_its_model_reads_it(
+    started: Any, lineup: Any, db: AsyncSession, signed: bool
+) -> None:
+    """A model that is sent the thoughts' signatures of the calls it is sent back reads
+    them too: its second request is held, and counted by guess, with them, 100 tokens for
+    a signature of 400 characters; one that isn't, without them."""
+    call = calling("look_up", {"word": "saddle"}, signature="c2ln" * 100)
+    model = lineup.add(
+        "standard",
+        call,
+        CALLED,
+        later=[[TextDelta(WORDS), Finish(FinishReason.STOP, None)]],
+        thought_signatures=signed,
+    )
+    chat = await started(lineup.catalog(), LookUp())
+
+    await chat.ask()
+
+    later = model.requests[1]
+    assert signature_tokens(later.messages) == 100
+    _, second = await entries(db)
+    assert second.estimated
+    assert second.input_tokens == prompt_tokens(later.messages, later.tools) + (
+        100 if signed else 0
+    )
+
+
+@pytest.mark.parametrize("where", ["first", "fifth"])
+async def test_a_refusal_for_the_use_of_tools_fails_a_turn_that_offered_them_counted(
+    started: Any, lineup: Any, db: AsyncSession, where: str
+) -> None:
+    """Where its request offered the chat's tools, `tool_call_failed`; in the fifth,
+    which offers none, the model kept using them: `too_many_steps`. Either way counted
+    for what its model wrote, by guess."""
+    refused = [ReasoningDelta("A web search, then."), ToolUseFailedError(SECRET)]
+    call = calling("look_up", {"word": "saddle"})
+    if where == "first":
+        lineup.add("standard", *refused)
+    else:
+        unsigned = Finish(FinishReason.TOOL_CALLS, None)
+        lineup.add("standard", call, unsigned, later=[[call, unsigned]] * 3 + [refused])
+    chat = await started(lineup.catalog(), LookUp())
+
+    response = await chat.ask()
+
+    code = "tool_call_failed" if where == "first" else "too_many_steps"
+    turn = turn_of(response)
+    assert (turn["status"], turn["error"]) == ("failed", code)
+    assert chunk(response, "error")["errorText"] == (
+        f"{answering.EXPLANATIONS[code]} {answering.COUNTED}"
+    )
+    rows = await entries(db)
+    assert rows[-1].output_tokens == tokens_in("A web search, then.")
+    assert turn["credits"] == sum(row.credits for row in rows)
+
+
+# --- A later request at the model's gate, its budget and its breaker --------------------
+
+
+async def test_a_later_request_waits_at_its_models_gate_again_and_says_so(
+    started: Any, lineup: Any, appended: Any
+) -> None:
+    """The turn gives its place back once its first request's stream is closed, and the
+    tool runs holding none. Meanwhile someone else takes the one place: the second
+    request waits behind one answer, and says so after its step's start, then 0."""
+    gate = Gate(1)
+    waiting = Waiting()
+    lineup.add("standard", calling("wait"), CALLED, gate=gate, later=[[TextDelta(WORDS), ANSWERED]])
+    chat = await started(lineup.catalog(), waiting)
+    asked = chat.asking()
+    await asyncio.wait_for(waiting.running.wait(), PATIENCE_S)
+    turn_id = (await chat.read())["unanswered"]["id"]
+
+    async with asyncio.timeout(PATIENCE_S):
+        async with gate.passing("this test"):
+            waiting.go.set()
+            await until(lambda: appended.waits(turn_id) == [1])
+        response = await asked
+
+    said = kinds(response)
+    again = said.index("start-step", said.index("tool-output-available"))
+    assert said[again : again + 3] == ["start-step", "data-waits", "data-waits"]
+    assert [c["data"]["behind"] for c in chunks(response)[:-1] if c["type"] == "data-waits"] == [
+        1,
+        0,
+    ]
+    assert turn_of(response)["status"] == "completed"
+
+
+async def test_a_later_request_is_counted_in_its_models_budget_by_its_own_guess(
+    started: Any, lineup: Any, settings: Settings, clock: Any
+) -> None:
+    """While the second request is written, its model's budget holds the first's count
+    and the second's guess at its prompt, as that model reads it, and two requests."""
+    hold = asyncio.Event()
+    model = lineup.add(
+        "standard",
+        SADDLE,
+        CALLED,
+        later=[[hold, TextDelta(WORDS), ANSWERED]],
+        budget={"requests_a_day": 100, "tokens_a_day": 1_000_000},
+    )
+    catalog = lineup.catalog()
+    chat = await started(catalog, LookUp())
+    asked = chat.asking()
+    await asyncio.wait_for(model.waiting.wait(), PATIENCE_S)
+
+    budget = catalog.get("standard").budget
+    assert budget is not None
+    async with Valkey.from_url(settings.valkey_url.get_secret_value()) as valkey:
+        budgets = Budgets(valkey, prefix=f"{settings.valkey_prefix}:b")
+        waits = await budgets.look(*((b, b.size) for b in budget.buckets), now=clock.now)
+        taken = {
+            str(b): round(wait / timedelta(milliseconds=1) * b.size / b.period_ms)
+            for b, wait in zip(budget.buckets, waits, strict=True)
+        }
+    hold.set()
+    await asyncio.wait_for(asked, PATIENCE_S)
+
+    later = model.requests[1]
+    assert taken == {
+        "requests a day": 2,
+        "tokens a day": (30 + 8) + prompt_tokens(later.messages, later.tools),
+    }
+
+
+async def test_a_later_request_is_told_to_its_models_breaker(
+    started: Any, lineup: Any, clock: Any
+) -> None:
+    """Three failures of the model were kept before; its first request answers, and its
+    second fails for now: five calls, four of them failed, open the breaker. Without the
+    second request told, four calls would be too few."""
+    lineup.add("standard", SADDLE, CALLED, later=[[ProviderUnavailableError("busy")]])
+    catalog = lineup.catalog()
+    breaker = catalog.get("standard").breaker
+    for _ in range(3):
+        breaker.begins(clock.now).ends("failed", clock.now)
+    chat = await started(catalog, LookUp())
+
+    await chat.ask()
+
+    assert breaker.failing(clock.now) is not None
+
+
+# --- A tool that runs while the turn is stopped, shut down, kept or given up on ---------
+
+
+async def test_a_shutdown_while_a_tool_runs_interrupts_the_turn_and_costs_nothing(
+    open_app: Any, start_app: Any, settings: Settings, migrated: str, lineup: Any, db: AsyncSession
+) -> None:
+    assert migrated
+    waiting = Waiting()
+    lineup.add("standard", calling("wait"), CALLED, later=[[TextDelta(WORDS), ANSWERED]])
+    catalog = lineup.catalog()
+    async with open_app(settings, catalog=catalog, toolbox=Toolbox([waiting])) as browser:
+        await browser.post("/api/session/guest")
+        chat = Chat(browser)
+        asked = chat.asking()
+        await asyncio.wait_for(waiting.running.wait(), PATIENCE_S)
+        cookies = dict(browser.cookies)
+        # Leaving the block is the shutdown.
+    response = await asyncio.wait_for(asked, PATIENCE_S)
+
+    assert waiting.cancelled
+    assert turn_of(response)["status"] == "interrupted"
+    assert tool_chunks(response)[-1]["errorText"] == "It didn't finish."
+    [turn] = (await db.scalars(select(Turn).execution_options(populate_existing=True))).all()
+    assert (turn.status, turn.credits) == ("interrupted", None)
+    assert await entries(db) == []
+    restarted = await start_app(settings, catalog=catalog)
+    restarted.cookies.update(cookies)
+    assert await used_now(restarted) == [(0, 0), (0, 0)]
+    [part] = (await restarted.get(chat.path)).json()["messages"][1]["parts"]
+    assert (part["state"], part["errorText"]) == ("output-error", "It didn't finish.")
+
+
+async def test_a_turn_cancelled_from_outside_while_a_tool_runs_keeps_the_call_as_not_finished(
+    started: Any, lineup: Any, db: AsyncSession
+) -> None:
+    """Without a halt: a process going down faster than it can say so. The turn is
+    `interrupted`, what is kept of its call says that it didn't finish, and nothing is
+    counted or held."""
+    waiting = Waiting()
+    lineup.add("standard", calling("wait"), CALLED, later=[[TextDelta(WORDS), ANSWERED]])
+    chat = await started(lineup.catalog(), waiting)
+    asked = chat.asking()
+    await asyncio.wait_for(waiting.running.wait(), PATIENCE_S)
+    turn_id = (await chat.read())["unanswered"]["id"]
+    [writing] = [task for task in asyncio.all_tasks() if task.get_name() == f"turn-{turn_id}"]
+
+    writing.cancel()
+    ended, _ = await asyncio.wait({writing}, timeout=PATIENCE_S)
+    asked.cancel()  # its stream never got its last event: nothing would end it
+
+    assert ended == {writing}
+    assert waiting.cancelled
+    answer = (await chat.read())["messages"][1]
+    assert answer["metadata"]["turn"]["status"] == "interrupted"
+    [part] = answer["parts"]
+    assert (part["state"], part["errorText"]) == ("output-error", "It didn't finish.")
+    assert await entries(db) == []
+    assert await used_now(chat.browser) == [(0, 0), (0, 0)]
+
+
+async def test_a_model_that_breaks_off_after_its_call_leaves_the_call_as_not_finished(
+    started: Any, lineup: Any, db: AsyncSession
+) -> None:
+    """The call had come, and its request never ended: the tool isn't run, the turn
+    fails as any whose answer broke off, which is free, and the call's part says that it
+    didn't finish, in the stream and in what is kept."""
+    tool = LookUp()
+    lineup.add("standard", SADDLE, StreamInterruptedError("cut"))
+    chat = await started(lineup.catalog(), tool)
+
+    response = await chat.ask()
+
+    turn = turn_of(response)
+    assert (turn["status"], turn["error"], turn["credits"]) == (
+        "failed",
+        "answer_interrupted",
+        None,
+    )
+    assert tool.asked == []
+    assert [c["type"] for c in tool_chunks(response)] == [
+        "tool-input-available",
+        "tool-output-error",
+    ]
+    assert tool_chunks(response)[-1]["errorText"] == "It didn't finish."
+    [part] = (await chat.read())["messages"][1]["parts"]
+    assert (part["state"], part["errorText"]) == ("output-error", "It didn't finish.")
+    assert await entries(db) == []
+    assert await used_now(chat.browser) == [(0, 0), (0, 0)]
+
+
+async def test_the_beat_renews_the_hold_of_every_request_asked_so_far(
+    started: Any, lineup: Any, server_ids: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A hold lasts a minute unless it is renewed: the first request's is still held
+    while the second is written, and the second's own must not run out under a long
+    answer."""
+    monkeypatch.setattr(turns, "BEAT", timedelta(milliseconds=10))
+    renewed: list[uuid.UUID] = []
+    extend = UsageLimits.extend
+
+    async def noted(self: UsageLimits, reserved: Any, **more: Any) -> None:
+        renewed.append(reserved.id)
+        await extend(self, reserved, **more)
+
+    monkeypatch.setattr(UsageLimits, "extend", noted)
+    hold = asyncio.Event()
+    model = lineup.add("standard", SADDLE, CALLED, later=[[hold, TextDelta(WORDS), ANSWERED]])
+    chat = await started(lineup.catalog(), LookUp())
+    asked = chat.asking()
+    await until(lambda: len(model.requests) == 2 and model.waiting.is_set())
+    turn_id, _, held_again = server_ids.made
+    renewed.clear()  # from here on: beats of the second request
+
+    await until(lambda: {turn_id, held_again} <= set(renewed))
+    hold.set()
+    response = await asyncio.wait_for(asked, PATIENCE_S)
+
+    assert turn_of(response)["status"] == "completed"
+
+
+class Odd:
+    """A tool that shows a character no row keeps."""
+
+    spec = ToolSpec(name="odd", description="Shows oddly.", parameters={"type": "object"})
+
+    async def run(self, *_: Any, **__: Any) -> Ran:
+        return Ran("Done.", {"word": "sad\x00dle", "half": ["\ud83d"]})
+
+
+async def test_what_a_tool_shows_is_made_storable_before_it_is_streamed_and_kept(
+    started: Any, lineup: Any
+) -> None:
+    """What is streamed is what is stored: a character that can't be stored would keep
+    the whole answer from being recorded."""
+    lineup.add("standard", calling("odd"), CALLED, later=[[TextDelta(WORDS), ANSWERED]])
+    chat = await started(lineup.catalog(), Odd())
+
+    response = await chat.ask()
+
+    shown = {"word": "sad�dle", "half": ["�"]}
+    assert turn_of(response)["status"] == "completed"
+    assert tool_chunks(response)[-1]["output"] == shown
+    assert (await chat.read())["messages"][1]["parts"][0]["output"] == shown
+
+
+async def the_draft(db: AsyncSession) -> Any:
+    draft = await db.scalar(select(Turn.draft))
+    await db.commit()  # the next look starts from what the database has then
+    return draft
+
+
+async def test_a_beat_while_a_tool_runs_keeps_the_call_waiting_and_a_turn_given_up_on_keeps_it(
+    started: Any,
+    lineup: Any,
+    db: AsyncSession,
+    clock: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The draft holds the call as asked for, not run. A minute without a beat, whoever
+    looks gives the turn up with that as its answer, which the conversation's read gives
+    back; the turn that ends after it is left as it was, and nothing is counted or held,
+    the second request's hold among it."""
+    monkeypatch.setattr(turns, "BEAT", timedelta(milliseconds=10))
+    waiting = Waiting()
+    lineup.add("standard", calling("wait"), CALLED, later=[[TextDelta(WORDS), ANSWERED]])
+    chat = await started(lineup.catalog(), waiting)
+    asked = chat.asking()
+    await asyncio.wait_for(waiting.running.wait(), PATIENCE_S)
+    clock.advance(seconds=20)
+    calling_part = {
+        "type": "dynamic-tool",
+        "toolCallId": "call-0",
+        "toolName": "wait",
+        "state": "input-available",
+        "input": {},
+    }
+
+    async with asyncio.timeout(PATIENCE_S):
+        while True:
+            draft = await the_draft(db)
+            if draft is not None and draft["parts"] == [calling_part]:
+                break
+            await asyncio.sleep(0.005)
+
+    async def lost(*_: Any, **__: Any) -> None:
+        """A beat that doesn't reach the database."""
+
+    monkeypatch.setattr(turns, "still_alive", lost)
+    clock.advance(seconds=60)
+    given_up_on = await chat.read()
+    waiting.go.set()
+    response = await asyncio.wait_for(asked, PATIENCE_S)
+
+    _, answer = given_up_on["messages"]
+    assert answer["parts"] == [calling_part]
+    assert answer["metadata"]["turn"]["status"] == "interrupted"
+    assert await chat.read() == given_up_on
+    assert chunk(response, "error")["errorText"].startswith("This answer was given up on")
+    assert await entries(db) == []
+    assert await used_now(chat.browser) == [(0, 0), (0, 0)]
+
+
+async def test_a_turn_whose_conversation_is_gone_while_its_tool_runs_holds_nothing(
+    started: Any, lineup: Any, db: AsyncSession
+) -> None:
+    """Deleted by another process, which doesn't write the turn and can't stop it first:
+    the turn runs on, asks again, and has nothing left to record its outcome in. Its
+    readers are told so. What it used is counted, as a turn of one request whose
+    conversation is gone is (ADR 0022, revision "a turn that ends after it was given up
+    on says so"): a row each, and nothing is left held."""
+    waiting = Waiting()
+    lineup.add("standard", calling("wait"), CALLED, later=[[TextDelta(WORDS), ANSWERED]])
+    chat = await started(lineup.catalog(), waiting)
+    asked = chat.asking()
+    await asyncio.wait_for(waiting.running.wait(), PATIENCE_S)
+
+    elsewhere = await db.get(Conversation, chat.id)
+    assert elsewhere is not None
+    await conversations.delete(db, elsewhere)
+    await db.commit()
+    waiting.go.set()
+    response = await asyncio.wait_for(asked, PATIENCE_S)
+
+    assert chunk(response, "error")["errorText"].startswith("This conversation was deleted")
+    first, second = await entries(db)
+    assert (first.input_tokens, first.output_tokens) == (30, 8)
+    assert (second.input_tokens, second.output_tokens) == (50, 9)
+    assert await used_now(chat.browser) == [(97, 0), (97, 0)]

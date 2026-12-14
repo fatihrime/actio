@@ -171,6 +171,13 @@ class Ending:
     """The name of the model that wrote the answer: the one asked, or one asked in its
     place. `None` when no model handed anything on, and for a turn that is given up on,
     as for `first_word_at`."""
+    capped_by_usage: bool | None = None
+    """For a turn that asked its model again after a call of a tool (ADR 0068): whether
+    the credits held for its last request left that request's answer less room than was
+    asked for, which the turn's record then says in the place of what its first hold
+    said, since its reason for stopping is that request's. `None` for a turn of one
+    request, and for one that is given up on: the record keeps what it said when the
+    turn began."""
 
 
 class Draft(BaseModel):
@@ -187,7 +194,8 @@ class Draft(BaseModel):
     """The id the answer's message will have: the one the turn's stream has named to its
     readers."""
     parts: list[Part]
-    """What the model had written by the beat, reasoning and text."""
+    """What the model had written by the beat, reasoning and text, and its calls of the
+    chat's tools as they stood then: one whose tool was running, as asked for."""
 
 
 class Shown(BaseModel):
@@ -783,6 +791,8 @@ async def _end(
     turn.first_word_at = ending.first_word_at
     turn.first_word_tokens = ending.first_word_tokens
     turn.answered_by = ending.answered_by
+    if ending.capped_by_usage is not None:
+        turn.capped_by_usage = ending.capped_by_usage
     turn.credits = credits
     turn.draft = None
     turn.finished_at = now

@@ -27,8 +27,8 @@ A request may offer its program's tools to the model, in its requests to the mod
 a call is collected, made storable where it comes in, and handed on, as a piece is, and
 the answer holds it (`Relayed.calls`). A call by a model that was offered no tools is
 its failure, `model_error`, raised here where the call comes, as a turn raises it
-(`answering.ToolNotOfferedError`), and counted (below): a turn, which offers none, fails
-for it with a code of its own (ADR 0037, revisions of 2026-12-03). A request that takes
+(`answering.ToolNotOfferedError`), and counted (below): a turn asked without the chat's
+tools fails for it with a code of its own (ADR 0037, revisions of 2026-12-03). A request that takes
 one call at most (`one_call`) keeps the model's first, and drops the others, which the
 log counts. And a request that requires a call (`ChatRequest.must_call`) is held to it
 here, whoever answered and whatever its

@@ -25,12 +25,17 @@ from actio.knowledge.search import Found, Outline
 from actio_llm import Assistant, System, User
 from actio_llm import Message as ModelMessage
 
+NO_TOOLS = (
+    "You have no tools here: no web search, no browser, no way to run code. Never call "
+    "one. If asked to, say that you can't, and answer from what you know."
+)
+"""The last paragraph of `INSTRUCTIONS`, to the character: what a model asked without
+tools is told, and one offered the chat's tools is told `TOOLS` in its place."""
+
 INSTRUCTIONS = (
     "You are a helpful assistant.\n\n"
     "Today's date is {day}. Use it when a question depends on the date. "
-    "Otherwise, don't mention it.\n\n"
-    "You have no tools here: no web search, no browser, no way to run code. Never call "
-    "one. If asked to, say that you can't, and answer from what you know."
+    "Otherwise, don't mention it.\n\n" + NO_TOOLS
 )
 """What a model is told before the conversation.
 
@@ -40,21 +45,47 @@ is November 14, 2026", and then wrote code that printed the date. So the date co
 after who the model is, and with when to use it. See ADR 0014's revision of 2026-11-14
 for what was measured.
 
-A turn offers no tools, and the last paragraph says so. Not told, Groq's `gpt-oss`
-models called a tool all the same when a question asked for a search, a browser, code
-to be run or a tool by name, and Groq refused the answer at the end of its stream,
-after the model's thought: the 20b 6 times of 7 such questions, the 120b 4 of 7; and
-the Gemini API's flash-lite had its client hand over a call of a tool nobody offered, 2
-times of 4, for a question that typed a model's own call markers. Told it, none of
-them did, 0 of 21 at the 20b: they said in words what they can't do, and went on from
-what they know. Ordinary questions, a plain coding one among them, were answered as
-before: no answer of the local model's 36, nor of the 12 of Groq's two, mentioned
+A model asked without tools is told so in the last paragraph: every model of a turn
+that doesn't ask for tools, and one that can't call any, or is shown passages. Not told,
+Groq's `gpt-oss` models called a tool all the same when a question asked for a search,
+a browser, code to be run or a tool by name, and Groq refused the answer at the end of
+its stream, after the model's thought: the 20b 6 times of 7 such questions, the 120b 4
+of 7; and the Gemini API's flash-lite had its client hand over a call of a tool nobody
+offered, 2 times of 4, for a question that typed a model's own call markers. Told it,
+none of them did, 0 of 21 at the 20b: they said in words what they can't do, and went
+on from what they know. Ordinary questions, a plain coding one among them, were answered
+as before: no answer of the local model's 36, nor of the 12 of Groq's two, mentioned
 tools, browsing or running code. A longer sentence, which told it never to call a tool
 or a function, whatever is asked, had the local model answer that plain coding question
 with "I cannot execute code" 3 times of 6: so this one, as it was measured. It costs
 every turn's prompt 36 or 37 tokens by Actio's guess, by the date before it. See ADR
-0037's revision of 2026-12-03.
+0037's revision of 2026-12-03. A model offered the chat's tools is told `TOOLS` in its
+place (ADR 0068).
 """
+
+TOOLS = (
+    "You have the tools listed with this conversation, and no others: no web search, no "
+    "browser, no way to run code. Call a tool only when the question needs what it gives, "
+    "and answer everything else from what you know, without a tool. If asked for something "
+    "no tool of yours does, say that you can't, and answer from what you know."
+)
+"""What a model offered the chat's tools is told in the place of `NO_TOOLS`, the
+paragraph before it as it was (ADR 0068).
+
+Measured on the shipped model, `qwen3.5:4b-q4_K_M` on Ollama 0.40, offered `current_time`
+alone and told this paragraph: it called the tool for 12 of 12 questions about the time,
+6 with reasoning off and 6 with it on, with a right IANA name each time, two calls in one
+answer for two cities; and for 1 of 31 other questions, ordinary ones with reasoning off
+and on, the date, a search, a browser and code to be run asked for: with reasoning on,
+for how many days are left until New Year's Day, which it then answered rightly. With
+reasoning on it thought, called, thought again and answered. Asked the same way with the
+tool's schema saying one thing more, that it takes no other argument, it called it for
+12 of 12 and for none of 59. With reasoning off a call came 1.4 to 1.8 s after the
+request, and the answer was whole 2.2 to 2.9 s after it, 5.0 s with two calls. The tool
+and this paragraph made the prompt 328 tokens longer by the server's count, 428 where
+the same question without them is 100, and the first piece of an ordinary answer came
+after 1.07 s, where it comes after 0.36 s without tools: that price on every turn is why
+a turn offers tools only when its request asks for them."""
 
 PASSAGES = (
     "The person has attached documents to this conversation. Passages found in them for "
@@ -172,10 +203,14 @@ ten at two levels, 2,537 characters, which were also 844 tokens more a turn. It 
 the fact as often after each, 60 to 62 times of 64."""
 
 
-def instructions(now: datetime, *, passages: bool = False, outline: bool = False) -> str:
+def instructions(
+    now: datetime, *, passages: bool = False, outline: bool = False, tools: bool = False
+) -> str:
     """The instructions for a turn that starts at `now`, and with `passages` for one that
     is shown passages of documents (`PASSAGES`), or with `outline` too for one that is
-    shown an outline of them before the passages (`OUTLINED`).
+    shown an outline of them before the passages (`OUTLINED`). With `tools`, for a model
+    offered the chat's tools, the last paragraph of `INSTRUCTIONS` is `TOOLS` in the
+    place of `NO_TOOLS`.
 
     - They give the day, not the time: the same instructions all day let the model's
       server reuse what it has already read.
@@ -184,6 +219,8 @@ def instructions(now: datetime, *, passages: bool = False, outline: bool = False
       "Friday, November 13".
     """
     told = INSTRUCTIONS.format(day=f"{now:%A}, {now.day} {now:%B %Y}")
+    if tools:
+        told = told.removesuffix(NO_TOOLS) + TOOLS
     if not passages:
         return told
     return f"{told}\n\n{OUTLINED if outline else PASSAGES}"
@@ -195,11 +232,16 @@ def for_model(
     now: datetime,
     found: Sequence[Found] = (),
     outlines: Sequence[Outline] = (),
+    tools: bool = False,
 ) -> list[ModelMessage]:
     """The messages to send: the instructions, then the branch, oldest first.
 
     Only text goes back to the model. Its earlier reasoning is left out: it was never
-    part of what was said, and would only fill the context.
+    part of what was said, and would only fill the context. So are its earlier calls of
+    tools and their results (ADR 0068): an earlier answer goes back as its words.
+
+    `tools`: the messages for a model offered the chat's tools, whose instructions say
+    so (`TOOLS`); the branch is the same.
 
     `found` are the passages a search found for the question, the branch's last message,
     best first: they stand in its message, before its words, as marked blocks and a blank
@@ -215,7 +257,7 @@ def for_model(
     """
     outline = outlined(outlines) if found else ""
     said: list[ModelMessage] = [
-        System(instructions(now, passages=bool(found), outline=bool(outline)))
+        System(instructions(now, passages=bool(found), outline=bool(outline), tools=tools))
     ]
     last = len(history) - 1
     for at, message in enumerate(history):
@@ -353,9 +395,16 @@ def tokens_after(
     together, which is what the window held when the answer ended, its thought
     included. See ADR 0014, revision "a turn says how much of the window its
     conversation takes".
+
+    The two counts of a turn that asked its model again after a call of a tool are its
+    last request's (ADR 0068), which was shown the calls and what they gave, and what
+    the model wrote before them. So the share is taken of what that request wrote alone,
+    the parts after the answer's last call: an earlier request's thought is no part of
+    what the last one wrote.
     """
     if input_tokens is None or output_tokens is None:
         return None
+    answer = _after_the_calls(answer)
     said = _goes_back(answer)
     if said is None:
         return input_tokens
@@ -366,8 +415,20 @@ def tokens_after(
     return input_tokens + round(output_tokens * len(said) / (len(said) + thought))
 
 
+def _after_the_calls(parts: Sequence[Part]) -> Sequence[Part]:
+    """The parts of an answer after its last call of a tool: what the turn's last request
+    wrote, for a turn that completed, whose last request made no call. All of them for an
+    answer without a call."""
+    last = max(
+        (at for at, part in enumerate(parts) if not isinstance(part, TextPart | ReasoningPart)),
+        default=-1,
+    )
+    return parts[last + 1 :]
+
+
 def _goes_back(parts: Sequence[Part]) -> str | None:
-    """What of a message goes back to a model: its text, without what it thought.
-    `None` when that is nothing, or nothing but blank space: then nothing of it does."""
+    """What of a message goes back to a model: its text, without what it thought, and
+    without its calls of tools and their results (ADR 0068). `None` when that is
+    nothing, or nothing but blank space: then nothing of it does."""
     text = "".join(part.text for part in parts if isinstance(part, TextPart))
     return text if text.strip() else None
