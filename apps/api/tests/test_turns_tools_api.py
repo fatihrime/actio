@@ -5,8 +5,9 @@ the model is asked again, until it answers in words.
 The models are `ScriptedModel`s of a `lineup`, each request playing a script of its own
 (`later`), and the tools are the test's own, in a toolbox the app is started with: one
 that looks a word up, and others that refuse, fail, take their time or wait for the
-test. What the shipped tool, `current_time`, says is in `test_tools.py`; the stream of a
-turn that calls it, recorded, in `test_turn_fixtures.py`.
+test; and the shipped `read_page`, through a fetcher with the seams of `test_fetching.py`.
+What the shipped tools, `current_time` and `read_page`, say is in `test_tools.py`; the
+stream of a turn that calls the first, recorded, in `test_turn_fixtures.py`.
 """
 
 import asyncio
@@ -18,16 +19,18 @@ from typing import Any
 
 import httpx
 import pytest
+from apps.api.tests.test_fetching import Names, Network, answer, no_way_out, serving
 from apps.api.tests.test_search import a_document
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from valkey.asyncio import Valkey
 
 from actio.catalog import Catalog, Gate
-from actio.chat import answering, context, conversations, turns
+from actio.chat import answering, context, conversations, tools, turns
 from actio.chat.models import Conversation, Turn
-from actio.chat.tools import Ran, Toolbox, ToolError
+from actio.chat.tools import NOT_FETCHED, CurrentTime, Ran, ReadPage, Toolbox, ToolError
 from actio.core.budget import Budgets
+from actio.core.fetching import Fetcher, Why
 from actio.core.ids import new_id
 from actio.core.settings import Settings
 from actio.usage.limits import UsageLimits, UsageUnavailableError, held_for_prompt
@@ -616,6 +619,82 @@ async def test_what_a_model_is_told_of_a_long_result_is_cut_and_made_storable(
     told = model.requests[1].messages[-1]
     assert isinstance(told, ToolResult)
     assert told.content == "x" * 8_000 + "\n[The result was longer, and was cut here.]"
+
+
+# --- The shipped tool that reads a web page -------------------------------------------
+
+
+async def test_a_call_of_read_page_tells_the_model_the_page_and_keeps_its_address_and_title(
+    started: Any, lineup: Any
+) -> None:
+    """Through the shipped tools, read by a fetcher whose name leads to a server of the
+    test's own: the model is offered both, told the page, and the call's part keeps what
+    is shown of it, its address and its title."""
+    url = "http://pages.example/saddles"
+    model = lineup.add(
+        "standard",
+        calling("read_page", {"url": url}),
+        CALLED,
+        later=[[TextDelta(WORDS), ANSWERED]],
+    )
+    body = b"<title>Velora Cycles</title><p>A saddle is the seat of a bicycle.</p>"
+    async with serving(answer(200, ("Content-Type", "text/html"), body=body)) as server:
+        fetcher = Fetcher(resolve=Names({"pages.example": ["8.8.8.8"]}), transport=Network(server))
+        chat = await started(lineup.catalog(), *tools.shipped(fetcher))
+
+        response = await chat.ask()
+
+    assert model.requests[0].tools == (CurrentTime.spec, ReadPage.spec)
+    assert model.requests[1].messages[-1] == ToolResult(
+        "call_1",
+        "read_page",
+        f"Address: {url}\nTitle: Velora Cycles\n\nA saddle is the seat of a bicycle.",
+    )
+    assert tool_chunks(response)[-1] == {
+        "type": "tool-output-available",
+        "toolCallId": "call-0",
+        "output": {"url": url, "title": "Velora Cycles"},
+        "dynamic": True,
+    }
+    assert (await chat.read())["messages"][1]["parts"][0] == {
+        "type": "dynamic-tool",
+        "toolCallId": "call-0",
+        "toolName": "read_page",
+        "state": "output-available",
+        "input": {"url": url},
+        "output": {"url": url, "title": "Velora Cycles"},
+    }
+    assert turn_of(response)["status"] == "completed"
+
+
+async def test_a_call_of_read_page_for_an_address_inside_ends_in_its_sentence(
+    started: Any, lineup: Any
+) -> None:
+    """The model is told why, and asked again; the call's part ends as not run, in the
+    same words; the turn completes."""
+    url = "http://inside.example/"
+    model = lineup.add(
+        "standard",
+        calling("read_page", {"url": url}),
+        CALLED,
+        later=[[TextDelta(WORDS), ANSWERED]],
+    )
+    fetcher = Fetcher(resolve=Names({"inside.example": ["10.0.0.5"]}), transport=no_way_out)
+    chat = await started(lineup.catalog(), ReadPage(fetcher))
+
+    response = await chat.ask()
+
+    said = NOT_FETCHED[Why.PRIVATE]
+    assert model.requests[1].messages[-1] == ToolResult("call_1", "read_page", said)
+    assert (await chat.read())["messages"][1]["parts"][0] == {
+        "type": "dynamic-tool",
+        "toolCallId": "call-0",
+        "toolName": "read_page",
+        "state": "output-error",
+        "input": {"url": url},
+        "errorText": said,
+    }
+    assert turn_of(response)["status"] == "completed"
 
 
 async def test_a_tools_name_as_the_model_wrote_it_is_kept_made_storable_and_cut(

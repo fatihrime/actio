@@ -755,8 +755,9 @@ def test_a_model_is_told_last_that_the_chat_has_no_tools() -> None:
 
 
 def test_a_model_offered_the_chats_tools_is_told_so_in_the_place_of_having_none() -> None:
-    """The words that were measured on the shipped model, to the character (ADR 0068), in
-    the place of the third paragraph; the two before it as they were."""
+    """The words that were measured on the shipped model, to the character (ADR 0068, and
+    without "no browser" since a tool reads a web page, ADR 0069), in the place of the
+    third paragraph; the two before it as they were."""
     now = datetime(2026, 12, 14, 9, 0, tzinfo=UTC)
 
     told = context.instructions(now, tools=True)
@@ -770,10 +771,10 @@ def test_a_model_offered_the_chats_tools_is_told_so_in_the_place_of_having_none(
         == context.TOOLS
         == (
             "You have the tools listed with this conversation, and no others: no web search,"
-            " no browser, no way to run code. Call a tool only when the question needs what"
-            " it gives, and answer everything else from what you know, without a tool. If"
-            " asked for something no tool of yours does, say that you can't, and answer from"
-            " what you know."
+            " no way to run code. Call a tool only when the question needs what it gives, and"
+            " answer everything else from what you know, without a tool. If asked for"
+            " something no tool of yours does, say that you can't, and answer from what you"
+            " know."
         )
     )
     assert context.instructions(now, tools=False) == context.instructions(now)

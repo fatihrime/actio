@@ -122,6 +122,10 @@ def main(argv: Sequence[str] | None = None) -> None:
         # And the HTTP client writes a line for each request to a model's server: two
         # for every title. The `all` role leaves them out too.
         logging.getLogger("httpx2").setLevel(logging.WARNING)
+        # Below the client, its transport's trace, at the debug level, names the host and
+        # the address connected to, and writes an answer's headers: for a page read, what
+        # a person or a model named (ADR 0067). The `all` role keeps the root at warning.
+        logging.getLogger("httpcore2").setLevel(logging.WARNING)
         try:
             # The models file, as for the API: a mistake in it is one line, before the
             # worker starts. One that only shows when the models are built, such as a

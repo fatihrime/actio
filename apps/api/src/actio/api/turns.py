@@ -229,8 +229,9 @@ class TurnRequest(Body):
     thinking: bool = False
     """Ask the model to reason before it answers, if it can."""
     tools: bool = False
-    """Let the model use the chat's tools for this answer, if it can. Today there is one,
-    which tells the current date and time in a time zone. The model calls a tool when it
+    """Let the model use the chat's tools for this answer, if it can. Today there are two:
+    one tells the current date and time in a time zone, and one reads the web page at an
+    address and gives the model the first part of its text. The model calls a tool when it
     chooses to; the server runs it, and asks the model again with what it gave: the model
     is asked five times in one answer at the most, the last time without tools. Each call
     is a part of the answer, and each time the model is asked costs credits, as a

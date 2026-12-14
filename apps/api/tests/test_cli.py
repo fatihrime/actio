@@ -313,14 +313,21 @@ def test_the_worker_role_runs_the_worker_without_the_plans_file(
 def test_the_worker_role_leaves_out_what_others_write_below_a_warning(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Alembic's lines about migrations the worker doesn't run, and the HTTP client's
-    line for each request to a model's server, two for every title: as the `all` role
-    leaves them out. Also when the settings ask for everything, and the worker's own
-    lines are written from the debug level."""
+    """Alembic's lines about migrations the worker doesn't run, the HTTP client's line for
+    each request to a model's server, two for every title, and its transport's trace,
+    which names the host and the address connected to and writes an answer's headers
+    (ADR 0067): as the `all` role leaves them out. Also when the settings ask for
+    everything, and the worker's own lines are written from the debug level."""
     heard: dict[str, tuple[bool, bool]] = {}
 
     async def run(settings: Settings) -> None:  # noqa: ARG001
-        for name in ("actio.worker", "httpx2", "alembic.runtime.migration"):
+        for name in (
+            "actio.worker",
+            "httpx2",
+            "httpcore2.connection",
+            "httpcore2.http11",
+            "alembic.runtime.migration",
+        ):
             logger = logging.getLogger(name)
             heard[name] = (logger.isEnabledFor(logging.INFO), logger.isEnabledFor(logging.WARNING))
 
@@ -336,6 +343,8 @@ def test_the_worker_role_leaves_out_what_others_write_below_a_warning(
     assert heard == {
         "actio.worker": (True, True),
         "httpx2": (False, True),
+        "httpcore2.connection": (False, True),
+        "httpcore2.http11": (False, True),
         "alembic.runtime.migration": (False, True),
     }
 

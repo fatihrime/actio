@@ -64,28 +64,31 @@ place (ADR 0068).
 """
 
 TOOLS = (
-    "You have the tools listed with this conversation, and no others: no web search, no "
-    "browser, no way to run code. Call a tool only when the question needs what it gives, "
-    "and answer everything else from what you know, without a tool. If asked for something "
-    "no tool of yours does, say that you can't, and answer from what you know."
+    "You have the tools listed with this conversation, and no others: no web search, no way "
+    "to run code. Call a tool only when the question needs what it gives, and answer "
+    "everything else from what you know, without a tool. If asked for something no tool of "
+    "yours does, say that you can't, and answer from what you know."
 )
 """What a model offered the chat's tools is told in the place of `NO_TOOLS`, the
-paragraph before it as it was (ADR 0068).
+paragraph before it as it was (ADR 0068). It no longer says "no browser": a tool reads a
+web page (ADR 0069). It still says "no web search", and is measured again when a tool
+searches the web.
 
 Measured on the shipped model, `qwen3.5:4b-q4_K_M` on Ollama 0.40, offered `current_time`
-alone and told this paragraph: it called the tool for 12 of 12 questions about the time,
-6 with reasoning off and 6 with it on, with a right IANA name each time, two calls in one
-answer for two cities; and for 1 of 31 other questions, ordinary ones with reasoning off
-and on, the date, a search, a browser and code to be run asked for: with reasoning on,
-for how many days are left until New Year's Day, which it then answered rightly. With
-reasoning on it thought, called, thought again and answered. Asked the same way with the
-tool's schema saying one thing more, that it takes no other argument, it called it for
-12 of 12 and for none of 59. With reasoning off a call came 1.4 to 1.8 s after the
-request, and the answer was whole 2.2 to 2.9 s after it, 5.0 s with two calls. The tool
-and this paragraph made the prompt 328 tokens longer by the server's count, 428 where
-the same question without them is 100, and the first piece of an ordinary answer came
-after 1.07 s, where it comes after 0.36 s without tools: that price on every turn is why
-a turn offers tools only when its request asks for them."""
+and `read_page`, with reasoning off: none of 15 ordinary questions brought a call, each
+of 3 about the time brought `current_time`, and of 16 questions that name an address,
+asked three times over, 46 of 48 brought `read_page`. The first event of an ordinary
+answer came after 1.3 s, its prompt 534 tokens by the server's count, where it is 433
+with `current_time` alone and 105 without tools. A paragraph that names nothing the
+model lacks, "…and no others. Call a tool only when…", which a tool that searches the
+web wouldn't change again, did the same on the ordinary questions and those about the
+time, and brought the call for 41 of the 48 (ADR 0069 has the figures).
+
+Offered `current_time` alone, and told the paragraph as it first was, with "no browser",
+it called the tool for 12 of 12 questions about the time and for 1 of 31 others, and the
+tool and that paragraph made the prompt 328 tokens longer by the server's count: that
+price on every turn is why a turn offers tools only when its request asks for them (ADR
+0068 has the figures)."""
 
 PASSAGES = (
     "The person has attached documents to this conversation. Passages found in them for "

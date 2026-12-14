@@ -6916,7 +6916,7 @@
           "tools": {
             "type": "boolean",
             "title": "Tools",
-            "description": "Let the model use the chat's tools for this answer, if it can. Today there is one,\nwhich tells the current date and time in a time zone. The model calls a tool when it\nchooses to; the server runs it, and asks the model again with what it gave: the model\nis asked five times in one answer at the most, the last time without tools. Each call\nis a part of the answer, and each time the model is asked costs credits, as a\nquestion does. A model that can't call tools is asked without them, and so is every\nmodel of an answer shown passages of documents. Asking for tools makes the question\nlonger to the model, by the tools' descriptions, whether or not it calls one. Left\nout: no tools.",
+            "description": "Let the model use the chat's tools for this answer, if it can. Today there are two:\none tells the current date and time in a time zone, and one reads the web page at an\naddress and gives the model the first part of its text. The model calls a tool when it\nchooses to; the server runs it, and asks the model again with what it gave: the model\nis asked five times in one answer at the most, the last time without tools. Each call\nis a part of the answer, and each time the model is asked costs credits, as a\nquestion does. A model that can't call tools is asked without them, and so is every\nmodel of an answer shown passages of documents. Asking for tools makes the question\nlonger to the model, by the tools' descriptions, whether or not it calls one. Left\nout: no tools.",
             "default": false
           }
         },

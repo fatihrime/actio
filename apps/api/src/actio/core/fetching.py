@@ -16,8 +16,9 @@ this order:
    resolver may read `2130706433`, `0x7f.0.0.1` or `127.1` as an address, and which of
    them depends on the platform. Nothing is resolved for an address refused here.
 2. **Where it leads** (`Why.UNRESOLVED`, `Why.PRIVATE`): an IP address as it stands; a
-   name resolved once, by `Fetcher.resolve`, and every address it gave public
-   (`public`), or the hop is refused whole.
+   name resolved once, by `Fetcher.resolve`, the system's resolver on a thread of this
+   module's own (`addresses_of`), and every address it gave public (`public`), or the
+   hop is refused whole.
 3. **Asked by its address,** never by its name: the request's URL names the address
    that was vetted, and its `Host` header and its TLS name (SNI) the name. Nothing
    resolves the name a second time: that is what defeats a name that answers a public
@@ -54,8 +55,9 @@ import logging
 import re
 import socket
 import ssl
+import threading
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from enum import StrEnum
 from importlib.metadata import version
@@ -91,6 +93,11 @@ own time limit, so this is the one that holds."""
 CONNECTED_WITHIN_S = 3.0
 """How long each address of a hop is given to take the connection, and as long again for
 its TLS, before the next address is tried."""
+
+RESOLVING_AT_ONCE = 8
+"""How many names are looked up at once at the most, in the whole process, each on a
+thread of its own: past them a lookup fails at once (`addresses_of`). A lookup that hangs
+keeps its place until the system's resolver gives up, 10 s in the API's image."""
 
 USER_AGENT = f"actio/{version('actio')}"
 """What a fetch says it is, in its `User-Agent`: Actio, by the version of its package."""
@@ -215,11 +222,86 @@ type Transport = Callable[[ssl.SSLContext], httpx2.AsyncBaseTransport]
 """What makes one hop's transport, with the TLS context to verify by."""
 
 
+class _Places:
+    """The places of the lookups under way: a count under a lock, shared by every loop
+    and every `Fetcher` of the process."""
+
+    def __init__(self, places: int) -> None:
+        self._lock = threading.Lock()
+        self._free = places
+
+    def take(self) -> bool:
+        """Take a place, if one is free."""
+        with self._lock:
+            if self._free == 0:
+                return False
+            self._free -= 1
+            return True
+
+    def give_back(self) -> None:
+        with self._lock:
+            self._free += 1
+
+
+_resolving = _Places(RESOLVING_AT_ONCE)
+
+
 async def addresses_of(host: str, port: int) -> list[str]:
     """The addresses of `host`, for TCP to `port`, in the order the system's resolver
-    gives them: the running loop's `getaddrinfo`. Raises `OSError` when it gives none."""
-    found = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    return [str(address[0]) for *_, address in found]
+    gives them: `socket.getaddrinfo`, on a thread of this module's own. Raises `OSError`
+    when it gives none, and at once when `RESOLVING_AT_ONCE` lookups are under way.
+
+    Never the running loop's `getaddrinfo`, nor its default executor: a name whose server
+    never answers holds its thread for as long as the system's resolver waits, past the
+    fetch's own time, and the loop's threads are those every connection by a name in the
+    process is made through, a model's server's, Postgres's and Valkey's. So each lookup
+    has a daemon thread, which never holds up the process's exit, and keeps its place
+    until it returns, whether or not its fetch still waits: those that hang can fill the
+    places, and then a lookup fails, never the process's other connections."""
+    loop = asyncio.get_running_loop()
+    if not _resolving.take():
+        raise OSError("every place to look a name up is taken")
+    found: asyncio.Future[list[str]] = loop.create_future()
+    try:
+        threading.Thread(
+            target=_look_up, args=(host, port, loop, found), name="actio-resolve", daemon=True
+        ).start()
+    except BaseException:
+        _resolving.give_back()
+        raise
+    return await found
+
+
+def _look_up(
+    host: str, port: int, loop: asyncio.AbstractEventLoop, found: asyncio.Future[list[str]]
+) -> None:
+    """On a thread of its own: look `host` up, hand the loop what came, and give the place
+    back once the system's resolver has returned. Lets nothing out of the thread."""
+    try:
+        outcome: list[str] | Exception
+        try:
+            given = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+            outcome = [str(address[0]) for *_, address in given]
+        # Whatever it raised is the fetch's to read: `OSError` and `UnicodeError` for a
+        # name, and any other as the fetch reads any other error.
+        except Exception as error:  # noqa: BLE001
+            outcome = error
+        # A loop that is closed by now has nobody to hand it to.
+        with suppress(RuntimeError):
+            loop.call_soon_threadsafe(_settle, found, outcome)
+    finally:
+        _resolving.give_back()
+
+
+def _settle(found: asyncio.Future[list[str]], outcome: list[str] | Exception) -> None:
+    """On the loop: what a lookup gave, to the fetch that waits for it, when it still
+    does."""
+    if found.done():  # a fetch that gave up waiting, or was cancelled
+        return
+    if isinstance(outcome, Exception):
+        found.set_exception(outcome)
+    else:
+        found.set_result(outcome)
 
 
 def direct(context: ssl.SSLContext) -> httpx2.AsyncBaseTransport:
@@ -338,7 +420,8 @@ class Fetcher:
     does."""
 
     resolve: Resolve = addresses_of
-    """What gives the addresses of a name: the system's resolver."""
+    """What gives the addresses of a name: the system's resolver, on threads of this
+    module's own (`addresses_of`)."""
     transport: Transport = direct
     """What makes each hop's transport."""
     context: ssl.SSLContext = field(default_factory=trusted)
