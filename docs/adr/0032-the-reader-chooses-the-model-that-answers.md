@@ -683,3 +683,7 @@ So the item stands, and the picker's button has its times now: 358 to 526 ms aft
 - **The other checks of that look held too,** on this list: no row but the five, a row found by its title alone, the menu inside the window at 1100 by 800 without scrolling inside itself, at 320 px wide in light, dark and forced colours with no line past its row, at 360 px high with the checked row in view, and no error of the page.
 
 **Still not known:** whose the slow ones were, a provider's or the network's.
+
+### 2026-12-15: the list says whether a question to a model can ask for the chat's tools
+
+`GET /api/models` says one member more of each model, `tools`, after `thinking`: whether a question to it can ask for the chat's tools. By the same model `thinking` is said by, the first of its chain that can answer right now, whichever is given the question first, and while none can, its own word; and false for every model where the installation has no tools. A question that asks for tools of a model that says false is asked without them, never refused. The page's switch for tools, "Use tools", comes and goes with the model that answers by it, as the switch for reasoning does by `thinking` ([ADR 0072](0072-the-page-has-a-switch-for-the-chats-tools.md)). Nothing else of the list changed.

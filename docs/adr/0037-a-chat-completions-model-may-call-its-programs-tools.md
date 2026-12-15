@@ -570,3 +570,7 @@ So a loop held where one of its steps, or each, was answered by the stand-in of 
 ### 2026-12-14: a turn's call fails it only where no tool was offered
 
 A turn may offer the chat's tools now, when its request asks, and runs its model's calls of them ([ADR 0068](0068-a-turns-model-may-call-the-chats-tools-which-actio-runs.md)). So "a turn never offers" tools, in this record's revisions of 2026-12-03, now reads that a turn offers none unless its request asks for them, and none to a model that can't call tools, nor on a turn shown passages. A call by a model asked without tools is `tool_not_offered`, counted, exactly as those revisions decided, and its words are said only there. Where the model's request offered the chat's tools, a call is run, and its provider's refusal for its use of tools is a code of its own, `tool_call_failed`, counted all the same; a call in the turn's fifth request, which offers none, is `too_many_steps`, counted too. The gateway's handling, `relay`, `code_for` and `gateway.FAILED`, doesn't change.
+
+### 2026-12-15: the notice of a tool a turn wasn't offered says so
+
+On 2026-12-15 the words of `tool_not_offered` became "The model tried to use a tool, such as a web search, which it wasn't offered for this answer. Try again, or ask in other words.", in the API and the page, where they said "…which this chat doesn't have.": the chat has tools now, and a turn is offered none where its request doesn't ask, its conversation has documents, or its model can't call them ([ADR 0072](0072-the-page-has-a-switch-for-the-chats-tools.md)).

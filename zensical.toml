@@ -101,6 +101,7 @@ nav = [
     { "0069. The chat's tool that reads a web page" = "adr/0069-the-chats-tool-that-reads-a-web-page.md" },
     { "0070. The chat's tool that searches the web, through a SearXNG beside Actio" = "adr/0070-the-chats-tool-that-searches-the-web-through-a-searxng-beside-actio.md" },
     { "0071. The page shows what an answer's tools did, and its sources" = "adr/0071-the-page-shows-what-an-answers-tools-did-and-its-sources.md" },
+    { "0072. The page has a switch for the chat's tools" = "adr/0072-the-page-has-a-switch-for-the-chats-tools.md" },
     { "Template" = "adr/0000-template.md" },
   ] },
 ]
