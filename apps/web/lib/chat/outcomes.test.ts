@@ -299,7 +299,7 @@ describe("meetsInShort", () => {
 describe("outcomeOf, of a turn that failed", () => {
   /** What the page says of a model that tried to use a tool, which its turn didn't offer. */
   const NO_TOOLS =
-    "The model tried to use a tool, such as a web search, which this chat doesn't have. Try again, or ask in other words.";
+    "The model tried to use a tool, such as a web search, which it wasn't offered for this answer. Try again, or ask in other words.";
   /** What it says after that, when the server counted the turn all the same. */
   const COUNTED = "What the model wrote was counted against your usage.";
 

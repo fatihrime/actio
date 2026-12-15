@@ -24,7 +24,7 @@ data: {"type":"tool-input-available","toolCallId":"call-1","toolName":"current_t
 
 data: {"type":"tool-input-available","toolCallId":"call-2","toolName":"current_time","input":{"timezone":"Asia/Tokyo"},"dynamic":true}
 
-data: {"type":"tool-output-error","toolCallId":"call-1","errorText":"No time zone is called that. Name one as Europe/Istanbul is named, or leave it out for UTC.","dynamic":true}
+data: {"type":"tool-output-error","toolCallId":"call-1","errorText":"No time zone is called that.","dynamic":true}
 
 data: {"type":"tool-output-available","toolCallId":"call-2","output":{"time":"2026-11-10T21:00:00+09:00","timezone":"Asia/Tokyo"},"dynamic":true}
 

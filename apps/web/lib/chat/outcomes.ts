@@ -21,7 +21,7 @@ const FAILURES: Record<string, string> = {
   model_too_slow: "The model took too long, and wrote no answer.",
   model_error: "The model's server failed.",
   tool_not_offered:
-    "The model tried to use a tool, such as a web search, which this chat doesn't have. Try again, or ask in other words.",
+    "The model tried to use a tool, such as a web search, which it wasn't offered for this answer. Try again, or ask in other words.",
   tool_call_failed:
     "The model tried to use a tool, and its server refused the call. Try again, or ask in other words.",
   too_many_steps:

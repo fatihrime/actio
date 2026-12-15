@@ -2,11 +2,13 @@
 
 `GET /api/models` says what can be chosen, which one is the default, whether each is
 ready to answer right now, by itself or through a model that stands in for it (ADR
-0028), what the shortest question to each would meet right now (ADR 0032), and what
-each costs. Which models there are comes from the models file (`actio.catalog`);
-whether one is ready is asked from its provider; what a question would meet is the
-rule a turn is decided by, with the reads a turn makes; what it costs is the plans
-file's (`actio.usage`, ADR 0020), joined to it here.
+0028), whether a question to each can ask for the chat's tools (ADR 0072), what the
+shortest question to each would meet right now (ADR 0032), and what each costs. Which
+models there are comes from the models file (`actio.catalog`); whether one is ready,
+and can call tools, is asked from its provider, and whether there are tools to offer is
+the app's toolbox's to say; what a question would meet is the rule a turn is decided
+by, with the reads a turn makes; what it costs is the plans file's (`actio.usage`, ADR
+0020), joined to it here.
 
 `POST /api/models/{model_id}/warm-up` has a model's server load it into memory before
 the first question to it, so that the question doesn't wait for the load (ADR 0026).
@@ -26,6 +28,7 @@ from actio.api.dependencies import (
     CurrentPrincipal,
     Models,
     Now,
+    Tools,
     Usage,
 )
 from actio.api.described import Described
@@ -100,6 +103,15 @@ class ModelOut(Described):
     before it answers. That one says it also when another would be given the question
     first (`asked_first`). While none of them can answer, whether it can itself: false
     while its server can't be asked."""
+    tools: bool
+    """Whether a question to it can ask for the chat's tools: whether this installation
+    has any, and, of itself and the models asked in its place, the first in that order
+    that can answer right now can call tools. That one says it also when another would be
+    given the question first (`asked_first`). While none of them can answer, whether it
+    can itself: false while its server can't be asked. A question that asks for tools of
+    a model that says false is asked without them, and never refused for it; and a
+    question whose model is shown passages of documents, as in a conversation that has
+    some, is asked without them, whatever this says."""
     asked_first: str | None
     """The `id` of the model the shortest question to it would be given to first, right
     now: itself, or one of `then`, which is given it while this model can't answer, has
@@ -131,11 +143,16 @@ class ModelList(Described):
 
 @router.get("/api/models")
 async def list_models(
-    _: CurrentPrincipal, catalog: Models, usage: Usage, resources: AppResources, now: Now
+    _: CurrentPrincipal,
+    catalog: Models,
+    usage: Usage,
+    resources: AppResources,
+    now: Now,
+    toolbox: Tools,
 ) -> ModelList:
     """The models you can choose from, whether each can answer right now, by itself or
-    through a model asked in its place, what the shortest question to each would meet
-    right now, and what each costs.
+    through a model asked in its place, what a question to each can ask for, what the
+    shortest question to each would meet right now, and what each costs.
 
     Each provider is asked at most every 15 seconds, so this can be fetched often.
     """
@@ -177,6 +194,9 @@ async def list_models(
                 status="ready" if first is not None else chain.status.state,
                 # None ready: its own word, as for a model that has no stand-in.
                 thinking=(first or chain.status).thinking,
+                # By the same model's word, and only where there are tools to offer: a
+                # turn that asks for them offers none from an empty toolbox (ADR 0068).
+                tools=bool(toolbox) and (first or chain.status).tools,
                 asked_first=asked_first,
                 failing=asked_first in failing,
                 retry_after=None if asked.refused is None else asked.refused.seconds,

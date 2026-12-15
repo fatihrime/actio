@@ -1251,7 +1251,7 @@
           "models"
         ],
         "summary": "List Models",
-        "description": "The models you can choose from, whether each can answer right now, by itself or\nthrough a model asked in its place, what the shortest question to each would meet\nright now, and what each costs.\n\nEach provider is asked at most every 15 seconds, so this can be fetched often.",
+        "description": "The models you can choose from, whether each can answer right now, by itself or\nthrough a model asked in its place, what a question to each can ask for, what the\nshortest question to each would meet right now, and what each costs.\n\nEach provider is asked at most every 15 seconds, so this can be fetched often.",
         "operationId": "list_models",
         "responses": {
           "200": {
@@ -3164,7 +3164,7 @@
           "errorText"
         ],
         "title": "CallFailedPart",
-        "description": "A call that wasn't run, or whose tool couldn't do what was asked: with the one\nsentence that says why."
+        "description": "A call that wasn't run, or whose tool couldn't do what was asked: with the one\nsentence that says why, to a person."
       },
       "CalledPart": {
         "properties": {
@@ -4894,6 +4894,11 @@
             "title": "Thinking",
             "description": "Whether a question to it can ask for reasoning: whether, of itself and the models\nasked in its place, the first in that order that can answer right now can reason\nbefore it answers. That one says it also when another would be given the question\nfirst (`asked_first`). While none of them can answer, whether it can itself: false\nwhile its server can't be asked."
           },
+          "tools": {
+            "type": "boolean",
+            "title": "Tools",
+            "description": "Whether a question to it can ask for the chat's tools: whether this installation\nhas any, and, of itself and the models asked in its place, the first in that order\nthat can answer right now can call tools. That one says it also when another would be\ngiven the question first (`asked_first`). While none of them can answer, whether it\ncan itself: false while its server can't be asked. A question that asks for tools of\na model that says false is asked without them, and never refused for it; and a\nquestion whose model is shown passages of documents, as in a conversation that has\nsome, is asked without them, whatever this says."
+          },
           "asked_first": {
             "anyOf": [
               {
@@ -4939,6 +4944,7 @@
           "then",
           "status",
           "thinking",
+          "tools",
           "asked_first",
           "failing",
           "retry_after",

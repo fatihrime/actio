@@ -54,7 +54,7 @@ const THOUGHT = "They want the time in two places.";
 const TIME_LINE = "1 look at the time, 1 call that failed";
 /** What each of its calls says, opened. */
 const TIME_ITEMS = [
-  "Couldn't look at the time. No time zone is called that. Name one as Europe/Istanbul is named, or leave it out for UTC.",
+  "Couldn't look at the time. No time zone is called that.",
   "Looked at the time in Asia/Tokyo",
 ];
 

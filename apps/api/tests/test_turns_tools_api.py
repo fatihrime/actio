@@ -594,6 +594,8 @@ async def test_two_calls_of_one_request_are_run_in_order_each_with_its_result(
 async def test_a_fifth_call_of_one_request_is_not_run_and_says_so(
     started: Any, lineup: Any
 ) -> None:
+    """The model is told why and how many it may make, in the words measured; the call's
+    part, streamed and kept, says why alone, as a person is shown it (ADR 0072)."""
     look_up = LookUp()
     calls = [calling("look_up", {"word": f"w{n}"}, id=f"call_{n}") for n in range(5)]
     model = lineup.add("standard", *calls, CALLED, later=[[TextDelta(WORDS), ANSWERED]])
@@ -607,11 +609,20 @@ async def test_a_fifth_call_of_one_request_is_not_run_and_says_so(
     assert answering.TOO_MANY_AT_ONCE == (
         "Too many calls at once: this one wasn't run. Call at most 4 tools at a time."
     )
+    shown = "Too many calls at once: this one wasn't run."
     assert tool_chunks(response)[-1] == {
         "type": "tool-output-error",
         "toolCallId": "call-4",
-        "errorText": answering.TOO_MANY_AT_ONCE,
+        "errorText": shown,
         "dynamic": True,
+    }
+    assert (await chat.read())["messages"][1]["parts"][4] == {
+        "type": "dynamic-tool",
+        "toolCallId": "call-4",
+        "toolName": "look_up",
+        "state": "output-error",
+        "input": {"word": "w4"},
+        "errorText": shown,
     }
     assert turn_of(response)["status"] == "completed"
 
@@ -1338,6 +1349,62 @@ async def test_a_call_of_search_web_tells_the_model_the_results_and_keeps_their_
         "state": "output-available",
         "input": {"query": " velora\n saddles "},
         "output": SHOWN_OF_THE_SHOP,
+    }
+    assert turn_of(response)["status"] == "completed"
+
+
+@pytest.mark.parametrize(
+    ("answered", "told", "shown"),
+    [
+        pytest.param(
+            json_answer(found([], [("duckduckgo", "CAPTCHA")])),
+            "The search engines aren't answering now. Say that you couldn't search, and answer"
+            " from what you know if you can.",
+            "The search engines aren't answering now.",
+            id="no engine",
+        ),
+        pytest.param(
+            json_answer(found(SHOP), 403),
+            "The web search isn't answering now. Say that you couldn't search, and answer from"
+            " what you know if you can.",
+            "The web search isn't answering now.",
+            id="not a search",
+        ),
+    ],
+)
+async def test_a_failed_search_tells_the_model_what_to_answer_and_keeps_a_persons_sentence(
+    started: Any, lineup: Any, answered: Any, told: str, shown: str
+) -> None:
+    """Through the shipped tools: the model's next request holds the whole sentence that
+    was measured, the words that tell it what to answer among them; the call's part,
+    streamed and kept, the sentence a person is shown, without them (ADR 0072)."""
+    model = lineup.add(
+        "standard",
+        calling("search_web", {"query": "velora saddles"}),
+        CALLED,
+        later=[[TextDelta(WORDS), ANSWERED]],
+    )
+    transport = Answering(answered)
+    searcher = Searcher("http://searxng:8080", transport=lambda: transport)
+    fetcher = Fetcher(resolve=Names(), transport=no_way_out)
+    chat = await started(lineup.catalog(), *tools.shipped(fetcher, searcher))
+
+    response = await chat.ask("Which saddles does Velora sell?")
+
+    assert model.requests[1].messages[-1] == ToolResult("call_1", "search_web", told)
+    assert tool_chunks(response)[-1] == {
+        "type": "tool-output-error",
+        "toolCallId": "call-0",
+        "errorText": shown,
+        "dynamic": True,
+    }
+    assert (await chat.read())["messages"][1]["parts"][0] == {
+        "type": "dynamic-tool",
+        "toolCallId": "call-0",
+        "toolName": "search_web",
+        "state": "output-error",
+        "input": {"query": "velora saddles"},
+        "errorText": shown,
     }
     assert turn_of(response)["status"] == "completed"
 

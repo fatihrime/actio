@@ -25,6 +25,9 @@ import { ApiProblem, deleteDocument, uploadDocument } from "@/lib/api/client";
 import type { DocumentList, UploadedDocument } from "@/lib/api/client";
 import { newId } from "@/lib/ids";
 
+import { documentsOf } from "./messages";
+import type { ChatMessage } from "./messages";
+
 /** How many files one question brings at the most: the API's own number, which
  * `tests/contract/limits.test.ts` holds this to. */
 export const ATTACHED_AT_MOST = 10;
@@ -241,6 +244,22 @@ export function brought(
     ...own,
     ...carried.slice(0, Math.max(0, ATTACHED_AT_MOST - own.length)),
   ];
+}
+
+/** Whether the conversation has documents, as far as the page knows: a question of
+ * `messages`, all of them and not those drawn alone, brought some, or the box holds a
+ * file, `rows`, whatever becomes of it. Its answers are written from the documents
+ * attached on their branch, and the API offers a turn shown passages of them no tools
+ * (ADR 0068): so the page's switch for tools shows off, and the page asks for none, so
+ * that what it says is what happens (ADR 0072). */
+export function hasDocuments(
+  messages: readonly ChatMessage[],
+  rows: readonly Attached[],
+): boolean {
+  return (
+    rows.length > 0 ||
+    messages.some((message) => documentsOf(message).length > 0)
+  );
 }
 
 /** `rows`, and after them a row for each of `files`, in their order, each made with a

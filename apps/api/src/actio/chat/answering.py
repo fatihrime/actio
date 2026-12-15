@@ -44,11 +44,13 @@ stands in in the middle of a loop, and its failure is the turn's. A call is a pa
 answer (`actio.chat.parts`), said when its event comes and when it has run; what a tool
 gave or raised is what its model is told, made storable and cut at `TOLD_AT_MOST`, and
 a call that wasn't run tells it why: a tool the chat hasn't got, arguments that can't be
-kept, one call too many, a tool too slow, a tool that failed. A call still waiting when
-the turn ends is `output-error`, "It didn't finish.", in what is kept and in what is
-streamed. Its provider's refusal of an answer for its use of tools, where the request
-offered them, fails the turn as `tool_call_failed`; the usage limit reached before a
-later request, as `usage_limit`: both counted all the same.
+kept, one call too many, a tool too slow, a tool that failed. The call's part keeps, and
+the stream says, why in the words a person is shown, which say nothing of what a
+sentence tells the model to do next (ADR 0072). A call still waiting when the turn ends
+is `output-error`, "It didn't finish.", in what is kept and in what is streamed. Its
+provider's refusal of an answer for its use of tools, where the request offered them,
+fails the turn as `tool_call_failed`; the usage limit reached before a later request, as
+`usage_limit`: both counted all the same.
 
 What the calls of a request gave is fitted to what its model's room has left before the
 next request is made (`_fitted`, ADR 0068, revision of 2026-12-14): `ANSWER_ROOM` is kept
@@ -234,8 +236,8 @@ EXPLANATIONS = {
     "model_too_slow": "The model took too long, and wrote no answer.",
     "model_error": "The model's server failed.",
     TOOL_NOT_OFFERED: (
-        "The model tried to use a tool, such as a web search, which this chat doesn't have. "
-        "Try again, or ask in other words."
+        "The model tried to use a tool, such as a web search, which it wasn't offered for this"
+        " answer. Try again, or ask in other words."
     ),
     TOOL_CALL_FAILED: (
         "The model tried to use a tool, and its server refused the call. "
@@ -286,6 +288,11 @@ TOO_MANY_AT_ONCE = (
     f"Too many calls at once: this one wasn't run. Call at most {CALLS_AT_ONCE} tools at a time."
 )
 """What a model is told of a call after the first `CALLS_AT_ONCE` of one request."""
+
+TOO_MANY_AT_ONCE_SHOWN = "Too many calls at once: this one wasn't run."
+"""What a person is shown of the same call: `TOO_MANY_AT_ONCE` without the words that tell
+the model how to call (ADR 0072). Every other sentence of a call that wasn't run is shown
+as it is told."""
 
 TOO_SLOW = "The tool took too long, and was stopped."
 """What a model is told of a call whose tool ran past `RUN_FOR_AT_MOST`."""
@@ -504,7 +511,8 @@ class CallAnswered:
 
 @dataclass(frozen=True, slots=True)
 class CallFailed:
-    """A call wasn't run, or its tool couldn't do what was asked: `said` says why."""
+    """A call wasn't run, or its tool couldn't do what was asked: `said` says why, in the
+    words a person is shown, which may be fewer than its model was told (ADR 0072)."""
 
     id: str
     said: str
@@ -622,7 +630,7 @@ class Answer:
 
     def failed(self, call_id: str, said: str) -> CallFailed:
         """The call `call_id` wasn't run, or its tool couldn't do what was asked: `said`
-        says why."""
+        says why, in the words a person is shown, which the part keeps."""
         place, part = self._calling(call_id)
         self._parts[place] = CallFailedPart(
             tool_call_id=call_id, tool_name=part.tool_name, input=part.input, error_text=said
@@ -1164,9 +1172,11 @@ async def _run_calls(
     hand_on: Callable[[Sequence[Step]], Awaitable[None]],
 ) -> list[ToolResult]:
     """Run the calls of `request`, in the order made, one after another, and say how each
-    ended, in its part and to the readers. Returns what the model is told of each, by its
-    own id and name, in that order. Each tool's run can be halted: the call stays waiting,
-    and the turn ends."""
+    ended, in its part and to the readers, in the words a person is shown. Returns what
+    the model is told of each, by its own id and name, in that order: for a call that
+    wasn't run, the same sentence, but for one too many (`TOO_MANY_AT_ONCE`, shown as
+    `TOO_MANY_AT_ONCE_SHOWN`). Each tool's run can be halted: the call stays waiting, and
+    the turn ends."""
     numbers = [
         part.tool_call_id
         for part in collected.written
@@ -1178,7 +1188,7 @@ async def _run_calls(
         tool = toolbox.get(call.name)
         step: CallAnswered | CallFailed
         if place >= CALLS_AT_ONCE:
-            told, step = TOO_MANY_AT_ONCE, collected.failed(call_id, TOO_MANY_AT_ONCE)
+            told, step = TOO_MANY_AT_ONCE, collected.failed(call_id, TOO_MANY_AT_ONCE_SHOWN)
         elif given is None:
             told, step = UNREADABLE, collected.failed(call_id, UNREADABLE)
         elif tool is None:
@@ -1201,7 +1211,10 @@ async def _run(
 ) -> tuple[str, CallAnswered | CallFailed]:
     """Run one call's tool with its arguments, given `RUN_FOR_AT_MOST`, at the moment it
     starts, and say how it ended in the call's part: what its model is told, and the
-    step. A cancellation, a halt's among them, passes through as it came."""
+    step. A tool's own error tells the model what it says (`ToolError.said`), and the
+    part keeps, and the step streams, what a person is shown of it (`ToolError.shown`),
+    each made storable and cut as a result is. A cancellation, a halt's among them,
+    passes through as it came."""
     try:
         with anyio.move_on_after(RUN_FOR_AT_MOST.total_seconds()) as timed:
             ran = await tool.run(given, now=clock())
@@ -1210,8 +1223,7 @@ async def _run(
         told = _told(ran.told)
         shown: dict[str, Any] = storable_json(dict(ran.shown))
     except ToolError as error:
-        said = _told(error.said)
-        return said, collected.failed(call_id, said)
+        return _told(error.said), collected.failed(call_id, _told(error.shown))
     # Whatever else a tool raises is its failure, which the model is told of: never a
     # mistake that ends the turn.
     except Exception as error:  # noqa: BLE001

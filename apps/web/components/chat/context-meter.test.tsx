@@ -47,14 +47,15 @@ function meter(): HTMLElement | null {
   return screen.queryByRole("meter", { name: "Context" });
 }
 
-/** The meter's place: under the box, the composer's next sibling. */
+/** The meter's place: in the line under the box, the composer's next sibling, first, in
+ * the room the switch for tools leaves it there (ADR 0072). */
 function place(): HTMLElement {
   const form = screen.getByLabelText("Message").closest("form");
-  const after = form?.nextElementSibling;
-  if (!(after instanceof HTMLElement)) {
+  const at = form?.nextElementSibling?.firstElementChild?.firstElementChild;
+  if (!(at instanceof HTMLElement)) {
     throw new Error("nothing stands under the box");
   }
-  return after;
+  return at;
 }
 
 /** What a person reads beside the meter: the words a screen reader isn't told, since

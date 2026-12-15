@@ -18,7 +18,7 @@ import { Notice, NoticeButton } from "@/components/notice";
 import { LimitReached, UsagePassed } from "@/components/usage/limit";
 import { ApiProblem, cancelTurn, getConversation } from "@/lib/api/client";
 import type { Conversation, Model, ModelTitle, Turn } from "@/lib/api/client";
-import { brought, useAttached } from "@/lib/chat/attached";
+import { brought, hasDocuments, useAttached } from "@/lib/chat/attached";
 import type { Attached } from "@/lib/chat/attached";
 import { contextFill } from "@/lib/chat/context";
 import {
@@ -54,9 +54,11 @@ import { useFollow } from "./follow";
 import { fetchRenderer, Message, ModelsOnOffer, Waiting } from "./message";
 import { RefusedForNow } from "./refused-for-now";
 import { useSettled } from "./settled";
+import { ToolsSwitch } from "./tools-switch";
 
 const SETUP_GUIDE = "https://fatihrime.github.io/actio/getting-started/#models";
 const THINKING_KEY = "actio.thinking";
+const TOOLS_KEY = "actio.tools";
 
 /** How often to look whether an answer that is being written, and that this page
  * couldn't read along with, is done. */
@@ -190,6 +192,11 @@ async function readConversation(id: string): Promise<Conversation | null> {
  * it is chosen, and the question waits until every one is ready, and names them. They
  * go with the question, as its words do, and come back with them where the server
  * hasn't got it (ADR 0061).
+ *
+ * A question asks for the chat's tools where the switch in the line under the box says
+ * so (`ToolsSwitch`, ADR 0072): there while the model that answers can be asked for
+ * them, and off, saying why, while the conversation has documents, whose answers the
+ * API writes without tools.
  */
 export function Chat({
   id,
@@ -334,6 +341,9 @@ export function Chat({
   // notice of the break is no longer true.
   const [brokeOff, setBrokeOff] = useState<unknown>(null);
   const [thinking, setThinking] = useStoredSwitch(THINKING_KEY);
+  // Whether a question asks for the chat's tools: this browser's, as the switch for
+  // reasoning is, one for every conversation (ADR 0072).
+  const [tools, setTools] = useStoredSwitch(TOOLS_KEY);
 
   // The question last sent, until the server is known to have it: a refused
   // question's words go back into the box, and its files with them. Of those, the one
@@ -814,12 +824,20 @@ export function Chat({
       ? model
       : null;
 
-  // What a question names now: "Try again" asks as a new question would.
+  // Whether the conversation has documents, its questions' or the box's: the switch for
+  // tools then shows off, and a question asks for none, since the API offers none to a
+  // turn shown passages. What the switch says is what happens (ADR 0072).
+  const documented = hasDocuments(messages, attaching.rows);
+
+  // What a question names now: "Try again" asks as a new question would. The tools only
+  // where the switch shows on.
   function options(): TurnOptions {
     const reasoning = thinking && model?.thinking === true;
-    return named === null
-      ? { thinking: reasoning }
-      : { thinking: reasoning, model: named };
+    const asked: TurnOptions =
+      tools && model?.tools === true && !documented
+        ? { thinking: reasoning, tools: true }
+        : { thinking: reasoning };
+    return named === null ? asked : { ...asked, model: named };
   }
 
   // Once the server has the conversation, it gets its address: in the very commit that
@@ -1218,8 +1236,23 @@ export function Chat({
             files={attaching}
           />
           {/* Under the box, and not in its row, which a narrow window leaves no room
-            in. Its place is there from the first render, with a figure or without. */}
-          <ContextMeter fill={contextFill(messages, open, model, models)} />
+              in: one line, one line high from the first render, with a figure or
+              without. How full the model's window is, in the room the switch for tools
+              leaves it, which goes by its own room; and at the line's right end that
+              switch, while the model that answers can be asked for tools, which never
+              gives way. Nothing else on the page moves when it comes or goes. */}
+          <div className="flex h-4 items-center gap-3">
+            <div className="min-w-0 flex-1">
+              <ContextMeter fill={contextFill(messages, open, model, models)} />
+            </div>
+            {model?.tools === true && (
+              <ToolsSwitch
+                on={tools}
+                set={setTools}
+                withDocuments={documented}
+              />
+            )}
+          </div>
         </div>
       </div>
     </ModelsOnOffer>

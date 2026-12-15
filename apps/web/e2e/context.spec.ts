@@ -26,9 +26,12 @@ function meterOf(page: Page): Locator {
   return page.getByRole("meter", { name: "Context" });
 }
 
-/** The meter's place: under the box, with a figure in it or none. */
+/** The meter's place: in the line under the box, first, in the room the switch for
+ * tools leaves it there (ADR 0072), with a figure in it or none. */
 function placeOf(chat: Chat): Locator {
-  return chat.box.locator("xpath=ancestor::form[1]/following-sibling::*[1]");
+  return chat.box.locator(
+    "xpath=ancestor::form[1]/following-sibling::*[1]/*[1]/*[1]",
+  );
 }
 
 /** The words beside the meter, as a person sees them: a screen reader is told the
@@ -166,9 +169,10 @@ test("in a window 320 px wide the line is one line, as high as in a wide one, an
   expect(await fits()).toBe(true);
 
   // What the line says goes by the room it has itself. With the list beside the chat,
-  // a window 768 px wide leaves it room for the tokens, and a wide window for all of it.
+  // and the switch for tools beside the meter, a window 900 px wide leaves it room for
+  // the tokens, and a wide window for all of it.
   for (const [width, said] of [
-    [768, `^9\\d% full · [\\d,]+ of ${WINDOW} tokens$`],
+    [900, `^9\\d% full · [\\d,]+ of ${WINDOW} tokens$`],
     [
       1280,
       `^9\\d% full · [\\d,]+ of ${WINDOW} tokens · start a new chat soon$`,

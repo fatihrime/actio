@@ -1,5 +1,5 @@
-// A model that tried to use a tool, which the chat doesn't have: the turn fails in words
-// of its own, and what the model wrote is counted all the same (ADR 0037, revision of
+// A model that tried to use a tool, which it wasn't offered: the turn fails in words of its
+// own, and what the model wrote is counted all the same (ADR 0037, revision of
 // 2026-12-03). What only the whole stack shows: the refusal as a provider streams it,
 // read by the real model client after the model's words, the turn's record and its row
 // of the usage ledger, and the page's notice, the line of what the answer took and the
@@ -19,7 +19,7 @@ const ECHO = `Echo: ${QUESTION}`;
 /** What the page says of the turn: the failure's words, and that the server counted
  * what the model wrote. */
 const SAID =
-  "The model tried to use a tool, such as a web search, which this chat doesn't have. Try again, or ask in other words. What the model wrote was counted against your usage.";
+  "The model tried to use a tool, such as a web search, which it wasn't offered for this answer. Try again, or ask in other words. What the model wrote was counted against your usage.";
 
 test("a model that tried to use a tool says so, under its words, with what they cost, also after a reload", async ({
   chat,

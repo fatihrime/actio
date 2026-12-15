@@ -134,7 +134,8 @@ function matches(route: string, call: Call): boolean {
 }
 
 /** Replace `fetch` with a fake API for the running test. It starts with a guest
- * session, one model that is ready and can reason, no conversations, and nothing used
+ * session, one model that is ready, can reason and can be asked for the chat's tools,
+ * no conversations, and nothing used
  * of the usage limits: what a working installation answers a first visit. A model the
  * page asks to have loaded ahead has nothing to load. An account has no API keys, and
  * its plan allows none, as the shipped plans give accounts. The guest keeps no
@@ -413,6 +414,9 @@ export function model(changes: Partial<Model> = {}): Model {
     then: [],
     status: "ready",
     thinking: true,
+    // A question to it can ask for the chat's tools: a test of one that can't says
+    // `tools: false`.
+    tools: true,
     asked_first: null,
     // Nothing in the way of the shortest question to it: it doesn't keep failing, and
     // it isn't at its provider's limit.

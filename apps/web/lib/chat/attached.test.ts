@@ -1,6 +1,7 @@
 // The files attached to a question, as plain values: what each row says, which keep the
-// question from being sent, what a choice and a look make of the rows, and what a screen
-// reader is told. What the page does with them is components/chat/attached.test.tsx's.
+// question from being sent, what a choice and a look make of the rows, what a screen
+// reader is told, and whether the conversation has documents. What the page does with
+// them is components/chat/attached.test.tsx's.
 import { describe, expect, it } from "vitest";
 
 import { ApiProblem } from "@/lib/api/client";
@@ -15,6 +16,7 @@ import {
   conditionOf,
   deletable,
   followed,
+  hasDocuments,
   idsOf,
   LOOK_EVERY_MS,
   refusalOf,
@@ -23,6 +25,7 @@ import {
   withChosen,
 } from "./attached";
 import type { Attached, Refusal, Stage } from "./attached";
+import type { ChatMessage } from "./messages";
 
 const A = "01900000-0000-7000-8000-0000000000d1";
 const B = "01900000-0000-7000-8000-0000000000d2";
@@ -479,6 +482,54 @@ describe("brought", () => {
     ]);
     expect(brought([], earlier(12))).toHaveLength(ATTACHED_AT_MOST);
   });
+});
+
+describe("hasDocuments", () => {
+  /** A message of the conversation, as the page holds it: a question that brought
+   * `documents`, or an answer. */
+  function said(
+    id: string,
+    role: "user" | "assistant",
+    documents: UploadedDocument[] = [],
+  ): ChatMessage {
+    return {
+      id,
+      role,
+      metadata: role === "user" ? { documents } : { turn: null },
+      parts: [{ type: "text", text: "Words." }],
+    };
+  }
+
+  const MANUAL = uploaded(A, "manual.md", { state: "ready" });
+
+  it("says no of a conversation none of whose questions brought any, with no file in the box", () => {
+    expect(hasDocuments([], [])).toBe(false);
+    expect(
+      hasDocuments([said("q1", "user"), said("a1", "assistant")], []),
+    ).toBe(false);
+  });
+
+  it("says yes where a question brought some, whichever it is: the first of many, long before the last", () => {
+    const messages = [
+      said("q1", "user", [MANUAL]),
+      ...Array.from({ length: 40 }, (_, at) =>
+        said(`m${String(at)}`, at % 2 === 0 ? "assistant" : "user"),
+      ),
+    ];
+
+    expect(hasDocuments(messages, [])).toBe(true);
+  });
+
+  it.each([
+    ["is coming", row("a", { is: "queued", file: file("a.md") })],
+    ["is ready", kept("a", A, { state: "ready" })],
+    ["will never be sent", refused("a", { why: "too-large", bytesAtMost: 10 })],
+  ])(
+    "says yes where the box holds a file, whatever becomes of it: one that %s",
+    (_, attached) => {
+      expect(hasDocuments([said("q1", "user")], [attached])).toBe(true);
+    },
+  );
 });
 
 describe("idsOf and conditionOf", () => {

@@ -57,13 +57,16 @@ from actio.chat.tools import (
     FOUND_BY_AT_LEAST,
     LEAD_AT_MOST,
     NO_ADDRESS,
+    NO_ADDRESS_SHOWN,
     NO_QUERY,
+    NO_QUERY_SHOWN,
     NO_RESULTS,
     NO_WORDS,
     NOT_FETCHED,
     NOT_FOUND,
     NOT_FOUND_AFTER,
     NOT_SEARCHED,
+    NOT_SEARCHED_SHOWN,
     NOT_TEXT,
     PAGE_CHARACTERS_AT_MOST,
     PAGE_CUT,
@@ -101,6 +104,21 @@ NO_SUCH_ZONE = (
 
 async def told(arguments: dict[str, Any]) -> Ran:
     return await CurrentTime().run(arguments, now=NOW)
+
+
+def test_a_tools_error_is_shown_to_a_person_as_it_is_told_unless_it_says_otherwise() -> None:
+    """Two sentences where the tool gives two: what its model is told, and what a person
+    is shown; one where it gives one, for both. The error's text is what the model is
+    told, as before."""
+    alike = ToolError("No word is called that.")
+    apart = ToolError("No word is called that. Name another.", "No word is called that.")
+
+    assert (alike.said, alike.shown) == ("No word is called that.", "No word is called that.")
+    assert (apart.said, apart.shown) == (
+        "No word is called that. Name another.",
+        "No word is called that.",
+    )
+    assert str(apart) == "No word is called that. Name another."
 
 
 def test_the_shipped_toolbox_holds_current_time_and_read_page_in_that_order() -> None:
@@ -230,11 +248,13 @@ async def test_current_time_says_the_time_now_in_a_zone_named_by_its_iana_name(
 )
 async def test_current_time_says_its_own_sentence_of_a_zone_it_cant_take(zone: Any) -> None:
     """Whatever `zoneinfo` raised, or the zone being no string: the one sentence, which
-    repeats nothing of what the model wrote."""
+    repeats nothing of what the model wrote; and a person is shown its first sentence
+    alone, without the one that tells the model how to call again."""
     with pytest.raises(ToolError) as refused:
         await told({"timezone": zone})
 
     assert refused.value.said == NO_SUCH_ZONE == tools.NO_SUCH_ZONE
+    assert refused.value.shown == "No time zone is called that." == tools.NO_SUCH_ZONE_SHOWN
 
 
 # --- read_page --------------------------------------------------------------------------
@@ -397,6 +417,8 @@ async def test_a_call_without_an_address_is_told_how_to_give_one(arguments: dict
 
     assert refused.said == NO_ADDRESS
     assert NO_ADDRESS == "Give the page's address as url, such as https://example.com/page."
+    # A person is shown no words that tell the model how to call.
+    assert refused.shown == NO_ADDRESS_SHOWN == "The model named no address."
 
 
 def test_every_kind_that_isnt_fetched_has_a_sentence_of_its_own() -> None:
@@ -449,6 +471,8 @@ async def test_an_address_that_isnt_fetched_is_said_by_the_sentence_of_its_kind(
         refused = await refusal(tool, {"url": url})
 
     assert refused.said == NOT_FETCHED[why]
+    # It tells the model nothing to do: a person is shown it as it is.
+    assert refused.shown == refused.said
 
 
 def test_read_pages_bounds_are_the_numbers_that_were_decided() -> None:
@@ -474,6 +498,7 @@ async def test_an_answer_with_an_error_is_said_by_its_status(status: int) -> Non
         refused.said
         == f"The site answered with an error, status {status}, in the place of the page."
     )
+    assert refused.shown == refused.said
 
 
 @pytest.mark.parametrize("content_type", ["application/pdf", "image/png", None])
@@ -483,6 +508,7 @@ async def test_a_body_of_a_kind_that_isnt_read_is_said_so(content_type: str | No
 
     assert refused.said == NOT_TEXT
     assert NOT_TEXT == "That address holds no page of text: only HTML and plain text are read."
+    assert refused.shown == refused.said
 
 
 @pytest.mark.parametrize(
@@ -501,6 +527,7 @@ async def test_a_page_of_no_words_is_said_so(body: str, content_type: str) -> No
     assert NO_WORDS == (
         "The page holds no text that could be read: it may need JavaScript, which isn't run."
     )
+    assert refused.shown == refused.said
 
 
 # --- The cut ----------------------------------------------------------------------------
@@ -1502,6 +1529,19 @@ def test_every_kind_of_search_that_gave_nothing_has_a_sentence_of_its_own() -> N
     }
 
 
+def test_every_kind_of_search_that_gave_nothing_is_shown_to_a_person_without_the_models_words() -> (
+    None
+):
+    """Its first sentence alone, to the character: the second tells the model what to
+    answer, which a person under the answer has no use for."""
+    assert set(NOT_SEARCHED_SHOWN) == set(searching.Why)
+    assert NOT_SEARCHED_SHOWN == {
+        searching.Why.AWAY: "The web search isn't answering now.",
+        searching.Why.NOT_A_SEARCH: "The web search isn't answering now.",
+        searching.Why.NO_ENGINE: "The search engines aren't answering now.",
+    }
+
+
 NOT_SEARCHED_BY: dict[searching.Why, Callable[[], Any]] = {
     searching.Why.AWAY: lambda: httpx2.ConnectError(f"can't reach {MARK}"),
     searching.Why.NOT_A_SEARCH: lambda: json_answer(found(SHOP), 403),
@@ -1516,13 +1556,15 @@ async def test_a_search_that_gave_nothing_is_said_by_the_sentence_of_its_kind_qu
     why: searching.Why,
 ) -> None:
     """Neither the query nor anything that came, in the error's text, its trace or
-    anything chained to it."""
+    anything chained to it, nor in what a person is shown of it."""
     tool, _ = search_tool(NOT_SEARCHED_BY[why]())
 
     refused = await search_refused(tool, {"query": f"{MARK} velora"})
 
     assert refused.said == NOT_SEARCHED[why]
+    assert refused.shown == NOT_SEARCHED_SHOWN[why]
     assert MARK not in said(refused)
+    assert MARK not in refused.shown
 
 
 @pytest.mark.parametrize(
@@ -1543,6 +1585,8 @@ async def test_a_call_without_a_query_is_told_how_to_give_one(arguments: dict[st
     refused = await search_refused(tool, arguments)
 
     assert refused.said == NO_QUERY == "Give what to search for as query."
+    # A person is shown no words that tell the model how to call.
+    assert refused.shown == NO_QUERY_SHOWN == "The model named nothing to search for."
     assert transport.asked == []
 
 

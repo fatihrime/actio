@@ -66,7 +66,7 @@ const STOOD_IN_FILLED_EMPTY =
  * what the page says of it: then, where the server counted it all the same, more. */
 const TOOL_NOT_OFFERED = "tool_not_offered";
 const NO_TOOLS =
-  "The model tried to use a tool, such as a web search, which this chat doesn't have. Try again, or ask in other words.";
+  "The model tried to use a tool, such as a web search, which it wasn't offered for this answer. Try again, or ask in other words.";
 const COUNTED = "What the model wrote was counted against your usage.";
 
 /** The recorded answer as a model left it that thought and wrote no words, of `by`. */

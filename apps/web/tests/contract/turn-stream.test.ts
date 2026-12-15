@@ -536,7 +536,7 @@ describe("a recorded turn, read by the ai package", () => {
     const { states, errors } = await replay("tool_not_offered.sse");
 
     expect(errors).toEqual([
-      "The model tried to use a tool, such as a web search, which this chat doesn't have. Try again, or ask in other words. What the model wrote was counted against your usage.",
+      "The model tried to use a tool, such as a web search, which it wasn't offered for this answer. Try again, or ask in other words. What the model wrote was counted against your usage.",
     ]);
     const message = last(states);
     expect(message.parts).toEqual([
@@ -563,7 +563,8 @@ describe("a recorded turn, read by the ai package", () => {
   it("keeps each call of the chat's tools as a part of its own, between the model's two steps, as the conversation's read keeps it", async () => {
     // Recorded with the shipped `current_time`, at the test's fixed clock: the fake
     // model thought, called it twice, for a zone there is none of and for Tokyo, and
-    // asked again with the results, echoed the last.
+    // asked again with the results, echoed the last. The call that failed keeps the
+    // sentence a person is shown, without what its model was told to do next.
     const { states, errors } = await replay("tools.sse");
 
     expect(errors).toEqual([]);
@@ -584,8 +585,7 @@ describe("a recorded turn, read by the ai package", () => {
         toolName: "current_time",
         state: "output-error",
         input: { timezone: "Mars/Olympus_Mons" },
-        errorText:
-          "No time zone is called that. Name one as Europe/Istanbul is named, or leave it out for UTC.",
+        errorText: "No time zone is called that.",
       },
       {
         type: "dynamic-tool",

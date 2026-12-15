@@ -30,18 +30,28 @@ interface Asked {
   /** The documents a new question brings, by their ids, in the order of its rows. Left
    * out, or none: the question brings none, and says nothing of them. */
   documents?: readonly string[];
+  /** Whether the model may use the chat's tools (ADR 0068). Left out, or false: the
+   * request says nothing of them. */
+  tools?: boolean;
 }
 
-/** The body to post to `/api/conversations/{id}/turns`. Without `tools`: the page asks
- * for none of the chat's tools yet, and its turns are as a turn that asks for none
- * (ADR 0068). */
+/** The body to post to `/api/conversations/{id}/turns`: the API's `TurnRequest`, whose
+ * `tools` the generated type requires, since it has a default, and which a request names
+ * only where it asks for them. */
+export type TurnBody = Omit<TurnRequest, "tools"> &
+  Partial<Pick<TurnRequest, "tools">>;
+
+/** The body to post to `/api/conversations/{id}/turns`. It names `tools` only when they
+ * are asked for: a request without them is the one the page sent before it had a switch
+ * for them, to the byte (ADR 0072). */
 export function turnRequest({
   messages,
   trigger,
   thinking,
   model,
   documents = [],
-}: Asked): Omit<TurnRequest, "tools"> {
+  tools = false,
+}: Asked): TurnBody {
   const question = messages.at(-1);
   if (question?.role !== "user") {
     throw new Error(
@@ -49,8 +59,12 @@ export function turnRequest({
     );
   }
   // The default model is asked for by naming none: which one that is, is the API's
-  // to say.
-  const how = model === undefined ? { thinking } : { thinking, model };
+  // to say. The tools, by naming them alone where they are asked for.
+  const how = {
+    thinking,
+    ...(model === undefined ? {} : { model }),
+    ...(tools ? { tools: true } : {}),
+  };
   if (trigger === "regenerate-message") {
     return { answer_to: question.id, ...how };
   }
@@ -77,6 +91,9 @@ export interface TurnOptions {
   model?: string;
   /** The documents a new question brings: another answer asked for brings none. */
   documents?: readonly string[];
+  /** Whether the model may use the chat's tools: another answer asked for asks as a new
+   * question would. */
+  tools?: boolean;
 }
 
 /** What a caller passes to the library's `resumeStream`, as its `metadata`: the turn
@@ -193,6 +210,7 @@ export function turnTransport(conversationId: string): Turns {
           thinking: options?.thinking === true,
           model: options?.model,
           documents: options?.documents,
+          tools: options?.tools === true,
         }),
       };
     },

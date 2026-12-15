@@ -170,8 +170,9 @@ const NOT_FINISHED = "It didn't finish.";
 function itemOf(call: Call): CallSaid {
   const { toolCallId: id, input } = call;
   if (call.state !== "output-available") {
-    // Its sentence, then why, as its tool said it: words for the model, which a person
-    // reads too. Its address is never a link here: it may be one inside the installation.
+    // Its sentence, then why, as the API keeps it for a person: without what its model
+    // was told to do next (ADR 0072). Its address is never a link here: it may be one
+    // inside the installation.
     const why = call.state === "output-error" ? call.errorText : NOT_FINISHED;
     return { id, said: sentence(couldNot(call), why), sources: [] };
   }

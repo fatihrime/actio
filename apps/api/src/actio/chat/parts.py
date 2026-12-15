@@ -83,13 +83,14 @@ class CalledPart(_ToolPart):
 
 class CallFailedPart(_ToolPart):
     """A call that wasn't run, or whose tool couldn't do what was asked: with the one
-    sentence that says why."""
+    sentence that says why, to a person."""
 
     state: Literal["output-error"] = "output-error"
     input: dict[str, Any]
     error_text: str = Field(alias="errorText")
-    """Why, in a sentence, the one its model was told, or "It didn't finish." for a call
-    its turn ended before."""
+    """Why, in a sentence for a person: the one its model was told, or one of its own
+    where that one tells the model what to do next (`ToolError.shown`, ADR 0072), or "It
+    didn't finish." for a call its turn ended before."""
 
 
 type ToolPart = Annotated[CallingPart | CalledPart | CallFailedPart, Field(discriminator="state")]

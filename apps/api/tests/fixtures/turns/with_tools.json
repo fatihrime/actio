@@ -41,7 +41,7 @@
           "input": {
             "timezone": "Mars/Olympus_Mons"
           },
-          "errorText": "No time zone is called that. Name one as Europe/Istanbul is named, or leave it out for UTC."
+          "errorText": "No time zone is called that."
         },
         {
           "type": "dynamic-tool",

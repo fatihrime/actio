@@ -205,7 +205,7 @@ describe("callsOf", () => {
       failed(
         "current_time",
         { timezone: "Mars/Olympus_Mons" },
-        "No time zone is called that. Name one as Europe/Istanbul is named, or leave it out for UTC.",
+        "No time zone is called that.",
         "call-1",
       ),
       ran(
@@ -222,7 +222,7 @@ describe("callsOf", () => {
       items: [
         {
           id: "call-1",
-          said: "Couldn't look at the time. No time zone is called that. Name one as Europe/Istanbul is named, or leave it out for UTC.",
+          said: "Couldn't look at the time. No time zone is called that.",
           sources: [],
         },
         { id: "call-2", said: "Looked at the time in Asia/Tokyo", sources: [] },

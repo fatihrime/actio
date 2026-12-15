@@ -58,10 +58,11 @@ PATIENCE_S = 5.0
 # pinned in test_answering.py; here it only has to come first.
 TODAY = context.for_model([], now=datetime(2026, 11, 10, 12, tzinfo=UTC))[0]
 TOOL = "tool_not_offered"
-"""The code of a turn whose model called a tool, which a turn never offers."""
+"""The code of a turn whose model called a tool, which a turn that doesn't ask for tools
+never offers."""
 NO_TOOLS = (
-    "The model tried to use a tool, such as a web search, which this chat doesn't have."
-    " Try again, or ask in other words."
+    "The model tried to use a tool, such as a web search, which it wasn't offered for this"
+    " answer. Try again, or ask in other words."
 )
 """What a turn's stream says of it."""
 COUNTED = "What the model wrote was counted against your usage."

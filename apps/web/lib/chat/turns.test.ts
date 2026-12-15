@@ -247,6 +247,72 @@ describe("turnRequest", () => {
     });
   });
 
+  it("asks for the chat's tools where they are asked for, for a new question and for another answer", () => {
+    const messages = [message("q1", "user", "What time is it in Tokyo?")];
+
+    const asked = turnRequest({
+      messages,
+      trigger: "submit-message",
+      thinking: false,
+      tools: true,
+    });
+    const again = turnRequest({
+      messages,
+      trigger: "regenerate-message",
+      thinking: false,
+      model: "local",
+      tools: true,
+    });
+
+    expect(asked).toEqual({
+      message: {
+        id: "q1",
+        parts: [{ type: "text", text: "What time is it in Tokyo?" }],
+      },
+      parent_id: null,
+      thinking: false,
+      tools: true,
+    });
+    expect(again).toEqual({
+      answer_to: "q1",
+      thinking: false,
+      model: "local",
+      tools: true,
+    });
+  });
+
+  it.each([
+    { how: "asked not to", tools: false },
+    { how: "not asked", tools: undefined },
+  ])(
+    "says nothing of tools where they are $how: the request is the one sent before the page had a switch for them, to the byte",
+    ({ tools }) => {
+      const messages = [message("q1", "user", "Why is the sky blue?")];
+
+      const asked = turnRequest({
+        messages,
+        trigger: "submit-message",
+        thinking: true,
+        model: "local",
+        tools,
+      });
+      const again = turnRequest({
+        messages,
+        trigger: "regenerate-message",
+        thinking: false,
+        tools,
+      });
+
+      // No member at all: one that is there and undefined would pass `toEqual`.
+      expect(JSON.stringify(asked)).toBe(
+        '{"message":{"id":"q1","parts":[{"type":"text","text":"Why is the sky blue?"}]},"parent_id":null,"thinking":true,"model":"local"}',
+      );
+      expect(JSON.stringify(again)).toBe('{"answer_to":"q1","thinking":false}');
+      expect(asked).not.toHaveProperty("tools");
+      expect(again).not.toHaveProperty("tools");
+    },
+  );
+
   it("refuses to ask for an answer to an answer", () => {
     expect(() =>
       turnRequest({

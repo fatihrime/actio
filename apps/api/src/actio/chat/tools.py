@@ -5,8 +5,11 @@ shown of it (`actio_llm.ToolSpec`), and one coroutine that runs it with the argu
 model gave and the moment it is run at, `now`, never the clock itself. It gives back two
 things (`Ran`): what the model is told, as text, and what is shown and kept of it, a
 small JSON object: what the page will draw, never the text the model read. A tool that
-can't do what was asked raises `ToolError`, which carries the one sentence the model is
-told, and the person shown: never what the model wrote.
+can't do what was asked raises `ToolError`, which carries the sentence the model is
+told, and the one a person is shown, the same where the tool gives no other: never what
+the model wrote. A sentence told to a model may hold words for it alone, as one that tells
+it what to do next; a person is then shown a sentence of their own, which says what
+happened and nothing of that (ADR 0072).
 
 The tools on offer are a `Toolbox`, by name, built once when the app is made, and handed
 to the routes as the catalog is (`actio.api.dependencies.Tools`), so that a test puts
@@ -37,12 +40,14 @@ from actio_llm import ToolSpec, tokens_in
 
 
 class ToolError(Exception):
-    """A tool couldn't do what it was asked: `said` is the one sentence the model is told
-    of it, and the person shown. Written by the tool, never quoting the call."""
+    """A tool couldn't do what it was asked: `said` is what the model is told of it, and
+    `shown` the one sentence a person is shown, `said` itself where none is given. Both
+    written by the tool, never quoting the call."""
 
-    def __init__(self, said: str) -> None:
+    def __init__(self, said: str, shown: str | None = None) -> None:
         super().__init__(said)
         self.said = said
+        self.shown = said if shown is None else shown
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,7 +104,12 @@ class Toolbox:
 NO_SUCH_ZONE = (
     "No time zone is called that. Name one as Europe/Istanbul is named, or leave it out for UTC."
 )
-"""What `current_time` says of a `timezone` it can't take: never what the model wrote."""
+"""What `current_time` tells its model of a `timezone` it can't take: never what the model
+wrote."""
+
+NO_SUCH_ZONE_SHOWN = "No time zone is called that."
+"""What a person is shown of the same call: `NO_SUCH_ZONE` without the words that tell the
+model how to call again."""
 
 
 class CurrentTime:
@@ -111,8 +121,8 @@ class CurrentTime:
     day (`actio.chat.context.instructions`), and shows `{"time":
     "2026-12-14T14:36:00+09:00", "timezone": "Asia/Tokyo"}`. A `timezone` left out, or
     empty, is UTC; one that is no string, or that `zoneinfo.ZoneInfo` doesn't take for
-    whatever reason, is its `ToolError`, `NO_SUCH_ZONE`. Any other member of the arguments
-    is passed over."""
+    whatever reason, is its `ToolError`, `NO_SUCH_ZONE`, shown to a person as
+    `NO_SUCH_ZONE_SHOWN`. Any other member of the arguments is passed over."""
 
     spec = ToolSpec(
         name="current_time",
@@ -148,14 +158,14 @@ def _zone(asked: object) -> tuple[str, tzinfo]:
     if asked is None or asked == "":
         return "UTC", UTC
     if not isinstance(asked, str):
-        raise ToolError(NO_SUCH_ZONE)
+        raise ToolError(NO_SUCH_ZONE, NO_SUCH_ZONE_SHOWN)
     try:
         return asked, ZoneInfo(asked)
     # For whatever reason: a key it can't find, one that is a folder, a path that leads
     # elsewhere, one too long for a file's name, a character no file's name holds. Each
     # is another kind, and each says the same to the model.
     except Exception:  # noqa: BLE001
-        raise ToolError(NO_SUCH_ZONE) from None
+        raise ToolError(NO_SUCH_ZONE, NO_SUCH_ZONE_SHOWN) from None
 
 
 def _offset(local: datetime) -> str:
@@ -227,7 +237,10 @@ addresses a person named, with this one 41 of 48, and asked to search it made ad
 up under each."""
 
 NO_ADDRESS = "Give the page's address as url, such as https://example.com/page."
-"""What `read_page` says of a call without an address it can take."""
+"""What `read_page` tells its model of a call without an address it can take."""
+
+NO_ADDRESS_SHOWN = "The model named no address."
+"""What a person is shown of the same call: no words that tell the model how to call."""
 
 NOT_FETCHED: Mapping[Why, str] = {
     Why.UNSUPPORTED: (
@@ -322,9 +335,10 @@ class ReadPage:
     past its start. And it shows `{"url": …, "title": …}`, the title `""` for none.
 
     What it can't do is its `ToolError`, each a constant sentence that quotes nothing of
-    the address or of the page, but a status's number and the cut's: `NO_ADDRESS`,
-    `NOT_FETCHED` by why, `ANSWERED_WITH_AN_ERROR`, `NOT_TEXT` and `NO_WORDS`. It writes
-    no log line, and reads no `now`."""
+    the address or of the page, but a status's number and the cut's: `NO_ADDRESS`, shown
+    to a person as `NO_ADDRESS_SHOWN`, `NOT_FETCHED` by why, `ANSWERED_WITH_AN_ERROR`,
+    `NOT_TEXT` and `NO_WORDS`, each of these shown as it is told. It writes no log line,
+    and reads no `now`."""
 
     spec = ToolSpec(
         name="read_page",
@@ -362,7 +376,7 @@ class ReadPage:
     async def run(self, arguments: Mapping[str, Any], *, now: datetime) -> Ran:  # noqa: ARG002 - a tool's, which this one doesn't read
         url = arguments.get("url")
         if not isinstance(url, str) or not url.strip():
-            raise ToolError(NO_ADDRESS)
+            raise ToolError(NO_ADDRESS, NO_ADDRESS_SHOWN)
         url = url.strip()
         if "://" not in url:
             url = f"https://{url}"
@@ -636,7 +650,10 @@ ordinary questions brought a call. Without "or something you don't know" and the
 sentence, 18 of the 24 brought the search."""
 
 NO_QUERY = "Give what to search for as query."
-"""What `search_web` says of a call without a query it can take."""
+"""What `search_web` tells its model of a call without a query it can take."""
+
+NO_QUERY_SHOWN = "The model named nothing to search for."
+"""What a person is shown of the same call: no words that tell the model how to call."""
 
 NO_RESULTS = "No results were found for that search."
 """What `search_web` tells the model of a search that found nothing: a result, not an
@@ -657,13 +674,22 @@ NOT_SEARCHED: Mapping[searching.Why, str] = {
         " from what you know if you can."
     ),
 }
-"""What `search_web` says of a search that gave no results for a reason, by why: one
-text a kind, which quotes nothing of the query or of what came, in the words that were
-measured (ADR 0070). Its second sentence is for the model, and a person who is shown a
-call's error reads it too. Told the first sentence alone, the shipped model said that
-the search couldn't be made in 6 of 13 answers, and in the others read a page it knew
-or made up, or answered as if a search had found nothing; told both, in 12 of 15, and
-it read no page."""
+"""What `search_web` tells its model of a search that gave no results for a reason, by
+why: one text a kind, which quotes nothing of the query or of what came, in the words
+that were measured (ADR 0070). Its second sentence is for the model alone: a person is
+shown the first (`NOT_SEARCHED_SHOWN`). Told the first sentence alone, the shipped model
+said that the search couldn't be made in 6 of 13 answers, and in the others read a page
+it knew or made up, or answered as if a search had found nothing; told both, in 12 of
+15, and it read no page."""
+
+NOT_SEARCHED_SHOWN: Mapping[searching.Why, str] = {
+    searching.Why.AWAY: "The web search isn't answering now.",
+    searching.Why.NOT_A_SEARCH: "The web search isn't answering now.",
+    searching.Why.NO_ENGINE: "The search engines aren't answering now.",
+}
+"""What a person is shown of the same search, by why: the first sentence of what its
+model is told (`NOT_SEARCHED`), without the one that tells the model what to answer (ADR
+0072)."""
 
 
 class SearchWeb:
@@ -679,8 +705,9 @@ class SearchWeb:
     "title": …}, …]}`: the excerpts never.
 
     What it can't do is its `ToolError`, each a constant sentence that quotes nothing of
-    the query or of what came: `NO_QUERY`, and `NOT_SEARCHED` by why. It writes no log
-    line, and reads no `now`."""
+    the query or of what came: `NO_QUERY`, and `NOT_SEARCHED` by why, shown to a person
+    as `NO_QUERY_SHOWN` and `NOT_SEARCHED_SHOWN`. It writes no log line, and reads no
+    `now`."""
 
     spec = ToolSpec(
         name="search_web",
@@ -706,14 +733,14 @@ class SearchWeb:
     async def run(self, arguments: Mapping[str, Any], *, now: datetime) -> Ran:  # noqa: ARG002 - a tool's, which this one doesn't read
         query = arguments.get("query")
         if not isinstance(query, str) or not query.strip():
-            raise ToolError(NO_QUERY)
+            raise ToolError(NO_QUERY, NO_QUERY_SHOWN)
         # No space at the cut's end: a query cut after a word's space would end in one.
         query = " ".join(query.split())[:QUERY_AT_MOST].rstrip()
         async with self._places:
             try:
                 results = await self._searcher.search(query)
             except NotSearchedError as error:
-                raise ToolError(NOT_SEARCHED[error.why]) from None
+                raise ToolError(NOT_SEARCHED[error.why], NOT_SEARCHED_SHOWN[error.why]) from None
         return _found(query, results)
 
 

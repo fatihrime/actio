@@ -452,8 +452,8 @@ export interface paths {
         /**
          * List Models
          * @description The models you can choose from, whether each can answer right now, by itself or
-         *     through a model asked in its place, what the shortest question to each would meet
-         *     right now, and what each costs.
+         *     through a model asked in its place, what a question to each can ask for, what the
+         *     shortest question to each would meet right now, and what each costs.
          *
          *     Each provider is asked at most every 15 seconds, so this can be fetched often.
          */
@@ -1438,7 +1438,7 @@ export interface components {
         /**
          * CallFailedPart
          * @description A call that wasn't run, or whose tool couldn't do what was asked: with the one
-         *     sentence that says why.
+         *     sentence that says why, to a person.
          */
         CallFailedPart: {
             /**
@@ -2593,6 +2593,18 @@ export interface components {
              *     while its server can't be asked.
              */
             thinking: boolean;
+            /**
+             * Tools
+             * @description Whether a question to it can ask for the chat's tools: whether this installation
+             *     has any, and, of itself and the models asked in its place, the first in that order
+             *     that can answer right now can call tools. That one says it also when another would be
+             *     given the question first (`asked_first`). While none of them can answer, whether it
+             *     can itself: false while its server can't be asked. A question that asks for tools of
+             *     a model that says false is asked without them, and never refused for it; and a
+             *     question whose model is shown passages of documents, as in a conversation that has
+             *     some, is asked without them, whatever this says.
+             */
+            tools: boolean;
             /**
              * Asked First
              * @description The `id` of the model the shortest question to it would be given to first, right

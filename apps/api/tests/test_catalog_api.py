@@ -19,6 +19,7 @@ from valkey.asyncio import Valkey
 import actio.app
 from actio import catalog as catalogs
 from actio.catalog import Budget, CatalogFile
+from actio.chat.tools import Toolbox
 from actio.core.budget import Bucket, Budgets
 from actio.core.ids import new_id
 from actio.core.resources import Resources, open_resources
@@ -65,12 +66,13 @@ max_output_tokens = 4096
 
 class Ollama:
     """Stands in for an Ollama server. `pulled` says which models it has; while `up` is
-    false it refuses connections."""
+    false it refuses connections. It describes each model it has by `capabilities`."""
 
-    def __init__(self) -> None:
+    def __init__(self, capabilities: tuple[str, ...] = ("completion", "tools", "thinking")) -> None:
         self.pulled: set[str] = set()
         self.up = True
         self.asked = 0
+        self.capabilities = list(capabilities)
         self.transport = httpx2.MockTransport(self._answer)
 
     def _answer(self, request: httpx2.Request) -> httpx2.Response:
@@ -80,7 +82,7 @@ class Ollama:
         name = json.loads(request.content)["model"]
         if name not in self.pulled:
             return httpx2.Response(404, json={"error": f"model '{name}' not found"})
-        return httpx2.Response(200, json={"capabilities": ["completion", "tools", "thinking"]})
+        return httpx2.Response(200, json={"capabilities": self.capabilities})
 
 
 def lab_serving(*models: str) -> httpx2.MockTransport:
@@ -114,6 +116,9 @@ async def test_the_models_on_offer_and_the_default(api: httpx.AsyncClient) -> No
                 "then": [],
                 "status": "ready",
                 "thinking": True,
+                # A server that speaks OpenAI's API is taken to have it call tools, and
+                # the app offers the shipped ones.
+                "tools": True,
                 # Nothing in its way: the shortest question to it is its own.
                 "asked_first": "standard",
                 "failing": False,
@@ -197,6 +202,94 @@ async def test_a_model_with_stand_ins_lists_them_and_can_answer_when_one_of_them
         standard["context_window"],
         standard["max_output_tokens"],
     ) == ("openai-compatible", "scripted-standard", 4096, 512)
+
+
+async def test_a_model_says_whether_a_question_to_it_can_ask_for_tools_as_its_server_says(
+    start_app: Any, settings: Settings, migrated: str, clock: Any
+) -> None:
+    """An Ollama model whose description has no `tools` can't call them, and one whose
+    description has them can; a model on a server that speaks OpenAI's API is taken to.
+    Neither can while it isn't ready."""
+    assert migrated
+    ollama = Ollama(capabilities=("completion", "thinking"))
+    ollama.pulled.add("qwen3.5:4b-q4_K_M")
+    transports = {"ollama": ollama.transport, "lab": lab_serving("big-one")}
+    async with catalogs.build(
+        TWO_SERVERS, ollama_url="http://ollama.internal:11434", transports=transports
+    ) as catalog:
+        browser = await start_app(settings, catalog=catalog)
+        await browser.post("/api/session/guest")
+
+        def tooled(body: dict[str, Any]) -> dict[str, bool]:
+            return {m["id"]: m["tools"] for m in body["models"]}
+
+        without = tooled((await browser.get("/api/models")).json())
+        ollama.capabilities.append("tools")
+        clock.advance(seconds=15)
+        with_them = tooled((await browser.get("/api/models")).json())
+        ollama.up = False
+        clock.advance(seconds=15)
+        away = tooled((await browser.get("/api/models")).json())
+
+    assert without == {"standard": False, "big": True}
+    assert with_them == {"standard": True, "big": True}
+    assert away == {"standard": False, "big": True}
+
+
+async def test_whether_a_question_can_ask_for_tools_is_the_first_ready_models_to_say(
+    start_app: Any, settings: Settings, migrated: str, lineup: Any, clock: Any
+) -> None:
+    """As whether it can ask for reasoning: of the model and those asked in its place,
+    the first that can answer now, also where another is given the question first, as
+    one that keeps failing; and with none of its chain ready, its own word, which is no
+    while it isn't ready."""
+    assert migrated
+    lineup.add("plain", tools=False)
+    lineup.add("tooled")
+    lineup.add("cant_first", state="unreachable", then=["plain", "tooled"])
+    lineup.add("can_first", state="unreachable", then=["tooled", "plain"])
+    lineup.add("failing", tools=False, then=["tooled"])
+    lineup.add("missing", state="missing")
+    lineup.add("away", state="unreachable", then=["missing"])
+    opened(lineup, "failing", clock)
+    browser = await guest_on(start_app, settings, lineup)
+
+    listed = {m["id"]: m for m in (await browser.get("/api/models")).json()["models"]}
+
+    assert {name: m["tools"] for name, m in listed.items()} == {
+        "plain": False,
+        "tooled": True,
+        "cant_first": False,
+        "can_first": True,
+        "failing": False,
+        "missing": False,
+        "away": False,
+    }
+    # Given to its stand-in first, which can call tools: its own word all the same.
+    assert listed["failing"]["asked_first"] == "tooled"
+
+
+async def test_no_model_can_be_asked_for_tools_where_the_installation_has_none(
+    start_app: Any, settings: Settings, migrated: str, lineup: Any
+) -> None:
+    """An empty toolbox offers no tools to any turn: the list says so of every model, the
+    ones that can call tools among them, which the shipped tools are offered to."""
+    assert migrated
+    lineup.add("standard")
+    lineup.add("second", state="unreachable", then=["standard"])
+    none = await start_app(settings, catalog=lineup.catalog(), toolbox=Toolbox())
+    shipped = await start_app(settings, catalog=lineup.catalog())
+    tooled: dict[str, dict[str, bool]] = {}
+
+    for name, browser in (("none", none), ("shipped", shipped)):
+        await browser.post("/api/session/guest")
+        body = (await browser.get("/api/models")).json()
+        tooled[name] = {m["id"]: m["tools"] for m in body["models"]}
+
+    assert tooled == {
+        "none": {"standard": False, "second": False},
+        "shipped": {"standard": True, "second": True},
+    }
 
 
 async def test_a_models_window_is_listed_as_its_room(
@@ -1056,6 +1149,25 @@ async def test_what_the_shortest_question_would_meet_is_described_member_by_memb
         assert members[name]["description"], name
     assert "shortest question" in members["asked_first"]["description"]
     assert "shortest question" in members["retry_after"]["description"]
+
+
+async def test_whether_a_question_can_ask_for_tools_is_described_with_what_it_never_does(
+    api: httpx.AsyncClient,
+) -> None:
+    """For a reader of the API: that a question asked for tools of a model that says no
+    is never refused for it, and that one whose model is shown passages of documents is
+    asked without them, whatever the list says."""
+    schemas = (await api.get("/api/openapi.json")).json()["components"]["schemas"]
+    model = schemas["ModelOut"]
+    tools = model["properties"]["tools"]
+
+    assert "tools" in model["required"]
+    assert tools["type"] == "boolean"
+    assert "never refused" in tools["description"]
+    # As the reader's text has it: the description's lines are joined by the document.
+    said = " ".join(tools["description"].split())
+    assert "shown passages of documents" in said
+    assert "is asked without them, whatever this says" in said
 
 
 async def test_a_models_price_and_each_of_its_numbers_are_described(

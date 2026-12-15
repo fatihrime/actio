@@ -1,5 +1,6 @@
-"""The parts of a turn that need no server: collecting an answer as it streams, naming
-what went wrong, choosing what a model is shown, and how much of its window that takes.
+"""The parts of a turn that need no server: collecting an answer as it streams, running a
+request's calls with tools of the test's own, naming what went wrong, choosing what a
+model is shown, and how much of its window that takes.
 And one that needs Postgres and Valkey: a turn's `answer` cancelled from outside, which
 records how it ended all the same."""
 
@@ -12,7 +13,9 @@ from datetime import UTC, datetime
 from typing import Any
 
 import anyio
+import httpx2
 import pytest
+from apps.api.tests.test_searching import Answering, found, json_answer
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from pydantic import ValidationError
@@ -20,7 +23,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from valkey.asyncio import Valkey
 
-from actio.chat import answering, context, turns
+from actio.chat import answering, context, tools, turns
 from actio.chat.answering import (
     Answer,
     Closed,
@@ -42,10 +45,13 @@ from actio.chat.parts import (
     from_stored,
     to_stored,
 )
+from actio.chat.tools import Ran, SearchWeb, Toolbox, ToolError
 from actio.chat.turns import Ending
+from actio.core import searching
 from actio.core.budget import Budgets
 from actio.core.database import create_engine, create_session_factory
 from actio.core.ids import new_id
+from actio.core.searching import Searcher
 from actio.identity import sessions
 from actio.knowledge.search import Found, Outline
 from actio.usage.limits import Account, Reserved, UsageLimits
@@ -69,6 +75,7 @@ from actio_llm import (
     TookTooLongError,
     ToolCall,
     ToolResult,
+    ToolSpec,
     ToolUseFailedError,
     UnsupportedFeatureError,
     UnsupportedServerError,
@@ -228,6 +235,121 @@ def test_a_call_still_waiting_when_its_turn_ends_didnt_finish() -> None:
     assert answer.unfinished() == []  # once
 
 
+class LookUp:
+    """A tool of the test's own that looks a word up."""
+
+    spec = ToolSpec(name="look_up", description="Says what a word means.", parameters={})
+
+    async def run(self, arguments: Any, *, now: datetime) -> Ran:  # noqa: ARG002 - a tool's
+        return Ran(f"A {arguments.get('word')} is a part of a bike.", {})
+
+
+async def calls_run(
+    toolbox: Toolbox, *calls: ToolCall
+) -> tuple[list[ToolResult], list[Any], list[Part]]:
+    """Run `calls` as the loop runs a request's calls: what each model is told, the steps
+    handed on to the readers, and the parts the answer keeps."""
+    collected = Answer()
+    for call in calls:
+        collected.call(call.name, dict(call.arguments))
+    request = answering._Request(RESERVED, begun=0, calls=list(calls))
+    handed: list[Any] = []
+
+    async def hand_on(steps: Any) -> None:
+        handed.extend(steps)
+
+    told = await answering._run_calls(
+        request, collected, toolbox, lambda: NOON, uuid.uuid4(), hand_on
+    )
+    return told, handed, collected.parts
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("why", list(searching.Why))
+async def test_a_failed_search_tells_its_model_the_whole_sentence_and_a_person_the_first(
+    why: searching.Why,
+) -> None:
+    """The model is told what was measured, to the character, the words that tell it what
+    to answer among them; the call's part, and the step its readers are handed, keep the
+    sentence a person is shown (ADR 0072)."""
+    away = httpx2.ConnectError("refused")
+    answers: dict[searching.Why, httpx2.Response | BaseException] = {
+        searching.Why.AWAY: away,
+        searching.Why.NOT_A_SEARCH: json_answer(found([]), 500),
+        searching.Why.NO_ENGINE: json_answer(found([], [("duckduckgo", "CAPTCHA")])),
+    }
+    transport = Answering(answers[why])
+    toolbox = Toolbox([SearchWeb(Searcher("http://searxng:8080", transport=lambda: transport))])
+
+    told, handed, parts = await calls_run(
+        toolbox, ToolCall("call_1", "search_web", {"query": "velora"})
+    )
+
+    assert told == [ToolResult("call_1", "search_web", tools.NOT_SEARCHED[why])]
+    assert tools.NOT_SEARCHED[why].endswith(
+        " Say that you couldn't search, and answer from what you know if you can."
+    )
+    assert handed == [answering.CallFailed("call-0", tools.NOT_SEARCHED_SHOWN[why])]
+    assert parts == [
+        CallFailedPart(
+            tool_call_id="call-0",
+            tool_name="search_web",
+            input={"query": "velora"},
+            error_text=tools.NOT_SEARCHED_SHOWN[why],
+        )
+    ]
+
+
+@pytest.mark.anyio
+async def test_a_call_past_the_ones_run_at_once_tells_its_model_how_many_and_a_person_less() -> (
+    None
+):
+    """The fifth call of a request isn't run: its model is told why and how many it may
+    make; its part and its step say why alone. The four before it run."""
+    calls = [ToolCall(f"call_{n}", "look_up", {"word": f"w{n}"}) for n in range(5)]
+
+    told, handed, parts = await calls_run(Toolbox([LookUp()]), *calls)
+
+    assert answering.CALLS_AT_ONCE == 4
+    assert told[:4] == [
+        ToolResult(f"call_{n}", "look_up", f"A w{n} is a part of a bike.") for n in range(4)
+    ]
+    assert told[4] == ToolResult("call_4", "look_up", answering.TOO_MANY_AT_ONCE)
+    assert answering.TOO_MANY_AT_ONCE == (
+        "Too many calls at once: this one wasn't run. Call at most 4 tools at a time."
+    )
+    assert answering.TOO_MANY_AT_ONCE_SHOWN == "Too many calls at once: this one wasn't run."
+    assert handed[4] == answering.CallFailed("call-4", answering.TOO_MANY_AT_ONCE_SHOWN)
+    assert parts[4] == CallFailedPart(
+        tool_call_id="call-4",
+        tool_name="look_up",
+        input={"word": "w4"},
+        error_text=answering.TOO_MANY_AT_ONCE_SHOWN,
+    )
+
+
+class Refusing:
+    """A tool that tells its model one thing and shows a person another, each a
+    character past a result's bound, and each beginning with what can't be stored."""
+
+    spec = ToolSpec(name="refuse", description="Refuses.", parameters={})
+
+    async def run(self, *_: Any, **__: Any) -> Ran:
+        raise ToolError("\x00" + "x" * 8_000, "\x00" + "y" * 8_000)
+
+
+@pytest.mark.anyio
+async def test_a_tools_two_sentences_are_each_made_storable_and_cut_as_a_result_is() -> None:
+    told, handed, parts = await calls_run(Toolbox([Refusing()]), ToolCall("call_1", "refuse", {}))
+
+    cut = "\n[The result was longer, and was cut here.]"
+    assert told == [ToolResult("call_1", "refuse", "�" + "x" * 7_999 + cut)]
+    assert handed == [answering.CallFailed("call-0", "�" + "y" * 7_999 + cut)]
+    assert [part.error_text for part in parts if isinstance(part, CallFailedPart)] == [
+        "�" + "y" * 7_999 + cut
+    ]
+
+
 @pytest.mark.parametrize(
     ("given", "told"),
     [
@@ -382,9 +504,11 @@ def test_every_code_a_turn_fails_with_has_words_for_a_person() -> None:
     assert set(answering.EXPLANATIONS) == codes
     assert all(said.endswith(".") for said in answering.EXPLANATIONS.values())
     assert answering.TOOL_NOT_OFFERED == "tool_not_offered"
+    # True whether the turn didn't ask for tools, had documents, or its model can't call
+    # them: a call fails a turn so only where none was offered (ADR 0072).
     assert answering.EXPLANATIONS["tool_not_offered"] == (
-        "The model tried to use a tool, such as a web search, which this chat doesn't have."
-        " Try again, or ask in other words."
+        "The model tried to use a tool, such as a web search, which it wasn't offered for"
+        " this answer. Try again, or ask in other words."
     )
     assert (answering.TOOL_CALL_FAILED, answering.TOO_MANY_STEPS, answering.USAGE_LIMIT) == (
         "tool_call_failed",
