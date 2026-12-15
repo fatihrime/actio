@@ -169,3 +169,97 @@ The thread gives its place back first now, once the system's resolver has return
 ### 2026-12-14: `read_page` is given the addresses a search found too
 
 The last item of "Known, and left", "A model asked to search makes addresses up", is what the chat's tool that searches the web answers ([ADR 0070](0070-the-chats-tool-that-searches-the-web-through-a-searxng-beside-actio.md)): a model is told the first results of its query, each with its title, its address and an excerpt, and its description says to read a result's page with `read_page`. So `read_page` is now also given addresses a search found, through the fetcher, as any address a model names: nothing of the tool, of its places or of its sentences changed. Its description is unchanged, to the character: "…It reads the one page: it doesn't search the web." is still true of this tool. Decision 6's paragraph, which said "no web search", no longer does; and decision 7's toolbox is `tools.shipped(fetcher, searcher)`, which holds `search_web` third where the installation's settings name its search: [ADR 0068](0068-a-turns-model-may-call-the-chats-tools-which-actio-runs.md), revision of this day.
+
+### 2026-12-14: a page is read past its cut, by a word looked for or from a character
+
+This revision ends the first half of the item of "Known, and left" "A page is read to its cut and no further, and its links aren't told": a model can have any part of a long page told, the one where a word it looks for stands, or the one from a character it reads on from, and the last line of a part says where the part stands and how to get another. The item's second half stays: a page's links are still not told.
+
+**What no longer holds:** under decision 2, "its one argument `url`", and under "Told", that a page is told from its start alone, with the last line quoted there, "[The page goes on, and the rest wasn't read: these are the first 7,312 of its 45,036 characters. …]"; and under "Decision", that the model is told "the page's first 7,500 characters or 2,000 tokens"; and, where decision 2 says that each sentence of an error is a constant "but for a status's number and the cut's two", that the cut's line has two numbers: it has four, and is no error's.
+
+**Decided:**
+
+- **Two more arguments, both optional,** after `url`, which alone stays required, described in the words that were measured:
+    - `find`, a string: "A word or a name to look for on a long page: the part of the page where it stands is given, in the place of the page's start.";
+    - `from`, an integer: "Where to read on from, in characters, when a page was cut: the number its last line gives. Leave it out to read from the start."
+- **How each is read,** before the fetch, neither ever an error, since a tool passes over what it doesn't know, and a model given a part it didn't ask for is told where that part stands:
+    - `find`: a string, its white space run together, cut at `FIND_AT_MOST`, 100, characters, a space at the cut's end taken off; anything that is no string, or nothing after that, is no `find`;
+    - `from`: a whole number of 0 or more, an `int` that is no `bool`, a `float` that is whole (`7414.0`), or a string that is 1 to 12 digits once its commas, full stops and white space are taken out (`"29725"`, `"7,414"`), its length checked before `int()`, which refuses a number of more than 4,300 digits; anything else, a negative number among it, is 0, and a number past the text's end is the text's end.
+- **Which part is told,** on the thread, once the page's text is made:
+    - a text that fits one part, with no `from` above 0, is told whole, whatever `find` says: there is nothing to look for in a page read whole;
+    - else, when `find`'s words stand at or after `from`, or after the start where there is none, the part where they stand, looked for there alone, and never beginning before `from`. It was planned at first that words found would win over `from`, and the probe ran so: the shipped model gave `{"from": 11247, "find": "fiyat"}`, to say "read on from here, looking for this", and was told the part it had read, characters 3,987 to 11,247, a second time. Of the ten calls of those runs that gave both, `from` was the end of a part the model had been told in eight, and a round number near one in the other two (7000, 12000); and with words found before `from` taken, three of the ten were told text their turn had already read;
+    - else the part from `from`, or from the start.
+- **What is told:** `Address: …`, `Title: …` where there is one, and a blank line, as before; then, of words not found, `NOT_FOUND`, "[The words given as find aren't on the page.]", with no `from` above 0, or `NOT_FOUND_AFTER`, "[The words given as find aren't on the page after character 11,247.]", with the `from` read, and a blank line, neither quoting anything the model wrote; the part, cut at 7,500 characters or 2,000 tokens by Actio's guess, as decided above, counted from its start; and after a blank line the last line, when the text goes on after the part:
+
+    > [The page goes on, and the rest wasn't read: these are characters 1 to 7,479 of its 45,005. If what was asked isn't in them, call read_page again with this address and find set to a word or a name to look for, or with from set to 7479 to read on; or say that this part of the page doesn't have it.]
+
+    the part's first character counted from 1, its last and the text's length, each with thousands' commas, and its last again without them, so that a model copies a number; or `PAGE_ENDS`, "[The page ends here.]", when the part ends at the text's end and began past its start. A part that is nothing, `from` at the text's end, is the head and `PAGE_ENDS` alone; a text told whole from its start ends with no line, as before.
+
+- **Where words stand** (`_found_in`, pure): in the text as it is, whatever their case, never in a copy in lower case, whose characters don't stand where the text's do ("İ" is two characters in lower case), the first `PLACES_AT_MOST`, 1,000, places, in three ways, each only where the one before found nothing:
+    - as given;
+    - shortened, without their last character, a space at the new end taken off, and so on, down to `FOUND_BY_AT_LEAST`, 4, characters or two thirds of their length, rounded up, whichever is more, the longest found taken: so "şehir bisikleti" finds "şehir bisikletleri", by "şehir bisiklet", and words of four characters or fewer are looked for as given alone. The longest is found by halving, since a shorter one stands wherever a longer one does: eight passes over the text at the most, where a shortening at a time is 34 passes for words of 100 characters, the words as given and their 33 shortenings (what a pass costs is under "Measured");
+    - word by word, where there is more than one: each word of 4 characters or more, as given, once though it is given twice, their places together in the text's order: so "energy efficiency walking" leads to where "energy" and "walking" stand most often on a page that has no "efficiency".
+
+    A place's part begins right after the last blank line within `LEAD_AT_MOST`, 600, characters before it, so that a paragraph is read from its start, else 300 characters before it, or the text's start, and never before `from`; the part that holds the most places within 7,500 characters of its start is told, the first among equals, counted in one pass over the places: so the part of PostgreSQL's page that describes `SKIP LOCKED`, six times, is told, and not the synopsis that names it once, far above.
+
+- **All that is told stays within the loop's cut,** `PAGE_TOLD_AT_MOST`, 8,000 characters, the loop's own, past which it would cut the last line off, and with it the number to read on from: the new last line is some 300 characters, where the one before was some 180. The part's bound in characters is 7,500, or less where the head, the line on words not found and the longest last line the text can have leave less: a long address or title takes its characters from the part, and an ordinary page is cut at 7,500 as before. A text told whole has no last line, so it is whole where the head and the text alone are within the 8,000 (after the review: the first build kept a last line's room there too, and cut a page of 7,400 characters under a long title that had been told whole).
+- **Unchanged:** the description, `READS_A_PAGE`, to the character; what is shown and kept, `{"url": …, "title": …}`; every sentence of an error; the four places and how one is kept; the text made on a thread; no log line and no `now`. A page is fetched again for each call: nothing of it is kept between two, so a page may have changed between two of its parts.
+
+**Measured,** before it was built, on the development machine, 2026-12-14, the shipped model `qwen3.5:4b-q4_K_M` on Ollama 0.40, reasoning off, by a probe outside the repository: the loop a turn runs, five requests at the most, the fifth without tools, the product's own instructions for a turn offered tools, the three shipped tools offered, with `read_page`'s arguments and last line varied, over pages saved from the web: Python's `asyncio-task` (45,005 characters of text), Wikipedia's Bicycle (75,899) and Bisiklet (24,368), PostgreSQL's `SELECT` (62,988), RFC 9457 (30,865) and MDN's `Cache-Control` (20,685). Eleven questions: four whose answer stands in the first part or needs no reading on, four whose answer stands in the second part (characters 7,365 to 13,401), and three far down (22,358, 35,655 and 45,360). Each variant asked every question twice, 22 turns. "Reached" is counted by the parts read: a part that was told held the place the answer stands at; it says nothing of the answer's words.
+
+| `read_page` offered with | answer in the second part: reached, of 8 turns | requests a turn | answer far down: reached, of 6 turns | requests a turn | the most a request read |
+|---|---|---|---|---|---|
+| `from` alone | 5 | 2.5 | 2 | 4.3 | 7,628 tokens |
+| `find` alone, words looked for as given | 6 | 2.2 | 5 | 2.3 | 7,881 |
+| both, words looked for as given | 6 | 2.6 | 6 | 2.0 | 5,878 |
+
+The probe's loop didn't fit results to the window, as the product's does ([ADR 0068](0068-a-turns-model-may-call-the-chats-tools-which-actio-runs.md)): there, the later parts of the turns that read on four times would have been cut. Three cloud models, asked once each with the two arguments in the tool's schema, one question ("What does … say about SKIP LOCKED?"): the Gemini API's Flash-Lite, Groq's `gpt-oss-20b` and its `gpt-oss-120b` with reasoning each took the schema, an argument named `from` among it, and called `read_page` with `find` `SKIP LOCKED` in their first request.
+
+What the decision takes from it:
+
+- **The model uses `find` on its first call** when the question names what it looks for (`SKIP LOCKED`, `timeout_at`, `stale-while-revalidate`, `energy efficient`), and answers from that part in two requests. Reading on alone needs a request a part, and a far answer is out of a window of 8,192 tokens' reach: its fourth and fifth requests read 6,155 to 7,628 tokens.
+- **It copies `from` rightly:** of 23 calls with `from` in the run with `from` alone, 22 gave the number an earlier part's last line had given, and one a number one higher (7415 for 7414); two of the 23 gave it as a string (`"29725"`). With both arguments offered it also gave `find` and `from` in one call (3 of 5 calls with `from`).
+- **Words that aren't on the page as given are the common miss:** "şehir bisikleti" isn't on a page that says "şehir bisikletleri" (both misses of the two runs with `find`), "energy efficiency" isn't on one that says "energy efficient", and the model also wrote `find` as it would write a search: "energy efficiency walking", "type detail instance title description". Each time it was told the page's start again, and one such turn ended in a made-up figure. So words not found are looked for again, shortened, and then word by word.
+
+**The form that was built,** the same probe and questions, with three questions more that their page doesn't answer, and the product's fit of a request's results to the window: three runs, 98 turns. In the first, of every question three times, words not found were looked for again shortened; in the second, twice, word by word after that too; in the third, twice, from `from` on, as built.
+
+| run | answer in the second part: reached | answer far down: reached | of those turns, in two requests |
+|---|---|---|---|
+| words shortened | 12 of 12 | 9 of 9 | 21 of 21 |
+| and word by word | 8 of 8 | 6 of 6 | 13 of 14 |
+| and from `from` on | 6 of 8 | 6 of 6 | 11 of 14 |
+
+- **Of the 49 turns whose answer stands past the first part,** the first call gave `find` in 45, a part told held the answer's place in 47, 45 took two requests, and the request after the part read 2,526 to 3,205 tokens by the server's count, as after a page's first part. The fit cut a result in the turns that read three parts, 5 results in all.
+- **The two that didn't reach it,** both in the third run: one read the first part without `find`, said that it doesn't have the answer, and added what the model knows; one gave "energy efficiency", which shortened stands where the page says "energy efficient as walking", far from the sentence that was asked about, read on from there twice, and answered with that part's figure.
+- **None of the 98 turns used all five requests without an answer.** With `from` alone, 2 of 22 did, both the question about `SKIP LOCKED`: four parts read, and a call again in the fifth request, which offers no tools: such a turn fails, counted.
+- **A question its page doesn't answer,** 21 turns: every answer said that the page doesn't have it, or that nothing was found; 4 of the 7 that asked for a price then gave figures of the model's own, said as general knowledge; and in 3 of the 7 that asked whether a front page has a story, the model searched the web, was told that nothing was found, and never read the page.
+- **The cut as shipped before,** one run of the eleven questions: none of the 7 answers past the first part could be reached; 4 answers said that the part read doesn't have it, and 3 answered as if the page had said it, from what the model knows.
+
+**What looking for words costs,** on the development machine, by the functions as built, each the best of three: a pass over five million `a` 0.02 s for words that begin with another letter, and 0.52 s for 66 `a` and a `b`; all of `_found_in` 1.1 s for words of 100 characters never found there, 2.4 s for a text and words made so that only the shortest form stands, at the text's end, and 0.09 s for ten words that each stand a thousand times; and on Wikipedia's Bicycle, 75,899 characters, 2 ms at the most, whichever of the three ways found the words.
+
+**After it was built,** on the same machine:
+
+- **The shipped model, the shipped configuration, on the stack built from the tree** (`make up`), by a guest, through the API, six turns asked with tools, the pages read from the web:
+    - asked what `asyncio.timeout_at` does by its page, and what PostgreSQL's page says about `SKIP LOCKED`: `find` in the first call each time, the call 6.7 and 3.1 s after the request, the fetch and the part 0.4 and 0.7 s, the answer whole after 22.9 and 14.3 s, from the part, two requests, the second 2,688 and 2,526 tokens by the server's count, 1,146 and 928 credits;
+    - the Turkish question about a wheel's size: the page's start first, then `{"find": "şehir", "from": 6963}`, the number its last line gave, and the answer from that part, three requests, 20.1 s, 1,607 credits;
+    - a question the page doesn't answer: three parts read, by `from` 7414 and 14914, the last request 6,463 tokens, and the answer that the page doesn't mention it, 23.0 s, 2,032 credits;
+    - **asked to "read on" to a page's "second part",** it looked for the words "second part", was told a part far down the page, read on from that part's end, and described the page's last part as its second: words that say where to read, and not what to look for, lead anywhere;
+    - a short page was told whole, as before, 238 credits.
+- **Mistakes planted in a scratch copy,** one at a time, each run against the tests that should notice it: 32 of 32, the bounds by their numbers, the lines and the schema, how each argument is read, which part is told, and where words stand, the review's fixes among them.
+
+**Options not taken:**
+
+- **Reading on alone, by `from`:** a request a part, and a far answer out of the window's reach (the table).
+- **A part by its number, "part 2":** not measured, since the model copied the character rightly.
+- **An excerpt around each place in the place of one part,** as a search of the page: a second way of cutting a page, beside the part.
+- **Keeping a page between two calls,** so that a second part needs no fetch: a store of pages, for a turn or longer, which nothing else needs.
+
+**Known, and left:**
+
+- **A page's links are still not told,** so no page is followed from it.
+- **`find` looks for the letters given, never for what they mean:** a word spelled otherwise on the page, or another word for the same thing, isn't found, beyond what the shortening and the words one by one find; and words found shortened, or one by one, can stand where they mean something else, as "energy efficiency" and "second part" did (see "Measured").
+- **A page is fetched again for each part,** and may have changed between two of them.
+- **Reading on is bounded by the turn's five requests and by the model's window,** where a later part is cut by the fit ([ADR 0068](0068-a-turns-model-may-call-the-chats-tools-which-actio-runs.md), revision "what a request's tools gave is fitted to its model's room").
+- **A part can begin or end inside a word.**
+- **A turn that reads on until its requests are used still fails,** as any that calls a tool in its fifth request does ([ADR 0068](0068-a-turns-model-may-call-the-chats-tools-which-actio-runs.md), decision 5): seen with `from` alone, 2 of 22 turns, and in none of the 98 of the form that was built.
+- **An address of many hundred characters outside ASCII still loses the last line:** it is told as the fetcher has it, each such character written as nine characters or twelve, so that some 830 of them, which the fetcher takes, are some 7,500; the part is then its one character, all that is told passes the 8,000, and the loop's cut takes the last line, as it did before this revision. The review found it.
+- **`from` is an integer in the tool's schema, and the shipped model wrote it as a string in 2 of 23 calls,** which is read. A provider that holds a call to its tool's schema, as Groq's does, would refuse such an answer, and the turn would fail: its two models were asked once each, and gave `find`.
