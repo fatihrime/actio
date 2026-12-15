@@ -285,3 +285,67 @@ What was weighed:
 Left: only the shipped model was asked; a larger model may hold the two apart, and no setting offers both to an installation whose models do. A question asked with tools in a conversation that has documents gets none, and nothing tells its sender so.
 
 The test's words say the measurement now (`test_a_turn_shown_passages_offers_no_tools_though_asked`); no code changed.
+
+### 2026-12-15: a turn's last request is told that it is the last
+
+What no longer holds: of decision 5, "The fifth is asked without tools, the instructions as they were and the earlier calls in its messages". The fifth request's instructions end with another paragraph, and the last result before it ends with a line. The rest of that decision stands: five requests at the most, the fifth without tools, a call in it `too_many_steps`, counted.
+
+**A turn whose model called a tool in its fourth request is told that this was its last call, twice: the fifth request's instructions end with a paragraph that says the tools are over, in the place of the one that says it has them, and the last result ends with a line that says so. No turn that answers sooner is told either.**
+
+**Why now.** The model was never told that its requests run out, and nothing had counted what that costs. Counted on 2026-12-14, for the question whether a model calls again what just failed: a script outside the repository that runs the loop as it was, five requests, the fifth without tools, with the three shipped tools, `read_page` over the product's fetcher and `search_web` answering from results gathered once ([ADR 0070](0070-the-chats-tool-that-searches-the-web-through-a-searxng-beside-actio.md)), **the same results whatever the query, which no real search gives a model that words its search anew**; twelve questions that ask for a search, name a page that refuses or isn't there, or have nothing to find, asked of the cloud example's three models with free keys.
+
+- **No call was made twice.** Of 138 calls in 64 turns, 43 with the search answering and 21 more, seven a model, with a search that fails for want of an engine, 44 of the calls failed, and none had the name and the arguments of an earlier call of its turn. Nothing is built against a repeated call.
+- **What they did is use every request.** Of the 43 turns with the search answering, a call in the fifth request, or the provider's refusal of that answer for one, which fails the turn: Groq's `gpt-oss-120b`, reasoning, in 6 of 15 turns, its `gpt-oss-20b` in 2 of 16, the Gemini API's Flash-Lite in 3 of 12. The shipped model, in the measurement of a page read past its cut ([ADR 0069](0069-the-chats-tool-that-reads-a-web-page.md), revision "a page is read past its cut, by a word looked for or from a character"): 2 of 22 turns where it could only read on, none of 98 as that tool was built.
+- **A line alone mended two of the three.** The same turns with "[This was the last call of a tool in this turn: no more can be made. Answer now, in words, from what you have.]" after the fourth request's last result: the 20b in 0 of 6, the 120b in 0 of 3, Flash-Lite in 3 of 6, one question each time, the one its searches never answered.
+
+**The words** (`context.NO_MORE_TOOLS`, `answering.LAST_CALL`):
+
+> You called tools earlier in this turn, and what they gave is below. You have no tools now: never call one. Answer in words, from what they gave and from what you know. If that doesn't answer the question, say what you found and what you couldn't find.
+
+> [This was the last call of a tool in this turn. No more can be made, whatever a result above says about calling again. Answer now, in words, from what the tools gave: say what you found and what you couldn't find.]
+
+**How they were measured,** on 2026-12-15, on `baf5996`, on a MacBook Pro (M1 Pro, 16 GB), by a second script outside the repository. Groq's free plan takes 100 requests a day of each model now ([ADR 0030](0030-the-providers-budgets-are-counted.md), revision of 2026-12-15), so a trial is one request and not a turn: 16 of the turns recorded the day before whose fourth request made a call, of six of the questions, are built again up to that call's results, the tools run again on the recorded arguments, and the fifth request alone is asked, without tools, of any of the four models, in one wording or another. "Not answered" is a call, the provider's refusal for one, or an answer with no words, which Flash-Lite gave where it had no tools to call with: the first two fail the turn, the third completes it empty. Four of the 16, one question's, hold a page cut at its first part, whose own last line says how to read on ("the page turns").
+
+| What the fifth request is told | Flash-Lite | Groq's 20b | Groq's 120b, reasoning | the shipped model |
+|---|---|---|---|---|
+| as it was: the paragraph of a model with tools | 7 of 14 | 4 of 10 | 3 of 3 | 2 of 31 |
+| the first line alone | 6 of 14 | | | 0 of 32 |
+| a longer line alone, "…say what you found and what you couldn't find." | 4 of 14 | | | |
+| the paragraph of a model without tools (`NO_TOOLS`) | 4 of 13 | | | |
+| the paragraph alone | 9 of 32 | 4 of 10 | 3 of 3 | 0 of 32 |
+| the paragraph and the first line | 4 of 32 | 2 of 10 | 0 of 3 | 0 of 32 |
+| **the paragraph and the line, as built** | **3 of 24** | **1 of 8** | **0 of 4** | **0 of 31** |
+
+- **Each half does its work on another model.** Groq's two go by the line, and the paragraph alone changed nothing for them; Flash-Lite goes by the paragraph, and the first line alone changed nothing for it.
+- **All that is left is in the page turns.** With the paragraph and the first line, every trial not answered was one of them, 4 of 8 on Flash-Lite and 2 of 4 on the 20b, and none of the others, 0 of 24 and 0 of 6: the page's last line tells the model to call again, a few lines above the one that says it can't. "Whatever a result above says about calling again" is for that: on the page turns as built, Flash-Lite 3 of 12, the 20b 1 of 8, the 120b 0 of 4, the three of Flash-Lite one turn, three times. The other twelve turns as built: Flash-Lite 0 of 12, the shipped model 0 of 24; Groq's two were not asked them again.
+- **The line alone cost the shipped model its results.** Read, not counted by a rule, the first run's 16 answers of each wording: told the first line alone, three answers left the results, a day's weather with its degrees and a race's winner that no result names, and the season before "up to my knowledge cutoff", where one did as the request was before; told the paragraph and the line as built, none: each said what the searches and pages gave and what they didn't. "From what you have" had been read as "from what you know".
+- **The paragraph of a model without tools** says "no web search, no browser", which the messages below it contradict; it was tried because it is there, and did less than the one written for this request.
+
+What was weighed:
+
+1. **The paragraph and the line.** Chosen: fewest turns failed on each of the four models, and no answer of the shipped model's that left its results.
+2. **The line alone.**
+    - Pro: one change, in one place.
+    - Con: nothing for Flash-Lite, and answers from the model's own knowledge on the shipped one.
+3. **Ask once more after a call in the fifth request.**
+    - Con: a sixth request, held and counted, for a model that was told twice and called.
+4. **More requests a turn.**
+    - Con: every one that calls costs as a question does, and a model that words again a search that found nothing goes on as long as it may.
+
+**What changed:**
+
+- **`context.NO_MORE_TOOLS`** and **`context.told_no_more(messages)`:** the messages as the last request sends them, their instructions ending with the paragraph where they ended with `TOOLS`, and nothing else changed. The paragraph is 59 tokens by Actio's guess where `TOOLS` is 69.
+- **`answering.LAST_CALL`,** and in `answering.answer`, where the next request is the turn's last: the request's messages go through `told_no_more`, and the results, fitted as before, have the line after the last of them, after a blank line (`_told_it_was_the_last`), whatever that result holds, one cut to its share or left out for room among it. The line is 51 tokens by Actio's guess with its blank line, and the results are fitted to a room that much smaller, so that the request holds what the fit says it holds. Its credits are held, and its budget counted, by the messages as they are sent.
+- **Nothing else:** a call's part keeps and streams what its tool gave; the first four requests are as they were, to the character; a turn that doesn't ask for tools is as it was.
+
+**Tests:** `apps/api/tests/test_answering.py` holds the paragraph and the line to the character, and what `told_no_more` changes and leaves; `apps/api/tests/test_turns_tools_api.py`, through the route: the fifth request's instructions and its last result, and the four before it without either; two calls in the fourth request, the line after the second alone, and in no chunk and no part; a turn that answers in its fourth request, told neither; the fifth request's result fitted to the room less the line, by its server's count and by the guess, which reads the instructions as they are sent.
+
+**Known, and left:**
+
+- **A model can still call in its last request,** and the turn then fails as before, counted: as built, in 3 of 24 trials on Flash-Lite and 1 of 8 on Groq's 20b, each after a page's own last line.
+- **A page's last line and the turn's contradict each other** in a fifth request: the page's is written by the tool, which doesn't know which request of its turn it runs in.
+- **An answer with no words completes its turn empty.** Flash-Lite gave one in 1 of 14 trials as the request was before, and in none of 24 as built; nothing in the loop takes it for a failure.
+- **Trials of one request, not turns:** the four requests before were another day's, and for most of the turns another model's. Whole turns were asked with the first line alone (above). Nothing was driven through the stack on a cloud model.
+- **Few trials of Groq's 120b,** 3 and 4, and of its 20b, 8 and 10: their day is 100 requests.
+- **The probe's search gives the same results whatever the query.** A model that words its search anew sees nothing new there, which is what made Flash-Lite go on searching: with a real search, fewer turns may reach a fifth request at all.
+- **The fifth request is still fitted by the fourth's count,** tools' descriptions included, and now by 51 tokens less: its results are cut a little sooner than they had to be.
