@@ -45,6 +45,7 @@ from actio.chat.tools import (
     Toolbox,
     ToolError,
 )
+from actio.core import pages
 from actio.core.budget import Budgets
 from actio.core.fetching import Fetcher, Why
 from actio.core.ids import new_id
@@ -1193,6 +1194,59 @@ async def test_a_call_of_read_page_for_an_address_inside_ends_in_its_sentence(
         "state": "output-error",
         "input": {"url": url},
         "errorText": said,
+    }
+    assert turn_of(response)["status"] == "completed"
+
+
+async def test_a_call_of_read_page_with_find_tells_the_model_the_part_where_its_words_stand(
+    started: Any, lineup: Any
+) -> None:
+    """A page longer than a part, through the shipped tools: the model is told the part
+    where the words stand, from its paragraph's start, all of it within the loop's cut
+    and its last line whole; and the call's part keeps the arguments as the model gave
+    them, and shows the address and the title. In a window of the shipped model's size,
+    which the part fits whole."""
+    url = "http://pages.example/bicycle"
+    arguments = {"url": url, "find": "  Derailleur\n"}
+    model = lineup.add(
+        "standard",
+        calling("read_page", arguments),
+        CALLED,
+        later=[[TextDelta(WORDS), ANSWERED]],
+        context_window=8_192,
+    )
+    saddles = "<p>" + " ".join(["A saddle is the seat of a bicycle."] * 30) + "</p>"
+    gears = "<p>Derailleurs move the chain from one sprocket to the next.</p>"
+    body = f"<title>Velora Cycles</title>{saddles * 20}{gears}{saddles * 20}".encode()
+    text = pages.page_of(body, media_type="text/html", charset=None).text
+    start = text.index("Derailleurs")
+    end = start + tools.PAGE_CHARACTERS_AT_MOST
+    told = f"Address: {url}\nTitle: Velora Cycles\n\n{text[start:end]}\n\n" + tools.PAGE_CUT.format(
+        first=start + 1, last=end, whole=len(text), on=end
+    )
+    async with serving(answer(200, ("Content-Type", "text/html"), body=body)) as server:
+        fetcher = Fetcher(resolve=Names({"pages.example": ["8.8.8.8"]}), transport=Network(server))
+        chat = await started(lineup.catalog(), *tools.shipped(fetcher))
+
+        response = await chat.ask("What does Velora's page say of derailleurs?")
+
+    result = model.requests[1].messages[-1]
+    assert isinstance(result, ToolResult)
+    assert result == ToolResult("call_1", "read_page", told)
+    assert start > 20_000
+    assert told.endswith(
+        f" or with from set to {end} to read on; or say that this part of the page doesn't"
+        " have it.]"
+    )
+    assert answering.CUT not in result.content
+    assert tool_chunks(response)[0]["input"] == arguments
+    assert (await chat.read())["messages"][1]["parts"][0] == {
+        "type": "dynamic-tool",
+        "toolCallId": "call-0",
+        "toolName": "read_page",
+        "state": "output-available",
+        "input": arguments,
+        "output": {"url": url, "title": "Velora Cycles"},
     }
     assert turn_of(response)["status"] == "completed"
 

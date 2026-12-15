@@ -1,19 +1,26 @@
 """The chat's tools (`actio.chat.tools`): the toolbox; `current_time`, which says the
 date and time now in a time zone a model names, or in UTC, from the moment it is given;
 `read_page`, which reads the web page at an address through the one fetcher, and tells
-the model the first part of its text; and `search_web`, which asks the installation's
+the model a part of its text, the first, the one where words it looks for stand, or the
+one from a character it reads on from; and `search_web`, which asks the installation's
 SearXNG, and tells the model the first results.
 
 `read_page` reads through a `Fetcher` with the seams of `test_fetching.py`: a resolver
 and a network of the test's own, and a server on 127.0.0.1, so that no test resolves a
-real name or leaves the machine. `search_web` asks through a `Searcher` whose transport
-is the test's own, which answers in SearXNG's form, as `test_searching.py` writes it.
-Each test that waits has a time limit."""
+real name or leaves the machine. Which part of a page is told is held for whatever a
+call asks by a property, with Hypothesis, of the making of what is told alone, and how
+long words are looked for in a page made to be slow on a thread of the test's own, as
+`test_pages.py` times a page's making. `search_web` asks through a `Searcher` whose
+transport is the test's own, which answers in SearXNG's form, as `test_searching.py`
+writes it. Each test that waits has a time limit."""
 
 import asyncio
 import contextlib
 import gc
+import itertools
 import json
+import re
+import string
 import threading
 from collections.abc import AsyncIterator, Callable, Mapping
 from datetime import UTC, datetime
@@ -37,22 +44,33 @@ from apps.api.tests.test_fetching import (
     serving,
     unresolved,
 )
+from apps.api.tests.test_pages import within
 from apps.api.tests.test_searching import Answering, found, json_answer
+from hypothesis import assume, example, given, settings
+from hypothesis import strategies as st
 
-from actio.chat import tools
+from actio.chat import answering, tools
 from actio.chat.tools import (
     ANSWERED_WITH_AN_ERROR,
     FETCHES_AT_ONCE,
+    FIND_AT_MOST,
+    FOUND_BY_AT_LEAST,
+    LEAD_AT_MOST,
     NO_ADDRESS,
     NO_QUERY,
     NO_RESULTS,
     NO_WORDS,
     NOT_FETCHED,
+    NOT_FOUND,
+    NOT_FOUND_AFTER,
     NOT_SEARCHED,
     NOT_TEXT,
     PAGE_CHARACTERS_AT_MOST,
     PAGE_CUT,
+    PAGE_ENDS,
     PAGE_TOKENS_AT_MOST,
+    PAGE_TOLD_AT_MOST,
+    PLACES_AT_MOST,
     QUERY_AT_MOST,
     READS_A_PAGE,
     SEARCHES_AT_ONCE,
@@ -65,7 +83,7 @@ from actio.chat.tools import (
     ToolError,
 )
 from actio.core import pages, searching
-from actio.core.fetching import BYTES_AT_MOST, Fetcher, Why
+from actio.core.fetching import BYTES_AT_MOST, Fetched, Fetcher, Why
 from actio.core.searching import ADDRESS_AT_MOST, EXCERPT_AT_MOST, TITLE_AT_MOST, Searcher
 from actio.core.text import MARK as REPLACED
 from actio.core.text import storable
@@ -291,10 +309,25 @@ def test_read_page_is_shown_to_a_model_in_the_words_that_were_measured() -> None
             "url": {
                 "type": "string",
                 "description": "The page's address, such as https://example.com/page.",
-            }
+            },
+            "find": {
+                "type": "string",
+                "description": (
+                    "A word or a name to look for on a long page: the part of the page where"
+                    " it stands is given, in the place of the page's start."
+                ),
+            },
+            "from": {
+                "type": "integer",
+                "description": (
+                    "Where to read on from, in characters, when a page was cut: the number"
+                    " its last line gives. Leave it out to read from the start."
+                ),
+            },
         },
         "required": ["url"],
     }
+    assert list(spec.parameters["properties"]) == ["url", "find", "from"]
 
 
 async def test_a_page_is_told_by_its_address_its_title_and_its_text() -> None:
@@ -421,6 +454,14 @@ async def test_an_address_that_isnt_fetched_is_said_by_the_sentence_of_its_kind(
 def test_read_pages_bounds_are_the_numbers_that_were_decided() -> None:
     """Each by its number: the tests below go by the names, and would pass with any."""
     assert (FETCHES_AT_ONCE, PAGE_CHARACTERS_AT_MOST, PAGE_TOKENS_AT_MOST) == (4, 7_500, 2_000)
+    assert (PAGE_TOLD_AT_MOST, FIND_AT_MOST, PLACES_AT_MOST) == (8_000, 100, 1_000)
+    assert (FOUND_BY_AT_LEAST, LEAD_AT_MOST) == (4, 600)
+
+
+def test_all_that_is_told_of_a_page_stays_within_the_loops_cut() -> None:
+    """Past the loop's cut, the last line would be cut off, and with it the number to
+    read on from: `actio.chat.tools` can't import the loop's bound, which imports it."""
+    assert tools.PAGE_TOLD_AT_MOST <= answering.TOLD_AT_MOST
 
 
 @pytest.mark.parametrize("status", [404, 500, 304, 300])
@@ -467,15 +508,27 @@ async def test_a_page_of_no_words_is_said_so(body: str, content_type: str) -> No
 
 def cut(body: str, kept: int) -> str:
     """What the model is told of a page of `body` at `URL` cut after `kept` characters."""
-    return f"Address: {URL}\n\n{body[:kept]}\n\n{PAGE_CUT.format(kept=kept, whole=len(body))}"
+    return f"Address: {URL}\n\n{body[:kept]}\n\n{last_line(body, 0, kept)}"
 
 
-def test_the_last_line_of_a_page_that_was_cut_is_in_the_words_that_were_measured() -> None:
-    assert PAGE_CUT.format(kept=7_312, whole=45_036) == (
-        "[The page goes on, and the rest wasn't read: these are the first 7,312 of its 45,036"
-        " characters. If what was asked isn't in them, say that this part of the page doesn't"
-        " have it.]"
+def last_line(body: str, start: int, end: int) -> str:
+    """The last line of a part of `body` from its character `start` to `end`, the text
+    going on after it."""
+    return PAGE_CUT.format(first=start + 1, last=end, whole=len(body), on=end)
+
+
+def test_the_lines_told_of_a_part_are_in_the_words_that_were_measured() -> None:
+    assert PAGE_CUT.format(first=1, last=7_479, whole=45_005, on=7_479) == (
+        "[The page goes on, and the rest wasn't read: these are characters 1 to 7,479 of its"
+        " 45,005. If what was asked isn't in them, call read_page again with this address and"
+        " find set to a word or a name to look for, or with from set to 7479 to read on; or"
+        " say that this part of the page doesn't have it.]"
     )
+    assert NOT_FOUND == "[The words given as find aren't on the page.]"
+    assert NOT_FOUND_AFTER.format(place=11_247) == (
+        "[The words given as find aren't on the page after character 11,247.]"
+    )
+    assert PAGE_ENDS == "[The page ends here.]"
 
 
 async def test_a_page_is_cut_at_its_most_characters() -> None:
@@ -485,7 +538,9 @@ async def test_a_page_is_cut_at_its_most_characters() -> None:
 
     assert await told_of(body) == cut(body, PAGE_CHARACTERS_AT_MOST)
     assert (await told_of(body)).endswith(
-        "the first 7,500 of its 10,000 characters. If what was asked isn't in them, say that this part of the page doesn't have it.]"
+        "these are characters 1 to 7,500 of its 10,000. If what was asked isn't in them, call"
+        " read_page again with this address and find set to a word or a name to look for, or"
+        " with from set to 7500 to read on; or say that this part of the page doesn't have it.]"
     )
 
 
@@ -519,6 +574,560 @@ async def test_a_page_of_japanese_is_cut_at_its_most_tokens() -> None:
 async def test_a_page_just_within_both_bounds_is_told_whole(body: str) -> None:
     assert await told_of(body) == f"Address: {URL}\n\n{body}"
     assert await told_of(body + "7") == cut(body + "7", len(body))
+
+
+# --- Past the cut: from and find --------------------------------------------------------
+
+
+FILLER = " ".join(map("".join, itertools.product(string.ascii_lowercase, repeat=3)))
+"""70,303 characters of words of three letters, each once: no word of four letters or
+more, which the tests below look for, no blank line, and a token each five characters by
+Actio's guess, so that a part of it is cut at its most characters."""
+
+LONG = FILLER[:20_000]
+"""A page of 20,000 characters, cut at 7,500 and 15,000."""
+
+
+async def asked(body: str, arguments: Mapping[str, Any]) -> str:
+    """What the model is told of a page of `body`, in plain text at `URL`, by a call that
+    gives `arguments` beside the address."""
+    async with reading(page(body, TEXT)) as tool:
+        return (await read(tool, {"url": URL, **arguments})).told
+
+
+def told_part(body: str, start: int, end: int, *, said: str = "") -> str:
+    """What the model is told of a page of `body` at `URL` whose part is from its
+    character `start` to `end`, after the line `said` when there is one: with the last
+    line of a part the text goes on after, or `PAGE_ENDS`."""
+    told = [said] if said else []
+    told += [body[start:end]] if end > start else []
+    if end < len(body):
+        told.append(last_line(body, start, end))
+    elif start > 0:
+        told.append(PAGE_ENDS)
+    return f"Address: {URL}\n\n" + "\n\n".join(told)
+
+
+async def test_a_page_is_read_on_from_the_number_each_last_line_gives_to_its_end() -> None:
+    """Each part begins with the character the one before ended before, and the last
+    says that the page ends there."""
+    first = await asked(LONG, {})
+    on = re.search(r"with from set to (\d+) to read on", first)
+    assert on is not None
+    second = await asked(LONG, {"from": int(on.group(1))})
+    third = await asked(LONG, {"from": 15_000})
+
+    assert first == cut(LONG, 7_500)
+    assert second == f"Address: {URL}\n\n{LONG[7_500:15_000]}\n\n{last_line(LONG, 7_500, 15_000)}"
+    assert "these are characters 7,501 to 15,000 of its 20,000." in second
+    assert "or with from set to 15000 to read on;" in second
+    assert third == f"Address: {URL}\n\n{LONG[15_000:]}\n\n[The page ends here.]"
+
+
+@pytest.mark.parametrize("start", [20_000, 20_001, 10**12])
+async def test_from_at_or_past_the_texts_end_is_told_that_the_page_ends(start: int) -> None:
+    assert await asked(LONG, {"from": start}) == f"Address: {URL}\n\n[The page ends here.]"
+
+
+@pytest.mark.parametrize(
+    "start",
+    [7_500, 7_500.0, "7500", "7,500", "7.500", " 7500\n", "0000007500"],
+    ids=["a number", "a whole float", "digits", "commas", "full stops", "spaces", "noughts"],
+)
+async def test_from_is_read_as_a_number_in_the_forms_a_model_writes(start: Any) -> None:
+    assert await asked(LONG, {"from": start}) == told_part(LONG, 7_500, 15_000)
+
+
+@pytest.mark.parametrize(
+    "start",
+    [True, False, -7_500, -7_500.0, 7.5, "abc", "-7500", "1e4", "9" * 13, "9" * 5_000],
+    ids=[
+        "true",
+        "false",
+        "a negative number",
+        "a negative float",
+        "a fraction",
+        "letters",
+        "a minus",
+        "an exponent",
+        "13 digits",
+        "5,000 digits",
+    ],
+)
+async def test_from_that_is_no_whole_number_of_12_digits_or_fewer_is_the_start(
+    start: Any,
+) -> None:
+    """Never an error: 5,000 digits, which `int()` refuses, among it."""
+    assert await asked(LONG, {"from": start}) == cut(LONG, 7_500)
+
+
+@pytest.mark.parametrize("start", [[7_500], {"from": 7_500}, None])
+async def test_from_of_another_kind_is_the_start(start: Any) -> None:
+    assert await asked(LONG, {"from": start}) == cut(LONG, 7_500)
+
+
+async def test_from_of_12_digits_is_a_number_past_the_texts_end() -> None:
+    assert await asked(LONG, {"from": "9" * 12}) == f"Address: {URL}\n\n[The page ends here.]"
+
+
+async def test_a_page_that_fits_one_part_read_from_a_character_is_told_from_there() -> None:
+    body = "Plain words, and more of them."
+
+    told = await asked(body, {"from": 6})
+
+    assert told == f"Address: {URL}\n\nwords, and more of them.\n\n[The page ends here.]"
+
+
+def paragraph(lead: int) -> str:
+    """A page whose blank line stands `lead` characters before its one `saddle`."""
+    return f"{LONG}\n\n{FILLER[: lead - 2]}saddle {LONG}"
+
+
+@pytest.mark.parametrize(
+    ("body", "start"),
+    [
+        pytest.param(paragraph(402), 20_002, id="a blank line 402 before"),
+        pytest.param(paragraph(600), 20_002, id="a blank line 600 before"),
+        pytest.param(paragraph(601), 20_000 + 601 - 300, id="one 601 before: 300 before"),
+        pytest.param(paragraph(900), 20_000 + 900 - 300, id="one 900 before: 300 before"),
+        pytest.param(f"{FILLER[:100]}saddle {LONG}", 0, id="near the start: the start"),
+        pytest.param(f"{LONG}\n\n{FILLER[:400]}SaDdLe {LONG}", 20_002, id="in another case"),
+        pytest.param(
+            "İ" * 2_000 + f"{LONG}saddle {LONG}", 22_000 - 300, id="with İ before the place"
+        ),
+    ],
+)
+async def test_the_part_found_begins_after_the_blank_line_before_its_words_or_300_before(
+    body: str, start: int
+) -> None:
+    """Within 600 characters before the words, a blank line, after which a paragraph
+    begins; else 300 before them. Whatever their case, and in the text as it is: "İ" is
+    two characters in lower case, which would put the part 2,000 characters on."""
+    assert await asked(body, {"find": "saddle"}) == told_part(body, start, start + 7_500)
+
+
+def cluster(count: int) -> str:
+    """A paragraph that names `saddle` `count` times, 500 characters apart."""
+    return "\n\n" + " ".join([f"saddle {FILLER[:500]}"] * count) + " "
+
+
+@pytest.mark.parametrize(
+    ("body", "start"),
+    [
+        pytest.param(
+            f"{FILLER[:10_000]} saddle {FILLER[:10_000]}{cluster(3)}{LONG}",
+            10_000 + 8 + 10_000 + 2,
+            id="most often",
+        ),
+        pytest.param(
+            f"{FILLER[:10_000]}{cluster(2)}{FILLER[:10_000]}{cluster(2)}{LONG}",
+            10_002,
+            id="the first among equals",
+        ),
+    ],
+)
+async def test_the_part_told_is_the_one_that_holds_the_words_most_often(
+    body: str, start: int
+) -> None:
+    assert await asked(body, {"find": "saddle"}) == told_part(body, start, start + 7_500)
+
+
+async def test_the_words_have_their_white_space_run_together() -> None:
+    """Looked for as written, they would be found word by word, and `post` most often
+    far below."""
+    body = f"{FILLER[:10_000]} saddle post {FILLER[:10_000]}{cluster(0)}{' post' * 5} {LONG}"
+
+    told = await asked(body, {"find": "  saddle\n\t post "})
+
+    assert told == told_part(body, 10_001 - 300, 10_001 + 7_200)
+
+
+async def test_the_words_are_cut_at_their_most_characters() -> None:
+    """Cut, they are found in two places, and the first part is told; whole, in the
+    second alone."""
+    body = f"{FILLER[:10_000]} {'y' * 100}z {FILLER[:10_000]} {'y' * 100}q {LONG}"
+
+    told = await asked(body, {"find": "y" * 100 + "q"})
+
+    assert told == told_part(body, 10_001 - 300, 10_001 + 7_200)
+
+
+@pytest.mark.parametrize(
+    ("words", "on_the_page"),
+    [
+        pytest.param("şehir bisikleti", "şehir bisikletleri", id="by a letter"),
+        pytest.param("derailleurgears", "derailleurs", id="at two thirds"),
+        pytest.param("handlebarstreams", "handlebarstones", id="at two thirds, rounded up"),
+        pytest.param("bells", "belly", id="at four characters"),
+    ],
+)
+async def test_words_that_arent_on_the_page_are_found_shortened(
+    words: str, on_the_page: str
+) -> None:
+    """The longest shortening found: `derailleur`, ten characters, two thirds of
+    fifteen; `handlebarst`, eleven, two thirds of sixteen rounded up; `bell`, four."""
+    body = f"{FILLER[:10_000]} {on_the_page} {LONG}"
+
+    told = await asked(body, {"find": words})
+
+    assert told == told_part(body, 10_001 - 300, 10_001 + 7_200)
+
+
+@pytest.mark.parametrize(
+    ("words", "on_the_page"),
+    [
+        pytest.param("derailleurgears", "derailleux", id="a character short of two thirds"),
+        pytest.param(
+            "handlebarstreams",
+            "handlebarsworn",
+            id="ten characters, where two thirds of sixteen rounded up are eleven",
+        ),
+        pytest.param("bell", "belt", id="a character short of four"),
+    ],
+)
+async def test_words_are_shortened_no_further_than_their_bound(
+    words: str, on_the_page: str
+) -> None:
+    body = f"{FILLER[:10_000]} {on_the_page} {LONG}"
+
+    told = await asked(body, {"find": words})
+
+    assert told == told_part(body, 0, 7_500, said=NOT_FOUND)
+
+
+@pytest.mark.parametrize(
+    ("words", "body", "start"),
+    [
+        pytest.param(
+            "energy efficiency walking",
+            f"{FILLER[:10_000]} energy {FILLER[:10_000]}{cluster(0)}walking {FILLER[:300]}"
+            f" energy efficient {FILLER[:300]} walking {LONG}",
+            10_000 + 8 + 10_000 + 2,
+            id="where they stand most often",
+        ),
+        pytest.param(
+            "bike and",
+            f"{FILLER[:10_000]} bike. {FILLER[:10_000]}{cluster(0)}{' and' * 20} {LONG}",
+            10_001 - 300,
+            id="a word of three characters not looked for",
+        ),
+        pytest.param(
+            "bell bell chain",
+            f"{FILLER[:10_000]}{cluster(0)}bell rope bell {FILLER[:10_000]}{cluster(0)}"
+            f"chain chain chain {LONG}",
+            10_000 + 3 + 15 + 10_000 + 2,
+            id="a word given twice counted once",
+        ),
+    ],
+)
+async def test_words_not_found_together_are_looked_for_word_by_word(
+    words: str, body: str, start: int
+) -> None:
+    assert await asked(body, {"find": words}) == told_part(body, start, start + 7_500)
+
+
+async def test_words_not_found_are_said_so_before_the_part_from_the_start() -> None:
+    told = await asked(LONG, {"find": "saddle"})
+
+    assert told == told_part(LONG, 0, 7_500, said=NOT_FOUND)
+    assert told.startswith(
+        f"Address: {URL}\n\n[The words given as find aren't on the page.]\n\naaa aab aac"
+    )
+
+
+SINCE = 15_000
+"""The character the calls below read on from."""
+
+
+async def test_words_given_with_from_are_looked_for_from_there_on() -> None:
+    """A place before `from` is not taken, though its part holds the words most often:
+    the part told is the first that holds them most often from there on."""
+    before = f"{FILLER[:10_000]}{cluster(3)}{FILLER[:10_000]}{cluster(1)}{FILLER[:10_000]}"
+    body = f"{before}{cluster(2)}{LONG}"
+    start = len(before) + 2
+    assert body.index("saddle") < SINCE < body.index("saddle", SINCE) < start - 7_500
+
+    told = await asked(body, {"find": "saddle", "from": SINCE})
+
+    assert told == told_part(body, start, start + 7_500)
+
+
+async def test_a_part_found_never_begins_before_from() -> None:
+    """Though the blank line before the words stands before it."""
+    body = f"{FILLER[: SINCE - 100]}\n\n{FILLER[:200]} saddle {LONG}"
+
+    told = await asked(body, {"find": "saddle", "from": SINCE})
+
+    assert told == told_part(body, SINCE, SINCE + 7_500)
+
+
+async def test_words_that_stand_only_before_from_are_said_so_before_the_part_from_it() -> None:
+    body = f"{FILLER[:10_000]} saddle {LONG}"
+
+    told = await asked(body, {"find": "saddle", "from": SINCE})
+
+    assert told == told_part(body, SINCE, SINCE + 7_500, said=NOT_FOUND_AFTER.format(place=SINCE))
+    assert told.startswith(
+        f"Address: {URL}\n\n[The words given as find aren't on the page after character"
+        f" 15,000.]\n\n{body[SINCE : SINCE + 10]}"
+    )
+
+
+@pytest.mark.parametrize(
+    "words", [5, None, ["saddle"], {"word": "saddle"}, "", " \n\t\N{NO-BREAK SPACE}"]
+)
+async def test_a_find_that_is_no_string_or_blank_is_none(words: Any) -> None:
+    body = f"{LONG} saddle {LONG}"
+
+    assert await asked(body, {"find": words}) == cut(body, 7_500)
+
+
+@pytest.mark.parametrize("words", ["saddle", "bell"])
+async def test_a_page_that_fits_one_part_is_told_whole_whatever_find_says(words: str) -> None:
+    body = "A saddle is the seat of a bicycle."
+
+    assert await asked(body, {"find": words}) == f"Address: {URL}\n\n{body}"
+
+
+@pytest.mark.parametrize("start", [0, SINCE])
+async def test_words_not_found_are_quoted_by_nothing_told(start: int) -> None:
+    told = await asked(LONG, {"find": f"{MARK} saddle", "from": start})
+
+    said = NOT_FOUND_AFTER.format(place=start) if start else NOT_FOUND
+    assert told.startswith(f"Address: {URL}\n\n{said}\n\n")
+    assert MARK not in told
+
+
+@pytest.mark.parametrize(
+    ("arguments", "said"),
+    [
+        pytest.param({}, "", id="the first part"),
+        pytest.param({"find": "saddle"}, NOT_FOUND, id="words not found"),
+        pytest.param(
+            {"find": "saddle", "from": 1},
+            NOT_FOUND_AFTER.format(place=1),
+            id="words not found after a character",
+        ),
+    ],
+)
+async def test_a_long_address_and_title_take_their_characters_from_the_part(
+    arguments: dict[str, Any], said: str
+) -> None:
+    """All that is told stays within the loop's cut, its last line whole: past it, the
+    loop would cut the line off, and with it the number to read on from."""
+    url = "http://pages.example/" + "p" * 79
+    title = "T" * pages.TITLE_AT_MOST
+    body = f"<title>{title}</title><p>{LONG}</p>"
+    text = pages.page_of(body.encode(), media_type="text/html", charset="utf-8").text
+    before = f"Address: {url}\nTitle: {title}\n\n" + (f"{said}\n\n" if said else "")
+    whole = len(text)
+    longest = len(f"\n\n{PAGE_CUT.format(first=whole, last=whole, whole=whole, on=whole)}")
+    kept = PAGE_TOLD_AT_MOST - len(before) - longest
+    start = arguments.get("from", 0)
+    async with reading(page(body)) as tool:
+        told = (await read(tool, {"url": url, **arguments})).told
+
+    assert len(url) == 100
+    assert kept < PAGE_CHARACTERS_AT_MOST
+    assert told == f"{before}{text[start : start + kept]}\n\n{last_line(text, start, start + kept)}"
+    assert len(told) <= PAGE_TOLD_AT_MOST <= answering.TOLD_AT_MOST
+
+
+async def test_a_page_that_fits_with_its_head_is_told_whole_though_a_last_line_wouldnt_fit() -> (
+    None
+):
+    """A text told whole ends with no line: so it is whole where the head and the text
+    alone are within what is told at the most, though a part of it with the room for a
+    last line kept would be shorter."""
+    url = "http://pages.example/" + "p" * 79
+    title = "T" * pages.TITLE_AT_MOST
+    words = FILLER[:7_450]
+    head = f"Address: {url}\nTitle: {title}\n\n"
+    async with reading(page(f"<title>{title}</title><p>{words}</p>")) as tool:
+        told = (await read(tool, {"url": url, "find": "saddle"})).told
+
+    assert tools._most(words, head) < len(words) <= PAGE_CHARACTERS_AT_MOST
+    assert told == f"{head}{words}"
+    assert len(told) <= PAGE_TOLD_AT_MOST
+
+
+@pytest.mark.parametrize(
+    ("arguments", "start", "said"),
+    [
+        pytest.param({}, 0, "", id="the first part"),
+        pytest.param({"find": "saddle"}, 0, NOT_FOUND, id="words not found"),
+        pytest.param(
+            {"find": "saddle", "from": 1},
+            1,
+            NOT_FOUND_AFTER.format(place=1),
+            id="words not found after a character",
+        ),
+    ],
+)
+async def test_an_ordinary_pages_part_is_still_its_most_characters(
+    arguments: dict[str, Any], start: int, said: str
+) -> None:
+    told = await asked(LONG, arguments)
+
+    assert told == told_part(LONG, start, start + PAGE_CHARACTERS_AT_MOST, said=said)
+
+
+# --- Whatever is asked ------------------------------------------------------------------
+
+
+JSON = st.recursive(
+    st.none() | st.booleans() | st.integers() | st.floats() | st.text(max_size=20),
+    lambda inner: (
+        st.lists(inner, max_size=3) | st.dictionaries(st.text(max_size=5), inner, max_size=3)
+    ),
+    max_leaves=6,
+)
+"""Any value of JSON's kinds, and a float JSON can't spell."""
+
+PIECES = st.one_of(
+    st.text(min_size=1, max_size=30),
+    st.text(
+        st.sampled_from(["\n", " ", "a", "B", "İ", "ı", "ş", "自", "7", "."]),
+        min_size=1,
+        max_size=30,
+    ),
+)
+"""What a page's text is made of: any characters, or a few of them often, blank lines and
+letters that change their length in lower case among them."""
+
+
+@st.composite
+def calls(draw: st.DrawFn) -> tuple[str, Any, Any, str]:
+    """A page's text, some of it long enough to be cut, what a call gives as `find` and
+    as `from`, any JSON, or words of the text and a character of it, and the page's
+    address, up to the longest the fetcher takes as written: a long one takes its
+    characters from the part."""
+    text = draw(PIECES) * draw(st.integers(1, 1_500)) + draw(st.text(max_size=30))
+    at = draw(st.integers(0, len(text)))
+    words = text[at : at + draw(st.integers(1, 30))]
+    find = draw(st.one_of(JSON, st.just(words), st.just(words.upper())))
+    start = draw(
+        st.one_of(JSON, st.integers(-5, len(text) + 5), st.integers(0, len(text)).map(str))
+    )
+    url = URL + "p" * draw(st.one_of(st.just(0), st.integers(0, 2_048 - len(URL))))
+    return text, find, start, url
+
+
+CUT_LINE = re.compile(
+    r"\[The page goes on, and the rest wasn't read: these are characters ([\d,]+) to"
+    r" ([\d,]+) of its ([\d,]+)\. .* with from set to (\d+) to read on; .*\]"
+)
+"""`PAGE_CUT`, its numbers read."""
+
+AFTER = re.compile(r"\[The words given as find aren't on the page after character ([\d,]+)\.\]")
+"""`NOT_FOUND_AFTER`, its number read."""
+
+
+def number(written: str) -> int:
+    return int(written.replace(",", ""))
+
+
+def where_told(told: str, text: str, url: str, *, looked_for: bool) -> tuple[int, int]:
+    """Where the part `told` holds stands in `text`, from its start to its end: `told`,
+    of the page at `url`, is no longer than `PAGE_TOLD_AT_MOST`, and is the head, a line
+    on words not found only where words were `looked_for`, one slice of `text` within
+    both bounds, and the right last line, whose numbers are the slice's own."""
+    assert len(told) <= PAGE_TOLD_AT_MOST
+    head = f"Address: {url}\n\n"
+    assert told.startswith(head)
+    rest = told.removeprefix(head)
+    said: int | None = None
+    if rest.startswith(f"{NOT_FOUND}\n\n"):
+        said, rest = 0, rest.removeprefix(f"{NOT_FOUND}\n\n")
+    elif (after := AFTER.match(rest)) and rest.startswith(f"{after.group()}\n\n"):
+        said, rest = number(after.group(1)), rest.removeprefix(f"{after.group()}\n\n")
+        assert after.group() == NOT_FOUND_AFTER.format(place=said)
+        assert said > 0
+    assert said is None or looked_for
+    if rest == PAGE_ENDS or rest.endswith(f"\n\n{PAGE_ENDS}"):
+        part = rest.removesuffix(PAGE_ENDS).removesuffix("\n\n")
+        start, end = len(text) - len(part), len(text)
+        assert start > 0
+    elif (line := rest.rpartition("\n\n")[2]) and (read := CUT_LINE.fullmatch(line)):
+        first, last, whole, on = (number(each) for each in read.groups())
+        assert line == PAGE_CUT.format(first=first, last=last, whole=whole, on=on)
+        assert (whole, on) == (len(text), last)
+        part = rest.removesuffix(f"\n\n{line}")
+        start, end = first - 1, last
+        assert start < end < len(text)
+    else:
+        part, start, end = rest, 0, len(text)
+        assert said is None
+    assert part == text[start:end]
+    assert said is None or said == start
+    assert len(part) <= PAGE_CHARACTERS_AT_MOST
+    assert tokens_in(part) <= PAGE_TOKENS_AT_MOST
+    return start, end
+
+
+@settings(deadline=None)
+@given(call=calls())
+@example(call=("自転車は二つの車輪を持つ乗り物です。\n\n" * 600, "車輪", 3_000, URL))
+@example(call=("İstanbul bisiklet " * 3_000, "ISTANBUL", "7,500", URL))
+@example(call=("word " * 5_000, "saddle", 25_000, URL))
+@example(call=("word " * 5_000, "saddle", 0, URL + "p" * (2_048 - len(URL))))
+def test_whatever_is_asked_a_part_is_one_slice_within_its_bounds_and_read_on_to_the_end(
+    call: tuple[str, Any, Any, str],
+) -> None:
+    """For any text, any `find` and any `from`, of any kind: all that is told is within
+    `PAGE_TOLD_AT_MOST` characters, one slice of the text within both bounds, never
+    beginning before `from`, after a line on words not found only where words were given,
+    with the right last line; and reading on from each part's number until the page ends
+    gives the text from the first part's start, each character once."""
+    body, find, start, url = call
+    fetched = Fetched(
+        url=url, status=200, media_type="text/plain", charset="utf-8", body=body.encode()
+    )
+    text = pages.page_of(fetched.body, media_type="text/plain", charset="utf-8").text
+    assume(text.strip())
+    words, since = tools._find(find), tools._from(start)
+
+    begins, end = where_told(
+        tools._read(fetched, find=words, start=since).told,
+        text,
+        url,
+        looked_for=words is not None,
+    )
+
+    assert begins >= min(since, len(text))
+    read_on = text[begins:end]
+    while end < len(text):
+        on = end
+        told = tools._read(fetched, find=None, start=on).told
+        at, end = where_told(told, text, url, looked_for=False)
+        assert at == on
+        read_on += text[at:end]
+    assert read_on == text[begins:]
+
+
+@pytest.mark.parametrize(
+    ("words", "found"),
+    [
+        pytest.param("a", 0, id="words that stand five million times"),
+        pytest.param("a" * 66 + "b" + "a" * 33, None, id="words never found, made to be slow"),
+        pytest.param(
+            " ".join("a" * length for length in range(4, 14)),
+            0,
+            id="ten words that each stand a thousand times",
+        ),
+    ],
+)
+def test_words_are_looked_for_in_five_million_characters_within_seconds(
+    words: str, found: int | None
+) -> None:
+    """On a thread given 5 s. The places are the first thousand alone, never five million
+    of them; ten thousand places, of ten words looked for one by one, are never counted
+    each against each, which is a hundred million steps; and words never found are
+    shortened by halving: each pass over the text for 66 `a` and a `b` takes half a second
+    on the development machine, and a shortening at a time would be 34 such passes."""
+    text = "a" * 5_000_000
+
+    assert within(lambda: tools._found_in(text, words, 0)) == found
 
 
 # --- What it says, and what it shows ----------------------------------------------------

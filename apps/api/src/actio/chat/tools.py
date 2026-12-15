@@ -22,6 +22,8 @@ its `run`, and a place in `shipped`.
 """
 
 import asyncio
+import itertools
+import re
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, tzinfo
@@ -172,15 +174,47 @@ hostile page's text some tens of megabytes more. A later call waits for a place,
 the 20 s its turn gives a tool."""
 
 PAGE_CHARACTERS_AT_MOST = 7_500
-"""How many characters of a page's text its model is told at the most."""
+"""How many characters of a page's text its model is told at the most in one part: fewer
+where the address and the title leave less (`PAGE_TOLD_AT_MOST`)."""
 
 PAGE_TOKENS_AT_MOST = 2_000
 """How many tokens of a page's text, by Actio's guess (`actio_llm.tokens_in`), its model
-is told at the most. Cut at 7,500 characters alone, a page of English made the request
-that followed it, with the instructions, the tools and the question in it, 2,433 tokens
-by the shipped model's server, one of Turkish 3,112 and one of Japanese 4,931, two of
-which no longer fit its window of 8,192. Cut by the guess, a page costs about the same in
-every script."""
+is told at the most in one part. Cut at 7,500 characters alone, a page of English made
+the request that followed it, with the instructions, the tools and the question in it,
+2,433 tokens by the shipped model's server, one of Turkish 3,112 and one of Japanese
+4,931, two of which no longer fit its window of 8,192. Cut by the guess, a page costs
+about the same in every script."""
+
+PAGE_TOLD_AT_MOST = 8_000
+"""How many characters all that is told of a page is at the most: the loop's own cut
+(`actio.chat.answering.TOLD_AT_MOST`), which it must not pass, or the last line wouldn't
+reach the model. So a part is shorter than `PAGE_CHARACTERS_AT_MOST` where the address,
+the title, `NOT_FOUND` and the longest last line its text can have leave less. Written
+here, since `answering` imports this module: a test holds the two together."""
+
+FIND_AT_MOST = 100
+"""How many characters of the words a call gives as `find` are looked for at the most,
+once their white space is run together."""
+
+PLACES_AT_MOST = 1_000
+"""How many places of the words looked for are taken at the most, the first in the text,
+and as many of each word where they are looked for word by word: a page of five million
+characters can hold a word five million times."""
+
+FOUND_BY_AT_LEAST = 4
+"""How short words that aren't on the page are made at the least, when they are looked
+for again a character shorter at a time, or two thirds of their length where that is
+more; and how long a word must be to be looked for alone, when they are looked for word
+by word. Measured on the shipped model, words that aren't on the page as given were the
+common miss: "şehir bisikleti" on a page that says "şehir bisikletleri", "energy
+efficiency" on one that says "energy efficient", and words written as a search is,
+"energy efficiency walking"."""
+
+LEAD_AT_MOST = 600
+"""How many characters before the place of the words looked for a part may begin: right
+after the last blank line within them, so that a paragraph is read from its start, and a
+heading above it where there is room; with no blank line there, half as many before the
+place, or the text's start."""
 
 READS_A_PAGE = (
     "Reads the web page at an address and gives its text. Use it when a question gives an"
@@ -224,33 +258,68 @@ NO_WORDS = "The page holds no text that could be read: it may need JavaScript, w
 """What `read_page` says of a page whose text is nothing, or white space."""
 
 PAGE_CUT = (
-    "[The page goes on, and the rest wasn't read: these are the first {kept:,} of its"
-    " {whole:,} characters. If what was asked isn't in them, say that this part of the page"
-    " doesn't have it.]"
+    "[The page goes on, and the rest wasn't read: these are characters {first:,} to"
+    " {last:,} of its {whole:,}. If what was asked isn't in them, call read_page again"
+    " with this address and find set to a word or a name to look for, or with from set"
+    " to {on} to read on; or say that this part of the page doesn't have it.]"
 )
-"""The last line of a page that was cut, after a blank line, with how many characters
-were told and how many the text has. Measured: with a line that only said the page goes
-on, 2 of 7 of the shipped model's answers to questions whose answer stood past the cut
-were made up; with this one, 4 of 6 said that the part read doesn't have it, and none
-was made up."""
+"""The last line of a part of a page whose text goes on after it, after a blank line:
+where the part stands, its first character counted from 1 and its last, and the text's
+length, each with thousands' commas, and how to get another part, with `on` the part's
+last character again, written without commas, so that a model copies a number. In the
+words that were measured (ADR 0069, revision "a page is read past its cut, by a word
+looked for or from a character"): offered `from` alone, the shipped model gave in 22 of
+its 23 calls with it the number a part's last line had given, and in one a number one
+higher. Its last clause stays from the line before it, which said only where the part
+ended: with a line that only said the page goes on, 2 of 7 of the shipped model's
+answers to questions whose answer stood past the cut were made up; with that one, 4 of 6
+said that the part read doesn't have it, and none was made up."""
+
+NOT_FOUND = "[The words given as find aren't on the page.]"
+"""What `read_page` tells a model, before the part and a blank line, of words given as
+`find` without a `from` past the text's start that aren't on the page by any of the ways
+they are looked for (`_found_in`): the part is then the page's start. It quotes nothing
+of what the model wrote."""
+
+NOT_FOUND_AFTER = "[The words given as find aren't on the page after character {place:,}.]"
+"""What `read_page` tells a model, before the part and a blank line, of words given as
+`find` that aren't on the page at or after the character given as `from`, `place`, with
+thousands' commas: the words are looked for from there on, and the part then begins
+there. It quotes nothing of what the model wrote."""
+
+PAGE_ENDS = "[The page ends here.]"
+"""The last line of a part that ends at the text's end and began past its start, after a
+blank line: so that a model reading on knows there is no more. A part that is nothing,
+`from` at the text's end, is this line alone."""
 
 
 class ReadPage:
-    """`read_page`: the text of the web page at an address a model names, read through
-    the one fetcher (`actio.core.fetching.Fetcher`, ADR 0067) and made text by
+    """`read_page`: a part of the text of the web page at an address a model names, read
+    through the one fetcher (`actio.core.fetching.Fetcher`, ADR 0067) and made text by
     `actio.core.pages`, in a thread (ADR 0069).
 
     An address without `://` is asked with `https://` before it, as a person writes
-    `news.ycombinator.com`; nothing else is done to it: the fetcher vets it. A call waits
-    for one of `FETCHES_AT_ONCE` places, kept by the instance for the whole installation,
-    and its place is taken until the text is made: a call that is cancelled while its
-    text is being made, by its turn's time limit or a stop, can't stop the thread, so the
-    place comes back when the thread returns, and at once for whatever ends a call before
-    that. It tells the model
-    `Address: <the address after the redirects>`, `Title: <the title>` when there is one,
-    a blank line and the text, cut at `PAGE_CHARACTERS_AT_MOST` characters or
-    `PAGE_TOKENS_AT_MOST` tokens, whichever comes first, with a last line that says so
-    (`PAGE_CUT`); and shows `{"url": …, "title": …}`, the title `""` for none.
+    `news.ycombinator.com`; nothing else is done to it: the fetcher vets it. Two more
+    arguments say which part, and neither is ever an error: `find`, words to look for
+    (`_find`), and `from`, a character to read on from (`_from`). A call waits for one of
+    `FETCHES_AT_ONCE` places, kept by the instance for the whole installation, and its
+    place is taken until the text is made: a call that is cancelled while its text is
+    being made, by its turn's time limit or a stop, can't stop the thread, so the place
+    comes back when the thread returns, and at once for whatever ends a call before that.
+    A page is fetched again for each call: nothing of it is kept between two.
+
+    The part is the whole text, when it fits one part and `from` names no character past
+    its start; else the part where the words stand, looked for from `from` on, or from
+    the start, and never beginning before it (`_found_in`); else the part from `from`, or
+    from the start, after a line that says the words weren't found: `NOT_FOUND`, or
+    `NOT_FOUND_AFTER` for words looked for from a character past the start. A part is
+    cut at `PAGE_CHARACTERS_AT_MOST` characters, or fewer where the address and the title
+    leave less within `PAGE_TOLD_AT_MOST`, or at `PAGE_TOKENS_AT_MOST` tokens, whichever
+    comes first. It tells the model `Address: <the address after the redirects>`,
+    `Title: <the title>` when there is one, a blank line, the line on words not found and
+    a blank line when it is told, and the part; then a blank line and `PAGE_CUT` when the
+    text goes on after the part, or `PAGE_ENDS` when it ends there and the part began
+    past its start. And it shows `{"url": …, "title": …}`, the title `""` for none.
 
     What it can't do is its `ToolError`, each a constant sentence that quotes nothing of
     the address or of the page, but a status's number and the cut's: `NO_ADDRESS`,
@@ -266,7 +335,21 @@ class ReadPage:
                 "url": {
                     "type": "string",
                     "description": "The page's address, such as https://example.com/page.",
-                }
+                },
+                "find": {
+                    "type": "string",
+                    "description": (
+                        "A word or a name to look for on a long page: the part of the page"
+                        " where it stands is given, in the place of the page's start."
+                    ),
+                },
+                "from": {
+                    "type": "integer",
+                    "description": (
+                        "Where to read on from, in characters, when a page was cut: the"
+                        " number its last line gives. Leave it out to read from the start."
+                    ),
+                },
             },
             "required": ["url"],
         },
@@ -283,6 +366,7 @@ class ReadPage:
         url = url.strip()
         if "://" not in url:
             url = f"https://{url}"
+        find, start = _find(arguments.get("find")), _from(arguments.get("from"))
         await self._places.acquire()
         making: asyncio.Task[Ran] | None = None
         try:
@@ -293,8 +377,8 @@ class ReadPage:
             if not 200 <= fetched.status <= 299:
                 raise ToolError(ANSWERED_WITH_AN_ERROR.format(status=fetched.status))
             # Off the loop: a page made to be slow takes seconds to read, and holds no
-            # other request up there.
-            making = asyncio.create_task(asyncio.to_thread(_read, fetched))
+            # other request up there; and so does a page whose words are looked for.
+            making = asyncio.create_task(asyncio.to_thread(_read, fetched, find=find, start=start))
             making.add_done_callback(self._made)
         finally:
             if making is None:
@@ -314,27 +398,90 @@ class ReadPage:
             making.exception()
 
 
-def _read(fetched: Fetched) -> Ran:
-    """What `read_page` tells and shows of what an address gave: see `ReadPage`."""
+def _find(given: object) -> str | None:
+    """The words a call gave as `find`, as they are looked for: a string's, its white
+    space run together, cut at `FIND_AT_MOST` characters, and a space at the cut's end
+    taken off. `None` for anything that is no string, or nothing after that."""
+    if not isinstance(given, str):
+        return None
+    return " ".join(given.split())[:FIND_AT_MOST].rstrip() or None
+
+
+def _from(given: object) -> int:
+    """The character a call gave as `from`, to read on from: a whole number of 0 or more,
+    an `int` that is no `bool`, a `float` that is whole, or a string that is 1 to 12
+    digits once its commas, full stops and white space are taken out, as a model wrote
+    `"29725"`. Its length is checked before `int()` reads it, which refuses more than
+    4,300 digits. 0 for anything else, a negative number among it."""
+    if isinstance(given, bool):
+        return 0
+    if isinstance(given, int):
+        return max(given, 0)
+    if isinstance(given, float):
+        return int(given) if given.is_integer() and given >= 0 else 0
+    if isinstance(given, str):
+        digits = re.sub(r"[\s,.]", "", given)
+        if re.fullmatch(r"[0-9]{1,12}", digits):
+            return int(digits)
+    return 0
+
+
+def _read(fetched: Fetched, *, find: str | None, start: int) -> Ran:
+    """What `read_page` tells and shows of what an address gave, for the words `find`
+    and the character `start` its call gave: see `ReadPage`."""
     try:
         page = pages.page_of(fetched.body, media_type=fetched.media_type, charset=fetched.charset)
     except pages.NotTextError:
         raise ToolError(NOT_TEXT) from None
-    if not page.text.strip():
+    text = page.text
+    if not text.strip():
         raise ToolError(NO_WORDS)
-    told = f"Address: {fetched.url}\n" + (f"Title: {page.title}\n" if page.title else "")
-    kept = _kept(page.text)
-    told += f"\n{page.text[:kept]}"
-    if kept < len(page.text):
-        told += "\n\n" + PAGE_CUT.format(kept=kept, whole=len(page.text))
-    return Ran(told, {"url": fetched.url, "title": page.title})
+    shown = {"url": fetched.url, "title": page.title}
+    head = f"Address: {fetched.url}\n" + (f"Title: {page.title}\n" if page.title else "") + "\n"
+    # A page read whole has nothing to look for, and ends with no line: so it is whole
+    # where the head and the text alone are within what is told at the most.
+    whole = min(PAGE_CHARACTERS_AT_MOST, PAGE_TOLD_AT_MOST - len(head))
+    if start == 0 and len(text) <= whole and _kept(text, whole) == len(text):
+        return Ran(head + text, shown)
+    most = _most(text, head)
+    start = min(start, len(text))
+    found = None if find is None else _found_in(text, find, start)
+    told: list[str] = []
+    if found is not None:
+        start = found
+    elif find is not None:
+        told.append(NOT_FOUND_AFTER.format(place=start) if start else NOT_FOUND)
+        most = _most(text, f"{head}{told[0]}\n\n")
+    # Of the part's characters alone: `_kept` reads no more than `most` of them.
+    end = start + _kept(text[start : start + most], most)
+    if end > start:
+        told.append(text[start:end])
+    if end < len(text):
+        told.append(PAGE_CUT.format(first=start + 1, last=end, whole=len(text), on=end))
+    elif start > 0:
+        told.append(PAGE_ENDS)
+    return Ran(head + "\n\n".join(told), shown)
 
 
-def _kept(text: str) -> int:
+def _most(text: str, before: str) -> int:
+    """How many characters of `text` a part told after `before` may be at the most:
+    `PAGE_CHARACTERS_AT_MOST`, or what `PAGE_TOLD_AT_MOST` leaves once `before` and the
+    longest last line this text can have, with its blank line, are taken off, where that
+    is less. The longest is `PAGE_CUT` with every number the text's length, and is longer
+    than `PAGE_ENDS`. One at the least: an address of some 830 characters outside ASCII is
+    some 7,500 as it is told, each written as nine characters or twelve, and leaves
+    nothing; all that is told then passes `PAGE_TOLD_AT_MOST`, and the loop's cut takes
+    the last line, as it did before this bound was there."""
+    whole = len(text)
+    longest = len(f"\n\n{PAGE_CUT.format(first=whole, last=whole, whole=whole, on=whole)}")
+    return max(1, min(PAGE_CHARACTERS_AT_MOST, PAGE_TOLD_AT_MOST - len(before) - longest))
+
+
+def _kept(text: str, most: int) -> int:
     """How many of `text`'s first characters its model is told: all of them, or the most
-    that stand within `PAGE_CHARACTERS_AT_MOST` and whose guess at their tokens is within
+    that stand within `most` and whose guess at their tokens is within
     `PAGE_TOKENS_AT_MOST`. Found by halving: the guess never shrinks as the text grows."""
-    head = text[:PAGE_CHARACTERS_AT_MOST]
+    head = text[:most]
     if tokens_in(head) <= PAGE_TOKENS_AT_MOST:
         return len(head)
     within, past = 0, len(head)
@@ -345,6 +492,123 @@ def _kept(text: str) -> int:
         else:
             past = middle
     return within
+
+
+def _found_in(text: str, words: str, start: int) -> int | None:
+    """Where the part of `text` begins that holds `words` most often at or after the
+    character `start`, or `None` when they aren't found there in any of three ways, each
+    taken only when the one before found nothing. Only places at or after `start` are
+    taken, and a part never begins before it: a model gives `find` with `from` to say
+    "read on from here, looking for this". Of the ten such calls of the shipped model
+    measured before this was built, `from` was the end of a part the model had been told
+    in eight, and with words found before `from` taken, three were told text their turn
+    had read.
+
+    - **as given,** whatever their case (`_places`);
+    - **shortened,** without their last character, a space at the new end taken off, and
+      so on, down to `FOUND_BY_AT_LEAST` characters or two thirds of their length,
+      rounded up, whichever is more: the longest found is taken (`_shortened`). So
+      "şehir bisikleti" finds "şehir bisikletleri", and words of four characters or fewer
+      are looked for as given alone;
+    - **word by word,** when there is more than one: each word of `FOUND_BY_AT_LEAST`
+      characters or more, as given, once though it is given twice, the places of all of
+      them together in the text's order (`_word_by_word`).
+
+    Each place has a part, which begins where `_lead` says, or at `start` where that is
+    before it; the one whose part, counted as `PAGE_CHARACTERS_AT_MOST` characters from
+    its start, holds the most places is taken, the first among equals.
+
+    What it costs, for words of `FIND_AT_MOST` characters: a pass over the text as given,
+    and, not found, at most eight more for the shortenings, one for the shortest, six at
+    most by halving and one for the places, then one for each of their words, at most
+    twenty: each pass stops at `PLACES_AT_MOST` places, and is its text's length long for
+    words of ordinary text, and up to that times the words' length for a page and words
+    made to be slow. On the development machine a pass over five million `a` took 0.02 s
+    for words that begin with another letter, and 0.52 s for 66 `a` and a `b`, and the
+    whole of it 1.1 s for words of 100 characters never found there: a shortening at a
+    time, as the halving finds the same one, would have been 34 such passes. Then a pass
+    over the places, and their parts' starts, each a look at `LEAD_AT_MOST` characters.
+    On a page of 75,899 characters, Wikipedia's Bicycle, the whole took 2 ms at the
+    most, whichever of the three ways found the words."""
+    places = _places(text, words, start) or _shortened(text, words, start)
+    if not places and " " in words:
+        places = _word_by_word(text, words, start)
+    if not places:
+        return None
+    best, held_most = start, 0
+    # The places are in order, and so are their parts' starts: a later place's part
+    # never begins before an earlier one's (`_lead`). `first` is the first place at the
+    # part's start or after it, `past` the first past its end, and neither goes back.
+    first = past = 0
+    for place in places:
+        begins = max(_lead(text, place), start)
+        while places[first] < begins:
+            first += 1
+        while past < len(places) and places[past] < begins + PAGE_CHARACTERS_AT_MOST:
+            past += 1
+        if past - first > held_most:
+            best, held_most = begins, past - first
+    return best
+
+
+def _places(text: str, words: str, start: int) -> list[int]:
+    """Where `words` stand in `text` at or after the character `start`, whatever their
+    case, in order: the first `PLACES_AT_MOST`. Looked for in the text as it is, never in
+    a copy in lower case, whose characters don't stand where the text's do: "İ" is two
+    in lower case."""
+    found = re.compile(re.escape(words), re.IGNORECASE).finditer(text, start)
+    return [each.start() for each in itertools.islice(found, PLACES_AT_MOST)]
+
+
+def _shortened(text: str, words: str, start: int) -> list[int]:
+    """The places at or after `start` of the longest of `words`' shortenings that stands
+    in `text` there, where `words` themselves don't: see `_found_in`. Found by halving,
+    as a shorter one stands wherever a longer one does."""
+    shortest = max(FOUND_BY_AT_LEAST, -(-2 * len(words) // 3))
+    shortened = [words]
+    while len(shortened[-1]) > shortest:
+        shortened.append(shortened[-1][:-1].rstrip())
+    # The first, the words as given, doesn't stand in the text; the last is the shortest.
+    within, past = len(shortened) - 1, 0
+    if within == past or not _stands(text, shortened[within], start):
+        return []
+    while within - past > 1:
+        middle = (within + past) // 2
+        if _stands(text, shortened[middle], start):
+            within = middle
+        else:
+            past = middle
+    return _places(text, shortened[within], start)
+
+
+def _stands(text: str, words: str, start: int) -> bool:
+    """Whether `words` stand in `text` at or after the character `start`, whatever their
+    case."""
+    return re.compile(re.escape(words), re.IGNORECASE).search(text, start) is not None
+
+
+def _word_by_word(text: str, words: str, start: int) -> list[int]:
+    """The places at or after `start` of each of `words` of `FOUND_BY_AT_LEAST` characters
+    or more, as given, each once though it is given twice, whatever its case, together in
+    the text's order."""
+    looked: set[str] = set()
+    places: list[int] = []
+    for word in words.split(" "):
+        if len(word) >= FOUND_BY_AT_LEAST and word.lower() not in looked:
+            looked.add(word.lower())
+            places += _places(text, word, start)
+    return sorted(places)
+
+
+def _lead(text: str, place: int) -> int:
+    """Where the part for words that stand at `place` begins: right after the last blank
+    line within `LEAD_AT_MOST` characters before it, else `LEAD_AT_MOST // 2` characters
+    before it, or the text's start. A later place's part never begins before an earlier
+    one's: a blank line within reach of both is the later's, or one after it is; one
+    within reach of the earlier alone stands further back than the later's half; and one
+    within reach of the later alone stands after the earlier place."""
+    blank = text.rfind("\n\n", max(0, place - LEAD_AT_MOST), place)
+    return blank + 2 if blank >= 0 else max(0, place - LEAD_AT_MOST // 2)
 
 
 SEARCHES_AT_ONCE = 2
