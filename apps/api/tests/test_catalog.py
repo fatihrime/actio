@@ -558,12 +558,14 @@ async def test_the_example_that_offers_free_cloud_models_opens_with_their_keys(
         "gemini-flash": 250_000,
         "gemini-lite": 250_000,
     }
-    # What each free plan takes in a minute and a day, as Groq's answers and its
-    # documentation, and one free account's page of the Gemini API's, said on 2026-11-25:
-    # a model with none left for a request is asked after those that have some.
+    # What each free plan takes in a minute and a day: Groq's as its answers said on
+    # 2026-12-15 and its documentation the day before, 100 requests a day and 10 a
+    # minute where they had said 1,000 and 30, and the Gemini API's as one free account's
+    # page said on 2026-11-25. A model with none left for a request is asked after those
+    # that have some.
     groq = {
-        "requests_a_minute": 30,
-        "requests_a_day": 1000,
+        "requests_a_minute": 10,
+        "requests_a_day": 100,
         "tokens_a_minute": 8000,
         "tokens_a_day": 200_000,
     }
@@ -588,14 +590,14 @@ async def test_the_example_that_offers_free_cloud_models_opens_with_their_keys(
     assert kept_to == {
         "standard": None,
         "groq-large": {
-            "requests a minute": ("groq", "openai/gpt-oss-120b", 27),
-            "requests a day": ("groq", "openai/gpt-oss-120b", 900),
+            "requests a minute": ("groq", "openai/gpt-oss-120b", 9),
+            "requests a day": ("groq", "openai/gpt-oss-120b", 90),
             "tokens a minute": ("groq", "openai/gpt-oss-120b", 7_200),
             "tokens a day": ("groq", "openai/gpt-oss-120b", 180_000),
         },
         "groq-small": {
-            "requests a minute": ("groq", "openai/gpt-oss-20b", 27),
-            "requests a day": ("groq", "openai/gpt-oss-20b", 900),
+            "requests a minute": ("groq", "openai/gpt-oss-20b", 9),
+            "requests a day": ("groq", "openai/gpt-oss-20b", 90),
             "tokens a minute": ("groq", "openai/gpt-oss-20b", 7_200),
             "tokens a day": ("groq", "openai/gpt-oss-20b", 180_000),
         },

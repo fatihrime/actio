@@ -107,9 +107,16 @@ max_output_tokens = 4096
 
 # Each of these two models holds 131,072 tokens, as Groq's list of models says: its
 # context_window. Groq's free plan takes, for each of them, 8,000 tokens a minute and
-# 1,000 requests a day, as its answers' headers said on 2026-11-25, and 30 requests a
-# minute and 200,000 tokens a day, as its documentation said that day: tokens_a_minute,
-# requests_a_day, requests_a_minute and tokens_a_day. It refuses a request larger than
+# 100 requests a day, as its answers' headers said on 2026-12-15, and 10 requests a
+# minute and 200,000 tokens a day, as its documentation said on 2026-12-14, when it
+# refused the eleventh request of a minute in those words: tokens_a_minute,
+# requests_a_day, requests_a_minute and tokens_a_day. Its headers still said 1,000
+# requests a day on 2026-12-09, and its documentation 30 a minute on 2026-11-25, as
+# this file did until 2026-12-15: a free plan changes without a word, so run
+# `make preflight` before you count on these. Of 100 requests a day Actio keeps to 90,
+# which come back one by one, every sixteen minutes, and of 10 a minute to 9. A
+# question that offers the chat's tools may take five requests: a day holds some
+# eighteen such questions to one of these models. Groq refuses a request larger than
 # its tokens a minute whole: a request larger than that, by Actio's guess, isn't sent to
 # Groq while another model that may answer it has room for it. Actio counts what it
 # sends to each model, and keeps to nine tenths of each figure: a model that has nothing
@@ -138,16 +145,18 @@ model = "openai/gpt-oss-120b"
 context_window = 131072
 tokens_a_minute = 8000
 tokens_a_day = 200000
-requests_a_minute = 30
-requests_a_day = 1000
+requests_a_minute = 10
+requests_a_day = 100
 max_output_tokens = 2048
 thinking = true
 thinking_off = { reasoning_effort = "low" }
 thinking_on = { reasoning_effort = "medium" }
-# Groq's free plan limits the requests of a minute, and its tokens: then Gemini 3.5
-# Flash-Lite answers in this model's place, and the local model when flash-lite is too
-# busy. A request larger than a model's room, its window or its tokens a minute,
-# whichever is less, isn't sent to it while another of the three is ready and has room
+# Groq's free plan limits the requests of a minute and of a day, and their tokens: then
+# Gemini 3.5 Flash-Lite answers in this model's place, and the local model when
+# flash-lite is too busy. After a day's 90 requests that is most of the time, until the
+# next comes back: the answer's line on the page names the model that wrote it. A
+# request larger than a model's room, its window or its tokens a minute, whichever is
+# less, isn't sent to it while another of the three is ready and has room
 # for it: one of 11,000 tokens, by Actio's guess, goes to flash-lite alone, with its
 # 250,000 a minute, and not to Groq, nor to the local model, with its window of 8,192.
 # So a question to this model may go to any of the three servers.
@@ -160,12 +169,15 @@ model = "openai/gpt-oss-20b"
 context_window = 131072
 tokens_a_minute = 8000
 tokens_a_day = 200000
-requests_a_minute = 30
-requests_a_day = 1000
+requests_a_minute = 10
+requests_a_day = 100
 max_output_tokens = 2048
 thinking = true
 thinking_off = { reasoning_effort = "low" }
 thinking_on = { reasoning_effort = "medium" }
+# Nothing stands in for this one: after a day's 90 requests a question to it is refused
+# for now, with the wait until the next comes back: sixteen minutes at the most by
+# Actio's count of its requests, and longer where the day's tokens are spent too.
 
 # The Gemini API's two models. As one free account had them on 2026-11-25:
 # gemini-3.6-flash 5 requests a minute, 250,000 tokens a minute and 20 requests a day;

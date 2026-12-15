@@ -190,8 +190,8 @@ kind = "ollama"
 #                    more.
 #                    See docs/adr/0030-the-providers-budgets-are-counted.md:
 #
-#   requests_a_minute = 30
-#   requests_a_day = 1000
+#   requests_a_minute = 10
+#   requests_a_day = 100
 #   tokens_a_day = 200000
 #
 # Several models on one Ollama: it keeps in memory what it decides it has room for, and

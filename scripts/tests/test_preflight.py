@@ -1981,19 +1981,20 @@ EXAMPLE = ROOT / "config" / "examples" / "free-cloud" / "models.toml"
 SHIPPED = ROOT / "config" / "models.toml"
 
 
-def as_seen_on_2026_11_26(providers: Providers) -> None:
+def as_seen_on_2026_12_15(providers: Providers) -> None:
     """Groq as one run with free keys saw it: both models with a window of 131,072 and
-    answers up to 65,536 tokens, and 1,000 requests a day and 8,000 tokens a minute in
-    the headers. The fake's Gemini API states what it saw."""
+    answers up to 65,536 tokens, and 100 requests a day and 8,000 tokens a minute in
+    the headers, where a run of 2026-11-26 had seen 1,000 requests a day. The fake's
+    Gemini API states what it saw."""
     listed = [
         entry | {"context_window": 131072, "max_completion_tokens": 65536}
         for entry in GROQ_MODELS[:2]
     ]
     headers = GROQ_LIMITS | {
-        "x-ratelimit-limit-requests": "1000",
+        "x-ratelimit-limit-requests": "100",
         "x-ratelimit-limit-tokens": "8000",
-        "x-ratelimit-remaining-requests": "999",
-        "x-ratelimit-remaining-tokens": "7666",
+        "x-ratelimit-remaining-requests": "55",
+        "x-ratelimit-remaining-tokens": "7618",
     }
     providers.answers["groq list"] = lambda _request: httpx2.Response(
         200, json={"object": "list", "data": listed}
@@ -2003,7 +2004,7 @@ def as_seen_on_2026_11_26(providers: Providers) -> None:
 
 def test_the_example_holds_against_what_the_providers_were_seen_to_state() -> None:
     providers = Providers()
-    as_seen_on_2026_11_26(providers)
+    as_seen_on_2026_12_15(providers)
 
     status, printed = run("--models-file", str(EXAMPLE), models=None, providers=providers)
 
