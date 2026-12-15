@@ -631,6 +631,121 @@ describe("a recorded turn, read by the ai package", () => {
     });
   });
 
+  it("keeps a search's call with its results, and a page's read and one not read, each a part of its own, across three steps, as the conversation's read keeps them", async () => {
+    // Recorded with the shipped `search_web` and `read_page`, through a searcher and a
+    // fetcher of the test's own, at the test's fixed clock: a scripted model searched
+    // the web, which found three results, then read one of them, looking for words,
+    // and couldn't read another, then answered in words. What the page says of them
+    // under the answer is made of these parts (ADR 0071).
+    const { states, errors } = await replay("sources.sse");
+
+    expect(errors).toEqual([]);
+    const message = last(states);
+    expect(message.parts.map((part) => part.type)).toEqual([
+      "step-start",
+      "dynamic-tool",
+      "step-start",
+      "dynamic-tool",
+      "dynamic-tool",
+      "step-start",
+      "text",
+    ]);
+    const calls = message.parts.filter((part) => part.type === "dynamic-tool");
+    expect(calls).toEqual([
+      {
+        type: "dynamic-tool",
+        toolCallId: "call-0",
+        toolName: "search_web",
+        state: "output-available",
+        input: { query: "velora tern 3 saddle height" },
+        output: {
+          query: "velora tern 3 saddle height",
+          results: [
+            {
+              url: "https://www.example.com/reviews/velora-tern-3",
+              title: "Velora Tern 3, ridden for a year",
+            },
+            {
+              url: "http://example.org/velora/saddle-height",
+              title: "Saddle height | Velora Cycles",
+            },
+            {
+              url: "https://forum.example.net/t/tern-3-saddle",
+              title: "Tern 3 saddle: too high?",
+            },
+          ],
+        },
+      },
+      {
+        type: "dynamic-tool",
+        toolCallId: "call-1",
+        toolName: "read_page",
+        state: "output-available",
+        input: {
+          url: "http://example.org/velora/saddle-height",
+          find: "saddle height",
+        },
+        output: {
+          url: "http://example.org/velora/saddle-height",
+          title: "Saddle height | Velora Cycles",
+        },
+      },
+      {
+        type: "dynamic-tool",
+        toolCallId: "call-2",
+        toolName: "read_page",
+        state: "output-error",
+        input: { url: "https://forum.example.net/t/tern-3-saddle" },
+        errorText: "No site was found at that address.",
+      },
+    ]);
+    // The first call with its input and no end, as each chunk came: what the line that
+    // waits says what it does by. The second twice: the third is said before the second
+    // has run, and waits for it; then the second's end comes, and the third is the first
+    // without one.
+    expect(
+      states.flatMap((state) => {
+        const running = state.parts.find(
+          (part) =>
+            part.type === "dynamic-tool" && part.state === "input-available",
+        );
+        return running?.type === "dynamic-tool" ? [running.toolCallId] : [];
+      }),
+    ).toEqual(["call-0", "call-1", "call-1", "call-2"]);
+    expect(message.parts.at(-1)).toEqual({
+      type: "text",
+      text: "Set the saddle so that your leg is almost straight at the bottom of a turn.",
+      state: "done",
+    });
+
+    // The same answer read back: stream and store agree, member for member, and the
+    // read is the library's own kind of message.
+    const conversation = JSON.parse(recorded("with_sources.json")) as {
+      messages: unknown;
+    };
+    const checked = await safeValidateUIMessages<Message>({
+      messages: conversation.messages,
+    });
+    expect(checked.success).toBe(true);
+    if (!checked.success) {
+      return;
+    }
+    expect(
+      checked.data[1]?.parts.filter((part) => part.type === "dynamic-tool"),
+    ).toEqual(calls);
+    expect(checked.data[1]?.parts.map((part) => part.type)).toEqual([
+      "dynamic-tool",
+      "dynamic-tool",
+      "dynamic-tool",
+      "text",
+    ]);
+    expect(last(states).metadata?.turn).toMatchObject({
+      status: "completed",
+      // Every time the model was asked, together.
+      credits: checked.data[1]?.metadata?.turn.credits,
+    });
+  });
+
   it("carries in the metadata the passages the turn's model was shown, from before its first word to the end, and no part of its own", async () => {
     // Recorded with a question that brought two documents, whose model was shown
     // passages of both, after the outline of the one with headings: the fake model

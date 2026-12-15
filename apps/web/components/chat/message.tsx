@@ -22,6 +22,8 @@ import { flushSync } from "react-dom";
 
 import { PaperclipIcon } from "@/components/icons";
 import type { ModelTitle, Turn, UploadedDocument } from "@/lib/api/client";
+import { callsOf, callUnderWay } from "@/lib/chat/calls";
+import type { CallsSaid } from "@/lib/chat/calls";
 import { figuresOf } from "@/lib/chat/figures";
 import { documentsOf, isBlank, turnOf } from "@/lib/chat/messages";
 import type { ChatMessage } from "@/lib/chat/messages";
@@ -267,12 +269,15 @@ function Brought({ documents }: { documents: readonly UploadedDocument[] }) {
   );
 }
 
-/** A model's answer: what it thought, its words, the passages it was shown, and what it
- * took.
+/** A model's answer: what it thought, its words, what its tools did, the passages it was
+ * shown, and what it took.
  *
  * Until something of it is drawn, it says that it waits for the model, or, while its
  * stream says so, behind how many other answers it waits at its model's gate
- * (`waitsBehind`, read from the message itself).
+ * (`waitsBehind`, read from the message itself). So it does, in the same line, after a
+ * call of one of the chat's tools, until something of it is drawn after that call, and
+ * while the call's tool runs it says what the tool does in its place (`callUnderWay`,
+ * ADR 0071). A call itself is never drawn in the answer.
  *
  * None of them is on the page while the renderer is on its way, whether the answer is
  * still arriving or already complete, until the page's wait for it is over
@@ -281,10 +286,11 @@ function Brought({ documents }: { documents: readonly UploadedDocument[] }) {
  * or as written when the wait ran out. It asks for the renderer as soon as it is on the
  * page, before its first word.
  *
- * The passages of documents its model was shown, and what the answer took, come under
- * it, after its article and in that order, once its words are shown and its turn has
- * ended, as its record says (`Took`, `Passages`, `Figures`): nothing of them while the
- * answer arrives, and for an answer that arrived here, a frame after its last words.
+ * What its tools did, the passages of documents its model was shown, and what the answer
+ * took come under it, after its article and in that order, once its words are shown and
+ * its turn has ended, as its parts and its record say (`Took`, `Calls`, `Passages`,
+ * `Figures`): nothing of them while the answer arrives, and for an answer that arrived
+ * here, a frame after its last words.
  *
  * Where its words name one of those passages by its number, `[3]`, the number is a
  * button that leads to it, once its turn has ended and its words no longer arrive, and
@@ -348,6 +354,23 @@ function Answer({
   // when its stream said behind how many. Never while its words wait for the renderer,
   // nor once a thought or a word is drawn.
   const beginning = writing && shown.length === 0;
+  // Nothing is drawn after the answer's last call of a tool: the tool runs, or its model
+  // is asked again with what the tool gave, and may wait at its gate again. The answer
+  // waits as before its first word, in the one line, under what is drawn, until a thought
+  // or a word of the next request is drawn, the first words the first thing drawn of
+  // them, as there (ADR 0071). A call is no part of what is drawn.
+  const lastCall = message.parts
+    .map((part) => part.type === "dynamic-tool")
+    .lastIndexOf(true);
+  const sinceACall =
+    writing &&
+    lastCall >= 0 &&
+    !message.parts
+      .slice(lastCall + 1)
+      .some(
+        (part) =>
+          (part.type === "text" || part.type === "reasoning") && drawn(part),
+      );
   if (!writing && isBlank(message)) {
     // An answer that is over and has nothing in it to read: nothing arrived, because
     // its turn failed before a word or completed with none, or nothing but blank
@@ -391,11 +414,20 @@ function Answer({
               />
             );
           })}
-        {(beginning || waits) && (
-          <Waiting behind={beginning ? waitsBehind(message) : 0} />
+        {(beginning || sinceACall || waits) && (
+          <Waiting
+            behind={beginning || sinceACall ? waitsBehind(message) : 0}
+            calling={writing ? callUnderWay(message.parts) : null}
+          />
         )}
       </article>
-      <Took turn={turn} writing={writing} waits={waits} lead={lead} />
+      <Took
+        turn={turn}
+        parts={message.parts}
+        writing={writing}
+        waits={waits}
+        lead={lead}
+      />
     </>
   );
 }
@@ -490,16 +522,22 @@ function toThePassageOf(line: HTMLDetailsElement, passage: number): void {
   item.scrollIntoView({ block: "center" });
 }
 
-/** The passages an answer's model was shown, and what the answer took, once they are to
- * be said: its words are shown, its turn has ended, and, for an answer that arrived on
- * this page, the frame with its last words has been painted (`useSettled`, which says
- * why). Both by that one wait, so that they come in the same frame, and neither waits
- * for the other: a turn shown passages with no figure to say says the passages all the
- * same. That wait is kept here, and not in `Answer`: a frame later this is drawn again,
- * and the answer's words are not. So are the models on offer, which name the model that
- * wrote the answer (`ModelsOnOffer`): read here, they draw this again when they change,
- * as when the list of models takes the place of a stored conversation's own, and
- * nothing else of the answer.
+/** What an answer's tools did, the passages its model was shown, and what the answer
+ * took, once they are to be said: its words are shown, its turn has ended, and, for an
+ * answer that arrived on this page, the frame with its last words has been painted
+ * (`useSettled`, which says why). All by that one wait, so that they come in the same
+ * frame, and none waits for another: a turn shown passages with no figure to say says
+ * the passages all the same. That wait is kept here, and not in `Answer`: a frame later
+ * this is drawn again, and the answer's words are not. So are the models on offer, which
+ * name the model that wrote the answer (`ModelsOnOffer`): read here, they draw this
+ * again when they change, as when the list of models takes the place of a stored
+ * conversation's own, and nothing else of the answer.
+ *
+ * What the tools did is said from the answer's `parts`, the message's own, and how fast
+ * its model wrote is said of an answer that called a tool by its server's time alone
+ * (`figuresOf`). A turn shown passages is offered no tool (ADR 0068, decision 3), so the
+ * two lines never stand together, and the passages' line, which reads the answer's
+ * article as the element before it, has the article there.
  *
  * The line comes by that wait whether or not the answer's numbers are buttons yet: they
  * come in a draw of `Answer`'s own after the draw of its end, which may be done before
@@ -511,11 +549,13 @@ function toThePassageOf(line: HTMLDetailsElement, passage: number): void {
  * is on the page: what a press on a number in the answer calls. */
 function Took({
   turn,
+  parts,
   writing,
   waits,
   lead,
 }: {
   turn: Turn | null;
+  parts: ChatMessage["parts"];
   writing: boolean;
   waits: boolean;
   lead: Ref<Lead>;
@@ -523,13 +563,122 @@ function Took({
   const settled = useSettled(writing);
   const models = use(ModelsOnOffer);
   const ended = settled && !waits ? turn : null;
+  // Of a turn that has ended, as the passages and the figures are: a call that has its
+  // input and no end is then one that didn't finish.
+  const called =
+    ended === null || ended.status === "running" ? null : callsOf(parts);
   const shown = ended === null ? null : passagesOf(ended);
-  const figures = ended === null ? [] : figuresOf(ended, models);
+  const figures =
+    ended === null ? [] : figuresOf(ended, models, called !== null);
   return (
     <>
+      {called !== null && <Calls said={called} />}
       {shown !== null && <Passages said={shown} lead={lead} />}
       {figures.length > 0 && <Figures figures={figures} />}
     </>
+  );
+}
+
+/** What an answer's tools did, as its parts say each call (`callsOf`): one quiet line
+ * under the answer that says it counted by kind, "1 web search, 2 pages read", folded,
+ * which opens to the list of the calls, in the answer's order, each in a sentence, with
+ * what it looked for, and under it the places it read or found, each by its title and
+ * its address. Never in the answer's article, which is the model's words alone (ADR
+ * 0071).
+ *
+ * Everything a tool or a model wrote, a query, a title, an address, a tool's name, an
+ * error's sentence, is text: never markdown, never HTML. An address is a link only where
+ * it is one of the web's, `http` or `https` (`Source.link`), and its words are the
+ * address itself, whole, so that its reader sees where it leads: it opens in a new tab
+ * that can't reach back into this one, and is sent no referrer. No dialog asks first, as
+ * one does for a link in a model's words (ADR 0016), whose words may name another site
+ * than its address. The address of a call that failed is text, never a link: it may be
+ * one inside the installation.
+ *
+ * Built as the passages' line is (`Passages`), with nothing of its own shared with it:
+ * folded at first, opened and closed by the browser alone, no state of the page's for
+ * whether it is open and no `open` that a render writes; its list drawn once the line
+ * is first opened, and from then on, in the click on its sentence before the browser
+ * opens it, or at its own toggle where something else opened it (ADR 0062, revision "the
+ * list under a line is drawn once the line is opened"), so that a line never opened
+ * holds its `summary` alone; its sentence takes the keyboard as the browser gives it, and
+ * shows it as the page's other controls do, and so do its links. It stands after the
+ * answer's article, before the passages and the figures, brought close under the answer
+ * as they are, and a screen reader isn't told of it when it comes. A query, a title or an
+ * address wider than the line folds there, inside a word where one alone is wider, and
+ * the conversation never scrolls sideways. */
+function Calls({ said }: { said: CallsSaid }) {
+  // Whether the list is drawn: from the line's first opening on.
+  const [drawn, setDrawn] = useState(false);
+  // The reader's press on the line's own sentence, by the mouse or by a key, which the
+  // browser makes a click: the list is drawn in the click itself, before the browser
+  // opens the line, so that the line opens with its list in it. A click that folds the
+  // line draws nothing new.
+  function pressed() {
+    setDrawn(true);
+  }
+  // The line's own toggle that finds it open, for a line opened any other way than by a
+  // press on its sentence. Nothing inside the line toggles: this asks all the same that
+  // the toggle is the line's own, as the passages' line does.
+  function toggled(event: SyntheticEvent<HTMLDetailsElement>) {
+    if (event.target === event.currentTarget && event.currentTarget.open) {
+      setDrawn(true);
+    }
+  }
+  return (
+    <details
+      onToggle={toggled}
+      // The log is a live region, which says what is added to it. This is no news, as
+      // what the answer took isn't.
+      aria-live="off"
+      className="-mt-4 text-xs text-muted-foreground"
+    >
+      <summary
+        onClick={pressed}
+        className="w-fit cursor-pointer rounded-sm select-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+      >
+        {said.summary}
+      </summary>
+      {/* With its items, never before them, and after the `summary`, which holds one
+          sentence: nothing is added after an element that holds much. */}
+      {drawn && (
+        <ul
+          // A list without its marks is no list to Safari's screen reader unless it says
+          // so.
+          role="list"
+          aria-label="What the tools did"
+          className="mt-1 flex flex-col gap-1"
+        >
+          {said.items.map((item) => (
+            <li key={item.id} className="wrap-anywhere">
+              {item.said}
+              {item.sources.length > 0 && (
+                <ul role="list" className="mt-0.5 flex flex-col gap-0.5 pl-3">
+                  {item.sources.map((source, index) => (
+                    <li key={index} className="flex flex-col">
+                      {source.title !== null && <span>{source.title}</span>}
+                      {source.link ? (
+                        <a
+                          href={source.address}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          referrerPolicy="no-referrer"
+                          className="w-fit max-w-full rounded-sm underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                        >
+                          {source.address}
+                        </a>
+                      ) : (
+                        <span>{source.address}</span>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </details>
   );
 }
 
@@ -851,31 +1000,36 @@ function Reasoning({ text, writing }: { text: string; writing: boolean }) {
 }
 
 /** Stands in for an answer that hasn't begun: a model may first have to load. And for
- * one whose words wait for the renderer.
+ * one whose words wait for the renderer, and for what an answer writes after a call of
+ * one of the chat's tools.
  *
- * Given `behind`, 1 or more, it says how many other answers this one waits behind at its
- * model's gate, in its place (`waitingBehind`). Given `stopping`, it says "Stopping…"
- * instead: a Stop that waits for the server to have answered the question's request
- * (`Chat`). One element whose words change: a screen reader is told of each change,
- * which comes when an answer ends, somebody comes or leaves, or Stop is pressed, and
- * never by the clock. */
+ * Given `calling`, it says what a call under way does, in its place
+ * (`callUnderWay`): "Searching the web for “velora saddles”…". Else, given `behind`, 1
+ * or more, it says how many other answers this one waits behind at its model's gate, in
+ * its place (`waitingBehind`). Given `stopping`, it says "Stopping…" instead of either:
+ * a Stop that waits for the server to have answered the question's request (`Chat`). One
+ * element whose words change: a screen reader is told of each change, which comes when
+ * an answer ends, somebody comes or leaves, a tool is called or has run, or Stop is
+ * pressed, and never by the clock. A query a model wrote may be long: its words fold
+ * inside the line, inside a word where one alone is wider. */
 export function Waiting({
   behind = 0,
+  calling = null,
   stopping = false,
 }: {
   behind?: number;
+  calling?: string | null;
   stopping?: boolean;
 }) {
   return (
     <p
       role="status"
-      className="animate-pulse text-sm text-muted-foreground motion-reduce:animate-none"
+      className="animate-pulse text-sm wrap-anywhere text-muted-foreground motion-reduce:animate-none"
     >
       {stopping
         ? "Stopping…"
-        : behind > 0
-          ? waitingBehind(behind)
-          : "Waiting for the model…"}
+        : (calling ??
+          (behind > 0 ? waitingBehind(behind) : "Waiting for the model…"))}
     </p>
   );
 }

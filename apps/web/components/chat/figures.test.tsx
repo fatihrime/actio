@@ -6,7 +6,7 @@
 import { act, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
-import type { MessageMetadata, Turn } from "@/lib/api/client";
+import type { Conversation, MessageMetadata, Turn } from "@/lib/api/client";
 import {
   answer,
   conversation,
@@ -377,6 +377,96 @@ describe("what an answer took", () => {
       screen.queryByRole("article", { name: "Actio" }),
     ).not.toBeInTheDocument();
     expect(line()).not.toBeInTheDocument();
+  });
+
+  // Of an answer whose model called the chat's tools, the record is its last request's,
+  // and by the clock the time from the first word to the end is the whole turn's, its
+  // tools' runs among it (ADR 0071).
+  describe("of an answer that called a tool", () => {
+    // The recorded answer of `with_sources.json`, which searched the web and read a
+    // page, its record's figures changed: 37 tokens written, the first word a second
+    // after the question and the end a second after that.
+    const CLOCKED = {
+      output_tokens: 37,
+      first_word_at: "2026-11-10T12:00:01Z",
+      finished_at: "2026-11-10T12:00:02Z",
+    } satisfies Partial<Turn>;
+    const SOURCES_WORDS =
+      "Set the saddle so that your leg is almost straight at the bottom of a turn.";
+
+    /** That conversation, its answer's record changed by `changes`, and with its calls
+     * or its words alone. */
+    function withSources(changes: Partial<Turn>, calls: boolean): Conversation {
+      const stored = JSON.parse(recorded("with_sources.json")) as Conversation;
+      const [asked, answered] = stored.messages;
+      const recordedTurn = answered?.metadata.turn;
+      if (
+        asked === undefined ||
+        answered === undefined ||
+        recordedTurn === undefined ||
+        recordedTurn === null
+      ) {
+        throw new Error("with_sources.json holds no question and answer");
+      }
+      return {
+        ...stored,
+        messages: [
+          asked,
+          {
+            ...answered,
+            parts: calls
+              ? answered.parts
+              : answered.parts.filter((part) => part.type === "text"),
+            metadata: {
+              ...answered.metadata,
+              turn: { ...recordedTurn, ...changes },
+            },
+          },
+        ],
+      };
+    }
+
+    it("says no rate where its model's server said no time of its own, and the rest as ever", async () => {
+      fakeApi().on(CONVERSATION, () => json(200, withSources(CLOCKED, true)));
+
+      open(`/c/${RECORDED.conversation}`);
+
+      const took = await screen.findByRole("list", { name: LINE });
+      expect(
+        within(screen.getByRole("article", { name: "Actio" })).getByText(
+          SOURCES_WORDS,
+        ),
+      ).toBeVisible();
+      expect(said(took)).toEqual(["first word after 1.0 s", "2,556 credits"]);
+    });
+
+    it("says the same record's rate by the clock where the answer called nothing", async () => {
+      fakeApi().on(CONVERSATION, () => json(200, withSources(CLOCKED, false)));
+
+      open(`/c/${RECORDED.conversation}`);
+
+      const took = await screen.findByRole("list", { name: LINE });
+      expect(said(took)).toEqual([
+        "37 tokens a second",
+        "first word after 1.0 s",
+        "2,556 credits",
+      ]);
+    });
+
+    it("says its rate by its model's server's own time", async () => {
+      fakeApi().on(CONVERSATION, () =>
+        json(200, withSources({ ...CLOCKED, generation_ms: 4000 }, true)),
+      );
+
+      open(`/c/${RECORDED.conversation}`);
+
+      const took = await screen.findByRole("list", { name: LINE });
+      expect(said(took)).toEqual([
+        "9.3 tokens a second",
+        "first word after 1.0 s",
+        "2,556 credits",
+      ]);
+    });
   });
 
   it("is not said of an answer the conversation says is still being written, until it has ended", async () => {

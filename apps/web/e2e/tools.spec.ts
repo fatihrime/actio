@@ -3,7 +3,9 @@
 // the fake model's call of `current_time`, read by the real model client; the tool,
 // run by the API's own process, at the stack's own time; the model asked again with
 // what it said, which the fake echoes; and the page, opened on that conversation,
-// showing the words after the call, which the stored answer keeps as a part of its own.
+// showing the words after the call, which the stored answer keeps as a part of its own,
+// and under them the folded line that says what the tools did, which opens to the call
+// (ADR 0071).
 // And the tool that reads a web page (ADR 0069), asked for the stack's own entry point:
 // the API's fetcher, in its container, refuses the address as one inside, and the model
 // is told so in the tool's words. And the tool that searches the web (ADR 0070), asked
@@ -12,10 +14,19 @@
 // reaches the web.
 // The rule's variants are the API's tests (apps/api/tests/test_turns_tools_api.py,
 // test_tools.py) and the component tests' (components/chat/tools.test.tsx).
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 
 import { expect, test } from "./chat";
 import { lastTurn } from "./turns";
+
+/** The folded line under the answer that says `summary` of what its tools did, opened by
+ * a click on it: the list of its calls, which is drawn once it is opened. */
+async function whatTheToolsDid(page: Page, summary: string): Promise<Locator> {
+  const line = page.getByText(summary, { exact: true });
+  await expect(line).toBeVisible();
+  await line.click();
+  return page.getByRole("list", { name: "What the tools did" });
+}
 
 /** The question: the fake calls the tool for Tokyo's time, and after its result
  * echoes that. */
@@ -70,6 +81,10 @@ test("an answer whose model called the tool that tells the time shows its words 
   await expect(page.getByRole("button", { name: "Try again" })).toHaveCount(0);
   const turn = await lastTurn(page);
   expect([turn.status, turn.error]).toEqual(["completed", null]);
+  // What the tool did, under the answer, and none of it in the answer's words.
+  const calls = await whatTheToolsDid(page, "1 look at the time");
+  await expect(calls).toHaveText("Looked at the time in Asia/Tokyo");
+  await expect(chat.answers).not.toContainText("Looked at the time");
 });
 
 /** The address the fake has the tool read: the stack's own entry point, by its name on
@@ -126,6 +141,10 @@ test("an answer whose model asked to read the stack's own address shows the tool
       errorText: INSIDE_SAID,
     }),
   ]);
+  // What the tool couldn't do, under the answer: the address as text, never a link.
+  const said = await whatTheToolsDid(page, "1 call that failed");
+  await expect(said).toHaveText(`Couldn't read ${INSIDE}. ${INSIDE_SAID}`);
+  await expect(said.getByRole("link")).toHaveCount(0);
 });
 
 /** What the tool says when no search engine answered, as the stack's SearXNG, cut off
@@ -181,4 +200,9 @@ test("an answer whose model searched the web, which no engine answered, shows th
   await expect(page.getByRole("button", { name: "Try again" })).toHaveCount(0);
   const turn = await lastTurn(page);
   expect([turn.status, turn.error]).toEqual(["completed", null]);
+  // What was searched for, and why nothing was found, under the answer.
+  const said = await whatTheToolsDid(page, "1 call that failed");
+  await expect(said).toHaveText(
+    `Couldn't search the web for “velora cycles”. ${NO_ENGINE_SAID}`,
+  );
 });

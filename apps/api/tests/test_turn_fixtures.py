@@ -1,8 +1,8 @@
 """Recorded turns: what the API streams, kept as files, for the web app's tests to read.
 
 Each scenario runs a turn with known ids and a fixed clock, and compares the stream,
-byte for byte, with a file in `fixtures/turns/`. Five of the files are not streams: a
-conversation read back, one whose question brought documents read back, one whose answer
+byte for byte, with a file in `fixtures/turns/`. Six of the files are not streams: a
+conversation read back, one whose question brought documents read back, two whose answers
 used the chat's tools read back, the refusal of a turn at a usage limit, and the refusal
 of one that no model has budget left for. The
 web app's test
@@ -35,15 +35,19 @@ from typing import Any
 import httpx
 import httpx2
 import pytest
+from apps.api.tests.test_fetching import Names, Network, answer, serving
 from apps.api.tests.test_search import a_document
+from apps.api.tests.test_searching import Answering, found, json_answer
 from sqlalchemy.ext.asyncio import AsyncSession
 from valkey.asyncio import Valkey
 
 from actio.api import turns as turn_routes
 from actio.api import ui_stream
 from actio.catalog import Gate
-from actio.chat import events
+from actio.chat import events, tools
 from actio.core.budget import Budgets
+from actio.core.fetching import Fetcher
+from actio.core.searching import Searcher
 from actio.core.settings import Settings
 from actio_llm import (
     Finish,
@@ -53,6 +57,7 @@ from actio_llm import (
     TextDelta,
     Timings,
     TookTooLongError,
+    ToolCall,
     ToolUseFailedError,
     Usage,
 )
@@ -536,6 +541,103 @@ async def test_a_conversation_whose_answer_used_the_chats_tools_reads_back_as_it
     conversation = (await api.get(f"/api/conversations/{CONVERSATION}")).json()
 
     as_recorded("with_tools.json", json.dumps(conversation, indent=2) + "\n")
+
+
+SEARCHED = [
+    {
+        "url": "https://www.example.com/reviews/velora-tern-3",
+        "title": "Velora Tern 3, ridden for a year",
+        "content": "A year on the Tern 3, in the city and on its hills.",
+    },
+    {
+        "url": "http://example.org/velora/saddle-height",
+        "title": "Saddle height | Velora Cycles",
+        "content": "How high the saddle of a Velora bicycle should stand.",
+    },
+    {
+        "url": "https://forum.example.net/t/tern-3-saddle",
+        "title": "Tern 3 saddle: too high?",
+        "content": "",
+    },
+]
+"""What the search finds, in SearXNG's form: three results of fictional sites."""
+
+READ = "http://example.org/velora/saddle-height"
+"""The result the model reads: the second, which the test's own server serves."""
+UNREAD = "https://forum.example.net/t/tern-3-saddle"
+"""The result the model can't read: the third, a name the test's resolver has no address
+for, as a site nobody knows."""
+PAGE = (
+    b"<title>Saddle height | Velora Cycles</title>"
+    b"<p>Set the saddle so that your leg is almost straight at the bottom of a turn.</p>"
+)
+"""The page at `READ`."""
+
+
+async def asked_for_sources(
+    start_app: Any, settings: Settings, lineup: Any
+) -> tuple[httpx.AsyncClient, httpx.Response]:
+    """A guest's turn that asks for the chat's tools, the shipped ones with a searcher and
+    a fetcher of the test's own, so that nothing reaches the web: the model searches the
+    web, which finds three results; asked again, it reads the second, looking for words,
+    which is read, and the third, which isn't; and asked again, it answers in words. For
+    the web app, which says under the answer what its tools did, and the places they read
+    and found."""
+    lineup.add(
+        "standard",
+        ToolCall("call_1", "search_web", {"query": "velora tern 3 saddle height"}),
+        Finish(FinishReason.TOOL_CALLS, Usage(input_tokens=640, output_tokens=21)),
+        later=[
+            [
+                ToolCall("call_2", "read_page", {"url": READ, "find": "saddle height"}),
+                ToolCall("call_3", "read_page", {"url": UNREAD}),
+                Finish(FinishReason.TOOL_CALLS, Usage(input_tokens=820, output_tokens=48)),
+            ],
+            [
+                TextDelta("Set the saddle so that your leg is "),
+                TextDelta("almost straight at the bottom of a turn."),
+                Finish(FinishReason.STOP, Usage(input_tokens=1_010, output_tokens=17)),
+            ],
+        ],
+    )
+    transport = Answering(json_answer(found(SEARCHED)))
+    searcher = Searcher("http://searxng:8080", transport=lambda: transport)
+    async with serving(answer(200, ("Content-Type", "text/html"), body=PAGE)) as server:
+        fetcher = Fetcher(resolve=Names({"example.org": ["8.8.8.8"]}), transport=Network(server))
+        browser = await start_app(
+            settings, catalog=lineup.catalog(), toolbox=tools.shipped(fetcher, searcher)
+        )
+        response = await turn(
+            browser, "How high should a Velora Tern 3's saddle stand?", tools=True
+        )
+    return browser, response
+
+
+async def test_an_answer_whose_tools_searched_and_read_streams_what_was_recorded(
+    start_app: Any, settings: Settings, migrated: str, lineup: Any
+) -> None:
+    """Three requests: a search's call and its end, with the query and the three
+    results' addresses and titles, then a step; two calls of `read_page`, one read, with
+    the address and the page's title, and one that ends in its sentence, then a step;
+    then the words. From a `lineup`, whose model the test scripts a request at a time."""
+    assert migrated
+    _, response = await asked_for_sources(start_app, settings, lineup)
+
+    as_recorded("sources.sse", response.text)
+
+
+async def test_a_conversation_whose_tools_searched_and_read_reads_back_as_it_was_recorded(
+    start_app: Any, settings: Settings, migrated: str, lineup: Any
+) -> None:
+    """The conversation above, read back: the answer's three calls, as they were
+    streamed. The web app's test checks that the `ai` package accepts them as its own
+    kind of message, and that they are the stream's."""
+    assert migrated
+    browser, _ = await asked_for_sources(start_app, settings, lineup)
+
+    conversation = (await browser.get(f"/api/conversations/{CONVERSATION}")).json()
+
+    as_recorded("with_sources.json", json.dumps(conversation, indent=2) + "\n")
 
 
 async def test_a_conversation_reads_back_as_it_was_recorded(api: httpx.AsyncClient) -> None:

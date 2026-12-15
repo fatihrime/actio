@@ -7,7 +7,8 @@
 // ADR 0028, revision "a turn says which model answered, and the page says so"; ADR
 // 0032, revisions "an answer says which model wrote it, where there is a choice" and "a
 // conversation's read names the models on offer, and an answer's line names its model
-// from the first draw", from which `ModelTitle` comes).
+// from the first draw", from which `ModelTitle` comes; ADR 0071, of an answer whose
+// model called the chat's tools).
 import type { ModelTitle, Turn } from "@/lib/api/client";
 import { timeTaken } from "@/lib/time";
 
@@ -42,16 +43,19 @@ export function answeredInPlace(turn: Turn): boolean {
  * and titles, `null` while the page has none: the list of models once it is read, and
  * until then a stored conversation's own read of them. Last, so that nothing else in
  * the list moves if it comes later. Only the figures its record holds and that can be
- * right; none while it is still being written. */
+ * right; none while it is still being written. `called` says whether the answer holds a
+ * call of one of the chat's tools, whose turn may have asked its model several times
+ * (`rateOf`). */
 export function figuresOf(
   turn: Turn,
   models: readonly ModelTitle[] | null,
+  called = false,
 ): string[] {
   if (turn.status === "running") {
     return [];
   }
   const figures: string[] = [];
-  const rate = rateOf(turn);
+  const rate = rateOf(turn, called);
   const tenths = rate === null ? 0 : Math.round(rate * 10) / 10;
   // A rate under 0.05 would say "0.0" of a model that wrote: that is no figure.
   if (rate !== null && tenths > 0) {
@@ -103,13 +107,18 @@ function writtenBy(turn: Turn, models: readonly ModelTitle[]): string | null {
 /** How many tokens a second the model wrote: all of them over the time its server says
  * it took to write, or else, by Actio's clock, those it wrote after its first piece over
  * the time from the first word to the end (`writingOf`). None over less than
- * `SHORTEST_WRITING_MS`, and none where nothing was written in that time. */
-function rateOf(turn: Turn): number | null {
+ * `SHORTEST_WRITING_MS`, and none where nothing was written in that time.
+ *
+ * Of an answer that `called` a tool, by its server's time alone. Its turn's record is
+ * its last request's, `output_tokens` among it, and by the clock the time from the
+ * first word to the end is the whole turn's, its tools' runs and its other requests
+ * among it: the rate would be too low, by as much as they took (ADR 0071). */
+function rateOf(turn: Turn, called: boolean): number | null {
   const tokens = turn.output_tokens;
   if (tokens === null || tokens <= 0) {
     return null;
   }
-  const writing = writingOf(turn, tokens);
+  const writing = writingOf(turn, tokens, called);
   if (
     writing === null ||
     writing.ms < SHORTEST_WRITING_MS ||
@@ -127,13 +136,18 @@ function rateOf(turn: Turn): number | null {
  * server that thinks unseen before it sends anything has written already. Where the
  * record has no such count, all of them, as of a server that counts at the end alone,
  * whose tokens come as it writes them. Nothing where that count can't be right: more
- * than all the tokens, or less than none. */
+ * than all the tokens, or less than none. Nothing by the clock for an answer that
+ * `called` a tool (`rateOf`). */
 function writingOf(
   turn: Turn,
   tokens: number,
+  called: boolean,
 ): { tokens: number; ms: number } | null {
   if (turn.generation_ms !== null && turn.generation_ms > 0) {
     return { tokens, ms: turn.generation_ms };
+  }
+  if (called) {
+    return null;
   }
   const first = firstWordAt(turn);
   const end = moment(turn.finished_at);

@@ -217,6 +217,49 @@ describe("figuresOf", () => {
       ]);
     });
 
+    // Of an answer whose model called the chat's tools, the record is its last
+    // request's, and the clock's time from the first word to the end is the whole
+    // turn's, its tools' runs and its other requests among it (ADR 0071).
+    describe("of an answer that called a tool", () => {
+      it.each([
+        { told: null, how: "no time" },
+        { told: 0, how: "a time of nothing" },
+      ])(
+        "is not said by the clock, where its server gives $how, and the rest is",
+        ({ told }) => {
+          const took = ended({
+            output_tokens: 37,
+            generation_ms: told,
+            first_word_at: at(SECOND),
+            finished_at: at(2 * SECOND),
+            credits: 300,
+          });
+
+          expect(figuresOf(took, OFFERED, true)).toEqual([
+            "first word after 1.0 s",
+            "300 credits",
+          ]);
+          // Without a call, the same record is said by the clock.
+          expect(figuresOf(took, OFFERED, false)[0]).toBe("37 tokens a second");
+          expect(figuresOf(took, OFFERED)[0]).toBe("37 tokens a second");
+        },
+      );
+
+      it("is counted over the time the model's server says it took to write", () => {
+        const took = ended({
+          output_tokens: 34,
+          generation_ms: 4 * SECOND,
+          first_word_at: at(SECOND),
+          finished_at: at(9 * SECOND),
+        });
+
+        expect(figuresOf(took, OFFERED, true)).toEqual([
+          "8.5 tokens a second",
+          "first word after 1.0 s",
+        ]);
+      });
+    });
+
     it.each([null, 0])("is not said with %s tokens written", (tokens) => {
       const took = ended({
         output_tokens: tokens,
