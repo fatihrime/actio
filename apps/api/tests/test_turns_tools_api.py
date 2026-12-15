@@ -957,7 +957,8 @@ async def test_each_later_request_is_fitted_by_the_count_of_the_one_before_up_to
     """The second request is told the first one's two results cut to 1,975 each. Each
     later one starts from the one before it, as it was sent, fitted, and the result of
     its call is fitted by that one's count, 3,000 read and 8 written: (6,000 - 1,024 -
-    3,008) * 4 // 5 = 1,574. The fifth request, which offers no tools, too."""
+    3,008) * 4 // 5 = 1,574. The fifth request, which offers no tools, too, but for its
+    instructions, and its result is fitted to that less the line it ends with."""
     again = Finish(FinishReason.TOOL_CALLS, Usage(input_tokens=3_000, output_tokens=8))
     model = lineup.add(
         "standard",
@@ -974,9 +975,13 @@ async def test_each_later_request_is_fitted_by_the_count_of_the_one_before_up_to
     assert len(model.requests) == 5
     assert model.requests[4].tools == ()
     assert results_told(model.requests[1], 2) == [cut_to(1_975)] * 2
-    for before, after in itertools.pairwise(model.requests[1:]):
+    for before, after in itertools.pairwise(model.requests[1:4]):
         assert after.messages[: len(before.messages)] == before.messages
         assert results_told(after, 1) == [cut_to(1_574)]
+    fourth, fifth = model.requests[3:]
+    assert fifth.messages[1 : len(fourth.messages)] == fourth.messages[1:]
+    line = f"\n\n{answering.LAST_CALL}"
+    assert results_told(fifth, 1) == [cut_to(1_574 - tokens_in(line)) + line]
     assert turn_of(response)["status"] == "completed"
 
 
@@ -1013,9 +1018,9 @@ async def test_the_guess_at_the_fifth_request_is_without_the_tools_it_doesnt_off
     started: Any, lineup: Any
 ) -> None:
     """No request said a count, so each later one is guessed: the fifth with no tools,
-    which it doesn't offer, where the four before it are guessed with theirs. Its result
-    is cut to the room that guess leaves, in a window of 9,000 that took the three
-    results before it whole."""
+    which it doesn't offer, and with the instructions it is sent, where the four before
+    it are guessed with theirs. Its result is cut to the room that guess leaves, less the
+    line it ends with, in a window of 9,000 that took the three results before it whole."""
     again = Finish(FinishReason.TOOL_CALLS, None)
     model = lineup.add(
         "standard",
@@ -1036,9 +1041,13 @@ async def test_the_guess_at_the_fifth_request_is_without_the_tools_it_doesnt_off
     holds = prompt_tokens(fifth.messages[:-1], ())
     # A control: with the tools the fourth offered, the guess is larger, and the cut another.
     assert prompt_tokens(fifth.messages[:-1], fourth.tools) - holds >= 5
-    room = (9_000 - 1_024 - holds) * 4 // 5
+    # Another: with the instructions the fourth was sent, it is larger by a few tokens.
+    as_before = [fourth.messages[0], *fifth.messages[1:-1]]
+    assert prompt_tokens(as_before, ()) - holds >= 5
+    line = f"\n\n{answering.LAST_CALL}"
+    room = (9_000 - 1_024 - holds) * 4 // 5 - tokens_in(line)
     assert 100 <= room < 2_000
-    assert results_told(fifth, 1) == [cut_to(room)]
+    assert results_told(fifth, 1) == [cut_to(room) + line]
 
 
 async def test_a_later_requests_credits_and_budget_go_by_what_it_was_sent_fitted(
@@ -1443,7 +1452,9 @@ async def test_the_fifth_request_offers_no_tools_and_a_call_in_it_fails_the_turn
     started: Any, lineup: Any, db: AsyncSession, clock: Any, caplog: pytest.LogCaptureFixture
 ) -> None:
     """A model that keeps calling: the fifth request is asked without tools, with the
-    same instructions and the calls before it; a call in it fails the turn as
+    calls before it, and told that it is the last, by its instructions' last paragraph,
+    in the place of the one that says it has tools, and by a line after the fourth call's
+    result; the four before it are told neither. A call in it fails the turn as
     `too_many_steps`, counted all the same, a row of the ledger for each request, the
     fifth by guess with its call's."""
     look_up = LookUp()
@@ -1456,9 +1467,18 @@ async def test_the_fifth_request_offers_no_tools_and_a_call_in_it_fails_the_turn
 
     assert len(model.requests) == answering.STEPS_AT_MOST == 5
     assert [len(request.tools) for request in model.requests] == [1, 1, 1, 1, 0]
-    assert {request.messages[0] for request in model.requests} == {
-        System(context.instructions(clock.now, tools=True))
-    }
+    offered = System(context.instructions(clock.now, tools=True))
+    assert [request.messages[0] for request in model.requests[:4]] == [offered] * 4
+    fourth, fifth = model.requests[3:]
+    assert fifth.messages[0] == System(
+        offered.content.removesuffix(context.TOOLS) + context.NO_MORE_TOOLS
+    )
+    told = [message for message in fifth.messages if isinstance(message, ToolResult)]
+    assert len(told) == 4
+    assert told[:3] == [message for message in fourth.messages if isinstance(message, ToolResult)]
+    assert told[3].content == f"{told[0].content}\n\n{answering.LAST_CALL}"
+    assert not any(answering.LAST_CALL in message.content for message in fourth.messages)
+    assert fifth.messages[1:-2] == fourth.messages[1:]
     assert len(look_up.asked) == 4
     turn = turn_of(response)
     assert (turn["status"], turn["error"]) == ("failed", "too_many_steps")
@@ -1478,6 +1498,64 @@ async def test_the_fifth_request_offers_no_tools_and_a_call_in_it_fails_the_turn
     assert told_of_turns(caplog)[0] == (
         f"turn {turn['id']}: the model failed (TooManyStepsError), recorded as too_many_steps"
     )
+
+
+async def test_only_the_last_result_before_the_last_request_says_that_it_was_the_last_call(
+    started: Any, lineup: Any
+) -> None:
+    """Two calls in the fourth request: the line stands after the second one's result
+    alone, after a blank line, in what the fifth request's model is told and nowhere
+    else. A call's part, as it is streamed and as it is kept, is what its tool gave."""
+    look_up = LookUp()
+    one = [calling("look_up", {"word": "saddle"}, id="call_1"), CALLED]
+    two = [
+        calling("look_up", {"word": "pedal"}, id="call_2"),
+        calling("look_up", {"word": "rim"}, id="call_3"),
+        CALLED,
+    ]
+    model = lineup.add("standard", *one, later=[one, one, two, [TextDelta(WORDS), ANSWERED]])
+    chat = await started(lineup.catalog(), look_up)
+
+    response = await chat.ask()
+
+    assert len(model.requests) == 5
+    assert results_told(model.requests[4], 2) == [
+        "A pedal is a part of a bike.",
+        f"A rim is a part of a bike.\n\n{answering.LAST_CALL}",
+    ]
+    for request in model.requests[:4]:
+        assert not any(answering.LAST_CALL in message.content for message in request.messages)
+    assert turn_of(response)["status"] == "completed"
+    assert "last call" not in response.text
+    parts = (await chat.read())["messages"][1]["parts"]
+    assert [part["output"] for part in parts if part["type"] == "dynamic-tool"] == [
+        {"word": "saddle"},
+        {"word": "saddle"},
+        {"word": "saddle"},
+        {"word": "pedal"},
+        {"word": "rim"},
+    ]
+    assert "last call" not in str(parts)
+
+
+async def test_a_turn_that_answers_before_its_last_request_is_told_nothing_of_a_last_call(
+    started: Any, lineup: Any, clock: Any
+) -> None:
+    """Three requests that call and a fourth that answers: every request has the
+    instructions of a model offered tools, and the tools, and no result ends with the
+    line. Only a call in the fourth request brings them."""
+    call = [calling("look_up", {"word": "saddle"}), CALLED]
+    model = lineup.add("standard", *call, later=[call, call, [TextDelta(WORDS), ANSWERED]])
+    chat = await started(lineup.catalog(), LookUp())
+
+    response = await chat.ask()
+
+    assert len(model.requests) == 4
+    for request in model.requests:
+        assert request.messages[0] == System(context.instructions(clock.now, tools=True))
+        assert len(request.tools) == 1
+        assert not any(answering.LAST_CALL in message.content for message in request.messages)
+    assert turn_of(response)["status"] == "completed"
 
 
 # --- Who is offered tools -------------------------------------------------------------

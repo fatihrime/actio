@@ -103,6 +103,27 @@ tool and that paragraph made the prompt 328 tokens longer by the server's count:
 price on every turn is why a turn offers tools only when its request asks for them (ADR
 0068 has the figures)."""
 
+NO_MORE_TOOLS = (
+    "You called tools earlier in this turn, and what they gave is below. You have no tools "
+    "now: never call one. Answer in words, from what they gave and from what you know. If "
+    "that doesn't answer the question, say what you found and what you couldn't find."
+)
+"""What a model is told in the place of `TOOLS` in a turn's last request, which offers
+no tools: its model called one in every request before it (`told_no_more`; ADR 0068,
+revision "a turn's last request is told that it is the last"). With the line after the
+last result (`actio.chat.answering.LAST_CALL`), the two as they were measured: change
+one only with such a measurement.
+
+Measured by asking that last request alone, after four requests of turns that three
+cloud models had made of the chat's three tools, 16 such turns, the search's results the
+same whatever its words. A call there, or an answer with no words, fails the turn or
+leaves it empty: told `TOOLS` as before, the Gemini API's Flash-Lite did so in 7 of 14,
+Groq's `gpt-oss-20b` in 4 of 10, its `gpt-oss-120b`, reasoning, in 3 of 3, and the
+shipped model in 2 of 31. Told this paragraph alone, Flash-Lite in 9 of 32, and Groq's
+two as often as before, 4 of 10 and 3 of 3: they go by the line. Told `NO_TOOLS`,
+Flash-Lite in 4 of 13. Told this paragraph and the line: 3 of 24, 1 of 8, 0 of 4 and 0
+of 31."""
+
 PASSAGES = (
     "The person has attached documents to this conversation. Passages found in them for "
     "the question stand before the question, each between <passage> tags, with its number "
@@ -240,6 +261,19 @@ def instructions(
     if not passages:
         return told
     return f"{told}\n\n{OUTLINED if outline else PASSAGES}"
+
+
+def told_no_more(messages: Sequence[ModelMessage]) -> list[ModelMessage]:
+    """`messages` as a turn's last request sends them, which offers no tools: the
+    instructions that end with `TOOLS`, as a model offered the chat's tools was told
+    them, end with `NO_MORE_TOOLS` in its place, and nothing else changes. Messages that
+    begin with anything else go as they are."""
+    if not messages:
+        return []
+    first, *rest = messages
+    if isinstance(first, System) and first.content.endswith(TOOLS):
+        return [System(first.content.removesuffix(TOOLS) + NO_MORE_TOOLS), *rest]
+    return list(messages)
 
 
 def for_model(

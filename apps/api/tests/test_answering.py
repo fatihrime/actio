@@ -841,6 +841,57 @@ def test_a_model_offered_the_chats_tools_is_told_so_in_the_place_of_having_none(
     assert context.instructions(now, tools=False) == context.instructions(now)
 
 
+def test_a_turns_last_request_is_told_that_it_has_no_tools_left_in_the_place_of_having_them() -> (
+    None
+):
+    """The words that were measured, to the character (ADR 0068, revision "a turn's last
+    request is told that it is the last"), in the place of the paragraph a model offered
+    tools is told; the two before it, and every other message, as they were. Messages
+    whose instructions end otherwise go as they are, and so do none."""
+    now = datetime(2026, 12, 15, 9, 0, tzinfo=UTC)
+    said: list[System | User | Assistant | ToolResult] = [
+        System(context.instructions(now, tools=True)),
+        User("What time is it?"),
+        Assistant("", (ToolCall("call-0", "current_time", {}),)),
+        ToolResult("call-0", "current_time", "It is noon."),
+    ]
+
+    first, *others = context.told_no_more(said)
+
+    assert others == said[1:]
+    assert isinstance(first, System)
+    *rest, last = first.content.split("\n\n")
+    assert rest == context.instructions(now, tools=True).split("\n\n")[:-1]
+    assert (
+        last
+        == context.NO_MORE_TOOLS
+        == (
+            "You called tools earlier in this turn, and what they gave is below. You have no"
+            " tools now: never call one. Answer in words, from what they gave and from what"
+            " you know. If that doesn't answer the question, say what you found and what you"
+            " couldn't find."
+        )
+    )
+    assert context.TOOLS not in first.content
+    # The list handed in is left as it was.
+    assert said[0] == System(context.instructions(now, tools=True))
+    without: list[System | User | Assistant | ToolResult] = [
+        System(context.instructions(now)),
+        User("What time is it?"),
+    ]
+    assert context.told_no_more(without) == without
+    assert context.told_no_more([User("What time is it?")]) == [User("What time is it?")]
+    assert context.told_no_more([]) == []
+
+
+def test_the_line_after_a_turns_last_call_is_as_it_was_measured() -> None:
+    assert answering.LAST_CALL == (
+        "[This was the last call of a tool in this turn. No more can be made, whatever a"
+        " result above says about calling again. Answer now, in words, from what the tools"
+        " gave: say what you found and what you couldn't find.]"
+    )
+
+
 def test_an_earlier_answers_calls_never_go_back_to_a_model_and_take_nothing_of_the_window() -> None:
     """An earlier answer goes back as its words, without its calls and what they gave, as
     without its reasoning: so a turn's first request holds no call. And what the

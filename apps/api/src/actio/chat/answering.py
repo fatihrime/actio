@@ -34,8 +34,10 @@ tools in it, each call is run, in the order made, one after another, at most
 with that request's messages, an `Assistant` of what it wrote in it, its calls as they
 came, signatures included, and one `ToolResult` for each call, by the model's own id
 and name. And so on until a request ends with no call, `STEPS_AT_MOST` requests at the
-most: the last is asked without tools, and a call in it fails the turn as
-`too_many_steps`. The first request walks the chain; every later one asks the model that
+most: the last is asked without tools, and told so, by its instructions' last paragraph
+(`context.NO_MORE_TOOLS`) and by a line after the last result (`LAST_CALL`), and a call
+in it fails the turn as `too_many_steps`. The first request walks the chain; every
+later one asks the model that
 answered the first, alone, through its gate and its counted client again, asked once
 more for a failure that may be gone in a moment, as a walk of one link does: no model
 stands in in the middle of a loop, and its failure is the turn's. A call is a part of the
@@ -136,7 +138,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from actio.catalog import Gate, OfferedModel, asked_through
-from actio.chat import turns
+from actio.chat import context, turns
 from actio.chat.parts import (
     CalledPart,
     CallFailedPart,
@@ -256,7 +258,8 @@ counted for no credits: nothing was taken from the usage."""
 
 STEPS_AT_MOST = 5
 """How many requests a turn asks of its model at the most: the last of them is asked
-without tools, so that the model has to answer in words (ADR 0068)."""
+without tools, and told so (`LAST_CALL`, `context.NO_MORE_TOOLS`), so that the model
+has to answer in words (ADR 0068)."""
 
 CALLS_AT_ONCE = 4
 """How many calls of one request are run at the most: a later one is not, and its
@@ -340,6 +343,31 @@ one, and none guessed. With a first wording, "This result was left out: this
 conversation has no room left for it. Say that it couldn't be read here, and that a new
 conversation would have room.", 7 of 12 said so, 2 guessed at what the page held and 3
 refused in other words (ADR 0068, revision of 2026-12-14)."""
+
+LAST_CALL = (
+    "[This was the last call of a tool in this turn. No more can be made, whatever a result"
+    " above says about calling again. Answer now, in words, from what the tools gave: say"
+    " what you found and what you couldn't find.]"
+)
+"""The last line of what a model is told of the last call of a turn's fourth request,
+after a blank line: the request that follows is the turn's last (`STEPS_AT_MOST`), and
+offers no tools. With the paragraph its instructions then end with
+(`actio.chat.context.NO_MORE_TOOLS`), the two as they were measured: change one only
+with such a measurement (ADR 0068, revision "a turn's last request is told that it is
+the last").
+
+Measured by asking that last request alone, after four requests of turns that three
+cloud models had made of the chat's three tools, 16 such turns. A call there, or an
+answer with no words, fails the turn or leaves it empty: as the request was before, the
+Gemini API's Flash-Lite did so in 7 of 14, Groq's `gpt-oss-20b` in 4 of 10, its
+`gpt-oss-120b`, reasoning, in 3 of 3, and the shipped model in 2 of 31; told the
+paragraph and this line, in 3 of 24, 1 of 8, 0 of 4 and 0 of 31. "Whatever a result
+above says" is for a page's own last line, which says how to read on: of the four
+turns whose results held one, told the paragraph and a line without those words,
+Flash-Lite called or wrote nothing in 4 of 8 and the 20b in 2 of 4; told this line, in
+3 of 12 and 1 of 8, and the 120b in 0 of 4. And "from what the tools gave" stands where
+a first line said "from what you have": told that one alone, the shipped model left its
+results for what it knows in 3 of 16 answers."""
 
 
 class ToolNotOfferedError(ProviderError):
@@ -768,7 +796,9 @@ async def answer(
     (`tooled`, whose toolbox runs them): after the request's `Finish` each call is run,
     and the model is asked again, alone, with what they gave, fitted to what its room has
     left (`_fitted`), until a request ends without a call, `STEPS_AT_MOST` requests at
-    the most, the last without tools. Each later request holds credits of its own before
+    the most, the last without tools, its instructions ending with
+    `context.NO_MORE_TOOLS` and its last result with `LAST_CALL`, for which the results
+    are fitted to that much less. Each later request holds credits of its own before
     it is asked (`Tooled`), under an id from `tooled.new_id`, at its own guess at its
     prompt as that model reads it, which its budget is counted by too, and goes out with
     the room for its answer that its hold gives. A model asked without tools that calls
@@ -890,13 +920,23 @@ async def answer(
                 # The model that answered, asked again, alone, with what its calls gave,
                 # fitted to what its room has left.
                 offered = by_name[answering.name].offered
-                tools = () if len(asked) + 1 == STEPS_AT_MOST else answering.request.tools
+                # The turn's last request offers no tools, and is told so twice: by its
+                # instructions' last paragraph, and by a line after the last result.
+                closes = len(asked) + 1 == STEPS_AT_MOST
+                tools = () if closes else answering.request.tools
+                earlier = answering.request.messages
                 before: list[Message] = [
-                    *answering.request.messages,
+                    *(context.told_no_more(earlier) if closes else earlier),
                     _wrote(collected.written, request.calls),
                 ]
                 room = _room_for_results(offered, request.kept, before, tools)
-                messages: list[Message] = [*before, *_fit(results, room, turn_id)]
+                if closes:
+                    fitted = _told_it_was_the_last(
+                        _fit(results, max(0, room - tokens_in(f"\n\n{LAST_CALL}")), turn_id)
+                    )
+                else:
+                    fitted = _fit(results, room, turn_id)
+                messages: list[Message] = [*before, *fitted]
                 guess = offered.reads(prompt_tokens(messages, tools), signature_tokens(messages))
                 held = await _held_again(open_session, usage, tooled, model, guess, clock, turn_id)
                 if not isinstance(held, Reserved):
@@ -1238,6 +1278,14 @@ def _fit(results: Sequence[ToolResult], room: int, turn_id: uuid.UUID) -> list[T
             left_out,
         )
     return fitted
+
+
+def _told_it_was_the_last(results: Sequence[ToolResult]) -> list[ToolResult]:
+    """`results`, fitted, as the turn's last request is told them: the last of them ends
+    with `LAST_CALL`, after a blank line, whatever it holds, a result cut or left out
+    among it; the others as they are. What a call's part keeps doesn't change."""
+    *others, last = results
+    return [*others, replace(last, content=f"{last.content}\n\n{LAST_CALL}")]
 
 
 def _fitted(results: Sequence[ToolResult], room: int) -> list[ToolResult]:
