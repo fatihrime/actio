@@ -125,3 +125,78 @@ On 2026-12-15, on the tree as committed.
     - No error of the page in any engine.
 - **On the end-to-end stack:** the five searches of "Known, and left", 2.1 to 14.3 ms each; and in a window 768 px wide beside the list of conversations, the meter's place 363 px, the switch 73 px ("Consequences").
 - **Planted mistakes,** in a scratch copy, one at a time: 28 of 28 failed a test. Thirteen in the API: what the list says (an empty toolbox, the model's own word in the place of its first ready stand-in's, every model), and what a failed call's part keeps against what its model is told, for a tool's error and for a call too many, each way round, and each of the person's sentences. Fifteen in the page: tools asked for with documents, of a model that can't, or whatever the switch says; `tools` named where none are asked; "Try again" asking for none; the switch on, kept at a press, `disabled`, or silent with documents; there for a model that can't; a file in the box or a question's documents not counted; the reasoning switch's key. Every test was written before the planting; one of them after the review, which found that no test failed when a press with documents was kept where nothing had been kept before.
+
+## Revisions
+
+### 2026-12-15: the switch stays off at first, and now by a measurement
+
+What no longer holds: under "Options considered", that "nothing has measured what offering the three tools to every question does to its answers"; under "Known, and left", the first item, "Off by default, and not measured on"; and of "Context", that the first request of a turn with the three tools is 664 tokens: it is 756 in the median by the shipped model's server, measured after `read_page` took `find` and `from` ([ADR 0069](0069-the-chats-tool-that-reads-a-web-page.md), revision of 2026-12-14), where the 664 was measured before. The decision itself stands: off until someone turns it on.
+
+**Measured on the shipped model and on three cloud models, with reasoning off: offering the tools to every question costs each conversation's first question, costs the shipped model the day of the week, and has a cloud model search the web for some questions that nobody asked it to search for; it gives to the questions that need a tool. So the switch stays off at first, and a person turns it on for the questions that need it.**
+
+Measured on the development machine, by a script outside the repository that runs the product's loop through the product's own model clients: the instructions `context.instructions` makes, the three shipped tools, five requests at the most, the last told that it is the last, what the calls gave fitted by the loop's own rule; `current_time` and `read_page` run for real, a page fetched once and kept, a search engine's own site never fetched, and `search_web` answering from results gathered once ([ADR 0070](0070-the-chats-tool-that-searches-the-web-through-a-searxng-beside-actio.md)), with none for a question that had none gathered. The questions: 40 ordinary ones, 27 of them with a fact that a rule checks; 4 about the date; 6 about the time; 4 that ask for a search in words; 11 that need something recent, and say no word of a search; and 10 that name a page by its address. The shipped model was asked each both ways, as a turn sends it with the switch off and with it on, each question a conversation of its own; the cloud models a part of them, as their table says. Reasoning off, as the page has it at first, but where said. What a question costs in credits, and what a later question of a conversation pays, was then asked through the running stack (`make up`), by a guest; and what the model's server takes from its cache, of the server itself, by the count it states.
+
+**The shipped model** (`qwen3.5:4b-q4_K_M` on Ollama):
+
+- **What an ordinary question pays that is its conversation's first,** 160 turns each way, 40 questions four times:
+    - **Tokens:** its request reads 756 tokens in the median by the server's count, where it reads 108: 648 more, of a window of 8,192.
+    - **The wait:** the first word comes after 1.26 s in the median, where it comes after 0.37 s; the same whether the two ways alternate or each is asked forty times in a row (1.27 and 0.37 s, 1.22 and 0.36 s). Asked five such questions one after another in a run of its own, the server took only the first 248 tokens of each from what it had kept, by its own count, though the instructions and the tools are the same; of the first of the five, which it had been asked before, it took all.
+    - **Through the stack,** 37 of the questions, each a new conversation, one run, those with tools first and then those without: the first word after 1.66 s in the median where 0.77 s, and what the question's reading cost 135 credits in the mean where 27, at the shipped price, which counts a token taken from the server's cache a tenth.
+- **What a later question of a conversation pays:** next to nothing. Three conversations of six questions each way, through the stack: the first word of the five later ones after 0.39 s in the median where 0.35 s, and their reading 44 credits in the mean where 26. The server then takes the tools from its cache.
+    - **Unless another conversation was answered in between,** by one run straight to the server, a conversation of six questions each way: after a request of another kind, with other instructions, as a title's request has, the conversation still came from the cache; after another conversation's first question, with the same instructions, none of it did, with the tools or without, and its next question's first event came after 2.6 s with the tools where 1.0 s without.
+- **An answer that ran away:** asked in Turkish for a short joke, the model wrote to the longest an answer may be, 4,096 tokens, in 2 of 5 askings with the tools offered, and in none of 5 without; no other of the 40 questions did, in 197 turns with the tools.
+- **A call nobody needed:** 3 of the 160 turns. "Hello!" brought a look at the time, twice in four askings; "Is example.com a real website?" had the page read, once in four.
+- **The answers' facts:** right in 108 of 108 with the tools, and in 106 of 108 without.
+- **The day of the week, which the instructions say:** asked "What day of the week is it today?" fifty times each way, it named the right day in 26 answers with the tools offered, and in 48 without. It called no tool in any of them. Today's date and tomorrow's were right each way, 15 of 15. The same question in Turkish got the right day in none of 15, either way.
+    - **It is the tools' descriptions, not the paragraph:** the paragraph on tools alone, with no tool offered, 48 of 50; the three tools offered under the paragraph for a turn without tools, 30; the two tools of the web without the clock, 44; the clock alone, 36.
+- **What the tools give, 93 turns each way:**
+
+    | Questions | With the tools | Without |
+    |---|---|---|
+    | The time, 18 | `current_time` called in 18 | 8 answered with no word that it can't know the time, 7 of them naming a time of day |
+    | A search asked for, 12 | `search_web` called in 12 | 11 said that it can't search |
+    | Something recent, 33 | `search_web` called in 31; the other two, one question, said that it doesn't know | 27 said that it can't know; 6 stated a version, a race's winner or a rate of 516 lira to the dollar, with no such word |
+    | A page by its address, 30 | `read_page` called in 26; a summary of a Wikipedia article not read in 3 of 3, an abstract in 1 of 3 | 15 answered as if the page were read; what an RFC defines was said three times, each time otherwise and wrongly |
+
+    With the tools, a turn of such a question took 3.2 s for the time, 10.1 s for something recent and 9.5 s for a page, in the median, the few that called no tool among them. Six turns used all five requests; none failed.
+
+- **With reasoning on,** one run: 2 of 40 ordinary questions brought a call, and each of 31 that need a tool brought its tool. And the model thought far less with the tools offered: 455 characters of thought in the median where 2,538, an answer whole after 7.3 s where 22.9 s; without them 3 of the 40 spent the whole 4,096 tokens of an answer on the thought, and said no word. One run, and the cause not looked for.
+
+**Three of the cloud example's models,** asked as the page asks them with the switch for reasoning off, each question a conversation of its own. Flash-Lite was asked every question but those about the date, both ways; Groq's two fewer, their day being 100 requests: the 120b 8 ordinary questions without the tools and 24 with them, the 20b 16 with them, and each some of the questions that need a tool, 8 and 6, with the tools alone. The example's fourth model, Gemini 3.6 Flash, wasn't asked.
+
+| Model | An ordinary request reads | Its first word | Ordinary questions that brought a call | Questions that need a tool, and called it |
+|---|---|---|---|---|
+| The Gemini API's Flash-Lite | 517 tokens, where 96 | 1.07 s, where 1.33 s | 2 of 40, three searches each | 31 of 31 |
+| Groq's `gpt-oss-120b` | 496 tokens, where 154 | 0.28 s, where 0.40 s | 2 of 24, a search each | 8 of 8 |
+| Groq's `gpt-oss-20b` | 495 tokens | 0.28 s | 2 of 16, a search each | 6 of 6 |
+
+The searches nobody asked for were for Turkey's population, for its three largest cities, and for whether example.com is a real website. Each sends what the person typed to the search engines, and on Groq each is one more of a day's 100 requests. Flash-Lite's three searches each are the script's doing in part: its search had no results for an ordinary question, and the model, told so, searched again in other words. Of Flash-Lite's 235 requests, 25 broke off or were refused with "high demand", and were asked again.
+
+What was weighed:
+
+1. **Off at first.** Chosen.
+    - Pro: what a person types leaves the installation for the search engines only once they have turned the tools on; and the price below is paid by those who did.
+    - Con: a question that needs a tool, asked with the switch off, is often answered as if the model knew: the time in 8 answers of 18, a page described unread in 15 of 30. Nothing on the page says that the switch would help.
+2. **On at first.**
+    - Pro: the time, a search and a page each brought their tool, in 87 of 93 turns on the shipped model, and in every turn on the cloud models. And with reasoning on, by one run, 37 of 40 ordinary answers of the shipped model came sooner with the tools offered, 7.3 s in the median where 22.9 s, and none was all thought, where 3 of 40 were.
+    - Con: on the shipped model each conversation's first question waits 0.9 s longer for its first word and costs about 110 credits more, and a question asked after another conversation's pays for the tools again, by one run; the day of the week is right in 26 answers of 50 where it is in 48; one question's answer ran to the longest an answer may be in 2 askings of 5; the cloud models searched the web for 6 ordinary questions of 80, which sends a person's words out of the installation unasked; and what a page says reaches the model as it is, before anything looks at it for instructions.
+3. **On at first with the tools' descriptions written anew,** so that the day of the week holds. Not measured: what a model is told of a tool was measured for what it calls, and a new wording needs that measurement again, on the cloud models too.
+
+The two come closer than the price of one tool had suggested: in a conversation that nothing interrupts, a question pays next to nothing after the first. Off stays for what on does unasked, the searches and the wrong day, and because reasoning, whose answers the tools shortened, is off at first too, and was one run. The default is worth weighing again once a page's and a search's words are marked as someone else's, and once the day of the week holds with the tools offered.
+
+A default of on would be one function's other reading, `useStoredSwitch` taking a switch for on unless "off" is kept, with the tests of `tools-switch.test.tsx` and the pages that say "off at first".
+
+Left:
+
+- **With the tools offered, the shipped model says the day of the week wrong about every second time,** and calls no tool for it. It holds for whoever turns the switch on. What a fix would take: a description of `current_time` that doesn't cost the instructions' date, measured over all of the above.
+- **With the switch off, a question that needs a tool is answered without one,** often with no word that the answer is a guess, and the page gives no hint of the switch.
+- **A cloud model offered the tools searches for some ordinary questions.**
+- **The shipped model thinks much longer without the tools than with them,** by one run of 40 questions; 3 of them had no answer in words.
+- **The same day in Turkish is said wrong either way.**
+- **Why a new conversation's question reads the tools anew** wasn't looked for: what the model's template writes before them. An installation that several people ask at once pays for the tools more often than one person's does: after another conversation's question a conversation is read anew, by the one run above.
+- **What the server keeps was seen, not worked out.** It keeps more than one prompt: a first question asked again, word for word, took all of its 753 tokens from the cache with eleven other questions answered in between. And in two conversations through the stack, each asked its second question 25 s after its first answer, its title written by then, the second question took the first from the cache, where [ADR 0007](0007-local-models-through-ollamas-native-api.md), revision of 2026-12-04, measured that it is read again. Which holds when wasn't looked into.
+- **The answer that ran away** was one question's, in 2 askings of 5; nothing says how many questions have one.
+- **Credits were read through the stack for ordinary questions alone:** what an answer that used a tool costs is as [ADR 0069](0069-the-chats-tool-that-reads-a-web-page.md) and ADR 0070 measured it.
+- **One day, and a script's search:** Groq's two were asked 16 to 32 ordinary questions; the search gave the same results whatever its words, and none for an ordinary question; a page on a search engine's own site, which a result named, was never fetched, six times in all; nothing was driven through the page.
+
+No code changed.
