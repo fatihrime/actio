@@ -176,3 +176,9 @@ What was weighed:
     - Con: not shown to help. SearXNG leaves an engine that failed out for 5 s (`ban_time_on_fail`), so a second search at once is answered with no engine again, without one being asked. One after that wait, about 11 s in all, would fit the 20 s a tool is given, though not the 8 s the client gives a search, and wasn't tried: of the two second searches that were, 20 s later, one got an engine. Its price would be a failed search that takes 11 s where it takes 3.
 3. **A longer `outgoing.request_timeout`.**
     - Con: the one first request that was given 10 s wasn't answered in them; and every later search in which an engine times out, 8 of the 19, would wait that long where it waits 3 s.
+
+### 2026-12-15: the page shows what a search found
+
+What no longer holds: under "Known, and left", in its last item, that "the page shows nothing of a search"; the item's first half, that a turn shown passages offers no tools, stands.
+
+[ADR 0071](0071-the-page-shows-what-an-answers-tools-did-and-its-sources.md) has the page say, under an answer whose model searched, what was searched for, and each result by its title and its address, a link that is the address itself; and, while a search is made, "Searching the web for “…”…" in the line that waits. The excerpts aren't shown: they are told to the model alone, and aren't kept (decision 7 here). The item above it, of the sentence a failed search tells the model, is met now: a person reads its last words, "Say that you couldn't search, and answer from what you know if you can.", under the answer of a search that failed, until a sentence for a person is kept apart. Nothing of the search changed.

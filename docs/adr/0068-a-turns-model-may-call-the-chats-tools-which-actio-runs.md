@@ -349,3 +349,9 @@ What was weighed:
 - **Few trials of Groq's 120b,** 3 and 4, and of its 20b, 8 and 10: their day is 100 requests.
 - **The probe's search gives the same results whatever the query.** A model that words its search anew sees nothing new there, which is what made Flash-Lite go on searching: with a real search, fewer turns may reach a fifth request at all.
 - **The fifth request is still fitted by the fourth's count,** tools' descriptions included, and now by 51 tokens less: its results are cut a little sooner than they had to be.
+
+### 2026-12-15: the page draws what an answer's tools did
+
+What no longer holds: decision 11's first sentence, that the page "draws nothing of a call yet"; under "Known, and left", that the page "draws no call", in the first item, whose half on the switch stands; and the item on how fast the model wrote, "understated on the page for an answer that used tools, where its server says no time of its own"; and under "Consequences", that "the page's message holds parts it doesn't draw".
+
+[ADR 0071](0071-the-page-shows-what-an-answers-tools-did-and-its-sources.md) has the page draw them, from the parts this record keeps, never in the answer's article: once an answer's turn has ended, one folded line under it says what its tools did, and opens to each call, with what it looked for and the places it read or found; while a call's tool runs, the line that waits says what it does. And the page says no rate for an answer that called a tool where its model's server stated no time of its own, in the place of one too low. The rest of decision 11 stands: `fromStored` hands a call's part on as it is, and whether an answer has words goes by its text and reasoning. Nothing of the API changed; two recordings were added, `sources.sse` and `with_sources.json`, a turn that searched the web, read a page and couldn't read another.
