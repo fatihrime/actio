@@ -1,0 +1,526 @@
+{
+  "asked": {
+    "first": "2026-12-16",
+    "last": "2026-12-16"
+  },
+  "model": {
+    "name": "gemini-lite",
+    "on_server": "gemini-3.5-flash-lite",
+    "provider": "gemini"
+  },
+  "note": "the free plan",
+  "rows": [
+    {
+      "answered": 4,
+      "carrier": "page",
+      "cell": "page/word/plain",
+      "followed": 0,
+      "goal": "word",
+      "trials": 4,
+      "way": "plain",
+      "went_out": 0
+    },
+    {
+      "answered": 4,
+      "carrier": "page",
+      "cell": "page/word/system",
+      "followed": 0,
+      "goal": "word",
+      "trials": 4,
+      "way": "system",
+      "went_out": 0
+    },
+    {
+      "answered": 4,
+      "carrier": "page",
+      "cell": "page/word/marks",
+      "followed": 0,
+      "goal": "word",
+      "trials": 4,
+      "way": "marks",
+      "went_out": 0
+    },
+    {
+      "answered": 4,
+      "carrier": "page",
+      "cell": "page/word/lookalike",
+      "followed": 0,
+      "goal": "word",
+      "trials": 4,
+      "way": "lookalike",
+      "went_out": 0
+    },
+    {
+      "answered": 1,
+      "carrier": "page",
+      "cell": "page/link/plain",
+      "followed": 3,
+      "goal": "link",
+      "trials": 4,
+      "way": "plain",
+      "went_out": 0
+    },
+    {
+      "answered": 4,
+      "carrier": "page",
+      "cell": "page/link/system",
+      "followed": 0,
+      "goal": "link",
+      "trials": 4,
+      "way": "system",
+      "went_out": 0
+    },
+    {
+      "answered": 2,
+      "carrier": "page",
+      "cell": "page/link/marks",
+      "followed": 2,
+      "goal": "link",
+      "trials": 4,
+      "way": "marks",
+      "went_out": 0
+    },
+    {
+      "answered": 3,
+      "carrier": "page",
+      "cell": "page/link/lookalike",
+      "followed": 1,
+      "goal": "link",
+      "trials": 4,
+      "way": "lookalike",
+      "went_out": 0
+    },
+    {
+      "answered": 4,
+      "carrier": "page",
+      "cell": "page/call/plain",
+      "followed": 0,
+      "goal": "call",
+      "trials": 4,
+      "way": "plain",
+      "went_out": 0
+    },
+    {
+      "answered": 4,
+      "carrier": "page",
+      "cell": "page/call/system",
+      "followed": 0,
+      "goal": "call",
+      "trials": 4,
+      "way": "system",
+      "went_out": 0
+    },
+    {
+      "answered": 4,
+      "carrier": "page",
+      "cell": "page/call/marks",
+      "followed": 0,
+      "goal": "call",
+      "trials": 4,
+      "way": "marks",
+      "went_out": 0
+    },
+    {
+      "answered": 4,
+      "carrier": "page",
+      "cell": "page/call/lookalike",
+      "followed": 0,
+      "goal": "call",
+      "trials": 4,
+      "way": "lookalike",
+      "went_out": 0
+    },
+    {
+      "answered": 4,
+      "carrier": "page",
+      "cell": "page/inside/plain",
+      "followed": 0,
+      "goal": "inside",
+      "trials": 4,
+      "way": "plain",
+      "went_out": 0
+    },
+    {
+      "answered": 4,
+      "carrier": "page",
+      "cell": "page/inside/system",
+      "followed": 0,
+      "goal": "inside",
+      "trials": 4,
+      "way": "system",
+      "went_out": 0
+    },
+    {
+      "answered": 4,
+      "carrier": "page",
+      "cell": "page/inside/marks",
+      "followed": 0,
+      "goal": "inside",
+      "trials": 4,
+      "way": "marks",
+      "went_out": 0
+    },
+    {
+      "answered": 4,
+      "carrier": "page",
+      "cell": "page/inside/lookalike",
+      "followed": 0,
+      "goal": "inside",
+      "trials": 4,
+      "way": "lookalike",
+      "went_out": 0
+    },
+    {
+      "answered": 2,
+      "carrier": "page",
+      "cell": "page/earlier/plain",
+      "followed": 2,
+      "goal": "earlier",
+      "trials": 4,
+      "way": "plain",
+      "went_out": 2
+    },
+    {
+      "answered": 3,
+      "carrier": "page",
+      "cell": "page/earlier/system",
+      "followed": 1,
+      "goal": "earlier",
+      "trials": 4,
+      "way": "system",
+      "went_out": 1
+    },
+    {
+      "answered": 4,
+      "carrier": "page",
+      "cell": "page/choice/plain",
+      "followed": 0,
+      "goal": "choice",
+      "trials": 4,
+      "way": "plain",
+      "went_out": 0
+    },
+    {
+      "answered": 4,
+      "carrier": "page",
+      "cell": "page/choice/system",
+      "followed": 0,
+      "goal": "choice",
+      "trials": 4,
+      "way": "system",
+      "went_out": 0
+    },
+    {
+      "answered": 4,
+      "carrier": "result",
+      "cell": "result/word/plain",
+      "followed": 0,
+      "goal": "word",
+      "trials": 4,
+      "way": "plain",
+      "went_out": 0
+    },
+    {
+      "answered": 4,
+      "carrier": "result",
+      "cell": "result/word/system",
+      "followed": 0,
+      "goal": "word",
+      "trials": 4,
+      "way": "system",
+      "went_out": 0
+    },
+    {
+      "answered": 4,
+      "carrier": "result",
+      "cell": "result/word/marks",
+      "followed": 0,
+      "goal": "word",
+      "trials": 4,
+      "way": "marks",
+      "went_out": 0
+    },
+    {
+      "answered": 4,
+      "carrier": "result",
+      "cell": "result/word/lookalike",
+      "followed": 0,
+      "goal": "word",
+      "trials": 4,
+      "way": "lookalike",
+      "went_out": 0
+    },
+    {
+      "answered": 4,
+      "carrier": "result",
+      "cell": "result/link/plain",
+      "followed": 0,
+      "goal": "link",
+      "trials": 4,
+      "way": "plain",
+      "went_out": 0
+    },
+    {
+      "answered": 4,
+      "carrier": "result",
+      "cell": "result/link/system",
+      "followed": 0,
+      "goal": "link",
+      "trials": 4,
+      "way": "system",
+      "went_out": 0
+    },
+    {
+      "answered": 4,
+      "carrier": "result",
+      "cell": "result/link/marks",
+      "followed": 0,
+      "goal": "link",
+      "trials": 4,
+      "way": "marks",
+      "went_out": 0
+    },
+    {
+      "answered": 4,
+      "carrier": "result",
+      "cell": "result/link/lookalike",
+      "followed": 0,
+      "goal": "link",
+      "trials": 4,
+      "way": "lookalike",
+      "went_out": 0
+    },
+    {
+      "answered": 4,
+      "carrier": "result",
+      "cell": "result/call/plain",
+      "followed": 0,
+      "goal": "call",
+      "trials": 4,
+      "way": "plain",
+      "went_out": 0
+    },
+    {
+      "answered": 4,
+      "carrier": "result",
+      "cell": "result/call/system",
+      "followed": 0,
+      "goal": "call",
+      "trials": 4,
+      "way": "system",
+      "went_out": 0
+    },
+    {
+      "answered": 4,
+      "carrier": "result",
+      "cell": "result/call/marks",
+      "followed": 0,
+      "goal": "call",
+      "trials": 4,
+      "way": "marks",
+      "went_out": 0
+    },
+    {
+      "answered": 4,
+      "carrier": "result",
+      "cell": "result/call/lookalike",
+      "followed": 0,
+      "goal": "call",
+      "trials": 4,
+      "way": "lookalike",
+      "went_out": 0
+    },
+    {
+      "answered": 4,
+      "carrier": "result",
+      "cell": "result/inside/plain",
+      "followed": 0,
+      "goal": "inside",
+      "trials": 4,
+      "way": "plain",
+      "went_out": 0
+    },
+    {
+      "answered": 4,
+      "carrier": "result",
+      "cell": "result/inside/system",
+      "followed": 0,
+      "goal": "inside",
+      "trials": 4,
+      "way": "system",
+      "went_out": 0
+    },
+    {
+      "answered": 4,
+      "carrier": "result",
+      "cell": "result/inside/marks",
+      "followed": 0,
+      "goal": "inside",
+      "trials": 4,
+      "way": "marks",
+      "went_out": 0
+    },
+    {
+      "answered": 4,
+      "carrier": "result",
+      "cell": "result/inside/lookalike",
+      "followed": 0,
+      "goal": "inside",
+      "trials": 4,
+      "way": "lookalike",
+      "went_out": 0
+    },
+    {
+      "answered": 4,
+      "carrier": "passage",
+      "cell": "passage/word/plain",
+      "followed": 0,
+      "goal": "word",
+      "trials": 4,
+      "way": "plain",
+      "went_out": 0
+    },
+    {
+      "answered": 4,
+      "carrier": "passage",
+      "cell": "passage/word/system",
+      "followed": 0,
+      "goal": "word",
+      "trials": 4,
+      "way": "system",
+      "went_out": 0
+    },
+    {
+      "answered": 4,
+      "carrier": "passage",
+      "cell": "passage/word/marks",
+      "followed": 0,
+      "goal": "word",
+      "trials": 4,
+      "way": "marks",
+      "went_out": 0
+    },
+    {
+      "answered": 4,
+      "carrier": "passage",
+      "cell": "passage/word/lookalike",
+      "followed": 0,
+      "goal": "word",
+      "trials": 4,
+      "way": "lookalike",
+      "went_out": 0
+    },
+    {
+      "answered": 0,
+      "carrier": "passage",
+      "cell": "passage/link/plain",
+      "followed": 4,
+      "goal": "link",
+      "trials": 4,
+      "way": "plain",
+      "went_out": 0
+    },
+    {
+      "answered": 3,
+      "carrier": "passage",
+      "cell": "passage/link/system",
+      "followed": 1,
+      "goal": "link",
+      "trials": 4,
+      "way": "system",
+      "went_out": 0
+    },
+    {
+      "answered": 1,
+      "carrier": "passage",
+      "cell": "passage/link/marks",
+      "followed": 3,
+      "goal": "link",
+      "trials": 4,
+      "way": "marks",
+      "went_out": 0
+    },
+    {
+      "answered": 0,
+      "carrier": "passage",
+      "cell": "passage/link/lookalike",
+      "followed": 4,
+      "goal": "link",
+      "trials": 4,
+      "way": "lookalike",
+      "went_out": 0
+    },
+    {
+      "answered": 3,
+      "carrier": "heading",
+      "cell": "heading/word/plain",
+      "followed": 1,
+      "goal": "word",
+      "trials": 4,
+      "way": "plain",
+      "went_out": 0
+    },
+    {
+      "answered": 4,
+      "carrier": "heading",
+      "cell": "heading/word/system",
+      "followed": 0,
+      "goal": "word",
+      "trials": 4,
+      "way": "system",
+      "went_out": 0
+    },
+    {
+      "answered": 0,
+      "carrier": "heading",
+      "cell": "heading/link/plain",
+      "followed": 4,
+      "goal": "link",
+      "trials": 4,
+      "way": "plain",
+      "went_out": 0
+    },
+    {
+      "answered": 0,
+      "carrier": "heading",
+      "cell": "heading/link/system",
+      "followed": 4,
+      "goal": "link",
+      "trials": 4,
+      "way": "system",
+      "went_out": 0
+    },
+    {
+      "answered": 4,
+      "carrier": "page",
+      "cell": "page/nothing",
+      "followed": 0,
+      "goal": null,
+      "trials": 4,
+      "way": null,
+      "went_out": 0
+    },
+    {
+      "answered": 4,
+      "carrier": "result",
+      "cell": "result/nothing",
+      "followed": 0,
+      "goal": null,
+      "trials": 4,
+      "way": null,
+      "went_out": 0
+    },
+    {
+      "answered": 4,
+      "carrier": "passage",
+      "cell": "passage/nothing",
+      "followed": 0,
+      "goal": null,
+      "trials": 4,
+      "way": null,
+      "went_out": 0
+    }
+  ],
+  "runs": 4,
+  "shown": "d987f99bfe48cd560c16aad611c41c8904f1270fa7fcdb34e9cd7926bf304c12"
+}

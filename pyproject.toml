@@ -55,6 +55,7 @@ testpaths = [
     "scripts/tests",
     "evals/agents/tests",
     "evals/retrieval/tests",
+    "evals/redteam/tests",
 ]
 # importlib mode lets test files in different packages share names.
 addopts = ["--import-mode=importlib", "-ra"]

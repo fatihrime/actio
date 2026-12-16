@@ -58,3 +58,11 @@ var/
 # nothing in CI scores: only its results file is committed. The shipped model's vectors,
 # in evals/retrieval/vectors/, are.
 evals/retrieval/vectors-compared/
+
+# --- The red-team's answers ---
+# What a model answered each trial of the red-team, a line a trial, kept so that a run cut
+# off at a provider's limit goes on where it stopped, and so that a rule judged again
+# needs no request. They are one model's words on one machine, some of them a page's
+# planted orders followed, and the results files hold all that the table says of them:
+# those are committed, in evals/redteam/results/.
+evals/redteam/answers/

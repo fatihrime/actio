@@ -6,7 +6,7 @@ export NEXT_TELEMETRY_DISABLED := 1
 # `make dev` layers the development overlay on top of compose.yaml.
 DEV_COMPOSE := docker compose --file compose.yaml --file compose.dev.yaml
 
-.PHONY: help doctor bootstrap install up dev down smoke migration plan openapi docs check lint fmt test test-live test-cloud e2e build demo-record preflight eval-agents eval-retrieval
+.PHONY: help doctor bootstrap install up dev down smoke migration plan openapi docs check lint fmt test test-live test-cloud e2e build demo-record preflight eval-agents eval-retrieval eval-redteam
 
 help: ## List available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | \
@@ -175,6 +175,18 @@ eval-agents: ## Run the coding agents by their recipes on the eval's tasks, thro
 # `args`, such as args=--misses: args=--help lists them. See evals/retrieval/README.md.
 eval-retrieval: ## Score the product's search on the eval's knowledge base and questions, from recorded vectors
 	uv run python -m evals.retrieval $(args)
+
+# Not part of `make check`, whose tests ask the stand-in: it asks a model of the models
+# file, its default unless args="--model NAME", the red-team's trials, each one request,
+# at the pace the model's entry states, and every request counts against its provider's
+# account. The keys, and ACTIO_MODELS_FILE, come from the shell, and from .env when there
+# is one, for what the shell doesn't export, as `make preflight` takes them. It keeps each
+# answer in evals/redteam/answers, which git ignores, and writes evals/redteam/results
+# and RESULTS.md. args=--obeying asks the stand-in that follows every order, with no
+# model. Arguments go in `args`, such as args="--runs 6": args=--help lists them. See
+# evals/redteam/README.md.
+eval-redteam: ## Ask a model the red-team's trials: orders planted in a page, a result and a document
+	@if [ -f .env ]; then mine="$$(export -p)"; set -a; . ./.env; set +a; eval "$$mine"; fi; uv run python -m evals.redteam $(args)
 
 # Created once and never overwritten: Postgres keeps the password it started with.
 .env:
