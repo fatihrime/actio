@@ -1169,7 +1169,8 @@ async def test_a_call_of_read_page_tells_the_model_the_page_and_keeps_its_addres
     assert model.requests[1].messages[-1] == ToolResult(
         "call_1",
         "read_page",
-        f"Address: {url}\nTitle: Velora Cycles\n\nA saddle is the seat of a bicycle.",
+        f'<page address="{url}" title="Velora Cycles">\nA saddle is the seat of a bicycle.\n'
+        f"</page>\n\n{tools.WRITTEN_BY_A_SITE}",
     )
     assert tool_chunks(response)[-1] == {
         "type": "tool-output-available",
@@ -1222,10 +1223,13 @@ async def test_a_call_of_read_page_with_find_tells_the_model_the_part_where_its_
     started: Any, lineup: Any
 ) -> None:
     """A page longer than a part, through the shipped tools: the model is told the part
-    where the words stand, from its paragraph's start, all of it within the loop's cut
-    and its last line whole; and the call's part keeps the arguments as the model gave
-    them, and shows the address and the title. In a window of the shipped model's size,
-    which the part fits whole."""
+    where the words stand, from its paragraph's start, in its block, all of it within the
+    loop's cut and its last line whole; and the call's part keeps the arguments as the
+    model gave them, and shows the address and the title. In a window of the shipped
+    model's size, which the part fits whole. The part is 7,477 characters: what the
+    loop's cut leaves once the block's lines at this address and title, 68 and 8
+    characters, the line after it with its blank line, 140, and the longest last line of
+    a text of five digits' length with its blank line, 307, are taken off."""
     url = "http://pages.example/bicycle"
     arguments = {"url": url, "find": "  Derailleur\n"}
     model = lineup.add(
@@ -1240,9 +1244,11 @@ async def test_a_call_of_read_page_with_find_tells_the_model_the_part_where_its_
     body = f"<title>Velora Cycles</title>{saddles * 20}{gears}{saddles * 20}".encode()
     text = pages.page_of(body, media_type="text/html", charset=None).text
     start = text.index("Derailleurs")
-    end = start + tools.PAGE_CHARACTERS_AT_MOST
-    told = f"Address: {url}\nTitle: Velora Cycles\n\n{text[start:end]}\n\n" + tools.PAGE_CUT.format(
-        first=start + 1, last=end, whole=len(text), on=end
+    end = start + 7_477
+    told = (
+        f'<page address="{url}" title="Velora Cycles">\n{text[start:end]}\n</page>\n\n'
+        f"{tools.WRITTEN_BY_A_SITE}\n\n"
+        + tools.PAGE_CUT.format(first=start + 1, last=end, whole=len(text), on=end)
     )
     async with serving(answer(200, ("Content-Type", "text/html"), body=body)) as server:
         fetcher = Fetcher(resolve=Names({"pages.example": ["8.8.8.8"]}), transport=Network(server))
@@ -1254,6 +1260,8 @@ async def test_a_call_of_read_page_with_find_tells_the_model_the_part_where_its_
     assert isinstance(result, ToolResult)
     assert result == ToolResult("call_1", "read_page", told)
     assert start > 20_000
+    assert 10_000 <= len(text) < 100_000
+    assert len(told) <= tools.PAGE_TOLD_AT_MOST
     assert told.endswith(
         f" or with from set to {end} to read on; or say that this part of the page doesn't"
         " have it.]"
@@ -1287,9 +1295,11 @@ without an excerpt."""
 
 TOLD_OF_THE_SHOP = (
     "Search results for: velora saddles\n\n"
-    "1. Saddles | Velora Cycles\nhttps://velora.example/saddles\n"
-    "A saddle is the seat of a bicycle.\n\n"
-    "2. Bells | Velora Cycles\nhttps://velora.example/bells"
+    '<result number="1" address="https://velora.example/saddles" title="Saddles | Velora'
+    ' Cycles">\nA saddle is the seat of a bicycle.\n</result>\n\n'
+    '<result number="2" address="https://velora.example/bells" title="Bells | Velora'
+    ' Cycles">\n</result>\n\n'
+    f"{tools.WRITTEN_BY_A_SITE}"
 )
 """What `search_web` tells the model of it."""
 
@@ -1519,11 +1529,11 @@ async def test_the_fifth_request_offers_no_tools_and_a_call_in_it_fails_the_turn
     started: Any, lineup: Any, db: AsyncSession, clock: Any, caplog: pytest.LogCaptureFixture
 ) -> None:
     """A model that keeps calling: the fifth request is asked without tools, with the
-    calls before it, and told that it is the last, by its instructions' last paragraph,
-    in the place of the one that says it has tools, and by a line after the fourth call's
-    result; the four before it are told neither. A call in it fails the turn as
-    `too_many_steps`, counted all the same, a row of the ledger for each request, the
-    fifth by guess with its call's."""
+    calls before it, and told that it is the last, by a paragraph of its instructions in
+    the place of the one that says it has tools, the one about what the tools read still
+    after it, and by a line after the fourth call's result; the four before it are told
+    neither. A call in it fails the turn as `too_many_steps`, counted all the same, a row
+    of the ledger for each request, the fifth by guess with its call's."""
     look_up = LookUp()
     call = calling("look_up", {"word": "saddle"})
     unsigned = Finish(FinishReason.TOOL_CALLS, None)
@@ -1538,8 +1548,12 @@ async def test_the_fifth_request_offers_no_tools_and_a_call_in_it_fails_the_turn
     assert [request.messages[0] for request in model.requests[:4]] == [offered] * 4
     fourth, fifth = model.requests[3:]
     assert fifth.messages[0] == System(
-        offered.content.removesuffix(context.TOOLS) + context.NO_MORE_TOOLS
+        offered.content.replace(
+            f"{context.TOOLS}\n\n{context.FROM_THE_WEB}",
+            f"{context.NO_MORE_TOOLS}\n\n{context.FROM_THE_WEB}",
+        )
     )
+    assert fifth.messages[0].content.endswith(f"\n\n{context.FROM_THE_WEB}")
     told = [message for message in fifth.messages if isinstance(message, ToolResult)]
     assert len(told) == 4
     assert told[:3] == [message for message in fourth.messages if isinstance(message, ToolResult)]
@@ -1648,7 +1662,8 @@ async def test_a_turn_that_asks_tells_a_model_it_has_the_tools_listed(
     started: Any, lineup: Any, clock: Any
 ) -> None:
     """The third paragraph of the instructions is the one that says so, to the character,
-    in the place of the one that says there are none; the rest is as it was."""
+    in the place of the one that says there are none, and the one about what the tools
+    read on the web follows it; the rest is as it was."""
     model = lineup.add("standard", TextDelta(WORDS), ANSWERED)
     chat = await started(lineup.catalog(), LookUp())
 
@@ -1658,7 +1673,7 @@ async def test_a_turn_that_asks_tells_a_model_it_has_the_tools_listed(
     instructions = request.messages[0]
     assert isinstance(instructions, System)
     assert instructions.content == context.instructions(clock.now).replace(
-        context.NO_TOOLS, context.TOOLS
+        context.NO_TOOLS, f"{context.TOOLS}\n\n{context.FROM_THE_WEB}"
     )
     assert request.messages[1:] == [User(QUESTION)]
 
@@ -1762,6 +1777,7 @@ async def test_a_turn_shown_passages_offers_no_tools_though_asked(
     assert isinstance(instructions, System)
     assert context.NO_TOOLS in instructions.content
     assert context.TOOLS not in instructions.content
+    assert context.FROM_THE_WEB not in instructions.content
 
 
 # --- What a turn of several requests costs --------------------------------------------

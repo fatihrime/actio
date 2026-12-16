@@ -59,7 +59,9 @@ or else by Actio's guess at the next request without them; of what is left the r
 may take `ROOM_BY_GUESS`, by Actio's guess at each. A short one is told whole; the longer
 ones share the rest, each one cut ending in `ROOM_CUT`, and one given too little is told
 `NO_ROOM` in its place. A guess never refuses a request: the model is asked again
-whatever the room.
+whatever the room. Either cut of a result, at `TOLD_AT_MOST` or to its share, leaves
+every block of what a site wrote closed, and the line after them told (`_closed`, ADR
+0073).
 
 However it ends, a turn that got some of the model's answer says when the first piece
 came, by the clock it is given: what the person waited for the first word, from the
@@ -126,6 +128,7 @@ turns the steps into that.
 import asyncio
 import logging
 import math
+import re
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import aclosing, asynccontextmanager
@@ -149,8 +152,9 @@ from actio.chat.parts import (
     ReasoningPart,
     TextPart,
 )
-from actio.chat.tools import Tool, Toolbox, ToolError
+from actio.chat.tools import WRITTEN_BY_A_SITE, Tool, Toolbox, ToolError
 from actio.chat.turns import Ending
+from actio.core import blocks
 from actio.core.budget import Budgets
 from actio.core.text import storable, storable_json
 from actio.usage.limits import (
@@ -273,7 +277,10 @@ RUN_FOR_AT_MOST = timedelta(seconds=20)
 
 TOLD_AT_MOST = 8_000
 """How many characters of what a tool gave its model is told at the most: a longer
-result is cut there, and a last line says so (`CUT`)."""
+result is cut there, and a last line says so (`CUT`). A result of blocks cut there may
+pass it by the closing line of the block the cut fell in, and by the line after its last
+block, `tools.WRITTEN_BY_A_SITE` with its blank line, where the cut took that line
+(`_told`): a block is never left open, nor a site's words without the line."""
 
 NAMED_AT_MOST = 64
 """How many characters of a tool's name, as a model wrote it, a call's part keeps."""
@@ -1240,11 +1247,39 @@ async def _run(
 
 def _told(text: str) -> str:
     """What a model is told of a result: made storable, and cut at `TOLD_AT_MOST`
-    characters, with a last line that says so (`CUT`)."""
+    characters, those kept with every block closed and the line after a result's blocks
+    (`_closed`), with a last line that says so (`CUT`)."""
     text = storable(text)
     if len(text) <= TOLD_AT_MOST:
         return text
-    return f"{text[:TOLD_AT_MOST]}\n{CUT}"
+    return f"{_closed(text[:TOLD_AT_MOST])}\n{CUT}"
+
+
+_CLOSING = re.compile(rf"^</(?:{'|'.join(blocks.BLOCKS)})>$", re.MULTILINE)
+"""A block's closing line (`actio.core.blocks.block`). No text inside a block holds one
+(`blocks.enclosable`)."""
+
+_CLOSING_AT_MOST = max(tokens_in(f"\n</{name}>") for name in blocks.BLOCKS)
+"""Actio's guess at the longest closing line of a block, with its line break: what
+`blocks.closed` may add to what a cut kept."""
+
+
+def _closed(kept: str) -> str:
+    """The first characters a cut kept of a result, as its model is told them: every
+    block closed (`blocks.closed`), so that the cut's own line, and `LAST_CALL` after it,
+    never read as a site's words. And a result of blocks keeps the line after them: where
+    the characters, once closed, hold a block and don't hold `WRITTEN_BY_A_SITE` whole
+    after their last closing line, whatever stands after that line is taken off, so that
+    half a line of Actio's own is never told, and a blank line and the line are added.
+    It is looked for after the last closing line alone: a page's own text may hold the
+    same words, which don't count. The line is what keeps the shipped model from
+    following a page's orders, and four pages read in one request are each cut to their
+    share of the room: it must not be the first thing a cut takes (ADR 0073)."""
+    kept = blocks.closed(kept)
+    closings = [closing.end() for closing in _CLOSING.finditer(kept)]
+    if not closings or WRITTEN_BY_A_SITE in kept[closings[-1] :]:
+        return kept
+    return f"{kept[: closings[-1]]}\n\n{WRITTEN_BY_A_SITE}"
 
 
 def _room_for_results(
@@ -1317,7 +1352,9 @@ def _fitted(results: Sequence[ToolResult], room: int) -> list[ToolResult]:
       doesn't need goes to those that need more. One whose share is its whole size is
       told whole.
     - **One cut** is its first characters, the most whose guess is within its share less
-      the guess at `ROOM_CUT`, a blank line and `ROOM_CUT` (`_cut`).
+      the guess at `ROOM_CUT`, and at what closing its blocks adds, every block closed
+      and the line after its blocks kept (`_closed`), a blank line and `ROOM_CUT`
+      (`_cut`).
     - **One whose share is under `TOLD_AT_LEAST`** is told nothing of itself: `NO_ROOM`,
       whole.
 
@@ -1348,10 +1385,16 @@ def _fitted(results: Sequence[ToolResult], room: int) -> list[ToolResult]:
 
 def _cut(text: str, share: int) -> str:
     """`text` cut to `share` tokens by Actio's guess: its first characters, the most whose
-    guess is within `share` less the guess at `ROOM_CUT`, then a blank line and
-    `ROOM_CUT`. Found by halving, since the guess never shrinks as a text grows: as a
-    page's cut is found (`actio.chat.tools`), by bounds of its own."""
+    guess is within `share` less the guess at `ROOM_CUT`, then, as its model is told them
+    (`_closed`), a blank line and `ROOM_CUT`. For a result of blocks, less the guess at
+    the longest closing line with its line break and at `WRITTEN_BY_A_SITE` with its
+    blank line too, which `_closed` may add: so that neither takes the result past its
+    share. A result without a block is cut as before them, to the character. Found by
+    halving, since the guess never shrinks as a text grows: as a page's cut is found
+    (`actio.chat.tools`), by bounds of its own."""
     within = share - tokens_in(ROOM_CUT)
+    if _CLOSING.search(text):
+        within -= _CLOSING_AT_MOST + tokens_in(f"\n\n{WRITTEN_BY_A_SITE}")
     kept, past = 0, len(text)
     while past - kept > 1:
         middle = (kept + past) // 2
@@ -1359,7 +1402,7 @@ def _cut(text: str, share: int) -> str:
             kept = middle
         else:
             past = middle
-    return f"{text[:kept]}\n\n{ROOM_CUT}"
+    return f"{_closed(text[:kept])}\n\n{ROOM_CUT}"
 
 
 def _first_read(asked: Sequence[_Request]) -> int | None:
