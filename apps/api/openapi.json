@@ -1680,7 +1680,7 @@
           "documents"
         ],
         "summary": "Get Passage",
-        "description": "One passage of one of your documents, with its text, as a turn's model is shown\nit: whatever state the document is in, once its reading has cut it into passages.\n404 for a document you haven't got, or that is gone, and for a passage it hasn't\ngot, in the same words: a turn's record goes on naming a passage of a document\ndeleted since, which can't be read any more.",
+        "description": "One passage of one of your documents, with its text as Actio cut it when it read\nthe file, which a turn's model is shown each of its lines after `> `: whatever state\nthe document is in, once its reading has cut it into passages.\n404 for a document you haven't got, or that is gone, and for a passage it hasn't\ngot, in the same words: a turn's record goes on naming a passage of a document\ndeleted since, which can't be read any more.",
         "operationId": "get_passage",
         "parameters": [
           {
@@ -6235,7 +6235,7 @@
           "text"
         ],
         "title": "PassageOut",
-        "description": "A passage of one of your documents, with its text: a part of the document's text,\nas Actio cut it when it read the file, and as a turn's model is shown it."
+        "description": "A passage of one of your documents, with its text: a part of the document's text,\nas Actio cut it when it read the file, which a turn's model is shown each of its\nlines after `> `."
       },
       "PasswordChange": {
         "properties": {

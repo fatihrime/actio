@@ -50,7 +50,7 @@
       "parts": [
         {
           "type": "text",
-          "text": "Echo: <outline document=\"Tern 3 manual.pdf\" passages=\"2\">\nTern 3\n- Chain care\n- Saddle\n</outline>\n\n<passage number=\"1\" document=\"Tern 3 manual.pdf\" page=\"3\" under=\"Tern 3 > Chain care\">\nOil the chain every month with a dry lubricant.\n</passage>\n\n<passage number=\"2\" document=\"notes.md\">\nPump the tyres to four bar before a long ride.\n</passage>\n\n<passage number=\"3\" document=\"Tern 3 manual.pdf\" page=\"4\" under=\"Tern 3 > Saddle\">\nThe saddle clamp takes five newton metres.\n</passage>\n\nHow often do I oil the chain?"
+          "text": "Echo: <outline document=\"Tern 3 manual.pdf\" passages=\"2\">\nTern 3\n- Chain care\n- Saddle\n</outline>\n\n<passage number=\"1\" document=\"Tern 3 manual.pdf\" page=\"3\" under=\"Tern 3 > Chain care\">\n> Oil the chain every month with a dry lubricant.\n</passage>\n\n<passage number=\"2\" document=\"notes.md\">\n> Pump the tyres to four bar before a long ride.\n</passage>\n\n<passage number=\"3\" document=\"Tern 3 manual.pdf\" page=\"4\" under=\"Tern 3 > Saddle\">\n> The saddle clamp takes five newton metres.\n</passage>\n\nHow often do I oil the chain?"
         }
       ],
       "metadata": {
@@ -67,14 +67,14 @@
           "status": "completed",
           "finish_reason": "stop",
           "error": null,
-          "input_tokens": 360,
+          "input_tokens": 363,
           "cached_input_tokens": 0,
-          "output_tokens": 74,
-          "context_tokens": 434,
+          "output_tokens": 77,
+          "context_tokens": 440,
           "load_ms": null,
           "prompt_ms": null,
           "generation_ms": null,
-          "credits": 434,
+          "credits": 440,
           "capped_by_usage": false,
           "started_at": "2026-11-10T12:00:00Z",
           "first_word_at": "2026-11-10T12:00:00Z",

@@ -765,9 +765,10 @@ class SearchWeb:
     The query has its white space run together, and is cut at `QUERY_AT_MOST`
     characters. A call waits for one of `SEARCHES_AT_ONCE` places, kept by the instance
     for the whole installation, which comes back whatever ends the call. It tells the
-    model `Search results for: <the query>`, then for each result a blank line and a
-    block that no text can close (`actio.core.blocks`, ADR 0073), whose opening line says
-    its number, its address and its title, and which holds its excerpt, or nothing:
+    model `Search results for: <the query>`, with no mark of a model's template in it
+    (`blocks.enclosable`, ADR 0075), then for each result a blank line and a block that
+    no text can close (`actio.core.blocks`, ADR 0073), whose opening line says its
+    number, its address and its title, and which holds its excerpt, or nothing:
 
         <result number="1" address="https://example.com/a" title="An example">
         The excerpt.
@@ -825,7 +826,9 @@ def _found(query: str, results: tuple[Result, ...]) -> Ran:
     }
     if not results:
         return Ran(NO_RESULTS, shown)
-    told = [f"Search results for: {query}"]
+    # The query stands outside a block, and its model may have been talked into writing a
+    # mark of its own template into it.
+    told = [f"Search results for: {blocks.enclosable(query)}"]
     for number, result in enumerate(results, start=1):
         members: dict[str, str | int | None] = {
             "number": number,

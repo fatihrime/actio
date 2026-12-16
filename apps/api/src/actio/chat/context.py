@@ -349,12 +349,13 @@ def shown(found: Sequence[Found]) -> str:
     """The passages a search found, as a model is shown them: a block each, numbered
     from 1 in their order, joined by a blank line. A block is its opening line, which
     says its number, its document's name, the page of a PDF's passage and the headings
-    above it, each only where there is one, then its text, as it is stored but for a
-    `<` that would begin a block's tag, which is a `(`, and its closing tag
+    above it, each only where there is one, then its text, as it is stored but for each
+    of its lines quoted, `> ` before it, and a `<` that would begin a block's tag or a
+    mark of a model's template, which is a `(` (ADR 0075), and its closing tag
     (`actio.core.blocks.block`):
 
         <passage number="1" document="handbook.md" page="3" under="Saddle">
-        The saddle clamp takes 5 Nm.
+        > The saddle clamp takes 5 Nm.
         </passage>
 
     In the name and the heading, `"` is a `'` and `<` a `(` (`blocks.quotable`)."""

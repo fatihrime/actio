@@ -748,8 +748,8 @@ describe("a recorded turn, read by the ai package", () => {
 
   it("carries in the metadata the passages the turn's model was shown, from before its first word to the end, and no part of its own", async () => {
     // Recorded with a question that brought two documents, whose model was shown
-    // passages of both, after the outline of the one with headings: the fake model
-    // echoes what it was shown.
+    // passages of both, each line of their text quoted, after the outline of the one
+    // with headings: the fake model echoes what it was shown.
     const { states, errors } = await replay("passages.sse");
     const chunks = await chunksOf("passages.sse");
 
@@ -786,7 +786,7 @@ describe("a recorded turn, read by the ai package", () => {
     ]);
     const answer = last(states).parts.at(-1);
     expect(answer?.type === "text" ? answer.text : "").toMatch(
-      /^Echo: <outline document="Tern 3 manual\.pdf" passages="2">\nTern 3\n- Chain care\n- Saddle\n<\/outline>\n\n<passage number="1" document="Tern 3 manual\.pdf" page="3"/,
+      /^Echo: <outline document="Tern 3 manual\.pdf" passages="2">\nTern 3\n- Chain care\n- Saddle\n<\/outline>\n\n<passage number="1" document="Tern 3 manual\.pdf" page="3" under="Tern 3 > Chain care">\n> Oil the chain every month/,
     );
   });
 });

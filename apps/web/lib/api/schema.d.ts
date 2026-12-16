@@ -587,8 +587,9 @@ export interface paths {
         };
         /**
          * Get Passage
-         * @description One passage of one of your documents, with its text, as a turn's model is shown
-         *     it: whatever state the document is in, once its reading has cut it into passages.
+         * @description One passage of one of your documents, with its text as Actio cut it when it read
+         *     the file, which a turn's model is shown each of its lines after `> `: whatever state
+         *     the document is in, once its reading has cut it into passages.
          *     404 for a document you haven't got, or that is gone, and for a passage it hasn't
          *     got, in the same words: a turn's record goes on naming a passage of a document
          *     deleted since, which can't be read any more.
@@ -3463,7 +3464,8 @@ export interface components {
         /**
          * PassageOut
          * @description A passage of one of your documents, with its text: a part of the document's text,
-         *     as Actio cut it when it read the file, and as a turn's model is shown it.
+         *     as Actio cut it when it read the file, which a turn's model is shown each of its
+         *     lines after `> `.
          */
         PassageOut: {
             /**

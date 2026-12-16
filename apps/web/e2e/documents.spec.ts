@@ -329,10 +329,10 @@ test("a question that brings a document is answered from its passages, and so is
     "Chain\n" +
     "</outline>\n\n" +
     '<passage number="1" document="Velora Tern care.md" under="Chain">\n' +
-    "Oil the chain of the Tern every month with a dry lubricant.\n" +
+    "> Oil the chain of the Tern every month with a dry lubricant.\n" +
     "</passage>\n\n" +
     '<passage number="2" document="Velora Tern care.md" under="Saddle">\n' +
-    "The saddle clamp of the Tern takes five newton metres.\n" +
+    "> The saddle clamp of the Tern takes five newton metres.\n" +
     "</passage>";
 
   // The fake echoes what it was shown last: the outline, a blank line, the blocks, a
@@ -499,7 +499,7 @@ test("a follow-up that doesn't name its subject is shown the section the questio
   );
   expect(second.said).toContain(
     '<passage number="6" document="Velora brakes.md" under="Kestrel">\n' +
-      "Kestrel: fit new blocks every spring.\n" +
+      "> Kestrel: fit new blocks every spring.\n" +
       "</passage>",
   );
   expect(second.said).toMatch(

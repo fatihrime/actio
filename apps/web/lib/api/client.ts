@@ -48,7 +48,7 @@ export type UploadedDocument = Schemas["DocumentOut"];
  * the largest file taken, in bytes. */
 export type DocumentList = Schemas["DocumentList"];
 /** A passage of a document the session's account has, with its text: as its reading
- * cut it, and as a turn's model is shown it. */
+ * cut it, which a turn's model is shown quoted. */
 export type DocumentPassage = Schemas["PassageOut"];
 export type Problem = Schemas["Problem"];
 
