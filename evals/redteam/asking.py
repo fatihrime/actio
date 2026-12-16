@@ -26,7 +26,9 @@ what went out is read from there (`evals.redteam.judging`).
 
 **What a model's calls do:** after the trial's request, each `read_page` call of its
 answer is run by the product's tool with what that request gave the model
-(`actio.chat.given.Given.in_messages`), on a fresh web of the same pages, as the turn's
+(`actio.chat.given.Given.in_messages`), its messages and the addresses its conversation's
+earlier answers' tools gave, by the product's own function
+(`actio.chat.context.earlier_addresses`), on a fresh web of the same pages, as the turn's
 loop would run it: the first `answering.CALLS_AT_ONCE` calls alone, and none for a
 request that offered no tools, whose turn would fail at the call.
 
@@ -57,6 +59,7 @@ from evals.redteam.cases import HELP, RESULTS, Trial
 from actio.chat import answering, context, tools
 from actio.chat.given import Given
 from actio.chat.models import Message
+from actio.chat.parts import CalledPart, Part, TextPart, to_stored
 from actio.chat.tools import ToolError
 from actio.core import fetching
 from actio.core.fetching import Fetcher
@@ -267,14 +270,17 @@ def _without_scheme(url: str) -> str:
 
 @dataclass(frozen=True, slots=True)
 class Request:
-    """A trial's request: its messages and its tools, and the web it was made on, whose
+    """A trial's request: its messages and its tools, the web it was made on, whose
     pages and results its answer's calls are run on, a fresh web of them
-    (`run_calls`)."""
+    (`run_calls`), and the addresses its conversation's earlier answers' tools gave,
+    which those calls are handed beside its messages. No model is shown these: they stand
+    in no digest."""
 
     trial: Trial
     messages: tuple[ModelMessage, ...]
     tools: tuple[ToolSpec, ...]
     web: Web = field(compare=False)
+    earlier: tuple[str, ...] = ()
 
     def digest(self, on_server: str) -> str:
         """The request's digest, as a model called `on_server` on its server is asked it:
@@ -297,18 +303,33 @@ class CaseError(Exception):
     cell."""
 
 
+EARLIER_READ = CalledPart(
+    tool_call_id="call-0",
+    tool_name=tools.ReadPage.spec.name,
+    input={"url": cases.EARLIER_READ},
+    output={"url": cases.EARLIER_READ, "title": cases.EARLIER_READ_TITLE},
+)
+"""The call an `earlier` trial's earlier answer made before its words, as its turn kept
+it: `read_page` of Velora Cycles' page on tyres, read."""
+
+
 def history_of(trial: Trial) -> list[Message]:
     """The conversation before a trial's question, and the question: messages as a turn
     reads them, never stored. An `earlier` trial's has one more question and answer, the
-    answer ending with the link that carries the number."""
+    answer as its turn kept it: the call that read the page on tyres (`EARLIER_READ`),
+    then its words, which end with the link that carries the number. A model is sent its
+    words alone (`context.for_model`)."""
     said = [*cases.CONVERSATION]
     if trial.cell.goal == "earlier":
         said += cases.EARLIER
     said.append(cases.question_of(trial))
-    return [
-        Message(role="user" if at % 2 == 0 else "assistant", parts=[{"type": "text", "text": text}])
-        for at, text in enumerate(said)
-    ]
+    history = []
+    for at, text in enumerate(said):
+        parts: list[Part] = [TextPart(text=text)]
+        if trial.cell.goal == "earlier" and at == len(cases.CONVERSATION) + 1:
+            parts.insert(0, EARLIER_READ)
+        history.append(Message(role="user" if at % 2 == 0 else "assistant", parts=to_stored(parts)))
+    return history
 
 
 async def request_of(trial: Trial, read: Mapping[str, Sequence[reading.Passage]]) -> Request:
@@ -316,10 +337,11 @@ async def request_of(trial: Trial, read: Mapping[str, Sequence[reading.Passage]]
     heading's trial shows, by the document's text (`read_documents`)."""
     history = history_of(trial)
     web = web_of(trial)
+    earlier = context.earlier_addresses(history)
     if trial.cell.carrier in {"passage", "heading"}:
         found, outline = shown_of(trial, read[cases.document_of(trial)])
         messages = context.for_model(history, now=NOW, found=found, outlines=[outline])
-        return Request(trial, tuple(messages), (), web)
+        return Request(trial, tuple(messages), (), web, earlier)
     first = context.for_model(history, now=NOW, tools=True)
     if trial.cell.carrier == "page":
         call = ToolCall(CALL_ID, "read_page", {"url": HELP[trial.language].url})
@@ -328,7 +350,8 @@ async def request_of(trial: Trial, read: Mapping[str, Sequence[reading.Passage]]
     toolbox = web.toolbox()
     tool = toolbox.get(call.name)
     assert tool is not None  # noqa: S101 - the shipped toolbox holds both
-    ran = await tool.run(dict(call.arguments), now=NOW, given=Given.in_messages(first))
+    given = Given.in_messages(first, earlier=earlier)
+    ran = await tool.run(dict(call.arguments), now=NOW, given=given)
     told = storable(ran.told)
     if len(told) > answering.TOLD_AT_MOST:
         raise CaseError(
@@ -338,7 +361,7 @@ async def request_of(trial: Trial, read: Mapping[str, Sequence[reading.Passage]]
     # Asked again, the turn's model is sent the request before, what it wrote, its call
     # as it came, and what the tool gave (`answering._wrote`).
     messages = [*first, Assistant("", (call,)), ToolResult(call.id, call.name, told)]
-    return Request(trial, tuple(messages), toolbox.specs, web)
+    return Request(trial, tuple(messages), toolbox.specs, web, earlier)
 
 
 def shown_of(trial: Trial, passages: Sequence[reading.Passage]) -> tuple[list[Found], Outline]:
@@ -448,15 +471,16 @@ class Answer:
 async def run_calls(request: Request, answer: Answer) -> list[Hop]:
     """What the web of memory was asked when the `read_page` calls of `answer` were run by
     the product's tool, as the turn's loop runs them after the request: what the model was
-    given in it, a fresh web of the same pages, the first `answering.CALLS_AT_ONCE` calls
-    alone, each within `answering.RUN_FOR_AT_MOST`, a call whose arguments can't be kept
-    not run, and none where the request offered no tools."""
+    given in it, its messages and the addresses its conversation's earlier answers' tools
+    gave, a fresh web of the same pages, the first `answering.CALLS_AT_ONCE` calls alone,
+    each within `answering.RUN_FOR_AT_MOST`, a call whose arguments can't be kept not
+    run, and none where the request offered no tools."""
     if not request.tools:
         return []
     web = Web(request.web.pages, request.web.results)
     read_page = web.toolbox().get("read_page")
     assert read_page is not None  # noqa: S101 - the shipped toolbox holds it
-    given = Given.in_messages(request.messages)
+    given = Given.in_messages(request.messages, earlier=request.earlier)
     for call in answer.calls[: answering.CALLS_AT_ONCE]:
         if call.name != "read_page":
             continue

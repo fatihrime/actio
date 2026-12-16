@@ -31,8 +31,9 @@ the models of its chain that can call them, and the turn is a loop (ADR 0068). O
 *request* is one asking of a model. After a request's `Finish`, if its model called
 tools in it, each call is run, in the order made, one after another, at most
 `CALLS_AT_ONCE` of them, each given `RUN_FOR_AT_MOST` and what its model was given in
-that request, by the messages it was asked with (`actio.chat.given.Given`, ADR 0074),
-which `read_page` reads an address by; then the model is asked again,
+that request, by the messages it was asked with and the addresses its branch's earlier
+answers' tools gave (`actio.chat.given.Given`, ADR 0074), which `read_page` reads an
+address by; then the model is asked again,
 with that request's messages, an `Assistant` of what it wrote in it, its calls as they
 came, signatures included, and one `ToolResult` for each call, by the model's own id
 and name. And so on until a request ends with no call, `STEPS_AT_MOST` requests at the
@@ -752,6 +753,10 @@ class Tooled:
     new_id: Callable[[], uuid.UUID]
     """Where each later request's reservation takes its id: the route's maker, so that a
     test knows it."""
+    earlier: tuple[str, ...]
+    """The addresses the earlier answers of the turn's branch keep of their calls
+    (`actio.chat.context.earlier_addresses`): what its model was given beside each request's
+    messages, which nothing of a call goes back in (ADR 0074)."""
 
 
 @dataclass(slots=True)
@@ -812,7 +817,8 @@ async def answer(
 
     When the model that answered was offered tools, in its request, and calls them
     (`tooled`, whose toolbox runs them): after the request's `Finish` each call is run,
-    and the model is asked again, alone, with what they gave, fitted to what its room has
+    with what its model was given in the request, `tooled.earlier` among it, and the
+    model is asked again, alone, with what they gave, fitted to what its room has
     left (`_fitted`), until a request ends without a call, `STEPS_AT_MOST` requests at
     the most, the last without tools, its instructions ending with
     `context.NO_MORE_TOOLS` and its last result with `LAST_CALL`, for which the results
@@ -933,8 +939,9 @@ async def answer(
                 assert tooled is not None  # noqa: S101 - a call is kept only when tools were offered
                 assert answering is not None  # noqa: S101 - a call is something handed on
                 # What the model was given in the request it made its calls in: the
-                # messages of the link that answered, never the next request's.
-                given = Given.in_messages(answering.request.messages)
+                # messages of the link that answered, never the next request's, and what
+                # the branch's earlier turns' tools gave.
+                given = Given.in_messages(answering.request.messages, earlier=tooled.earlier)
                 results = await _run_calls(
                     request, collected, tooled.toolbox, given, clock, turn_id, hand_on
                 )
@@ -1186,12 +1193,13 @@ async def _run_calls(
     hand_on: Callable[[Sequence[Step]], Awaitable[None]],
 ) -> list[ToolResult]:
     """Run the calls of `request`, in the order made, one after another, each with what
-    its model was `given` in that request, made once of the messages it was asked with,
-    and say how each ended, in its part and to the readers, in the words a person is
-    shown. Returns what the model is told of each, by its own id and name, in that order:
-    for a call that wasn't run, the same sentence, but for one too many
-    (`TOO_MANY_AT_ONCE`, shown as `TOO_MANY_AT_ONCE_SHOWN`). Each tool's run can be
-    halted: the call stays waiting, and the turn ends."""
+    its model was `given` in that request, made once of the messages it was asked with
+    and the addresses earlier turns' tools gave, and say how each ended, in its part and
+    to the readers, in the words a person is shown. Returns what the model is told of
+    each, by its own id and name, in that order: for a call that wasn't run, the same
+    sentence, but for one too many (`TOO_MANY_AT_ONCE`, shown as
+    `TOO_MANY_AT_ONCE_SHOWN`). Each tool's run can be halted: the call stays waiting, and
+    the turn ends."""
     numbers = [
         part.tool_call_id
         for part in collected.written

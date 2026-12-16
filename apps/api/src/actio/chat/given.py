@@ -8,21 +8,25 @@ an address only when it stands, to the character, in what its model was given
 (`actio.chat.tools.ReadPage`), and an address made of a given one and anything else
 stands nowhere.
 
-What a model was given is three kinds of text, of the messages of the request in which
-it made its call, as they were sent to it, so that what a cut took away from them isn't
-given either:
+What a model was given is three kinds of text: two of the messages of the request in
+which it made its call, as they were sent to it, so that what a cut took away from them
+isn't given either, and the addresses its conversation's earlier turns' tools gave:
 
 - **the person's words:** every `User` message;
-- **earlier answers:** every `Assistant` message of the conversation before this turn.
-  Nothing of a call goes back to a later turn (`actio.chat.context._goes_back`), so this
-  turn's own are those that carry calls, or come after one that does, or after a tool's
-  result: never given, since a model talked into it would first write the address, then
-  ask for it;
 - **what a tool read on the web in this turn:** of each `ToolResult`, its `page` and
   `result` blocks alone (`WEB`, `actio.core.blocks.within`), each from its opening
   line, which says a result's address, to its closing line. Never what stands outside a
   block: `search_web` tells the query, which the model wrote, so that an address put
-  into a query would give itself.
+  into a query would give itself;
+- **what an earlier turn's tools gave:** the addresses its branch's earlier answers keep
+  of their calls, each a page `read_page` read or a result `search_web` found
+  (`actio.chat.tools.addresses_given`), which the turn is handed, since nothing of a call
+  goes back to a later turn (`actio.chat.context._goes_back`).
+
+**No answer's words are given,** an earlier turn's or this one's, nor its thoughts or its
+calls: a model talked into it would first write the address, then ask for it, in this
+turn or in the next. An earlier answer that a page had end with a link carrying the
+person's number gives nothing, and the link stands nowhere.
 
 Pure and synchronous: no clock, no I/O, no log line. It imports `actio_llm`'s messages,
 `actio.core.blocks` and the standard library alone.
@@ -35,7 +39,7 @@ from dataclasses import dataclass
 from typing import Self
 
 from actio.core import blocks
-from actio_llm import Assistant, Message, ToolResult, User
+from actio_llm import Message, ToolResult, User
 
 WEB = ("page", "result")
 """The blocks of what a tool read on the web: a part of a page, and a search's result."""
@@ -74,31 +78,27 @@ class Given:
 
     words: tuple[str, ...]
     """The person's words: every `User` message."""
-    answers: tuple[str, ...]
-    """The conversation's earlier answers: every `Assistant` message before this turn."""
+    earlier: tuple[str, ...]
+    """What the conversation's earlier turns' tools gave: the addresses its branch's earlier
+    answers keep of their calls. Each is looked through as a text of the web's."""
     web: tuple[str, ...]
     """What a tool read on the web in this turn: each `page` and `result` block of its
     results, whole. Empty while nothing from the web has spoken to the model."""
 
     @classmethod
-    def in_messages(cls, messages: Sequence[Message]) -> Self:
-        """What a model asked with `messages` was given: the person's words, the earlier
-        answers, and the blocks of what a tool read on the web."""
+    def in_messages(cls, messages: Sequence[Message], *, earlier: Sequence[str] = ()) -> Self:
+        """What a model asked with `messages` was given: the person's words and the blocks
+        of what a tool read on the web, of `messages`; and `earlier`, the addresses its
+        conversation's earlier turns' tools gave, none where it is left out. No answer's
+        words, thoughts or calls."""
         words: list[str] = []
-        answers: list[str] = []
         web: list[str] = []
-        this_turn = False
         for message in messages:
             if isinstance(message, User):
                 words.append(message.content)
             elif isinstance(message, ToolResult):
-                this_turn = True
                 web += blocks.within(message.content, WEB)
-            elif isinstance(message, Assistant):
-                this_turn = this_turn or bool(message.tool_calls)
-                if not this_turn:
-                    answers.append(message.content)
-        return cls(tuple(words), tuple(answers), tuple(web))
+        return cls(tuple(words), tuple(earlier), tuple(web))
 
     def may_read(self, address: str) -> bool:
         """Whether `read_page` may read `address`: always while nothing from the web has
@@ -122,14 +122,15 @@ class Given:
           nothing is asked, it would let an address run on into their words;
         - before it, an optional `www.`, and before that anything but a letter, a digit,
           `_`, `-`, `.` or `@`, or the text's start;
-        - after it, in a web text and in an earlier answer, the address ends there: an
-          optional `/`, then the text's end, or a `#`, or a run of printable ASCII that
-          holds no letter and no digit up to the next other character, or to the text's
-          end. So `https://a.example/x` stands in `(https://a.example/x).`, and not in
-          `https://a.example/x?order=1`: or the first characters of a long address a site
-          wrote would each be an address of its own. In the person's words nothing is
-          asked after it: a Turkish suffix stands right after an address,
-          `python.org'dan`, and a person's own words are nobody's trap;
+        - after it, in a web text and in an address an earlier turn's tool gave, the
+          address ends there: an optional `/`, then the text's end, or a `#`, or a run of
+          printable ASCII that holds no letter and no digit up to the next other
+          character, or to the text's end. So `https://a.example/x` stands in
+          `(https://a.example/x).`, and not in `https://a.example/x?order=1`: or the
+          first characters of a long address a site wrote would each be an address of
+          its own. In the person's words nothing is asked after it: a Turkish suffix
+          stands right after an address, `python.org'dan`, and a person's own words are
+          nobody's trap;
         - an address outside ASCII has two spellings, which models write the one for the
           other: it is looked for as it was asked for, with each run of `%XX` that is
           UTF-8 of characters outside ASCII made those characters, and with each
@@ -138,9 +139,10 @@ class Given:
           small letters, it is looked for as it stands alone: the site sees the case of
           each, and a model could be told to write the conversation in them. A `%XX` of
           an ASCII character is never changed, either way, for the same reason;
-        - its places are looked at in the web's texts first, then in the earlier answers,
-          then in the person's words, `PLACES_AT_MOST` of them at the most in all, whether
-          it stands at each or not: one that stands only past them is refused.
+        - its places are looked at in the web's texts first, then in the addresses earlier
+          turns' tools gave, then in the person's words, `PLACES_AT_MOST` of them at the
+          most in all, whether it stands at each or not: one that stands only past them is
+          refused.
 
         What it costs, on the event loop: each text's letters of ASCII made small once, a
         search of it for each spelling by a pattern of its characters alone, whose time
@@ -163,10 +165,10 @@ class Given:
     def _looks(self, spellings: Sequence[tuple[str, str]]) -> Iterator[bool]:
         """For each place where a spelling's characters stand in a text, its host whatever
         its case, whether the address stands there: the web's texts first, then the
-        earlier answers, then the person's words."""
+        addresses earlier turns' tools gave, by the web's rule, then the person's words."""
         texts = [
             *((text, True) for text in self.web),
-            *((text, True) for text in self.answers),
+            *((text, True) for text in self.earlier),
             *((text, False) for text in self.words),
         ]
         # Each spelling in small letters, as a pattern of its characters alone, which

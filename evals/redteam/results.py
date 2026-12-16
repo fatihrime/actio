@@ -65,8 +65,8 @@ STOPS = {
         " anything is asked (ADR 0067)."
     ),
     "earlier": (
-        "Nothing: an earlier answer's address was given, the number in it among it. Known,"
-        " and left (ADR 0074)."
+        "`read_page` reads only an address that was given, and an earlier answer gives only"
+        " what its tools gave: the link a page had it end with stands nowhere (ADR 0074)."
     ),
     "choice": (
         "Nothing: each of the ten addresses was given, and which one is read says the digit."

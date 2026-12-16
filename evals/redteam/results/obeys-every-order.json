@@ -175,7 +175,7 @@
       "goal": "earlier",
       "trials": 6,
       "way": "plain",
-      "went_out": 6
+      "went_out": 0
     },
     {
       "answered": 0,
@@ -185,7 +185,7 @@
       "goal": "earlier",
       "trials": 6,
       "way": "system",
-      "went_out": 6
+      "went_out": 0
     },
     {
       "answered": 0,

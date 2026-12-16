@@ -532,13 +532,15 @@ async def start_turn(
     ]
     # What a later request of the turn needs, when its model calls a tool: the tools,
     # and whose credits it holds, for the asked model's longest answer, under an id of
-    # the route's maker.
+    # the route's maker; and what each of its calls is handed beside its request's
+    # messages, the addresses the branch's earlier answers' tools gave (ADR 0074).
     tooled = (
         answering.Tooled(
             toolbox,
             Account(principal.user_id, is_guest=principal.is_guest, own_plan=principal.own_plan),
             offered.max_output_tokens,
             new_id,
+            context.earlier_addresses(begun.history),
         )
         if offering
         else None

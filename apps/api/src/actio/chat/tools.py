@@ -4,7 +4,8 @@ A tool is a name, a description and a JSON Schema of its arguments, the three a 
 shown of it (`actio_llm.ToolSpec`), and one coroutine that runs it with the arguments a
 model gave, the moment it is run at, `now`, never the clock itself, and what the model
 was given in the request in which it made the call (`actio.chat.given.Given`), which
-`read_page` reads an address by (ADR 0074). It gives back two
+`read_page` reads an address by (ADR 0074), the addresses earlier turns' tools gave
+among it (`addresses_given`). It gives back two
 things (`Ran`): what the model is told, as text, and what is shown and kept of it, a
 small JSON object: what the page will draw, never the text the model read. A tool that
 can't do what was asked raises `ToolError`, which carries the sentence the model is
@@ -37,6 +38,7 @@ from typing import Any, Protocol
 from zoneinfo import ZoneInfo
 
 from actio.chat.given import Given
+from actio.chat.parts import CalledPart, Part
 from actio.core import blocks, pages, searching
 from actio.core.fetching import Fetched, Fetcher, NotFetchedError, Why
 from actio.core.searching import NotSearchedError, Result, Searcher
@@ -78,8 +80,9 @@ class Tool(Protocol):
     async def run(self, arguments: Mapping[str, Any], *, now: datetime, given: Given) -> Ran:
         """Run it with `arguments`, as a model gave them, made storable, at `now`, for a
         model that was `given` what the messages of the request in which it made the call
-        hold. Raises `ToolError` when it can't do what was asked. A member of the
-        arguments it doesn't know is passed over."""
+        hold, and what its conversation's earlier turns' tools gave. Raises `ToolError`
+        when it can't do what was asked. A member of the arguments it doesn't know is
+        passed over."""
         ...
 
 
@@ -350,12 +353,13 @@ class ReadPage:
     `news.ycombinator.com`; nothing else is done to it: the fetcher vets it. Once
     something a tool read on the web stands in the messages of the request in which the
     model made its call, that address is read only where it stands, to the character, in
-    what the model was given, the person's words, earlier answers and what was read
-    (`given.may_read`, ADR 0074): else the call is `NOT_GIVEN`, before it waits for a
-    place, and nothing is resolved or fetched. A redirect is followed as before: it
-    carries what a site wrote, nothing of the conversation. Two more
-    arguments say which part, and neither is ever an error: `find`, words to look for
-    (`_find`), and `from`, a character to read on from (`_from`). A call waits for one of
+    what the model was given, the person's words, what was read and the addresses earlier
+    turns' tools gave, never an answer's words (`given.may_read`, ADR 0074): else the
+    call is `NOT_GIVEN`, before it waits for a place, and nothing is resolved or fetched.
+    A redirect is followed as before: it carries what a site wrote, nothing of the
+    conversation. Two more arguments say which part, and neither is ever an error:
+    `find`, words to look for (`_find`), and `from`, a character to read on from
+    (`_from`). A call waits for one of
     `FETCHES_AT_ONCE` places, kept by the instance for the whole installation, and its
     place is taken until the text is made: a call that is cancelled while its text is
     being made, by its turn's time limit or a stop, can't stop the thread, so the place
@@ -848,3 +852,31 @@ def shipped(fetcher: Fetcher, searcher: Searcher | None = None) -> Toolbox:
     if searcher is not None:
         offered.append(SearchWeb(searcher))
     return Toolbox(offered)
+
+
+def addresses_given(parts: Iterable[Part]) -> tuple[str, ...]:
+    """The addresses the calls among `parts` gave their model, as the parts keep what each
+    tool shows, in order, each once: of a call of `read_page` that was run, the address
+    its page came from, after the redirects (`url`); of one of `search_web`, each of its
+    results' (`results`, each its `url`). What an earlier turn's tools gave, of its
+    answer's parts, which `read_page` reads by in a later turn once something was read
+    there (`actio.chat.given.Given`, ADR 0074).
+
+    Nothing else: never a call's arguments, which its model wrote, an address it was
+    talked into or a query; never a call that failed or didn't finish, a tool of another
+    name, a text or a thought. What a part keeps is JSON read back from the database: a
+    member that is missing or of another type gives nothing, and raises nothing."""
+    gave: dict[str, None] = {}
+    for part in parts:
+        if not isinstance(part, CalledPart):
+            continue
+        if part.tool_name == ReadPage.spec.name:
+            found: list[object] = [part.output.get("url")]
+        elif part.tool_name == SearchWeb.spec.name:
+            results = part.output.get("results")
+            listed = results if isinstance(results, list) else []
+            found = [result.get("url") for result in listed if isinstance(result, dict)]
+        else:
+            continue
+        gave.update((url, None) for url in found if isinstance(url, str))
+    return tuple(gave)

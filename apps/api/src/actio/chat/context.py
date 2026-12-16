@@ -22,6 +22,7 @@ from datetime import datetime
 
 from actio.chat.models import Message
 from actio.chat.parts import Part, ReasoningPart, TextPart, from_stored
+from actio.chat.tools import addresses_given
 from actio.core import blocks
 from actio.knowledge.search import Found, Outline
 from actio_llm import Assistant, System, User, tokens_in
@@ -343,6 +344,20 @@ def for_model(
             text = f"{before}\n\n{text}"
         said.append(User(text) if message.role == "user" else Assistant(text))
     return said
+
+
+def earlier_addresses(history: Sequence[Message]) -> tuple[str, ...]:
+    """The addresses the answers of `history`, a turn's branch, keep of their calls, each
+    once (`actio.chat.tools.addresses_given`): what the branch's earlier turns' tools
+    gave, which `read_page` reads by beside a request's messages (ADR 0074). Of every
+    answer, one whose words don't go back among them (`_goes_back`): one that was stopped
+    after its search has no words, and its results were found all the same."""
+    return addresses_given(
+        part
+        for message in history
+        if message.role == "assistant"
+        for part in from_stored(message.parts)
+    )
 
 
 def shown(found: Sequence[Found]) -> str:

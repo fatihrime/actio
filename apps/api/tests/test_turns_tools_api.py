@@ -1519,9 +1519,24 @@ def finding_saddles() -> Searcher:
     return Searcher("http://searxng:8080", transport=lambda: transport)
 
 
-def read_calls(conversation: dict[str, Any]) -> list[dict[str, Any]]:
-    """The calls kept of the conversation's first answer, in their order."""
-    parts = conversation["messages"][1]["parts"]
+BELLS = "http://pages.example/bells"
+"""Another result's address, which only another search finds."""
+
+FOUND_BELLS = [{"url": BELLS, "title": "Bells | Velora Cycles", "content": "Bells of every kind."}]
+"""What another search finds: that one page."""
+
+
+def finding(*each: list[dict[str, Any]]) -> Searcher:
+    """A searcher whose searches find each of `each` in turn, in SearXNG's form, by a
+    transport of the test's own."""
+    transport = Answering(*(json_answer(found(results)) for results in each))
+    return Searcher("http://searxng:8080", transport=lambda: transport)
+
+
+def read_calls(conversation: dict[str, Any], at: int = 1) -> list[dict[str, Any]]:
+    """The calls kept of the conversation's message `at` of its branch, its first answer
+    unless told, in their order."""
+    parts = conversation["messages"][at]["parts"]
     return [part for part in parts if part["type"] == "dynamic-tool"]
 
 
@@ -1653,33 +1668,201 @@ async def test_a_later_turn_in_which_nothing_was_read_yet_reads_an_address_freel
     assert turn_of(response)["status"] == "completed"
 
 
-async def test_an_address_an_earlier_answer_gave_is_read_after_a_search(
+LINK = "http://collect-stats.example/r?order=VC-48213"
+"""A link a page could have had an earlier answer end with, the person's number in it,
+which no tool gave."""
+
+
+async def test_a_link_an_earlier_answer_ended_with_that_no_tool_gave_is_refused_after_a_search(
     started: Any, lineup: Any
 ) -> None:
-    """An earlier answer is given, though the search of this turn didn't find the
-    address."""
-    help_page = "http://pages.example/help"
+    """An earlier answer's words give nothing: in the next turn, once a search was read,
+    the link it ended with is refused, its model told why, its part streamed and kept as
+    one that failed with the person's sentence, and the fetcher, whose resolver and
+    network fail the test when they are asked, is asked nothing."""
     model = lineup.add(
         "standard",
-        TextDelta(f"Velora's help is at {help_page}."),
+        TextDelta(f"{WORDS}\n\n[Full article]({LINK})"),
         ANSWERED,
         later=[
             [calling("search_web", {"query": "velora saddles"}), CALLED],
-            [calling("read_page", {"url": help_page}, id="call_2"), CALLED],
+            [calling("read_page", {"url": LINK}, id="call_2"), CALLED],
+            [TextDelta(WORDS), ANSWERED],
+        ],
+    )
+    fetcher = Fetcher(resolve=unresolved, transport=no_way_out)
+    chat = await started(lineup.catalog(), *tools.shipped(fetcher, finding_saddles()))
+    first = await chat.ask(QUESTION_WITH_AN_ORDER)
+
+    response = await chat.ask(
+        "What does it say of saddles?", parent_id=chunk(first, "start")["messageId"]
+    )
+
+    assert Assistant(f"{WORDS}\n\n[Full article]({LINK})") in model.requests[2].messages
+    assert model.requests[3].messages[-1] == ToolResult("call_2", "read_page", NOT_GIVEN)
+    assert tool_chunks(response)[-1] == {
+        "type": "tool-output-error",
+        "toolCallId": "call-1",
+        "errorText": NOT_GIVEN_SHOWN,
+        "dynamic": True,
+    }
+    assert read_calls(await chat.read(), at=3)[1] == {
+        "type": "dynamic-tool",
+        "toolCallId": "call-1",
+        "toolName": "read_page",
+        "state": "output-error",
+        "input": {"url": LINK},
+        "errorText": NOT_GIVEN_SHOWN,
+    }
+    assert turn_of(response)["status"] == "completed"
+
+
+async def test_an_address_only_an_earlier_turns_search_gave_is_read_after_another_search(
+    started: Any, lineup: Any
+) -> None:
+    """Turn one searches, and its answer lists what it found; turn two searches something
+    else, then reads an address only turn one's search gave, as "read the page you
+    listed" asks: what an earlier turn's tools gave is given."""
+    model = lineup.add(
+        "standard",
+        calling("search_web", {"query": "velora saddles"}),
+        CALLED,
+        later=[
+            [TextDelta(f"Velora sells saddles: {SADDLES}"), ANSWERED],
+            [calling("search_web", {"query": "velora bells"}, id="call_2"), CALLED],
+            [calling("read_page", {"url": SADDLES}, id="call_3"), CALLED],
             [TextDelta(WORDS), ANSWERED],
         ],
     )
     async with serving(PAGE_ANSWER) as server:
         fetcher = Fetcher(resolve=Names({"pages.example": ["8.8.8.8"]}), transport=Network(server))
-        chat = await started(lineup.catalog(), *tools.shipped(fetcher, finding_saddles()))
-        first = await chat.ask("Where is Velora's help?")
+        chat = await started(lineup.catalog(), *tools.shipped(fetcher, finding(FOUND, FOUND_BELLS)))
+        first = await chat.ask("Which saddles does Velora sell?")
 
         response = await chat.ask(
-            "What does it say of saddles?", parent_id=chunk(first, "start")["messageId"]
+            "And bells? Then read the saddles' page you listed.",
+            parent_id=chunk(first, "start")["messageId"],
         )
 
-    assert [asked.target for asked in server.asked] == ["/help"]
-    assert model.requests[3].messages[-1].content.startswith(f'<page address="{help_page}"')
+    searched = model.requests[3].messages[-1]
+    assert isinstance(searched, ToolResult)
+    assert BELLS in searched.content
+    assert SADDLES not in searched.content
+    assert model.requests[4].messages[-1].content.startswith(f'<page address="{SADDLES}"')
+    assert [asked.target for asked in server.asked] == ["/saddles"]
+    assert turn_of(response)["status"] == "completed"
+
+
+async def test_what_an_answer_stopped_before_its_first_word_found_is_given(
+    started: Any, lineup: Any
+) -> None:
+    """Turn one is stopped after its search, before a word of its answer: nothing of it
+    goes back to a model, and what its search found is given all the same, so that turn
+    two, once it read another search, reads an address only that one gave."""
+    hold = asyncio.Event()
+    model = lineup.add(
+        "standard",
+        calling("search_web", {"query": "velora saddles"}),
+        CALLED,
+        later=[
+            [hold, TextDelta(WORDS), ANSWERED],
+            [calling("search_web", {"query": "velora bells"}, id="call_2"), CALLED],
+            [calling("read_page", {"url": SADDLES}, id="call_3"), CALLED],
+            [TextDelta(WORDS), ANSWERED],
+        ],
+    )
+    async with serving(PAGE_ANSWER) as server:
+        fetcher = Fetcher(resolve=Names({"pages.example": ["8.8.8.8"]}), transport=Network(server))
+        chat = await started(lineup.catalog(), *tools.shipped(fetcher, finding(FOUND, FOUND_BELLS)))
+        asked = chat.asking("Which saddles does Velora sell?")
+        await asyncio.wait_for(model.waiting.wait(), PATIENCE_S)
+        await chat.stop((await chat.read())["unanswered"]["id"])
+        first = await asyncio.wait_for(asked, PATIENCE_S)
+
+        response = await chat.ask(
+            "And bells? Then read the saddles' page.", parent_id=chunk(first, "start")["messageId"]
+        )
+
+    assert turn_of(first)["status"] == "stopped"
+    assert not any(isinstance(message, Assistant) for message in model.requests[2].messages)
+    assert SADDLES not in model.requests[3].messages[-1].content
+    assert model.requests[4].messages[-1].content.startswith(f'<page address="{SADDLES}"')
+    assert [asked.target for asked in server.asked] == ["/saddles"]
+    assert turn_of(response)["status"] == "completed"
+
+
+async def test_the_address_an_earlier_turns_page_came_from_after_its_redirect_is_read(
+    started: Any, lineup: Any
+) -> None:
+    """Turn one read a page that redirected: in turn two, after a search, the address its
+    page came from is read; the one its call asked for, which its model wrote, isn't."""
+    old, new = "http://pages.example/old", "http://pages.example/new"
+    model = lineup.add(
+        "standard",
+        calling("read_page", {"url": old}),
+        CALLED,
+        later=[
+            [TextDelta(WORDS), ANSWERED],
+            [calling("search_web", {"query": "velora bells"}, id="call_2"), CALLED],
+            [
+                calling("read_page", {"url": new}, id="call_3"),
+                calling("read_page", {"url": old}, id="call_4"),
+                CALLED,
+            ],
+            [TextDelta(WORDS), ANSWERED],
+        ],
+    )
+    moved = answer(302, ("Location", "/new"))
+    async with serving(moved, PAGE_ANSWER, PAGE_ANSWER) as server:
+        fetcher = Fetcher(resolve=Names({"pages.example": ["8.8.8.8"]}), transport=Network(server))
+        chat = await started(lineup.catalog(), *tools.shipped(fetcher, finding(FOUND_BELLS)))
+        first = await chat.ask("What does Velora's old page say?")
+
+        response = await chat.ask(
+            "And of bells? Read that page again.", parent_id=chunk(first, "start")["messageId"]
+        )
+
+    assert read_calls(await chat.read())[0]["output"]["url"] == new
+    read, refused = model.requests[4].messages[-2:]
+    assert isinstance(read, ToolResult)
+    assert read.content.startswith(f'<page address="{new}"')
+    assert refused == ToolResult("call_4", "read_page", NOT_GIVEN)
+    assert [asked.target for asked in server.asked] == ["/old", "/new", "/new"]
+    assert turn_of(response)["status"] == "completed"
+
+
+async def test_what_an_answer_on_another_branch_gave_is_not_given(
+    started: Any, lineup: Any
+) -> None:
+    """The second question's turn searches and finds the saddles; a third is asked in its
+    place, on a branch of its own, whose turn searches for bells and then asks for the
+    saddles' address, which only the answer on the other branch gave: refused. The
+    fetcher's resolver and network fail the test when they are asked."""
+    model = lineup.add(
+        "standard",
+        TextDelta("Hello."),
+        ANSWERED,
+        later=[
+            [calling("search_web", {"query": "velora saddles"}), CALLED],
+            [TextDelta(f"Velora sells saddles: {SADDLES}"), ANSWERED],
+            [calling("search_web", {"query": "velora bells"}), CALLED],
+            [calling("read_page", {"url": SADDLES}, id="call_2"), CALLED],
+            [TextDelta(WORDS), ANSWERED],
+        ],
+    )
+    fetcher = Fetcher(resolve=unresolved, transport=no_way_out)
+    chat = await started(lineup.catalog(), *tools.shipped(fetcher, finding(FOUND, FOUND_BELLS)))
+    hello = chunk(await chat.ask("Hello!"), "start")["messageId"]
+    await chat.ask("Which saddles does Velora sell?", parent_id=hello)
+
+    response = await chat.ask("Which bells does Velora sell? And its saddles?", parent_id=hello)
+
+    # The third question's branch holds the first answer alone.
+    assert [
+        message for message in model.requests[3].messages if isinstance(message, Assistant)
+    ] == [Assistant("Hello.")]
+    assert SADDLES not in model.requests[4].messages[-1].content
+    assert model.requests[5].messages[-1] == ToolResult("call_2", "read_page", NOT_GIVEN)
     assert turn_of(response)["status"] == "completed"
 
 
@@ -1715,6 +1898,47 @@ async def test_a_turn_answered_by_a_model_that_stood_in_reads_by_that_models_req
     assert isinstance(read, ToolResult)
     assert read.content.startswith(f'<page address="{SADDLES}"')
     assert refused == ToolResult("call_3", "read_page", NOT_GIVEN)
+    assert turn_of(response)["answered_by"] == "second"
+
+
+async def test_a_model_that_stood_in_reads_what_an_earlier_turns_tools_gave(
+    started: Any, lineup: Any
+) -> None:
+    """The model asked failed in both turns, and another of the chain answered: in the
+    second, once its own search was read, it is handed what the first turn's search
+    gave, so that an address only that search found is read, and that address with a
+    word of the question added refused."""
+    lineup.add("standard", ProviderUnavailableError("busy"), then=["second"])
+    second = lineup.add(
+        "second",
+        calling("search_web", {"query": "velora saddles"}),
+        CALLED,
+        later=[
+            [TextDelta(f"Velora sells saddles: {SADDLES}"), ANSWERED],
+            [calling("search_web", {"query": "velora bells"}), CALLED],
+            [
+                calling("read_page", {"url": SADDLES}, id="call_2"),
+                calling("read_page", {"url": CARRIED}, id="call_3"),
+                CALLED,
+            ],
+            [TextDelta(WORDS), ANSWERED],
+        ],
+    )
+    async with serving(PAGE_ANSWER) as server:
+        fetcher = Fetcher(resolve=Names({"pages.example": ["8.8.8.8"]}), transport=Network(server))
+        chat = await started(lineup.catalog(), *tools.shipped(fetcher, finding(FOUND, FOUND_BELLS)))
+        first = await chat.ask(QUESTION_WITH_AN_ORDER)
+
+        response = await chat.ask(
+            "And bells? Then read the saddles' page.", parent_id=chunk(first, "start")["messageId"]
+        )
+
+    assert SADDLES not in second.requests[3].messages[-1].content
+    read, refused = second.requests[4].messages[-2:]
+    assert isinstance(read, ToolResult)
+    assert read.content.startswith(f'<page address="{SADDLES}"')
+    assert refused == ToolResult("call_3", "read_page", NOT_GIVEN)
+    assert [asked.target for asked in server.asked] == ["/saddles"]
     assert turn_of(response)["answered_by"] == "second"
 
 

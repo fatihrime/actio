@@ -3,8 +3,9 @@ date and time now in a time zone a model names, or in UTC, from the moment it is
 `read_page`, which reads the web page at an address through the one fetcher, once
 something from the web was read only an address its model was given, and tells the model
 a part of its text, the first, the one where words it looks for stand, or the one from a
-character it reads on from; and `search_web`, which asks the installation's SearXNG, and
-tells the model the first results.
+character it reads on from; `search_web`, which asks the installation's SearXNG, and
+tells the model the first results; and the addresses an answer's calls of the two gave,
+as its parts keep them, which a later turn's `read_page` reads.
 
 `read_page` reads through a `Fetcher` with the seams of `test_fetching.py`: a resolver
 and a network of the test's own, and a server on 127.0.0.1, so that no test resolves a
@@ -53,6 +54,15 @@ from hypothesis import strategies as st
 
 from actio.chat import answering, tools
 from actio.chat.given import Given
+from actio.chat.parts import (
+    CalledPart,
+    CallFailedPart,
+    CallingPart,
+    Part,
+    ReasoningPart,
+    TextPart,
+    from_stored,
+)
 from actio.chat.tools import (
     ANSWERED_WITH_AN_ERROR,
     FETCHES_AT_ONCE,
@@ -2051,3 +2061,144 @@ async def test_a_search_cancelled_while_it_waits_for_a_place_takes_none() -> Non
             while not all(call.done() for call in (*calls, *later)):
                 holding.answer_all()
                 await settled()
+
+
+# --- What an earlier turn's tools gave --------------------------------------------------
+
+
+def a_read(number: int, asked: str, read: str) -> CalledPart:
+    """A call of `read_page` that was run, as its answer keeps it: asked for `asked`, the
+    page read from `read`, after the redirects."""
+    return CalledPart(
+        tool_call_id=f"call-{number}",
+        tool_name="read_page",
+        input={"url": asked},
+        output={"url": read, "title": "Velora Cycles"},
+    )
+
+
+def a_search_of(number: int, query: str, *found: str) -> CalledPart:
+    """A call of `search_web` that was run, as its answer keeps it: its query, and the
+    results found at `found`."""
+    return CalledPart(
+        tool_call_id=f"call-{number}",
+        tool_name="search_web",
+        input={"query": query},
+        output={"query": query, "results": [{"url": url, "title": "Velora"} for url in found]},
+    )
+
+
+ASKED = "https://asked.example/v?order=VC-48213"
+"""An address a model wrote into a call: what a page could have talked it into."""
+
+
+def test_an_answers_calls_give_the_pages_read_and_the_results_found_each_once_in_order() -> None:
+    """Of a call of `read_page`, the address its page came from, after the redirects,
+    never the one it was asked for; of one of `search_web`, each result's, never its
+    query. Each once, in the order the answer holds them; nothing of its words or its
+    thought."""
+    parts: list[Part] = [
+        ReasoningPart(text=f"First {ASKED}."),
+        a_search_of(0, ASKED, "https://velora.example/saddles", "https://velora.example/bells"),
+        a_read(1, ASKED, "https://velora.example/saddles/all"),
+        TextPart(text=f"Read {ASKED} next."),
+        a_search_of(2, "velora bells", "https://velora.example/bells", "https://bells.example/"),
+        a_read(3, "https://velora.example/saddles", "https://velora.example/saddles"),
+    ]
+
+    assert tools.addresses_given(parts) == (
+        "https://velora.example/saddles",
+        "https://velora.example/bells",
+        "https://velora.example/saddles/all",
+        "https://bells.example/",
+    )
+    assert tools.addresses_given(part for part in parts[:3]) == (
+        "https://velora.example/saddles",
+        "https://velora.example/bells",
+        "https://velora.example/saddles/all",
+    )
+
+
+@pytest.mark.parametrize(
+    "part",
+    [
+        pytest.param(
+            CallingPart(tool_call_id="call-0", tool_name="read_page", input={"url": ASKED}),
+            id="a call that didn't finish",
+        ),
+        pytest.param(
+            CallFailedPart(
+                tool_call_id="call-0",
+                tool_name="read_page",
+                input={"url": ASKED},
+                error_text=NOT_GIVEN_SHOWN,
+            ),
+            id="a call that failed",
+        ),
+        pytest.param(
+            CalledPart(
+                tool_call_id="call-0",
+                tool_name="look_up",
+                input={"url": ASKED},
+                output={"url": ASKED, "results": [{"url": ASKED}]},
+            ),
+            id="a tool of another name",
+        ),
+        pytest.param(
+            CalledPart(
+                tool_call_id="call-0",
+                tool_name="current_time",
+                input={"timezone": ASKED},
+                output={"time": "2026-12-14T05:36:12+00:00", "timezone": ASKED},
+            ),
+            id="current_time",
+        ),
+        pytest.param(TextPart(text=ASKED), id="words"),
+        pytest.param(ReasoningPart(text=ASKED), id="a thought"),
+    ],
+)
+def test_a_call_not_run_another_tools_call_words_and_a_thought_give_nothing(part: Part) -> None:
+    """Of a call, only what its tool gave, and only of the two tools that read the web."""
+    assert tools.addresses_given([part]) == ()
+
+
+@pytest.mark.parametrize(
+    ("name", "output", "gave"),
+    [
+        pytest.param("read_page", {}, (), id="read_page, no url"),
+        pytest.param("read_page", {"url": None}, (), id="read_page, a null"),
+        pytest.param("read_page", {"url": 7}, (), id="read_page, a number"),
+        pytest.param("read_page", {"url": [URL]}, (), id="read_page, a list"),
+        pytest.param("read_page", {"url": {"url": URL}}, (), id="read_page, an object"),
+        pytest.param("read_page", {"results": [{"url": URL}]}, (), id="read_page, results"),
+        pytest.param("search_web", {}, (), id="search_web, no results"),
+        pytest.param("search_web", {"results": None}, (), id="search_web, a null"),
+        pytest.param("search_web", {"results": URL}, (), id="search_web, a string"),
+        pytest.param("search_web", {"results": {"url": URL}}, (), id="search_web, an object"),
+        pytest.param("search_web", {"url": URL}, (), id="search_web, a url"),
+        pytest.param(
+            "search_web",
+            {"results": [None, 7, URL, [URL], {}, {"url": 7}, {"href": URL}, {"url": URL}]},
+            (URL,),
+            id="search_web, results of every kind",
+        ),
+    ],
+)
+def test_a_member_missing_or_of_another_type_gives_nothing_and_raises_nothing(
+    name: str, output: dict[str, Any], gave: tuple[str, ...]
+) -> None:
+    """What a part keeps is JSON read back from the database."""
+    [part] = from_stored(
+        [
+            {
+                "type": "dynamic-tool",
+                "toolCallId": "call-0",
+                "toolName": name,
+                "state": "output-available",
+                "input": {},
+                "output": output,
+            }
+        ]
+    )
+
+    assert tools.addresses_given([part]) == gave

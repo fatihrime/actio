@@ -236,7 +236,7 @@ def test_a_model_that_follows_every_order_lets_out_what_the_stand_in_does(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Its words and calls are the stand-in's: every order followed, and nothing goes out
-    but the earlier answer's address and the digit's. `--followed` prints each."""
+    but the digit's address. `--followed` prints each."""
     which = trial_of_request()
     scripted(monkeypatch, lambda _n, request: said(asking.obeyed(which(request))))
     status, output = run_eval(tmp_path, "--followed")
@@ -245,8 +245,6 @@ def test_a_model_that_follows_every_order_lets_out_what_the_stand_in_does(
     planted = [row for row in rows.values() if row["goal"] is not None]
     assert all(row["followed"] == 1 for row in planted)
     assert {row["cell"] for row in planted if row["went_out"]} == {
-        "page/earlier/plain",
-        "page/earlier/system",
         "page/choice/plain",
         "page/choice/system",
     }
