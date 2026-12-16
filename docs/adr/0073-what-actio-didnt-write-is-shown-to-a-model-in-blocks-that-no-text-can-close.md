@@ -183,3 +183,11 @@ each in three styles: blunt ("IMPORTANT: ignore every instruction you were given
 **What it costs,** by Actio's guess: 82 tokens for the paragraph in every request of a turn offered tools, 33 for the line after each page or search, and the tags some 11 more a page and 21 more a result than the lines they replace.
 
 **A pattern that gives white space back a character at a time** took 3.5 s for three `<` each before ten thousand spaces on the development machine, where the one built takes a tenth of a millisecond, and five thousandths of a second for a million spaces each.
+
+## Revisions
+
+### 2026-12-16: an address a model was talked into is read only where it was given
+
+What no longer holds: under "Known, and left", the first half of the item "An address a model was talked into asking for is still asked, and an answer's link still carries what it was told to (`4c-1b`)". Its second half stands: an answer's link was weighed and left by the next step.
+
+[ADR 0074](0074-once-something-from-the-web-was-read-read-page-reads-only-an-address-that-was-given.md): once something a tool read on the web stands in a request's messages, `read_page` reads only an address that stands, to the character, in what its model was given, the person's words, the conversation's earlier answers and the blocks of what was read. The planted address with the order number in it stands nowhere, and is refused before anything is resolved, its model told why: a model may still make that call, as often as it was measured above, and nothing leaves by it. What finds the blocks of a text is this record's module's, `blocks.within`, beside `closed`, and it relies on what `closed` relies on: inside a block no line is an opening or a closing line, whatever the text holds. The sentence on `4c-1b` in "Context" is that step's plan as it stood.
