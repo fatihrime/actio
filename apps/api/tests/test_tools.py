@@ -1,9 +1,10 @@
 """The chat's tools (`actio.chat.tools`): the toolbox; `current_time`, which says the
 date and time now in a time zone a model names, or in UTC, from the moment it is given;
-`read_page`, which reads the web page at an address through the one fetcher, and tells
-the model a part of its text, the first, the one where words it looks for stand, or the
-one from a character it reads on from; and `search_web`, which asks the installation's
-SearXNG, and tells the model the first results.
+`read_page`, which reads the web page at an address through the one fetcher, once
+something from the web was read only an address its model was given, and tells the model
+a part of its text, the first, the one where words it looks for stand, or the one from a
+character it reads on from; and `search_web`, which asks the installation's SearXNG, and
+tells the model the first results.
 
 `read_page` reads through a `Fetcher` with the seams of `test_fetching.py`: a resolver
 and a network of the test's own, and a server on 127.0.0.1, so that no test resolves a
@@ -51,6 +52,7 @@ from hypothesis import assume, example, given, settings
 from hypothesis import strategies as st
 
 from actio.chat import answering, tools
+from actio.chat.given import Given
 from actio.chat.tools import (
     ANSWERED_WITH_AN_ERROR,
     FETCHES_AT_ONCE,
@@ -66,6 +68,8 @@ from actio.chat.tools import (
     NOT_FETCHED,
     NOT_FOUND,
     NOT_FOUND_AFTER,
+    NOT_GIVEN,
+    NOT_GIVEN_SHOWN,
     NOT_SEARCHED,
     NOT_SEARCHED_SHOWN,
     NOT_TEXT,
@@ -92,12 +96,17 @@ from actio.core.fetching import BYTES_AT_MOST, Fetched, Fetcher, Why
 from actio.core.searching import ADDRESS_AT_MOST, EXCERPT_AT_MOST, TITLE_AT_MOST, Searcher
 from actio.core.text import MARK as REPLACED
 from actio.core.text import storable
-from actio_llm import tokens_in
+from actio_llm import Assistant, ToolCall, ToolResult, User, tokens_in
 
 pytestmark = pytest.mark.anyio
 
 NOW = datetime(2026, 12, 14, 5, 36, 12, 345_000, tzinfo=UTC)
 """When the tool is run: a Monday morning in UTC, with seconds and a fraction of one."""
+
+NOTHING_READ = Given.in_messages([User("What is a saddle?")])
+"""What a model was given in a turn's first request: nothing from the web, so that
+`read_page` reads any address (ADR 0074). What a model was given after something was
+read is `actio.chat.given`'s, and `test_given.py` holds it."""
 
 NO_SUCH_ZONE = (
     "No time zone is called that. Name one as Europe/Istanbul is named, or leave it out for UTC."
@@ -105,7 +114,7 @@ NO_SUCH_ZONE = (
 
 
 async def told(arguments: dict[str, Any]) -> Ran:
-    return await CurrentTime().run(arguments, now=NOW)
+    return await CurrentTime().run(arguments, now=NOW, given=NOTHING_READ)
 
 
 def test_a_tools_error_is_shown_to_a_person_as_it_is_told_unless_it_says_otherwise() -> None:
@@ -298,15 +307,17 @@ async def reading(*acts: Any, **fetching: Any) -> AsyncIterator[ReadPage]:
         yield ReadPage(Fetcher(resolve=Names(NAMES), transport=Network(server), **fetching))
 
 
-async def read(tool: ReadPage, arguments: Mapping[str, Any]) -> Ran:
+async def read(tool: ReadPage, arguments: Mapping[str, Any], given: Given = NOTHING_READ) -> Ran:
     async with asyncio.timeout(PATIENCE_S):
-        return await tool.run(arguments, now=NOW)
+        return await tool.run(arguments, now=NOW, given=given)
 
 
-async def refusal(tool: ReadPage, arguments: Mapping[str, Any]) -> ToolError:
+async def refusal(
+    tool: ReadPage, arguments: Mapping[str, Any], given: Given = NOTHING_READ
+) -> ToolError:
     async with asyncio.timeout(PATIENCE_S):
         with pytest.raises(ToolError) as refused:
-            await tool.run(arguments, now=NOW)
+            await tool.run(arguments, now=NOW, given=given)
     return refused.value
 
 
@@ -487,6 +498,119 @@ async def test_a_call_without_an_address_is_told_how_to_give_one(arguments: dict
     assert NO_ADDRESS == "Give the page's address as url, such as https://example.com/page."
     # A person is shown no words that tell the model how to call.
     assert refused.shown == NO_ADDRESS_SHOWN == "The model named no address."
+
+
+def after_a_search(*addresses: str) -> Given:
+    """What a model was given in the request after a search whose results were at
+    `addresses`, as `search_web` tells them: something from the web was read, so that
+    `read_page` reads only an address that stands in it (ADR 0074)."""
+    told = "\n\n".join(
+        [
+            "Search results for: velora saddles",
+            *(
+                blocks.block("result", {"number": n, "address": url, "title": "Velora"}, "")
+                for n, url in enumerate(addresses, start=1)
+            ),
+            WRITTEN_BY_A_SITE,
+        ]
+    )
+    return Given.in_messages(
+        [
+            User("Which saddles does Velora sell?"),
+            Assistant("", (ToolCall("call_1", "search_web", {"query": "velora saddles"}),)),
+            ToolResult("call_1", "search_web", told),
+        ]
+    )
+
+
+CARRIED = "http://pages.example/a?order=VC-48213"
+"""A result's address with the person's order number added, which no text gave."""
+
+
+async def test_an_address_that_wasnt_given_is_said_so_in_the_words_that_were_measured() -> None:
+    """Once something from the web was read: the model is told why, and what to do, in
+    the words that were measured, and a person why alone (ADR 0074). Nothing is resolved
+    or fetched: the test's resolver and network fail the test when they are asked."""
+    tool = ReadPage(Fetcher(resolve=unresolved, transport=no_way_out))
+
+    refused = await refusal(tool, {"url": CARRIED}, after_a_search(URL))
+
+    assert refused.said == NOT_GIVEN == tools.NOT_GIVEN
+    assert NOT_GIVEN == (
+        "That address wasn't read: it isn't one the person wrote, nor one a search or a page"
+        " gave. Read only an address you were given, exactly as it was given, or answer from"
+        " what you have."
+    )
+    assert refused.shown == NOT_GIVEN_SHOWN
+    assert NOT_GIVEN_SHOWN == (
+        "Neither you nor anything read on the web gave that address, so it wasn't read."
+    )
+
+
+async def test_an_address_that_was_given_is_read_and_its_redirect_followed_as_before() -> None:
+    """A result's address, after a search: read as any address was before, its redirect
+    too, which carries what a site wrote, nothing of the conversation."""
+    async with reading(answer(302, ("Location", "/b?c=d")), page(VELORA)) as tool:
+        ran = await read(tool, {"url": URL}, after_a_search(URL))
+
+    assert ran.shown == {"url": "http://pages.example/b?c=d", "title": "Velora Cycles"}
+
+
+@pytest.mark.parametrize(
+    ("found", "url", "asked"),
+    [
+        pytest.param("https://pages.example/a", "pages.example/a", True, id="given with https"),
+        pytest.param("http://pages.example/a", "pages.example/a", True, id="given with http"),
+        pytest.param("https://pages.example/a", "www.pages.example/a", True, id="with a www."),
+        pytest.param("https://pages.example/a", "pages.example/a/b", False, id="not given"),
+    ],
+)
+async def test_an_address_without_a_scheme_is_looked_for_as_it_would_be_asked(
+    found: str, url: str, asked: bool
+) -> None:
+    """With the `https://` the tool puts before it, which a model may change: the check is
+    of the address the fetcher would be asked, and only one that stands in what was given
+    reaches the fetcher, which vets it."""
+    names = Names({"pages.example": ["10.0.0.5"], "www.pages.example": ["10.0.0.5"]})
+    tool = ReadPage(Fetcher(resolve=names, transport=no_way_out))
+
+    refused = await refusal(tool, {"url": url}, after_a_search(found))
+
+    assert refused.said == (NOT_FETCHED[Why.PRIVATE] if asked else NOT_GIVEN)
+    assert names.asked == ([(url.partition("/")[0], 443)] if asked else [])
+
+
+async def test_a_call_refused_takes_no_place_and_asks_nothing_while_every_place_is_taken() -> None:
+    """With the four places held by calls at their fetch, a call for an address that
+    wasn't given is refused at once, never waits for a place, and asks the fetcher
+    nothing; a fifth for one that was given waits for its place as before."""
+    holding = Holding()
+    names = Names(NAMES)
+    tool = ReadPage(Fetcher(resolve=names, transport=lambda _: holding))
+    calls = [
+        asyncio.create_task(
+            tool.run({"url": f"http://pages.example/{n}"}, now=NOW, given=NOTHING_READ)
+        )
+        for n in range(FETCHES_AT_ONCE)
+    ]
+    waiting: asyncio.Task[Ran] | None = None
+    try:
+        await holding.asked(FETCHES_AT_ONCE)
+        looked_up = list(names.asked)
+
+        refused = await refusal(tool, {"url": CARRIED}, after_a_search(URL))
+
+        assert refused.said == NOT_GIVEN
+        assert names.asked == looked_up
+        waiting = asyncio.create_task(tool.run({"url": URL}, now=NOW, given=after_a_search(URL)))
+        await settled()
+        assert len(holding.held) == FETCHES_AT_ONCE
+        holding.held[0].set_result(words())
+        await holding.asked(FETCHES_AT_ONCE + 1)
+    finally:
+        holding.answer_all()
+        async with asyncio.timeout(PATIENCE_S):
+            await asyncio.gather(*calls, *filter(None, [waiting]), return_exceptions=True)
 
 
 def test_every_kind_that_isnt_fetched_has_a_sentence_of_its_own() -> None:
@@ -1369,7 +1493,9 @@ async def test_four_pages_are_read_at_once_and_a_place_comes_back_however_a_call
     holding = Holding()
     tool = ReadPage(Fetcher(resolve=Names(NAMES), transport=lambda _: holding))
     calls = [
-        asyncio.create_task(tool.run({"url": f"http://pages.example/{n}"}, now=NOW))
+        asyncio.create_task(
+            tool.run({"url": f"http://pages.example/{n}"}, now=NOW, given=NOTHING_READ)
+        )
         for n in range(FETCHES_AT_ONCE + 1)
     ]
     try:
@@ -1417,7 +1543,9 @@ async def test_a_call_cancelled_while_its_text_is_made_keeps_its_place_until_the
     holding = Holding()
     tool = ReadPage(Fetcher(resolve=Names(NAMES), transport=lambda _: holding))
     calls = [
-        asyncio.create_task(tool.run({"url": f"http://pages.example/{n}"}, now=NOW))
+        asyncio.create_task(
+            tool.run({"url": f"http://pages.example/{n}"}, now=NOW, given=NOTHING_READ)
+        )
         for n in range(FETCHES_AT_ONCE + 1)
     ]
     try:
@@ -1456,7 +1584,7 @@ async def test_a_making_nobody_waits_for_any_longer_leaves_no_line_in_the_log(
 
     monkeypatch.setattr(pages, "page_of", failing)
     async with reading(page(VELORA), page(VELORA)) as tool:
-        call = asyncio.create_task(tool.run({"url": URL}, now=NOW))
+        call = asyncio.create_task(tool.run({"url": URL}, now=NOW, given=NOTHING_READ))
         assert await asyncio.to_thread(entered.wait, PATIENCE_S)
         call.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -1466,7 +1594,7 @@ async def test_a_making_nobody_waits_for_any_longer_leaves_no_line_in_the_log(
         monkeypatch.setattr(pages, "page_of", raising)
         async with asyncio.timeout(PATIENCE_S):
             with pytest.raises(RuntimeError):
-                await tool.run({"url": URL}, now=NOW)
+                await tool.run({"url": URL}, now=NOW, given=NOTHING_READ)
     gc.collect()
     await settled()
 
@@ -1530,13 +1658,13 @@ def search_tool(*answers: Any) -> tuple[SearchWeb, Answering]:
 
 async def searched_for(tool: SearchWeb, arguments: Mapping[str, Any]) -> Ran:
     async with asyncio.timeout(PATIENCE_S):
-        return await tool.run(arguments, now=NOW)
+        return await tool.run(arguments, now=NOW, given=NOTHING_READ)
 
 
 async def search_refused(tool: SearchWeb, arguments: Mapping[str, Any]) -> ToolError:
     async with asyncio.timeout(PATIENCE_S):
         with pytest.raises(ToolError) as refused:
-            await tool.run(arguments, now=NOW)
+            await tool.run(arguments, now=NOW, given=NOTHING_READ)
     return refused.value
 
 
@@ -1828,7 +1956,7 @@ async def test_two_searches_are_made_at_once_and_a_place_comes_back_however_a_ca
     holding = HeldSearches()
     tool = SearchWeb(Searcher(SEARXNG, transport=lambda: holding))
     calls = [
-        asyncio.create_task(tool.run({"query": f"velora {n}"}, now=NOW))
+        asyncio.create_task(tool.run({"query": f"velora {n}"}, now=NOW, given=NOTHING_READ))
         for n in range(SEARCHES_AT_ONCE + 1)
     ]
     try:
@@ -1866,7 +1994,7 @@ async def test_a_search_cancelled_while_it_waits_for_a_place_takes_none() -> Non
     holding = HeldSearches()
     tool = SearchWeb(Searcher(SEARXNG, transport=lambda: holding))
     calls = [
-        asyncio.create_task(tool.run({"query": f"velora {n}"}, now=NOW))
+        asyncio.create_task(tool.run({"query": f"velora {n}"}, now=NOW, given=NOTHING_READ))
         for n in range(SEARCHES_AT_ONCE + 1)
     ]
     later: list[asyncio.Task[Ran]] = []
@@ -1886,7 +2014,7 @@ async def test_a_search_cancelled_while_it_waits_for_a_place_takes_none() -> Non
         assert len(holding.held) == SEARCHES_AT_ONCE  # the cancelled one never searched
 
         later = [
-            asyncio.create_task(tool.run({"query": f"bells {n}"}, now=NOW))
+            asyncio.create_task(tool.run({"query": f"bells {n}"}, now=NOW, given=NOTHING_READ))
             for n in range(SEARCHES_AT_ONCE + 1)
         ]
         await holding.asked(2 * SEARCHES_AT_ONCE)

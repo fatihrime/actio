@@ -25,8 +25,10 @@ from typing import Any
 import pytest
 from deploy.tests.test_compose_policy import SEARXNG_ENGINES, resolved_config
 
+from actio.chat.given import Given
 from actio.chat.tools import NOT_SEARCHED, SearchWeb, ToolError
 from actio.core.searching import NotSearchedError, Searcher, Why
+from actio_llm import User
 
 PATIENCE_S = 10.0
 """How long a request is given. Cut off, SearXNG answers a search in a fraction of a
@@ -34,6 +36,9 @@ second; this only keeps a broken one from hanging the run."""
 
 NOW = datetime(2026, 12, 14, 9, 0, tzinfo=UTC)
 """When the tool is run, which it doesn't read."""
+
+GIVEN = Given.in_messages([User("Who sells Velora bicycles?")])
+"""What the model that called the tool was given, which it doesn't read either."""
 
 
 @dataclass(frozen=True)
@@ -144,7 +149,7 @@ def test_actios_searcher_pointed_at_it_ends_in_no_engine(searxng: str) -> None:
         with pytest.raises(NotSearchedError) as not_searched:
             await searcher.search("velora cycles")
         with pytest.raises(ToolError) as refused:
-            await SearchWeb(searcher).run({"query": "velora cycles"}, now=NOW)
+            await SearchWeb(searcher).run({"query": "velora cycles"}, now=NOW, given=GIVEN)
         return not_searched.value, refused.value
 
     not_searched, refused = asyncio.run(asyncio.wait_for(search(), PATIENCE_S))

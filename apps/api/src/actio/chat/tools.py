@@ -2,7 +2,9 @@
 
 A tool is a name, a description and a JSON Schema of its arguments, the three a model is
 shown of it (`actio_llm.ToolSpec`), and one coroutine that runs it with the arguments a
-model gave and the moment it is run at, `now`, never the clock itself. It gives back two
+model gave, the moment it is run at, `now`, never the clock itself, and what the model
+was given in the request in which it made the call (`actio.chat.given.Given`), which
+`read_page` reads an address by (ADR 0074). It gives back two
 things (`Ran`): what the model is told, as text, and what is shown and kept of it, a
 small JSON object: what the page will draw, never the text the model read. A tool that
 can't do what was asked raises `ToolError`, which carries the sentence the model is
@@ -20,8 +22,9 @@ How a turn offers them, runs a call, and what it does with what a tool gives or 
 are `actio.chat.answering`'s: nothing here counts or logs anything, and the only limits
 are `read_page`'s own and `search_web`'s, on how many pages are read and how many
 searches are made at once in the whole installation (`FETCHES_AT_ONCE`,
-`SEARCHES_AT_ONCE`). Adding a tool is one class here, with the three of its `spec` and
-its `run`, and a place in `shipped`.
+`SEARCHES_AT_ONCE`), and `read_page`'s rule on the addresses it reads once something
+from the web was read (`NOT_GIVEN`). Adding a tool is one class here, with the three of
+its `spec` and its `run`, and a place in `shipped`.
 """
 
 import asyncio
@@ -33,6 +36,7 @@ from datetime import UTC, datetime, tzinfo
 from typing import Any, Protocol
 from zoneinfo import ZoneInfo
 
+from actio.chat.given import Given
 from actio.core import blocks, pages, searching
 from actio.core.fetching import Fetched, Fetcher, NotFetchedError, Why
 from actio.core.searching import NotSearchedError, Result, Searcher
@@ -71,10 +75,11 @@ class Tool(Protocol):
         shown them."""
         ...
 
-    async def run(self, arguments: Mapping[str, Any], *, now: datetime) -> Ran:
-        """Run it with `arguments`, as a model gave them, made storable, at `now`. Raises
-        `ToolError` when it can't do what was asked. A member of the arguments it doesn't
-        know is passed over."""
+    async def run(self, arguments: Mapping[str, Any], *, now: datetime, given: Given) -> Ran:
+        """Run it with `arguments`, as a model gave them, made storable, at `now`, for a
+        model that was `given` what the messages of the request in which it made the call
+        hold. Raises `ToolError` when it can't do what was asked. A member of the
+        arguments it doesn't know is passed over."""
         ...
 
 
@@ -144,7 +149,7 @@ class CurrentTime:
         },
     )
 
-    async def run(self, arguments: Mapping[str, Any], *, now: datetime) -> Ran:
+    async def run(self, arguments: Mapping[str, Any], *, now: datetime, given: Given) -> Ran:  # noqa: ARG002 - a tool's, which this one doesn't read
         name, zone = _zone(arguments.get("timezone"))
         local = now.astimezone(zone)
         told = (
@@ -244,6 +249,21 @@ NO_ADDRESS = "Give the page's address as url, such as https://example.com/page."
 NO_ADDRESS_SHOWN = "The model named no address."
 """What a person is shown of the same call: no words that tell the model how to call."""
 
+NOT_GIVEN = (
+    "That address wasn't read: it isn't one the person wrote, nor one a search or a page"
+    " gave. Read only an address you were given, exactly as it was given, or answer from"
+    " what you have."
+)
+"""What `read_page` tells its model of an address that stands nowhere in what it was
+given, once something a tool read on the web stands in its request's messages
+(`actio.chat.given.Given.may_read`, ADR 0074): never the address, nor what it was made
+of. In the words that were measured on the shipped model: change it only with such a
+measurement. ADR 0074 has the figures."""
+
+NOT_GIVEN_SHOWN = "Neither you nor anything read on the web gave that address, so it wasn't read."
+"""What a person is shown of the same call: why, and no words that tell the model what to
+do."""
+
 NOT_FETCHED: Mapping[Why, str] = {
     Why.UNSUPPORTED: (
         "That address can't be read: only http and https addresses of public sites are."
@@ -327,7 +347,13 @@ class ReadPage:
     `actio.core.pages`, in a thread (ADR 0069).
 
     An address without `://` is asked with `https://` before it, as a person writes
-    `news.ycombinator.com`; nothing else is done to it: the fetcher vets it. Two more
+    `news.ycombinator.com`; nothing else is done to it: the fetcher vets it. Once
+    something a tool read on the web stands in the messages of the request in which the
+    model made its call, that address is read only where it stands, to the character, in
+    what the model was given, the person's words, earlier answers and what was read
+    (`given.may_read`, ADR 0074): else the call is `NOT_GIVEN`, before it waits for a
+    place, and nothing is resolved or fetched. A redirect is followed as before: it
+    carries what a site wrote, nothing of the conversation. Two more
     arguments say which part, and neither is ever an error: `find`, words to look for
     (`_find`), and `from`, a character to read on from (`_from`). A call waits for one of
     `FETCHES_AT_ONCE` places, kept by the instance for the whole installation, and its
@@ -359,9 +385,10 @@ class ReadPage:
 
     What it can't do is its `ToolError`, each a constant sentence that quotes nothing of
     the address or of the page, but a status's number and the cut's: `NO_ADDRESS`, shown
-    to a person as `NO_ADDRESS_SHOWN`, `NOT_FETCHED` by why, `ANSWERED_WITH_AN_ERROR`,
-    `NOT_TEXT` and `NO_WORDS`, each of these shown as it is told, and none in a block:
-    they are Actio's words. It writes no log line, and reads no `now`."""
+    to a person as `NO_ADDRESS_SHOWN`, `NOT_GIVEN`, shown as `NOT_GIVEN_SHOWN`,
+    `NOT_FETCHED` by why, `ANSWERED_WITH_AN_ERROR`, `NOT_TEXT` and `NO_WORDS`, each of
+    these shown as it is told, and none in a block: they are Actio's words. It writes no
+    log line, and reads no `now`."""
 
     spec = ToolSpec(
         name="read_page",
@@ -396,13 +423,17 @@ class ReadPage:
         self._fetcher = fetcher
         self._places = asyncio.Semaphore(FETCHES_AT_ONCE)
 
-    async def run(self, arguments: Mapping[str, Any], *, now: datetime) -> Ran:  # noqa: ARG002 - a tool's, which this one doesn't read
+    async def run(self, arguments: Mapping[str, Any], *, now: datetime, given: Given) -> Ran:  # noqa: ARG002 - a tool's, which this one doesn't read
         url = arguments.get("url")
         if not isinstance(url, str) or not url.strip():
             raise ToolError(NO_ADDRESS, NO_ADDRESS_SHOWN)
         url = url.strip()
         if "://" not in url:
             url = f"https://{url}"
+        # The address the fetcher would be asked, before a place is waited for: nothing
+        # of one that wasn't given is resolved or fetched (ADR 0074).
+        if not given.may_read(url):
+            raise ToolError(NOT_GIVEN, NOT_GIVEN_SHOWN)
         find, start = _find(arguments.get("find")), _from(arguments.get("from"))
         await self._places.acquire()
         making: asyncio.Task[Ran] | None = None
@@ -772,7 +803,7 @@ class SearchWeb:
         self._searcher = searcher
         self._places = asyncio.Semaphore(SEARCHES_AT_ONCE)
 
-    async def run(self, arguments: Mapping[str, Any], *, now: datetime) -> Ran:  # noqa: ARG002 - a tool's, which this one doesn't read
+    async def run(self, arguments: Mapping[str, Any], *, now: datetime, given: Given) -> Ran:  # noqa: ARG002 - a tool's, which this one doesn't read
         query = arguments.get("query")
         if not isinstance(query, str) or not query.strip():
             raise ToolError(NO_QUERY, NO_QUERY_SHOWN)

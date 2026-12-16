@@ -30,7 +30,9 @@ turn doesn't stay `running`:
 the models of its chain that can call them, and the turn is a loop (ADR 0068). One
 *request* is one asking of a model. After a request's `Finish`, if its model called
 tools in it, each call is run, in the order made, one after another, at most
-`CALLS_AT_ONCE` of them, each given `RUN_FOR_AT_MOST`; then the model is asked again,
+`CALLS_AT_ONCE` of them, each given `RUN_FOR_AT_MOST` and what its model was given in
+that request, by the messages it was asked with (`actio.chat.given.Given`, ADR 0074),
+which `read_page` reads an address by; then the model is asked again,
 with that request's messages, an `Assistant` of what it wrote in it, its calls as they
 came, signatures included, and one `ToolResult` for each call, by the model's own id
 and name. And so on until a request ends with no call, `STEPS_AT_MOST` requests at the
@@ -144,6 +146,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from actio.catalog import Gate, OfferedModel, asked_through
 from actio.chat import context, turns
+from actio.chat.given import Given
 from actio.chat.parts import (
     CalledPart,
     CallFailedPart,
@@ -929,8 +932,11 @@ async def answer(
                     break  # answered; or a stream that ended without its last event: below
                 assert tooled is not None  # noqa: S101 - a call is kept only when tools were offered
                 assert answering is not None  # noqa: S101 - a call is something handed on
+                # What the model was given in the request it made its calls in: the
+                # messages of the link that answered, never the next request's.
+                given = Given.in_messages(answering.request.messages)
                 results = await _run_calls(
-                    request, collected, tooled.toolbox, clock, turn_id, hand_on
+                    request, collected, tooled.toolbox, given, clock, turn_id, hand_on
                 )
                 # The model that answered, asked again, alone, with what its calls gave,
                 # fitted to what its room has left.
@@ -1174,16 +1180,18 @@ async def _run_calls(
     request: _Request,
     collected: Answer,
     toolbox: Toolbox,
+    given: Given,
     clock: Callable[[], datetime],
     turn_id: uuid.UUID,
     hand_on: Callable[[Sequence[Step]], Awaitable[None]],
 ) -> list[ToolResult]:
-    """Run the calls of `request`, in the order made, one after another, and say how each
-    ended, in its part and to the readers, in the words a person is shown. Returns what
-    the model is told of each, by its own id and name, in that order: for a call that
-    wasn't run, the same sentence, but for one too many (`TOO_MANY_AT_ONCE`, shown as
-    `TOO_MANY_AT_ONCE_SHOWN`). Each tool's run can be halted: the call stays waiting, and
-    the turn ends."""
+    """Run the calls of `request`, in the order made, one after another, each with what
+    its model was `given` in that request, made once of the messages it was asked with,
+    and say how each ended, in its part and to the readers, in the words a person is
+    shown. Returns what the model is told of each, by its own id and name, in that order:
+    for a call that wasn't run, the same sentence, but for one too many
+    (`TOO_MANY_AT_ONCE`, shown as `TOO_MANY_AT_ONCE_SHOWN`). Each tool's run can be
+    halted: the call stays waiting, and the turn ends."""
     numbers = [
         part.tool_call_id
         for part in collected.written
@@ -1191,17 +1199,17 @@ async def _run_calls(
     ]
     results: list[ToolResult] = []
     for place, (call, call_id) in enumerate(zip(request.calls, numbers, strict=True)):
-        given = _readable(call)
+        arguments = _readable(call)
         tool = toolbox.get(call.name)
         step: CallAnswered | CallFailed
         if place >= CALLS_AT_ONCE:
             told, step = TOO_MANY_AT_ONCE, collected.failed(call_id, TOO_MANY_AT_ONCE_SHOWN)
-        elif given is None:
+        elif arguments is None:
             told, step = UNREADABLE, collected.failed(call_id, UNREADABLE)
         elif tool is None:
             told, step = NO_SUCH_TOOL, collected.failed(call_id, NO_SUCH_TOOL)
         else:
-            told, step = await _run(tool, given, call_id, collected, clock, turn_id)
+            told, step = await _run(tool, arguments, given, call_id, collected, clock, turn_id)
         await hand_on([step])
         sent = _sent_back(call)
         results.append(ToolResult(sent.id, sent.name, told))
@@ -1210,21 +1218,22 @@ async def _run_calls(
 
 async def _run(
     tool: Tool,
-    given: dict[str, Any],
+    arguments: dict[str, Any],
+    given: Given,
     call_id: str,
     collected: Answer,
     clock: Callable[[], datetime],
     turn_id: uuid.UUID,
 ) -> tuple[str, CallAnswered | CallFailed]:
-    """Run one call's tool with its arguments, given `RUN_FOR_AT_MOST`, at the moment it
-    starts, and say how it ended in the call's part: what its model is told, and the
-    step. A tool's own error tells the model what it says (`ToolError.said`), and the
-    part keeps, and the step streams, what a person is shown of it (`ToolError.shown`),
-    each made storable and cut as a result is. A cancellation, a halt's among them,
-    passes through as it came."""
+    """Run one call's tool with its arguments and what its model was `given`, given
+    `RUN_FOR_AT_MOST`, at the moment it starts, and say how it ended in the call's part:
+    what its model is told, and the step. A tool's own error tells the model what it says
+    (`ToolError.said`), and the part keeps, and the step streams, what a person is shown
+    of it (`ToolError.shown`), each made storable and cut as a result is. A cancellation,
+    a halt's among them, passes through as it came."""
     try:
         with anyio.move_on_after(RUN_FOR_AT_MOST.total_seconds()) as timed:
-            ran = await tool.run(given, now=clock())
+            ran = await tool.run(arguments, now=clock(), given=given)
         if timed.cancelled_caught:
             return TOO_SLOW, collected.failed(call_id, TOO_SLOW)
         told = _told(ran.told)

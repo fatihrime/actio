@@ -13,14 +13,15 @@ No text can close a block, nor open one: inside a block, a `<` that would begin 
 the blocks' tags is a `(` (`enclosable`), and in an opening line a value can't end the
 member it stands in, nor begin a tag (`quotable`). Every block is written by `block`.
 And the first characters of something a tool told, as a cut leaves them, are made to
-close every block again (`closed`).
+close every block again (`closed`). What stands in a text's blocks, and not among the
+lines around them, is found by `within` (ADR 0074).
 
 Pure and synchronous: no clock, no I/O, no log line, and nothing beyond the standard
 library.
 """
 
 import re
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 
 BLOCKS = ("passage", "outline", "page", "result")
 """The blocks' names: a passage of a document, a document's outline, a part of a web
@@ -128,3 +129,30 @@ def closed(text: str) -> str:
             closing = f"</{opening.group(1)}>"
             return text if closing in lines[place + 1 :] else f"{text}\n{closing}"
     return text
+
+
+def within(text: str, names: Collection[str] = BLOCKS) -> list[str]:
+    """The blocks of `names` that stand in `text`, in their order, each whole: from its
+    opening line, as `block` writes one, to its closing line, both included, with the
+    line breaks between. What stands outside a block, the lines of Actio's own around
+    it and a search's query, is in none of them.
+
+    A block is an opening line of one of `names` and the first line after it that is
+    its closing tag alone. It relies on `enclosable` and `quotable`, as `closed` does:
+    inside a block no line is an opening line or a closing line of a block, whatever the
+    text holds, so that a page can neither end its block early nor begin another. An
+    opening line with no closing line after it begins no block: none is left so, since
+    every cut of what a tool told closes its blocks (`closed`). One pass over the
+    lines."""
+    found: list[str] = []
+    lines = text.split("\n")
+    opened: tuple[int, str] | None = None
+    for place, line in enumerate(lines):
+        if opened is None:
+            opening = _OPENING.fullmatch(line)
+            if opening is not None and opening.group(1) in names:
+                opened = (place, f"</{opening.group(1)}>")
+        elif line == opened[1]:
+            found.append("\n".join(lines[opened[0] : place + 1]))
+            opened = None
+    return found

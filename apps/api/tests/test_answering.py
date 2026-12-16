@@ -34,6 +34,7 @@ from actio.chat.answering import (
     code_for,
     used,
 )
+from actio.chat.given import Given
 from actio.chat.models import Message, Turn
 from actio.chat.parts import (
     CalledPart,
@@ -240,15 +241,20 @@ class LookUp:
 
     spec = ToolSpec(name="look_up", description="Says what a word means.", parameters={})
 
-    async def run(self, arguments: Any, *, now: datetime) -> Ran:  # noqa: ARG002 - a tool's
+    async def run(self, arguments: Any, *, now: datetime, given: Given) -> Ran:  # noqa: ARG002 - a tool's
         return Ran(f"A {arguments.get('word')} is a part of a bike.", {})
 
 
+NOTHING_READ = Given.in_messages([User("What is a saddle?")])
+"""What a model was given in a turn's first request: nothing from the web."""
+
+
 async def calls_run(
-    toolbox: Toolbox, *calls: ToolCall
+    toolbox: Toolbox, *calls: ToolCall, model_was: Given = NOTHING_READ
 ) -> tuple[list[ToolResult], list[Any], list[Part]]:
-    """Run `calls` as the loop runs a request's calls: what each model is told, the steps
-    handed on to the readers, and the parts the answer keeps."""
+    """Run `calls` as the loop runs a request's calls, by default in a turn's first
+    request: what each model is told, the steps handed on to the readers, and the parts
+    the answer keeps."""
     collected = Answer()
     for call in calls:
         collected.call(call.name, dict(call.arguments))
@@ -259,9 +265,46 @@ async def calls_run(
         handed.extend(steps)
 
     told = await answering._run_calls(
-        request, collected, toolbox, lambda: NOON, uuid.uuid4(), hand_on
+        request, collected, toolbox, model_was, lambda: NOON, uuid.uuid4(), hand_on
     )
     return told, handed, collected.parts
+
+
+class Noting:
+    """A tool of the test's own that notes what its model was given."""
+
+    spec = ToolSpec(name="note", description="Notes.", parameters={})
+
+    def __init__(self) -> None:
+        self.handed: list[Given] = []
+
+    async def run(self, arguments: Any, *, now: datetime, given: Given) -> Ran:  # noqa: ARG002 - a tool's
+        self.handed.append(given)
+        return Ran("Noted.", {})
+
+
+@pytest.mark.anyio
+async def test_every_call_of_a_request_is_handed_what_its_model_was_given_in_it() -> None:
+    """The one `Given` the loop made of the request's messages, for each call, whatever
+    the calls before it gave (ADR 0074)."""
+    noting = Noting()
+    model_was = Given.in_messages(
+        [
+            User("What is a saddle?"),
+            Assistant("", (ToolCall("call_1", "read_page", {}),)),
+            ToolResult("call_1", "read_page", blocks.block("page", {"address": "https://a"}, "x")),
+        ]
+    )
+
+    await calls_run(
+        Toolbox([noting]),
+        ToolCall("call_2", "note", {}),
+        ToolCall("call_3", "note", {}),
+        model_was=model_was,
+    )
+
+    assert noting.handed == [model_was, model_was]
+    assert all(each is model_was for each in noting.handed)
 
 
 @pytest.mark.anyio
