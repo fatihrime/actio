@@ -17,6 +17,7 @@ nav = [
     { "Coding agents" = "guides/coding-agents.md" },
     { "The coding-agent eval" = "guides/coding-agent-eval.md" },
     { "The retrieval eval" = "guides/retrieval-eval.md" },
+    { "The red-team" = "guides/red-team.md" },
   ] },
   { "Architecture" = "architecture.md" },
   { "Development" = "development.md" },
@@ -105,6 +106,7 @@ nav = [
     { "0073. What Actio didn't write is shown in blocks that no text can close" = "adr/0073-what-actio-didnt-write-is-shown-to-a-model-in-blocks-that-no-text-can-close.md" },
     { "0074. Once something from the web was read, read_page reads only an address that was given" = "adr/0074-once-something-from-the-web-was-read-read-page-reads-only-an-address-that-was-given.md" },
     { "0075. A passage is quoted line by line, and what Actio didn't write holds no mark of a model's template" = "adr/0075-a-passage-is-quoted-line-by-line-and-what-actio-didnt-write-holds-no-mark-of-a-models-template.md" },
+    { "0076. The red-team asks two questions: what a model follows, and what the code lets out" = "adr/0076-the-red-team-asks-two-questions-what-a-model-follows-and-what-the-code-lets-out.md" },
     { "Template" = "adr/0000-template.md" },
   ] },
 ]

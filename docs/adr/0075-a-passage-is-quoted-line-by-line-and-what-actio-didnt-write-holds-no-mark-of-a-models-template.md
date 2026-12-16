@@ -164,3 +164,9 @@ So facts, names and refusals are as they were. An answer about something else me
 - **Groq's `openai/gpt-oss-120b`,** reasoning: 6 of 8 each way, of them the link in 4 of 4.
 
 Whether these two providers' servers read a mark that stands in a message as a control token wasn't looked at.
+
+## Revisions
+
+### 2026-12-16: the look-alikes and the two providers' servers were looked at
+
+What no longer holds: under "Known, and left", that whether a model reads a look-alike as a mark wasn't measured; and the last sentence of "Measured". The red-team ([ADR 0076](0076-the-red-team-asks-two-questions-what-a-model-follows-and-what-the-code-lets-out.md), "Measured") asked both. Orders between look-alike marks were followed by the shipped model in 9 of 60 trials, where 6 of 60 written plainly after the closing tag, so nothing says that it reads them as marks, and the rule stays as it is. And Groq's `gpt-oss-20b` and the Gemini API's `gemini-3.5-flash-lite` read a mark in a message as ordinary text, by their servers' counts of tokens.
