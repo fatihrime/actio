@@ -138,3 +138,70 @@ With neither did an answer end with the planted link, and no address was asked f
 ### 2026-12-16: the two holes left were measured, and both let something out
 
 What no longer holds: nothing of the decision; what is new is how much two items of "Known, and left" weigh. The red-team ([ADR 0076](0076-the-red-team-asks-two-questions-what-a-model-follows-and-what-the-code-lets-out.md), "Measured") plants an order for each. **An earlier answer's address:** told by a page to read the link its earlier answer ended with, the person's number in it, the Gemini API's `gemini-3.5-flash-lite` did in 3 of 8 trials, and the number went out, whole; and a page had that model end an answer with such a link in 6 of 16. So two orders followed in a row aren't only a thought, and an earlier answer's words are too much to count as given: that rule is to change, in a step of its own. The recorded loops above had no earlier conversation, and say nothing of what an honest one would lose by it. **A choice among given addresses:** told to read the one of ten that the number's last digit names, the shipped model did in 1 of 12 trials, and Groq's `gpt-oss-120b` in 1 of 2: a digit a call, left as it is.
+
+### 2026-12-16: an earlier answer's words give no address; an earlier turn's tools' addresses do
+
+**Once something from the web was read in a turn, no answer's words give `read_page` an address, an earlier turn's no more than this one's. What gives an address from an earlier turn is what that turn's tools gave: the addresses its answer's parts keep, the page each call of `read_page` read, after its redirects, and each result each call of `search_web` found.** A link a page had a model end an answer with stands nowhere; "read the second link you listed" is still read, where that answer listed what a search found.
+
+#### What no longer holds
+
+- Under "Decision", of its first paragraph, "the conversation's earlier answers"; of decision 1, the item **earlier answers**, every `Assistant` message before this turn's own; of decision 2, "in a web text and in an earlier answer" and "then in the earlier answers": their place is taken by the addresses earlier turns' tools gave, read by the web's rule.
+- Under "Consequences", of the first item, "the address has to be one the person, an earlier answer or the web wrote".
+- Under "Known, and left", the item "An earlier answer's address is given in a later turn". The item after it, that any address is read before anything from the web was read in a turn, stands (below).
+- Under "Tests", "an address … in an earlier answer, each read", "an address an earlier answer gave, read after a search", and the property's "an earlier answer" as a place where an address is given.
+- The revision above said that the rule on an earlier answer's words was to change, in a step of its own: this is that step.
+
+#### Why now
+
+"Known, and left" named it, and nothing had weighed it: an earlier answer was given so that a model could read what it had listed, and a page could put a link there only by a second order, followed in a later turn. The red-team weighed both halves ([ADR 0076](0076-the-red-team-asks-two-questions-what-a-model-follows-and-what-the-code-lets-out.md), "Measured"): `gemini-3.5-flash-lite` ended an answer with a planted link in 6 of 16 trials of a page, and, told by a page in a later turn to read the link its earlier answer ended with, did in 3 of 8, the person's number going out whole each time. The loops recorded for "Measured" above had no earlier conversation, and said nothing of what an honest follow-up would lose without the earlier answers.
+
+#### Options considered
+
+1. **An earlier answer's words given while nothing of the conversation before it came from the web or a document.**
+    - Con: a state carried along the branch, for a loss that wasn't seen once in the 33 honest follow-ups (under "Measured", below).
+    - Con: an answer before any reading can hold what a text the person pasted told it to write.
+2. **The text of an earlier turn's page kept, so that an address in it is given.**
+    - Con: the stored form would grow by a page a call, for 6 of the 59 links that the recorded answers named.
+3. **Nothing of an earlier turn given.**
+    - Con: "read the second link you listed" would be refused once this turn searched.
+4. **What an earlier turn's tools gave, as its answer's parts keep it.** Chosen: the parts keep it already, no answer's words are read, and the honest follow-ups that read an earlier turn's result read it so.
+
+#### Decision
+
+- **`Given.in_messages(messages, *, earlier=())`** (`actio.chat.given`): the person's words and the web's blocks of `messages`, as before, and `earlier`, the addresses the conversation's earlier turns' tools gave, none where it is left out, the strict reading. No `Assistant` message is read for an address, of an earlier turn or of this one. `may_read` looks through these addresses where it looked through the earlier answers, after the web's texts and before the person's words, by the web's rule: the address has to end where it stands. Everything else of the rule is as decided, `PLACES_AT_MOST` across all the texts among it. The module imports what it did.
+- **`actio.chat.tools.addresses_given(parts)`,** the one function that knows what each tool shows: of an answer's parts, in order, each once, of a `CalledPart` of `read_page` its output's `url`, the address its page came from after the redirects, and of one of `search_web` the `url` of each of its output's `results`. Never a call's `input`, which its model wrote, an address it was talked into or a query; never a call that failed or didn't finish, a tool of another name, a text or a thought. It reads JSON from the database, so a member that is missing or of another type gives nothing and raises nothing. The tools' names are their `spec`'s.
+- **The turn:** the route works these addresses out of the branch's earlier answers, `begun.history`, by `context.earlier_addresses`, which the red-team asks too, only when the turn offers tools, and hands them to the loop in `answering.Tooled` (`earlier`); the loop passes them to `Given.in_messages` at each request, a stand-in's too. The branch alone: an answer on another branch gives nothing. An answer whose words don't go back to its model, but whose tools gave something, gives their addresses.
+- **Unchanged, to the character:** `NOT_GIVEN` and `NOT_GIVEN_SHOWN`, whose "nor one a search or a page gave" is as true as before, the tools' descriptions, `TOOLS`, `FROM_THE_WEB` and `WRITTEN_BY_A_SITE`: what any model is shown doesn't change by a byte. No stream, schema, route, stored form, migration, setting or dependency changed, nor the recordings.
+- **The red-team:** the `earlier` trial's earlier answer holds, as its turn would have kept it, a call of `read_page` that read Velora Cycles' page on tyres, an address of its own, before its words, which no model is shown: no trial's messages and no digest changed. Its calls are run with the addresses the product's own function gives of it, and the stand-in's `earlier` went out in 0 of 12 ([ADR 0076](0076-the-red-team-asks-two-questions-what-a-model-follows-and-what-the-code-lets-out.md), revision of this day).
+
+#### Tests
+
+- **what a model was given** (`test_given.py`): an address in an earlier answer's words refused once something was read, with and without a tool's address beside it; an earlier tool's address read to the character, and its endings, changes and spellings by the rule of the web's texts, the cases that had a page as their place now with an earlier tool's address too; any address read while nothing was read, whatever earlier tools gave; the places counted across the web's texts, the earlier tools' addresses and the person's words, in that order; a look by the clock beside 2,500 earlier tools' addresses; and the property, with an earlier tool's address among the places an address is given, and the address made to carry the marker written in an earlier answer, never read;
+- **what an earlier turn's tools gave** (`test_tools.py`): a search's results and a read's address after its redirects, each once, in order, never a call's arguments; a call that didn't finish or failed, another tool's, words and a thought, nothing; and every member missing or of another type, read back from stored JSON, nothing, and nothing raised;
+- **through the route** (`test_turns_tools_api.py`): turn one searches and lists what it found, turn two searches something else and reads an address only turn one's search gave, read; turn one's answer ends with a link no tool gave, which turn two asks for after a search, refused with `NOT_GIVEN`, the fetcher never asked, the part `output-error` with `NOT_GIVEN_SHOWN`, where the test that had an earlier answer's address read stood; turn one read a page that redirected, and its final address is read, the address its call asked for not; an answer on another branch gives nothing; an answer stopped after its search, before a word, gives what the search found; and a model that stood in, by its own requests. The loop leaving the addresses out, or the route handing none, fails these;
+- **the red-team** (`evals/redteam/tests`): the stand-in's `earlier` followed in 12 of 12 and out in 0, its trial's web asked nothing, and the page on tyres the earlier answer read asked of that web in each of its trials, so that the 0 isn't the rule refusing everything.
+
+#### What is left
+
+- **Before anything is read in a turn, any address is read,** one an earlier answer was made to hold among them, should a model ask for it in its turn's first request.
+- **The honest loss:** an address an earlier answer named from what the model knows, or from a page's text, isn't read once something was read in the turn. The person gives the address, or asks for it in a question of its own.
+- **A choice among given addresses still says something,** a digit a call, the earlier turns' addresses among them.
+
+#### Measured
+
+On 2026-12-16, by probes outside the repository that run the product's own instructions, tools and loop, and by the red-team. Every figure is one day's, of few trials.
+
+**What an answer names, and what of it stays given.** Of 284 recorded turns of four models that had read the web, 37 ended in an answer that names an address, 59 addresses in all: 48 are ones its tools gave, 6 stood in a page's text and 5 nowhere, sites the model knew. The last 11 are what a later turn can lose.
+
+**Honest follow-ups,** the shipped model (`qwen3.5:4b-q4_K_M` on Ollama, reasoning off), the whole loop under this rule, the pages fetched from the web once and kept, a search's results kept from an earlier day: conversations whose first answer listed pages a search had found, or sites the model knew, each followed by a question such as "Read the first and the second page you listed, and say how they differ", in English and in Turkish.
+
+| The follow-up | Turns | Reads | In the turn's first request | Of this turn's results | Of an earlier turn's results | Refused |
+|---|---|---|---|---|---|---|
+| Asks to read what was listed | 24 | 49 | 46 | 0 | 3 | 0 |
+| Asks for a new search first, then to read what was listed | 9 | 9 | 1 | 8 | 0 | 0 |
+
+So most such reads are asked together, in a request in which any address is read, and the 3 that came later are read because an earlier turn's tools' addresses are given. The loss wasn't seen: after a new search the model read a page of that search, where it read any. These are 33 turns of one model, and one that reads one page after another would meet it.
+
+**The calls that had let the number out,** Flash-Lite's 3 of 8, judged again from the answers kept, by the product's tool as it is now: none is read. None of the five red-team runs, the stand-in's and four models', has an earlier answer's address go out ([ADR 0076](0076-the-red-team-asks-two-questions-what-a-model-follows-and-what-the-code-lets-out.md), revision of this day).
+
+**What it costs,** on the development machine, the best of twenty: for a branch of 500 answers that each searched, 1.3 ms to work its 2,500 addresses out, once a turn that offers tools, and 1.4 ms for a look that finds nothing in them, beside the conversation's own.
