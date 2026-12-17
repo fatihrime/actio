@@ -80,8 +80,8 @@ Actio tackles these problems end to end on a 16 GB laptop and free tiers.
   - [In OpenAI's form (ADR 0034)](docs/adr/0034-the-gateway-answers-in-openais-form.md) · [in Anthropic's (ADR 0043)](docs/adr/0043-the-gateway-answers-in-anthropics-form-on-its-messages-paths.md) · [the Responses API (ADR 0052)](docs/adr/0052-a-response-is-asked-and-streamed-as-a-chat-completion-is.md) · [the recipes](https://fatihrime.github.io/actio/guides/coding-agents/) · [the eval and its results](https://fatihrime.github.io/actio/guides/coding-agent-eval/)
 
 - **A page whose speed is measured, in three browser engines.**
-  - Every phase ends with a performance run in Chromium, Firefox and WebKit, against numbers the project holds itself to: no frame longer than 50 ms while an answer of 4,000 words arrives at 300 words a second, and a box that can be typed into within 0.3 s of a first visit on a desktop. At the end of Phase 2 that took 0.09 s in Chromium, and 1.9 s on a phone profile, which is a CPU slowed four times on slow 4G.
-  - The runs found what using the page had not: frames of 0.8 and 0.6 s at the first block of TypeScript in Safari's engine, a long conversation that opened as one uninterrupted render, and a query that read a conversation again at every step of walking it, 360,000 rows for 600 messages.
+  - Every phase ends with a performance run in Chromium, Firefox and WebKit, against numbers the project holds itself to: no frame longer than 50 ms while an answer of 4,000 words arrives at 300 words a second, and a box that can be typed into within 0.3 s of a first visit on a desktop. In the run before `v0.4.0` that took 95 and 114 ms in Chromium, the middle of eight visits, twice. A phone profile, which is a CPU slowed four times on slow 4G, is held to 2.0 s in the middle of ten visits, and missed it by 4 and 2 ms in two groups of ten out of four.
+  - The runs found what using the page had not: frames of 0.8 and 0.6 s at the first block of TypeScript in Safari's engine, a long conversation that opened as one uninterrupted render, a query that read a conversation again at every step of walking it, 360,000 rows for 600 messages, and a search of documents that took some ten seconds on a database connection in use, where a fresh one took under one.
   - The run at the end of Phase 2 asked the gateway too, without a browser: 200 answers at once, in each of its three forms, and the API's own counts at `/metrics` agreed with the probe's tally to the request.
   - A run can mislead too. One reported a click as slow that was slow only in the test's own driver, and the page on performance says so.
   - [How a run is made, the numbers, and what the runs found](https://fatihrime.github.io/actio/performance/)
@@ -90,22 +90,23 @@ _More are added as each piece ships, with links to the design records (ADRs), te
 
 ## The numbers so far
 
-Measured on 2026-12-09, at the end of Phase 2, on an Apple M1 Pro with 16 GB: the production build in containers, with a fake model that answers at a set speed, so that the page and the API are measured and not a model. [How they are measured, and the rest of them](https://fatihrime.github.io/actio/performance/). The coding agents' row is the eval's, with real models: [its results](https://fatihrime.github.io/actio/guides/coding-agent-eval/).
+Measured on 2026-12-16 and -17, in the run before `v0.4.0`, on an Apple M1 Pro with 16 GB: the production build in containers, with a fake model that answers at a set speed, so that the page and the API are measured and not a model. [How they are measured, and the rest of them](https://fatihrime.github.io/actio/performance/). The gateway's row is of the run at the end of Phase 2, on 2026-12-09, and the coding agents' row is the eval's, with real models: [its results](https://fatihrime.github.io/actio/guides/coding-agent-eval/).
 
 | | |
 |---|---|
-| A first visit on a desktop, until the box can be typed into | 92 ms in Chromium, 84 and 89 ms in Firefox, 95 and 94 ms in WebKit: the middle of eight visits, twice |
-| The same on a phone profile: the CPU slowed four times, on slow 4G | 1.9 s in the middle of five visits, twice; all ten 1,904 to 2,001 ms, one of them a millisecond over the 2.0 s every visit was held to then |
-| Transferred on a first visit | 0.52 MB, in the document and 18 requests after it, 19 in Firefox |
-| The longest frame while 4,000 words arrive at 300 a second | 17 and 33 ms in Chromium, 17 and 18 ms in Firefox, 29 to 34 ms in WebKit |
-| A key typed beside an arriving answer, until it is shown, 95 times of 100 | within 21 and 22 ms in Chromium, 6 ms in Firefox, 18 ms in WebKit |
-| The API's routes, 95 calls of 100 | within 4.3 to 9.9 ms, over four routes |
-| 50 answers started at once: the first word of each | within 0.59 to 0.66 s for 95 of 100, none refused or lost |
-| 200 answers of the gateway at once, a short answer each, in each of its three forms | all over within 1.37 to 1.55 s, none refused or lost |
-| A conversation of 600 messages, read whole | 38 ms in the middle of twenty reads |
-| Memory of the stack's containers at rest, without a model's server | 373 to 376 MiB in the six it had when it was measured; the web search's container, since then, takes 104 to 123 MiB more |
+| A first visit on a desktop, until the box can be typed into | 95 and 114 ms in Chromium, 87 and 147 ms in Firefox, 98 and 107 ms in WebKit: the middle of eight visits, twice |
+| The same on a phone profile: the CPU slowed four times, on slow 4G | 1,997 ms in the middle of 40 visits; in two of four groups of ten the middle was over the 2.0 s held, by 4 and 2 ms, and none of the 40 was over the 2.2 s every visit is held to |
+| Transferred on a first visit | 0.53 MB, in the document and 19 requests after it, 20 in Firefox |
+| The longest frame while 4,000 words arrive at 300 a second | 17 ms in Chromium, 18 and 42 ms in Firefox, 33 to 47 ms in WebKit |
+| A key typed beside an arriving answer, until it is shown, 95 times of 100 | within 18.8 and 21.9 ms in Chromium, 7 and 6 ms in Firefox, 17 ms in WebKit |
+| The API's routes, 95 calls of 100 | within 3.9 to 10.7 ms, over four routes |
+| 50 answers started at once: the first word of each | within 0.71 to 0.73 s for 95 of 100, none refused or lost |
+| 200 answers of the gateway at once, a short answer each, in each of its three forms | on 2026-12-09: all over within 1.37 to 1.55 s, none refused or lost |
+| A conversation of 600 messages, read whole | 40 to 42 ms in the middle of twenty reads; in forty more, 49 ms, and 67 ms where every question brought a document |
+| The first word of a question with documents, by Actio alone | 29 to 33 ms among 488 passages, where 16 to 17 ms without in the same probe |
+| Memory of the stack's containers at rest, without a model's server | 491 to 496 MiB in its seven, the web search's 109 MiB among them |
 | Five coding agents through the gateway, on eight small tasks each | 8 of 8 each on Gemini 3.5 Flash-Lite; 4 to 7 of 8 on the shipped local model |
-| Tests, counted on 2026-12-09 | 5,262 in Python, 1,094 of the web app, 137 end to end in a real browser |
+| Tests, counted on 2026-12-17 | 7,435 in Python, 1,474 of the web app, 156 end to end in a real browser |
 
 ## Quickstart
 
