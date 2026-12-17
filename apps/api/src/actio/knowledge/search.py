@@ -34,7 +34,17 @@ from dataclasses import dataclass
 from fractions import Fraction
 from typing import Any
 
-from sqlalchemy import ColumnElement, Float, Text, bindparam, cast, func, literal_column, select
+from sqlalchemy import (
+    ColumnElement,
+    Float,
+    Text,
+    bindparam,
+    cast,
+    func,
+    literal_column,
+    select,
+    text,
+)
 from sqlalchemy import tuple_ as row_of
 from sqlalchemy.dialects.postgresql import TSQUERY
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -91,6 +101,15 @@ SHOWN_AT_MOST = 6
 the rankings by vectors when they and the rankings by words disagree entirely. Six
 passages of full length, with the instructions and a short question, were 1,775 to 2,251
 tokens by the shipped model's server's count (ADR 0058, "Measured")."""
+
+_PLANNED_FOR_ITS_VALUES = text("SET LOCAL plan_cache_mode = force_custom_plan")
+"""Has Postgres plan each statement of the transaction for the values it is sent with,
+until the transaction ends. Left to itself, on a connection that has run a ranking by
+words some ten times it takes one plan made for any value, once it has statistics of the
+passages; in that plan the query made of the question's words (`_any_word_of`) is no
+constant, and is made again for every passage: a turn of 60 words among 19,980 passages
+began after 9 to 11 s, where it begins after 0.7 to 1.0 (ADR 0058, revision "a search is
+planned for the words it is asked with")."""
 
 type Place = tuple[uuid.UUID, int]
 """A passage, by its document's id and its position there."""
@@ -244,10 +263,13 @@ async def find(
     search asks with of the question (`asked_with`), and for a question that follows
     others, of `after` too, the question with those before it (`asked_after`), and the
     rankings fused in that order, each by vectors weighing `VECTORS_WEIGH` and each by
-    words `WORDS_WEIGH`. Five statements at the most: two rankings a text, and the read of
-    the passages found; three without `after`."""
+    words `WORDS_WEIGH`. Six statements at the most: the one that has Postgres plan the
+    rankings for their own values (`_PLANNED_FOR_ITS_VALUES`), which holds until the
+    caller's transaction ends, two rankings a text, and the read of the passages found;
+    four without `after`."""
     if not document_ids:
         return []
+    await db.execute(_PLANNED_FOR_ITS_VALUES)
     rankings = [
         Ranking(await by_vectors(db, document_ids, asked.vector), VECTORS_WEIGH),
         Ranking(await by_words(db, document_ids, asked.text), WORDS_WEIGH),

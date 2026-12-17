@@ -3,8 +3,9 @@ against a real Postgres with pgvector: what a search asks with, and the second t
 question that follows others, the ranking by vectors and the ranking by words, each on
 its own, a property over any question after any other, the fusion of two rankings and of
 four as a pure function, a ranking by vectors weighing four times one by words, a passage
-only the second text finds, each ranking weighed by its kind, and what a search reads;
-and what the statement that reads the documents' outlines gives, and how.
+only the second text finds, each ranking weighed by its kind, what a search reads, and
+that each is planned for its own words; and what the statement that reads the documents'
+outlines gives, and how.
 
 Each passage's vector is the fake model's for what is embedded of it, and a question's
 the fake's for what a search asks with (`actio_fakellm.app.vector_of`), which is made of
@@ -21,7 +22,7 @@ import pytest
 from apps.api.tests.test_documents import NOON, an_account
 from hypothesis import given, settings
 from hypothesis import strategies as st
-from sqlalchemy import event, insert
+from sqlalchemy import event, insert, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from actio.core.database import create_engine, create_session_factory
@@ -769,13 +770,14 @@ async def test_each_text_is_ranked_by_its_own_vector_and_the_questions_rankings_
 # --- What a search reads ------------------------------------------------------------------
 
 
-async def test_a_passage_found_says_where_it_is_from_and_the_search_is_three_statements(
+async def test_a_passage_found_says_where_it_is_from_and_the_search_is_four_statements(
     db: AsyncSession,
 ) -> None:
     """Of two documents, a PDF's passage with its page and its heading, and a text's
     without: neither column a passage's vector or words is read, and the search is the
-    two rankings and one read of the passages found, never one a passage; with a second
-    text, its two rankings more, five statements."""
+    two rankings and one read of the passages found, never one a passage, after the one
+    that has them planned for their own values; with a second text, its two rankings
+    more, six statements."""
     me = await an_account(db)
     manual = await a_document(
         db,
@@ -820,17 +822,72 @@ async def test_a_passage_found_says_where_it_is_from_and_the_search_is_three_sta
     assert {(passage.document_id, passage.page, passage.heading) for passage in found[1:]} >= {
         (notes, None, None)
     }
-    assert (len(alone), len(said)) == (3, 5)
-    for statement in [*alone, *said]:
+    assert (len(alone), len(said)) == (4, 6)
+    assert alone[0] == said[0] == "SET LOCAL plan_cache_mode = force_custom_plan"
+    for statement in [*alone[1:], *said[1:]]:
         selected = re.split(r"\sFROM\s", statement, maxsplit=1)[0]
         assert selected.startswith("SELECT ")
         assert "embedding" not in selected
         assert "words" not in selected
 
 
+async def test_every_search_on_a_connection_in_use_is_planned_for_its_own_words(
+    db: AsyncSession,
+) -> None:
+    """Twelve searches on one connection, each in a transaction of its own as a turn's
+    is: the driver prepares their rankings after five, and from then on Postgres may run
+    them by one plan made for any value, in which the question's query is made again for
+    every passage. Here it would every time, as the connection's own setting tells it to,
+    so that nothing rests on what it reckons of a small table. It counts the plans it
+    took for each prepared statement: none for any value, of either ranking, with a
+    second text or without.
+
+    And no longer than the search's transaction: the next one on the connection has the
+    connection's own setting again."""
+    handbook = await a_document(db, await an_account(db), *CARE)
+    await db.execute(text("SET plan_cache_mode = force_generic_plan"))
+    await db.commit()
+
+    for after in (None, sought("How tight?\n\nWhich saddle clamp is it?")):
+        for _ in range(6):
+            assert await search.find(
+                db, [handbook], asked=asked_for("Is it the chain?"), after=after
+            )
+            await db.commit()
+
+    for ranking in ("ts_rank", "<=>"):
+        prepared = await db.execute(
+            text(
+                "SELECT generic_plans, custom_plans FROM pg_prepared_statements"
+                " WHERE position(:ranking IN statement) > 0"
+            ),
+            {"ranking": ranking},
+        )
+        # One statement, whichever text it asks with.
+        [(for_any_value, for_its_own)] = prepared.all()
+        assert for_any_value == 0, ranking
+        assert for_its_own >= 10, ranking
+    assert await db.scalar(text("SHOW plan_cache_mode")) == "force_generic_plan"
+
+
 async def test_no_documents_are_searched_by_no_statement(db: AsyncSession) -> None:
-    assert await search.find(db, [], asked=sought("chain"), after=sought("chain\n\nbell")) == []
-    assert await search.passages_in(db, []) == 0
+    """Not even the one that has the rankings planned for their own values, which would
+    hold for what the caller's transaction sends next."""
+    said: list[str] = []
+
+    def noted(*args: Any) -> None:
+        said.append(args[2])  # the statement
+
+    engine = db.bind.sync_engine  # type: ignore[union-attr]
+    event.listen(engine, "before_cursor_execute", noted)
+    try:
+        found = await search.find(db, [], asked=sought("chain"), after=sought("chain\n\nbell"))
+        counted = await search.passages_in(db, [])
+    finally:
+        event.remove(engine, "before_cursor_execute", noted)
+
+    assert (found, counted) == ([], 0)
+    assert said == []
 
 
 async def test_the_passages_of_documents_are_counted_together(db: AsyncSession) -> None:
