@@ -126,3 +126,26 @@ On 2026-12-15, on the stack built from the tree (`make up`), the shipped model a
 What no longer holds: under "Known, and left", "The page has no switch for tools yet", and "A failed search's sentence ends in words meant for the model, … which the reader reads too"; of decision 5, that the request that asks for a turn "still asks for no tools (the switch is the next step)"; of "Tests", that the end-to-end tests ask for tools "there" through the API, the three conversations then opened; and of "Measured", "Not measured", that the under-way line driven end to end "waits for the page's switch".
 
 [ADR 0072](0072-the-page-has-a-switch-for-the-chats-tools.md) gives the page a switch, "Use tools", in the line under the box, which has a question ask for the chat's tools while it is on, and shows off in a conversation with documents. A failed call's part keeps a sentence for a person, apart from what its model is told: a failed search's line says "Couldn't search the web for “velora cycles”. The search engines aren't answering now.", where the model is told the words measured, which end in what to answer. `lib/chat/calls.ts` does what it did, a comment apart: it draws the `errorText` it is given. `e2e/tools.spec.ts` asks through the page now, as a person does, the switch turned on and the question typed and sent. The under-way line has no end-to-end test still: on the end-to-end stack, five searches took 2.1 to 14.3 ms from the call's start to its end, too short to be seen by a test that doesn't fail now and then. A source's link has none either, as above.
+
+### 2026-12-17: the performance run measured the lines, and found nothing that tools cost
+
+What no longer holds: under "Known, and left", "The phase's performance run is due for a new kind of line under an answer: nothing was measured here"; and under "Measured", of "Not measured", "what the line that waits costs Safari's engine in an answer with a long thought before a call". The other two of "Not measured" stay.
+
+Measured in the performance run before `v0.4.0`, on 2026-12-16, on the production build with the fake model, its answers let through at 300 words a second, a search answered by a stand-in with made-up results, in Chromium, Firefox and WebKit, each answer beside the same words without calls ([performance](../performance.md)). The longest frame while it arrives, in ms, with calls / without:
+
+| | WebKit | Chromium | Firefox |
+|---|---|---|---|
+| A search, then 4,000 words (nine tries in WebKit, three else) | 31 to 55 / 31 to 44 | 16.8 to 33.3 / 16.8 | 16.6 to 25.5 / 16.8 to 24.8 |
+| ... its end | 34 to 48 / 33 to 62 | 16.8 / 16.8 | 9.3 to 16.7 / 9.1 to 16.4 |
+| 2,000 words of thought, then a search | 31 to 34 / 25 to 35 | 16.8 to 33.4 / 16.8 | 16.6 to 41.4 / 24.6 to 25.9 |
+| 2,000 words, then a search | 28 to 32 / 27 to 33 | 16.8 / 16.8 | 16.6 to 25.5 / 16.7 to 33.2 |
+| Three searches and the time in one request (nine tries in Firefox, three else) | 19 to 22 / 18 to 19 | 16.8 / 16.8 | 9.5 to 84.1 / 9.3 to 16.7 |
+
+- **The line that waits, coming and going,** also after the long thought and the long words: WebKit 17 to 19 ms, 22 once, and 18 to 23; Chromium 16.8; Firefox at the most 15.8 and 25.5. No long frame was seen at it.
+- **WebKit's 55 ms and Firefox's 84.1 were seen once each,** and not again in six tries more: 33 to 45 and 9.5 to 16.7 ms.
+- **With the CPU slowed four times, in Chromium:** 50 to 66.6 / 33.4 to 66.6 ms while it arrives, and 16.8 to 33.3 / 16.8 at its end.
+- **Under 300 exchanges whose every answer called tools,** around the call's line and the end: in WebKit no frame over 37 ms in ten tries but one of 60, among the words after the call, and one of 335 in the thought before it, which came once without tools too, 301 ms, and whose cause wasn't found; in Firefox 67.6, 58.4 and 74.7 in two of the first four tries, and in ten more at the most 31.6 ms but one of 49.8.
+- **The folded line,** opened, shut and opened again under an answer in the middle of those 300 exchanges, five tries: at the most 22 ms in WebKit and 16.8 in Firefox; in Chromium 33.3 to 50 the first time and 16.8 after, and with the CPU slowed four times 66.6 to 83.4 the first time.
+- **The 300 exchanges themselves,** beside the same without calls: 23,478 elements where 22,884, two elements a folded line, its list drawn once it is opened. Scrolled, light and dark changed, a window resized and 100 such exchanges opened by their address are in the performance page's table.
+
+Tools cost the page's frames nothing that was found.

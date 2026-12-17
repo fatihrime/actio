@@ -244,3 +244,24 @@ The revision "a connection to a model's server is kept" says under "Measured aft
 The machine's load was 3.1 before Groq's half, 4.0 after it, and 8.1 after the Gemini API's, which ran beside another measurement, of the list of models, each of the two asking a provider and waiting, while Spotlight was indexing, at 116 % and 68 % of a core.
 
 **Still not measured:** other models, and other questions than short ones.
+
+### 2026-12-17: what the server keeps between a conversation's questions
+
+What no longer holds, as a rule: in the revision of 2026-12-04, under "Known, and left", "a conversation's second question reads its first again too: the request for the conversation's title comes in between and takes the server's memory", and under "Considered", of a read ahead, that such a request "takes the server's memory". What was measured there stands: it was after long first answers, of some 800 and 1,253 tokens, which the rule below has read again.
+
+Looked into on 2026-12-17, with the shipped model on Ollama 0.40.16, which runs it with llama.cpp `b12177`: that version's source, Ollama's log, and the stack with the shipped models file, through a recorder between Actio and Ollama that passed every request on unchanged, on a MacBook Pro (M1 Pro, 16 GB) in use.
+
+**Read in llama.cpp's source:**
+
+- What this model has read can't be cut back to any point, as Ollama's log says (the revision of 2026-12-04, 2), so the server goes on only from a checkpoint it kept. It keeps one 512 tokens before a prompt's end, and one 4 tokens before it. It keeps one where the person's last message starts too, but only when told where messages start, which Ollama's request doesn't say.
+- It holds one conversation at a time. A request that shares less than half of what it holds has that saved in memory first, and a saved one is taken back when at least a quarter of it is what the new request begins with.
+- What it saves is bounded at 8,192 MiB, a figure of its own. It reads another bound from its environment, which Ollama hands on to it.
+
+**Seen:**
+
+- **After its own title,** a conversation's second question took the first from the server's memory in 19 of 20 conversations: 10 of 10 with the chat's tools offered, 9 of 10 without. The tenth had a first answer of 307 tokens: too little of the conversation was the same, the last answer being read again anyway.
+- **After another conversation's question,** both conversations titled: without the tools 10 of 10 took the first from the server's memory; with them 0 of 10, which took 340 to 536 tokens of 873 to 1,048 from it, the part every conversation shares. With the tools, the other conversation shares more than half of a short one, so the first is written over and not saved.
+- **A new conversation's first request, the chat's tools offered,** by those checkpoints: of some 848 tokens, some 826 are the same in every new conversation, and 340 came from the server's memory; the share grew to 431 and 536 as longer prompts went by. No order of the request changes it, and a request ahead doesn't help: one or two with a message of 500 words left a checkpoint at 311 tokens, and a first question then began after 1.6 s in the middle of 24, where the stack's own conversations, without any, began after 1.2 to 1.4 s.
+- **The memory it takes:** each conversation saved is some 100 to 200 MiB, and all of it goes when the model is unloaded, five minutes after its last request. In Ollama's log since 2026-12-09 the model was loaded 80 times, and 14 times what it saved came to 7,700 MiB or more, 7 minutes after the load at the soonest, mostly under measurements, which ask more than a person does; on 2026-12-17, 2,862 MiB in 20 minutes.
+
+Nothing in Actio is changed for it: Actio sets neither the bound nor what is kept, and another bound wasn't tried, the machine's Ollama not being started again. The pages say what a person meets: [getting started](../getting-started.md#models) and [known limitations](../known-limitations.md#the-shipped-local-model).

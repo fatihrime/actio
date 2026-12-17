@@ -200,3 +200,25 @@ Left:
 - **One day, and a script's search:** Groq's two were asked 16 to 32 ordinary questions; the search gave the same results whatever its words, and none for an ordinary question; a page on a search engine's own site, which a result named, was never fetched, six times in all; nothing was driven through the page.
 
 No code changed.
+
+### 2026-12-17: why a new conversation reads the tools anew, when a conversation is read again, and the long thoughts asked again
+
+What no longer holds: of the revision of 2026-12-15, under "Left", "Why a new conversation's question reads the tools anew wasn't looked for", and "What the server keeps was seen, not worked out" with its "Which holds when wasn't looked into"; and that the shipped model thinks much longer without the tools "by one run of 40 questions".
+
+**The model's server.** Why a new conversation reads the tools anew, and when a conversation is read again, is in [ADR 0007](0007-local-models-through-ollamas-native-api.md), revision of 2026-12-17, from llama.cpp's source and through the stack. Its counts, on 2026-12-17: after its own title, a conversation's second question took the first from the server's memory in 19 of 20 conversations, 10 of 10 with the tools offered and 9 of 10 without; after another conversation's question, both titled, in 10 of 10 without the tools and in 0 of 10 with them. The run of 2026-12-15 above, straight to the server, had a conversation read anew after another conversation's first question with the tools or without; through the stack, it was read anew only with the tools.
+
+**The long thoughts,** asked again on 2026-12-17: reasoning on, 40 ordinary questions straight to the shipped model's server, two runs each way, 240 turns, none failed.
+
+| | No tools, as shipped | No tools, without the paragraph that says so | The three tools |
+|---|---|---|---|
+| The thought, characters, the middle of 80 | 2,512 | 3,059 | 459 |
+| The first word, the middle | 16.1 s | 19.4 s | 4.4 s |
+| The whole answer, the middle | 24.1 s | 25.4 s | 7.8 s |
+| No word at all, 4,096 tokens spent on the thought | 5 of 80 | 8 of 80 | 0 of 80 |
+
+- **The run of 2026-12-15 holds,** 2,538 and 455 characters there: the same question's thought was longer without the tools in 73 of 80 pairs, some five times in the middle.
+- **Actio's paragraph that says the chat has no tools is not why:** without it the thoughts are no shorter.
+- **What changes is the kind of thought.** Without the tools the model writes a "Thinking Process" of numbered steps, with drafts and checks of its own draft: a thought began so in 67 of 80 as shipped, and in none of 80 with the tools, where it is a few sentences. The requests differ in the tools' list and in the two paragraphs about tools, and which of these does it wasn't taken apart.
+- **The ones that don't end are the same few questions:** the haiku and the joke in Turkish in both runs, the translation in one.
+
+The default stays off: nothing here changes it.
