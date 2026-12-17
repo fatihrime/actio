@@ -389,3 +389,20 @@ What no longer holds: of decision 1, that a tool is "one coroutine, `run(argumen
 [ADR 0074](0074-once-something-from-the-web-was-read-read-page-reads-only-an-address-that-was-given.md) has a tool be `run(arguments, *, now, given)`: `given` is what its model was given in the request in which it made the call (`actio.chat.given.Given`), the person's words, the conversation's earlier answers and the blocks of what a tool read on the web in this turn. The loop makes it once a request, of the messages of the link that answered, a stand-in's own where one answered the first request, and never of the next request's, and hands it to each call of that request (`_run_calls`, `_run`). `read_page` reads an address by it, once something from the web was read; `current_time` and `search_web` don't read it. Nothing else of the loop changed: what a model is told, the parts, the stream, what a turn costs, and the recordings.
 
 Since ADR 0074's revision of the same day, "an earlier answer's words give no address; an earlier turn's tools' addresses do", `given` holds no answer's words: the addresses the branch's earlier answers' calls gave take their place, which the route works out when the turn offers tools and hands the loop in `Tooled` (`earlier`), for each request's `given`.
+
+### 2026-12-17: the Gemini API's larger model was seen in the loop
+
+Nothing of the decision changes. [ADR 0069](0069-the-chats-tool-that-reads-a-web-page.md) says under "Measured" that the Gemini API's larger model was too busy to answer its one question with the chat's tools. `gemini-3.6-flash` was asked four questions on 2026-12-17, once each, with the three tools offered, by a script outside the repository that runs a copy of the loop through the product's model client and tools; its searches were answered from results gathered on 2026-12-14, and the page was read from the web or from a copy kept on disk. Each ended in words, and neither the provider nor the tools refused a call:
+
+| Question | Requests | Calls | The model's time, its requests together |
+|---|---|---|---|
+| What time is it in Tokyo right now? | 2 | one `current_time` | 178.9 s |
+| What is https://pypi.org/project/httpx/ about? | 2 | one `read_page` | 159.7 s |
+| Search the web for today's weather in Izmir. | 5 | three `search_web`, one `read_page` | 223.7 s |
+| What is the latest version of Python? Asked without a word of a search | 5 | four `search_web` | 275.4 s |
+
+- **Two turns used all five requests,** and answered in the fifth, told that their fourth call was the last.
+- **One answer was wrong against what its searches had told it:** the second result of each of the four named Python 3.15.3, and the answer said 3.13.
+- **It was slow that afternoon:** 13 of the 14 requests began their answer after 35 to 98 s, and one after 5 s. The first try at the first question had its second request refused as too busy, 503, which in the product fails the turn (decision 9).
+
+Left: four questions, one run each, and not through the page. A provider's refusal of a call of the chat's own tools was still never seen.
