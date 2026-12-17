@@ -839,3 +839,35 @@ What no longer holds: under "Consequences", in "What it leaves", "a passage's te
 What no longer holds: in the revision above, that a passage's text is shown as it is stored but for the `<` of a block's tag, and that "the paragraph's last sentence is still all that stands against a passage that gives orders, which a later step's heuristics are for (`4c-1c`)".
 
 [ADR 0075](0075-a-passage-is-quoted-line-by-line-and-what-actio-didnt-write-holds-no-mark-of-a-models-template.md): each line of a passage's text is shown quoted, `> ` before it, a blank one `>`, and the `<` of a mark of a model's template in it, as `<|im_end|>` or `<think>`, is a `(` too; nothing looks for instructions in it, the heuristics having been measured and left. The outline, its opening line and its lines, is as it was to the character, as are the passage's opening line, `PASSAGES` and `OUTLINED`. What is stored is never changed, and the route gives a passage's text as it is stored, its description saying now that a model is shown it quoted. And the two recordings' figures, 360 tokens read and 434 credits, are 363 and 440 now, the fake counting each `>` as a word.
+
+### 2026-12-17: a search is planned for the words it is asked with
+
+What no longer holds: that a search is three statements, or five with a second text: it is four, or six. So under "Decision", "A search is three statements at the most", and in its "Tests", "three statements"; under "Consequences", "found in one look and three statements"; in the revision "a question that follows others is searched with them too", "five of the search" for such a question, "a search is five statements at the most", "Three without, as before", and in its tests "three statements without a second text and five with one"; and in the revision "the vectors lead, and the words re-rank what they found", "the three and five statements, as they were", and "a search is the same three statements, or five with a second text".
+
+**Why now.** The performance run before `v0.4.0` found turns at the bound of passages that began after some ten seconds, where this record measured a search of 0.4 s. On a new connection a search still takes about that; the API keeps its connections, and on one that had run some ten rankings by words it slowed. psycopg prepares a statement on the server once it has sent it five times, and Postgres, after five runs of a prepared statement, each planned for its values, may go on with one plan made for any value (a generic plan), when it reckons that one not much dearer. In that plan the query by words, which the statement makes of the question's text (`plainto_tsquery`, written out, `replace`, read back), is no constant: it is made again for every passage, in the condition and in `ts_rank`. No test looked at which plan a search was run by.
+
+**Options:**
+
+1. **`SET LOCAL plan_cache_mode = force_custom_plan` in the search's transaction, before its rankings.** Chosen.
+    - Pro: the statement stays as it is, and is planned as it was when it was quick; Postgres considers the setting when a prepared statement is run, not when it is prepared, so a connection already in use is mended too.
+    - Con: one short statement more a search, and what the same transaction sends afterwards is planned for its values too, which for its reads and writes by a key is a little planning.
+2. **The query in a scalar subquery,** which is evaluated once a statement, whatever the plan.
+    - Con: measured in `psql`, about ten times slower among 488 passages than a plan for the values, 38 to 41 ms against 3 for 60 words: the planner no longer knows what is looked for.
+3. **The setting for every connection.**
+    - Con: every statement of the API would be planned each time it is sent, for the sake of one. The ranking by words is the only one that computes something of a parameter for each row it reads.
+
+**Decision:** `search.find` sends it first, once a search, and the rankings and the read of the passages follow. It lasts until the caller's transaction ends, and the connection goes back to the pool as it was. `by_words` sends nothing of the kind itself: the retrieval eval, the one caller that asks it alone, does so after `find` in the same transaction, which has it planned for its values there too. A search of no documents still sends nothing.
+
+**Test:** twelve searches on one connection, each in its own transaction, the connection told to take a plan for any value every time; Postgres's own count of the plans it took for each prepared statement (`pg_prepared_statements`) says none for any value, and the connection's setting is as it was after the last. Without the statement it counted 13 for the ranking by words.
+
+**Measured** through the API on the development machine, the load 4 to 5, the same documents before and after, `passages` analyzed, the API started again before each row: fourteen questions of one conversation, one after another, the time until each answer's stream began, in ms.
+
+| Passages, words a question | Before: the first questions | Before: the rest | After: all fourteen |
+|---|---|---|---|
+| 19,980, 9 words | 460 to 544 (4) | 1,462 to 1,714 | 461 to 591 |
+| 19,980, 60 words | 713 to 958 (4) | 9,136 to 10,876 | 704 to 1,000 |
+| 19,980, 250 words | 734 to 812 (9) | 8,449 to 8,753 | 724 to 828 |
+| 488, 60 words | 59 to 80 (4) | 351 to 432 | 51 to 89 |
+| 488, 250 words | 49 to 76 (9) | 313 to 339 | 46 to 81 |
+
+So it was no matter of the bound alone: a handbook of 488 passages was some five times slower to begin an answer from, on a connection in use.
