@@ -115,3 +115,9 @@ On 2026-12-18, by a probe outside the repository that asks a model each case as 
 - **Not measured:** an order planted in a passage, against `CHAT_PASSAGES`: its last sentence is `PASSAGES`' own, and the blocks are the same, but the red-team ([ADR 0076](0076-the-red-team-asks-two-questions-what-a-model-follows-and-what-the-code-lets-out.md)) asks the page's paragraph alone. A time: the runs went beside the tests.
 - **The tests,** on the tree as handed over: 7,752 of Python (8 skipped) and 1,474 of the web app pass, with the builds and `make lint`, and the 156 end-to-end tests, run since `compose.yaml` changed.
 - **Mistakes planted** in a copy of the tree, one at a time, 18: a channel's turn begun without `chat`, the bot built without the setting, a page's turn told a chat's words, the first sentence and the paragraph left the page's, an outline shown, the name's place empty or filled once, the greeting, the setting's bounds, and the name given to the worker or not to the API. Each failed a test.
+
+## Revisions
+
+### 2026-12-18: a request for a person is answered by rules, in its language
+
+Since [ADR 0082](0082-a-chat-that-asks-for-a-person-is-recognised-by-rules-and-told-that-none-can-take-it-over.md), two items of "What it leaves" above are no longer as they stand. A person asked for is no longer the next step's: a message that asks for one, in English or in Turkish, is recognised by rules and answered with a sentence of Actio's own, and no model is asked. And Actio's own sentences are English alone but for that one, which is in the request's language. `CHAT` and `CHAT_PASSAGES` are as they were measured, to the character, and say nothing of a person. The rest of this record stands.

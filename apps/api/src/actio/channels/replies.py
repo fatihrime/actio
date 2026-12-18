@@ -7,7 +7,12 @@ beside each other, each in a task of its own that ends when its chat has nothing
 (`Replies.take_up`).
 
 A text is a question, but for two commands, `/start`, which is greeted, and `/new`, which
-lets go of the chat's conversation; neither asks a model. A question is counted against
+lets go of the chat's conversation, and but for a request for a person in the assistant's
+place, in English or in Turkish, as the rules of `actio.channels.person` recognise one:
+it is answered with a sentence of Actio's own, in its language, that nobody can take the
+chat over (`NO_PERSON`), and the chat keeps when it first asked (`inbox.person_asked`,
+ADR 0082). None of the three asks a model or is counted against the pace, and the chat's
+next messages are answered as before. A question is counted against
 its guest's pace, as the page's are (`TURNS_USER`), and begun as the page's are, through
 `actio.chat.starting`: the default model, no thinking, no tools, and no title, and
 answered from the installation's knowledge base, where it has one (ADR 0080). Its model
@@ -65,7 +70,7 @@ from sqlalchemy.exc import TimeoutError as NoConnectionError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from actio.catalog import Catalog
-from actio.channels import drawing, inbox
+from actio.channels import drawing, inbox, person
 from actio.channels.inbox import Waiting
 from actio.channels.models import Channel
 from actio.chat import answering, context, starting, tree, turns
@@ -133,6 +138,21 @@ for, the name in the place of `{name}` (`greeting`)."""
 
 NEW_CONVERSATION = "Your next message starts a new conversation."
 """What `/new` is answered with."""
+
+NO_PERSON: dict[person.Language, str] = {
+    "en": (
+        "I can't pass this chat on to a person: I'm an AI assistant, and nobody else answers"
+        " here. I'll go on answering your questions as well as I can."
+    ),
+    "tr": (
+        "Bu sohbeti bir kişiye aktaramıyorum: ben bir yapay zekâ asistanıyım ve burada benden"
+        " başka kimse yanıt vermiyor. Sorularınızı elimden geldiğince yanıtlamaya devam"
+        " edeceğim."
+    ),
+}
+"""What a message that asks for a person in the assistant's place is answered with, in
+the language it asked in (`person.asked_for`, ADR 0082): that nobody can take the chat
+over, and that the bot goes on answering. It promises nothing more."""
 
 UNREADABLE = "Only text can be read for now: write your question as a message."
 """What a photo, a voice note, or anything but text is answered with."""
@@ -459,7 +479,7 @@ class Replies:
 
     async def _said_to(self, waiting: Waiting) -> list[Said] | None:
         """What the message is answered with: `None` while it waits, the process
-        stopping."""
+        stopping. A command first, then a request for a person, then a question."""
         if waiting.text is None:
             return [UNREADABLE]
         command = _COMMAND.match(waiting.text)
@@ -470,6 +490,15 @@ class Replies:
                 await inbox.let_go(db, waiting.chat_id)
                 await db.commit()
             return [NEW_CONVERSATION]
+        language = person.asked_for(waiting.text)
+        if language is not None:
+            # No model, no turn and no pace: the chat keeps when it first asked, and its
+            # conversation is left as it was (ADR 0082).
+            async with self._database() as db:
+                await inbox.person_asked(db, waiting.chat_id, now=self._clock())
+                await db.commit()
+            logger.info("chat %s: a person was asked for", waiting.chat_id)
+            return [NO_PERSON[language]]
         return await self._asked(waiting)
 
     async def _asked(self, waiting: Waiting) -> list[Said] | None:

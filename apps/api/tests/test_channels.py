@@ -1,6 +1,7 @@
 """A channel's parts that need no channel: an answer cut into the parts a channel takes,
-what a turn that ended is answered with, the greeting, the number of an answer's drafts,
-and the inbox, against a real Postgres, with the guest a chat is and the guests' sweep.
+what a turn that ended is answered with, the greeting, the sentence a request for a
+person is answered with, the number of an answer's drafts, and the inbox, against a real
+Postgres, with the guest a chat is, the guests' sweep, and when a chat asked for a person.
 The whole of it, through the app and a stand-in for Telegram, is in
 `test_channels_api.py`."""
 
@@ -22,6 +23,7 @@ from actio.channels.replies import (
     BROKE_OFF,
     GREETING,
     GREETING_FOR,
+    NO_PERSON,
     NO_WORDS,
     START_ANEW,
     STOPPED,
@@ -152,6 +154,22 @@ def test_the_greeting_names_whom_the_installation_answers_for_and_otherwise_is_a
     assert greeting("A{b}c {name}") == GREETING_FOR.replace("{name}", "A{b}c {name}")
     assert "{name}" in GREETING_FOR
     assert greeting(None) == greeting("") == GREETING
+
+
+def test_a_request_for_a_person_is_answered_that_none_can_take_the_chat_over() -> None:
+    """In the language it asked in, to the character (ADR 0082): that the chat can't be
+    passed on, and that the bot goes on answering. It promises nothing more."""
+    assert NO_PERSON == {
+        "en": (
+            "I can't pass this chat on to a person: I'm an AI assistant, and nobody else"
+            " answers here. I'll go on answering your questions as well as I can."
+        ),
+        "tr": (
+            "Bu sohbeti bir kişiye aktaramıyorum: ben bir yapay zekâ asistanıyım ve burada"
+            " benden başka kimse yanıt vermiyor. Sorularınızı elimden geldiğince yanıtlamaya"
+            " devam edeceğim."
+        ),
+    }
 
 
 @given(message_id=st.uuids())
@@ -292,6 +310,30 @@ async def test_a_new_chat_past_the_new_guests_limit_keeps_nothing(db: AsyncSessi
     await db.rollback()
 
     assert (await count(db, ChannelChat), await count(db, User)) == (0, 0)
+
+
+async def person_asked_at(db: AsyncSession, chat_id: uuid.UUID) -> datetime | None:
+    found = await db.scalar(select(ChannelChat.person_asked_at).where(ChannelChat.id == chat_id))
+    await db.commit()
+    return found
+
+
+async def test_a_chat_keeps_when_it_first_asked_for_a_person_and_another_chat_is_left_alone(
+    db: AsyncSession,
+) -> None:
+    """Empty until it asks (ADR 0082); a later request keeps the first's time; another
+    chat's row is as it was."""
+    asking = await taken_in(db, incoming("1"))
+    other = await taken_in(db, incoming("1", chat="5310948227"))
+    assert await person_asked_at(db, asking) is None
+
+    await inbox.person_asked(db, asking, now=NOON)
+    await db.commit()
+    await inbox.person_asked(db, asking, now=NOON + timedelta(hours=1))
+    await db.commit()
+
+    assert await person_asked_at(db, asking) == NOON
+    assert await person_asked_at(db, other) is None
 
 
 # --- The guest and the guests' sweep ------------------------------------------------

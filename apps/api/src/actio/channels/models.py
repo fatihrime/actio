@@ -26,7 +26,8 @@ Kind = Literal["text", "unreadable"]
 
 class ChannelChat(Base):
     """A chat on a channel, such as a private chat with the installation's Telegram bot:
-    a guest account of its own, and the conversation its questions go to.
+    a guest account of its own, the conversation its questions go to, and when it first
+    asked for a person.
 
     It goes with its account, which the guests' sweep deletes once the chat has been
     silent for `inbox.KEPT_FOR`, with its conversations."""
@@ -54,6 +55,11 @@ class ChannelChat(Base):
     """The conversation its next question goes to. Empty until its first question, and
     after `/new`."""
     created_at: Mapped[datetime]
+    person_asked_at: Mapped[datetime | None]
+    """When the chat first asked for a person in the assistant's place, as
+    `actio.channels.person` recognises a request: empty until it does, and kept as it was
+    at the next. Nothing reads it yet: the inbox, where a person takes a chat over, will
+    (ADR 0082)."""
 
 
 class ChannelMessage(Base):

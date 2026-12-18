@@ -12,6 +12,9 @@ times the channel delivers it (`take_in`). Its id is its question's message's id
 It then waits, in the order it came in, until it is answered and settled
 (`next_waiting`, `settle`).
 
+A chat that asks for a person keeps when it first did (`person_asked`, ADR 0082), which
+a later request leaves as it was; nothing reads it yet.
+
 Of the guests' sweep: `take_in` holds the guest's row while it keeps it
 (`sessions.keep_guest`), and the sweep takes its batch `FOR UPDATE SKIP LOCKED` and
 deletes it in the same transaction. A sweep that holds the row first is waited for, and
@@ -212,6 +215,16 @@ async def let_go(db: AsyncSession, chat_id: uuid.UUID) -> None:
     long as its guest is."""
     await db.execute(
         update(ChannelChat).where(ChannelChat.id == chat_id).values(conversation_id=None)
+    )
+
+
+async def person_asked(db: AsyncSession, chat_id: uuid.UUID, *, now: datetime) -> None:
+    """The chat asked for a person, at `now`: kept as the time it first did, so that a
+    later request keeps the first's."""
+    await db.execute(
+        update(ChannelChat)
+        .where(ChannelChat.id == chat_id, ChannelChat.person_asked_at.is_(None))
+        .values(person_asked_at=now)
     )
 
 

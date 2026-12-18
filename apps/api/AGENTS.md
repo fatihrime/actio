@@ -17,7 +17,7 @@ The files, and what the rules in each are about:
 - `plans-and-limits.md`: the files in `config/`, the limit on how often something is tried (`Limits`), and how a script that counts in Valkey is tested, the usage a settle couldn't count, counted again, the hourly comparison of the usage counters with the ledger, and which plan an account has.
 - `proxy.md`: what the proxy does on the API's routes: a body too large, its own 502, what it compresses, a connection nothing is asked on, and the paths it never sends the API, `/metrics` among them.
 - `documents.md`: documents: the upload, whose body is the file itself and whose name is a header, its order and its bound in three places, a file's kind and its name, the count under the account's row, no database connection while a body is read, and the bytes, which one function reads; a document's state, the job that reads it, the reading in a process of its own, and the passages; the job that embeds them, what is embedded, and a passage's vector and words; the documents a question brings, a turn's search of its branch's, and what its model is shown of them; the turn's record of the passages shown, and the documents a conversation's read says each question brought; one passage, read with its text; a document's end, with its last conversation or an hour after an upload no question brought; and the installation's knowledge base, which a channel's chats are answered from.
-- `channels.md`: the channels: the Telegram bot in the API's process and its token, its client, a message taken in before it is confirmed, the guest a chat is, a chat's messages answered, with what is sent back, an answer's Markdown, drawn, an answer shown while it is written, with its Stop, and what a channel's model is told.
+- `channels.md`: the channels: the Telegram bot in the API's process and its token, its client, a message taken in before it is confirmed, the guest a chat is, a chat's messages answered, with what is sent back, an answer's Markdown, drawn, an answer shown while it is written, with its Stop, what a channel's model is told, and a chat that asks for a person.
 - `web.md`: what Actio reads from the web: the one fetcher, which connects only to public addresses, what it refuses and in which order, how it asks a hop, its bounds and its errors; the tool that reads a page, with its text; the tool that searches the web, through the installation's SearXNG; and what a model was given, the only addresses read once the web was read.
 
 ## Conventions
@@ -142,4 +142,5 @@ The files, and what the rules in each are about:
   - an answer's Markdown is drawn by `actio.channels.drawing` alone … **More in `channels.md`**;
   - an answer is shown in its chat while it is written, as drafts, and their Stop stops its turn … **More in `channels.md`**;
   - the installation's knowledge base is documents of no account … **More in `documents.md`**;
-  - what a channel's model is told is its own … **More in `channels.md`**.
+  - what a channel's model is told is its own … **More in `channels.md`**;
+  - a chat's message that asks for a person is recognised by rules, never a model … **More in `channels.md`**.
