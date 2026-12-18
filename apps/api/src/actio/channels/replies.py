@@ -1,0 +1,662 @@
+"""Answering a channel's chats: each waiting message a question put to the models, and
+what is sent back (ADR 0077).
+
+A chat's messages are answered one at a time, in the order they came in; different chats
+beside each other, each in a task of its own that ends when its chat has nothing waiting
+(`Replies.wake`). At the start, every chat with a waiting message is taken up
+(`Replies.take_up`).
+
+A text is a question, but for two commands, `/start`, which is greeted, and `/new`, which
+lets go of the chat's conversation; neither asks a model. A question is counted against
+its guest's pace, as the page's are (`TURNS_USER`), and begun as the page's are, through
+`actio.chat.starting`: the default model, no thinking, no tools, and no title. Its parent
+is the answer its chat's conversation ends at. It runs in the app's `TurnRunner`, so that
+a stop halts it and the shutdown waits for it, and nothing of it goes to the stream of
+events the page reads along with: nobody follows it there. While it runs, the channel
+shows that an answer is being written (`Sender.typing`).
+
+What is sent back is the text of what was recorded, never the reasoning, cut into parts
+the channel takes (`cut`); a refusal's sentence, the very one the page shows
+(`actio.chat.starting`); a failed turn's explanation after what it wrote. Only once the
+last part was sent is the message settled: a crash between the two sends the answer
+again, which is the price of losing none, since a channel such as Telegram has no key
+against a message sent twice.
+
+A waiting message that was asked already, by a process that stopped or died, is answered
+from its record (`_asked`): a turn that ended is sent as it was recorded; one interrupted
+is asked again once, and sent as it is when that was interrupted too; one still running,
+its process gone, is waited for until it is given up on.
+
+Valkey or Postgres away: the message waits, and is tried again after a pause, a few
+times, then at the chat's next message, one that came meanwhile included, or when its
+channel takes the waiting chats up again (`Replies.take_up`), at the next start at the
+latest. A send that fails for now is the same; one the channel refuses, a blocked bot's,
+settles the message with a line in the log. The log says ids of ours, kinds and numbers:
+never a text, a person's name, the chat's id on the channel or an error's text.
+"""
+
+import asyncio
+import logging
+import math
+import re
+import uuid
+from collections.abc import Callable, Coroutine, Sequence
+from contextlib import suppress
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any, Literal, Protocol
+
+from sqlalchemy import func, select
+from sqlalchemy.exc import InterfaceError, OperationalError
+from sqlalchemy.exc import TimeoutError as NoConnectionError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from actio.catalog import Catalog
+from actio.channels import inbox
+from actio.channels.inbox import Waiting
+from actio.channels.models import Channel
+from actio.chat import answering, starting, tree, turns
+from actio.chat.answering import COUNTED, EXPLANATIONS, Ended, Halt
+from actio.chat.models import Message, Turn
+from actio.chat.parts import Part, TextPart
+from actio.chat.running import TurnRunner
+from actio.chat.tools import Toolbox
+from actio.core.budget import Budgets
+from actio.core.rate_limit import TURNS_USER, LimiterUnavailableError, Rate, RateLimiter, Take
+from actio.usage.limits import Account, LimitReachedError, UsageLimits, UsageUnavailableError
+
+logger = logging.getLogger(__name__)
+
+PART_AT_MOST = 4096
+"""The longest part of an answer sent as one message, in UTF-16 code units: Telegram's
+bound, which its documentation counts in characters, taken on the safe side."""
+
+TYPING_EVERY_S = 4.0
+"""How often the channel is told that an answer is being written: Telegram shows it for
+5 seconds or less."""
+
+AGAIN_AFTER_S = (1.0, 2.0, 5.0, 15.0, 30.0, 60.0)
+"""The pauses before a message is tried again, when a send failed for now or Valkey or
+Postgres was away; after the last, it waits for its chat's next message or the next
+start."""
+
+LOOKED_AGAIN_AFTER = turns.STALE_AFTER
+"""How long a question that is still being answered by a process that is gone is waited
+for, before it is looked at again: by then it has been given up on."""
+
+LOOKS_AT_MOST = 5
+"""How many times a message is looked at again before it is settled with Actio's own
+error: a conversation that changed under it, or a turn given up on meanwhile."""
+
+LAST_SENDS_S = 2.0
+"""How long the chats' tasks are given to end at the shutdown, once the turns are
+recorded: one cut short leaves its message waiting, and the next start sends it."""
+
+GREETING = (
+    "Hello! I answer your messages with the models of this Actio installation: write a"
+    " question, and I'll reply. Send /new to start a new conversation. Your messages are"
+    f" kept for up to {inbox.KEPT_FOR.days} days after the last one."
+)
+"""What `/start` is answered with."""
+
+NEW_CONVERSATION = "Your next message starts a new conversation."
+"""What `/new` is answered with."""
+
+UNREADABLE = "Only text can be read for now: write your question as a message."
+"""What a photo, a voice note, or anything but text is answered with."""
+
+NO_WORDS = "The model answered with no words."
+"""What a completed turn that wrote no text is answered with."""
+
+BROKE_OFF = "The answer broke off before it was finished."
+"""Said after what was written of a turn that was interrupted twice, or stopped."""
+
+START_ANEW = "Send /new to start a new conversation."
+"""Said after the explanation of a conversation too long for its model."""
+
+_COMMAND = re.compile(r"\s*/(start|new)(?:@[A-Za-z0-9_]+)?(?:\s|$)")
+"""A command: `/start` or `/new`, also as `/new@botname`, with or without what follows."""
+
+_EMPTY_LINE = re.compile(r"\n[^\S\n]*\n")
+
+DATABASE_AWAY = (OperationalError, InterfaceError, NoConnectionError, OSError)
+"""What is raised while Postgres is away: never every error of a statement, since one it
+refused comes back each time, and would hold up its chat, or every chat, for good."""
+
+_FOR_NOW = (*DATABASE_AWAY, LimiterUnavailableError, UsageUnavailableError)
+"""What keeps a message from being answered for now: Postgres or Valkey away."""
+
+
+async def pause(seconds: float) -> None:
+    """How the channels wait, whatever they wait for: a test hands in its own, and no
+    test sleeps through a wait."""
+    await asyncio.sleep(seconds)
+
+
+class NotSentError(Exception):
+    """A text the channel didn't take: `wait`, it said to wait that long (`after`);
+    `for_now`, it couldn't be reached or failed; `refused`, it won't take it, as from a
+    bot a person blocked. Its text is the kind alone."""
+
+    def __init__(
+        self,
+        why: Literal["wait", "for_now", "refused"],
+        *,
+        after: timedelta | None = None,
+        status: int | None = None,
+    ) -> None:
+        super().__init__(why)
+        self.why = why
+        self.after = after
+        self.status = status
+        """The channel's status, where it answered one: for the log."""
+
+
+class Sender(Protocol):
+    """How a channel is sent a text, and told that an answer is being written."""
+
+    async def send(self, chat: str, text: str) -> None:
+        """Send `text` to the chat `chat`, by its id on the channel. Raises
+        `NotSentError`."""
+        ...
+
+    async def typing(self, chat: str) -> None:
+        """Show in the chat that an answer is being written. Raises `NotSentError`."""
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class _Asked:
+    """What a question asked already left: its last turn, and how many it had."""
+
+    conversation_id: uuid.UUID
+    status: str
+    error: str | None
+    credits: int | None
+    parts: list[Part]
+    turns: int
+
+
+_AGAIN: Literal["again"] = "again"
+"""The message is looked at again: the conversation changed under its turn's start."""
+
+
+class Replies:
+    """Answers the chats of the installation's `account` on `channel`, through
+    `sender`. See the module."""
+
+    def __init__(
+        self,
+        sender: Sender,
+        *,
+        channel: Channel,
+        account: str,
+        database: async_sessionmaker[AsyncSession],
+        catalog: Catalog,
+        usage: UsageLimits,
+        budgets: Budgets,
+        limiter: RateLimiter,
+        pace: Rate,
+        runner: TurnRunner,
+        clock: Callable[[], datetime],
+        new_id: Callable[[], uuid.UUID],
+    ) -> None:
+        self._sender = sender
+        self._channel = channel
+        self._account = account
+        self._database = database
+        self._catalog = catalog
+        self._usage = usage
+        self._budgets = budgets
+        self._limiter = limiter
+        self._pace = pace
+        self._runner = runner
+        self._clock = clock
+        self._new_id = new_id
+        self._chats: dict[uuid.UUID, asyncio.Task[None]] = {}
+        self._woken: set[uuid.UUID] = set()
+        self._stopping = False
+
+    def wake(self, chat_id: uuid.UUID) -> None:
+        """A message of the chat waits: answer it, after those before it."""
+        if self._stopping:
+            return
+        self._woken.add(chat_id)
+        if chat_id not in self._chats:
+            self._chats[chat_id] = asyncio.create_task(self._chat(chat_id), name=f"chat-{chat_id}")
+
+    async def take_up(self) -> None:
+        """Wake every chat that has a message waiting. Raises what Postgres raises."""
+        async with self._database() as db:
+            chats = await inbox.waiting_chats(db, channel=self._channel, account=self._account)
+            await db.commit()
+        for chat_id in chats:
+            self.wake(chat_id)
+
+    def stop(self) -> None:
+        """No new turn is begun: the process is stopping."""
+        self._stopping = True
+
+    def _told_to_stop(self) -> bool:
+        """Asked anew each time: the process may be told while a turn is begun, or runs."""
+        return self._stopping
+
+    async def ended(self) -> None:
+        """At the shutdown, once the turns are recorded: give the chats' tasks
+        `LAST_SENDS_S` to end, and end the others."""
+        self.stop()
+        tasks = set(self._chats.values())
+        if not tasks:
+            return
+        _, left = await asyncio.wait(tasks, timeout=LAST_SENDS_S)
+        for task in left:
+            task.cancel()
+        await asyncio.gather(*left, return_exceptions=True)
+
+    async def _chat(self, chat_id: uuid.UUID) -> None:
+        """Answer the chat's waiting messages, in their order, until none is left."""
+        pauses = iter(AGAIN_AFTER_S)
+        try:
+            while not self._stopping:
+                self._woken.discard(chat_id)
+                try:
+                    async with self._database() as db:
+                        waiting = await inbox.next_waiting(db, chat_id)
+                        await db.commit()
+                    if waiting is None:
+                        # Woken while it looked: a message came in meanwhile.
+                        if chat_id in self._woken:
+                            continue
+                        return
+                    if not await self._answer(waiting):
+                        # A message that came while this one was tried is its chat's next,
+                        # whose wake started no task: both are taken up now.
+                        if chat_id in self._woken:
+                            continue
+                        return
+                except _FOR_NOW as error:
+                    wait = next(pauses, None)
+                    logger.warning(
+                        "chat %s: its messages can't be answered for now (%s): %s",
+                        chat_id,
+                        type(error).__name__,
+                        "tried again after a pause" if wait is not None else "they wait",
+                    )
+                    if wait is not None:
+                        await pause(wait)
+                    elif chat_id in self._woken:  # as above: a message came meanwhile
+                        pauses = iter(AGAIN_AFTER_S)
+                    else:
+                        return
+                else:
+                    pauses = iter(AGAIN_AFTER_S)
+        # What `_answer` can't answer with Actio's own error: a statement refused where the
+        # chat is read, or a message settled. Its kind and its line, never its text, which
+        # asyncio would write with its trace.
+        except Exception as error:  # noqa: BLE001 - the reason is the comment above
+            logger.error(
+                "chat %s: answering it ended on an error nobody expected: %s: its messages wait",
+                chat_id,
+                raised(error),
+            )
+        finally:
+            self._chats.pop(chat_id, None)
+
+    async def _answer(self, waiting: Waiting) -> bool:
+        """Answer one message, and settle it once its answer was sent: whether to go on
+        with the chat's next one. Raises the errors of a Postgres or a Valkey away."""
+        try:
+            said = await self._said_to(waiting)
+        except _FOR_NOW:
+            raise
+        # Actio's own: the message is settled with its error, so that one that keeps
+        # failing doesn't hold up the chat. Its kind and its line, never its text.
+        except Exception as error:  # noqa: BLE001 - the reason is the comment above
+            logger.warning(
+                "message %s: it failed on an error nobody expected: %s", waiting.id, raised(error)
+            )
+            said = [EXPLANATIONS["internal_error"]]
+        if said is None:
+            return False
+        return await self._reply(waiting, said)
+
+    async def _said_to(self, waiting: Waiting) -> list[str] | None:
+        """What the message is answered with: `None` while it waits, the process
+        stopping."""
+        if waiting.text is None:
+            return [UNREADABLE]
+        command = _COMMAND.match(waiting.text)
+        if command is not None and command[1] == "start":
+            return [GREETING]
+        if command is not None:
+            async with self._database() as db:
+                await inbox.let_go(db, waiting.chat_id)
+                await db.commit()
+            return [NEW_CONVERSATION]
+        return await self._asked(waiting)
+
+    async def _asked(self, waiting: Waiting) -> list[str] | None:
+        """The answer to the question of `waiting`, asked now, or from its record when it
+        was asked already: `None` when the process is stopping, or its turn was
+        interrupted by it, and the message waits."""
+        for look in range(LOOKS_AT_MOST):
+            if self._stopping:
+                return None
+            async with self._database() as db:
+                before = await _asked_before(db, waiting.id)
+                await db.commit()
+            if before is None:
+                said = await self._turn(waiting, None, counted=look > 0)
+            elif before.status == "running":
+                # Its process is gone, or the turn would be this process's: it is given
+                # up on once it has been silent for long enough.
+                await pause(LOOKED_AGAIN_AFTER.total_seconds())
+                async with self._database() as db:
+                    await turns.give_up_on_stale(db, before.conversation_id, now=self._clock())
+                    await db.commit()
+                continue
+            elif before.status == "interrupted" and before.turns == 1:
+                said = await self._turn(waiting, before, counted=True)
+            else:
+                return said_of(before.status, before.error, before.credits, before.parts)
+            if said != _AGAIN:
+                return said
+        return [EXPLANATIONS["internal_error"]]
+
+    async def _turn(
+        self, waiting: Waiting, before: _Asked | None, *, counted: bool
+    ) -> list[str] | Literal["again"] | None:
+        """Ask the question of `waiting` now: a new one, or, `before`, once more. Its pace
+        is counted first, unless it was `counted` already: a person sent it once, however
+        often it is looked at. What it is answered with, `_AGAIN` when the conversation
+        changed under the turn's start, or `None` when the process is stopping, before the
+        turn began or while it ran."""
+        assert waiting.text is not None  # noqa: S101 - a question is a text
+        now = self._clock()
+        if not counted:
+            charged = await self._limiter.charge(
+                Take(TURNS_USER, str(waiting.user_id), self._pace), now=now
+            )
+            if charged.wait:
+                return [starting.too_fast(math.ceil(charged.wait.total_seconds()))]
+        account = Account(waiting.user_id, is_guest=True, own_plan=None)
+        async with self._database() as db:
+            question: starting.NewQuestion | starting.AnswerAgain
+            if before is None:
+                held = await inbox.conversation_of(db, waiting.chat_id)
+                parent = None if held is None else await inbox.follows(db, held)
+                conversation_id = held if held is not None else self._new_id()
+                question = starting.NewQuestion(waiting.id, [TextPart(text=waiting.text)], parent)
+            else:
+                conversation_id = before.conversation_id
+                question = starting.AnswerAgain(waiting.id)
+            try:
+                started = await starting.begin(
+                    db,
+                    account,
+                    conversation_id,
+                    question,
+                    model=None,
+                    thinking=False,
+                    tools=False,
+                    now=now,
+                    catalog=self._catalog,
+                    usage=self._usage,
+                    budgets=self._budgets,
+                    toolbox=Toolbox(),
+                    new_id=self._new_id,
+                    with_title=False,
+                )
+            except turns.StillAnsweringError:
+                # A turn of a process that is gone: given up on once silent long enough.
+                await db.rollback()
+                await pause(LOOKED_AGAIN_AFTER.total_seconds())
+                return _AGAIN
+            except (
+                turns.AlreadyAskedError,
+                turns.NoSuchConversationError,
+                tree.NoSuchMessageError,
+                tree.OutOfTurnError,
+            ):
+                return _AGAIN
+            except starting.NoModelReadyError as error:
+                return [starting.NOT_READY.get(error.state, EXPLANATIONS["model_unavailable"])]
+            except starting.NotSearchedHereError:
+                return [starting.NOT_SEARCHED_HERE]
+            except starting.CantBeSearchedError:
+                return [starting.CANT_BE_SEARCHED]
+            except turns.TooManyAnswersError as error:
+                return [starting.too_many_answers(error.running, error.at_once)]
+            except starting.NoBudgetError as error:
+                return [starting.no_budget(error.title, error.seconds)]
+            except LimitReachedError as reached:
+                return [starting.limit_reached(reached, now)]
+            if self._told_to_stop():
+                # Told to stop while it was begun: nothing of it is kept, and it waits.
+                await self._usage.release(started.reserved, now=now)
+                return None
+            try:
+                if before is None:
+                    await inbox.hold_on_to(db, waiting.chat_id, started.begun.conversation.id)
+                await db.commit()
+            except BaseException:
+                await self._usage.release(started.reserved, now=now)  # it never started
+                raise
+        started.say_how_asked()
+        ended = await self._run(started, waiting.chat)
+        if ended.recorded != "recorded" or ended.ending.status == "interrupted":
+            # Interrupted by a stop, the message waits for the next start. Given up on
+            # meanwhile, or gone with its conversation, it is looked at again.
+            return None if self._told_to_stop() else _AGAIN
+        return said_of(ended.ending.status, ended.ending.error, ended.credits, ended.ending.parts)
+
+    async def _run(self, started: starting.Started, chat: str) -> Ended:
+        """Run the turn in the app's runner, saying all the while that an answer is being
+        written, and wait until it is recorded."""
+        outcome: asyncio.Future[Ended] = asyncio.get_running_loop().create_future()
+        self._runner.start(
+            started.begun.turn.id, _answered(started, outcome, self._database, self._clock)
+        )
+        typing = asyncio.create_task(self._typing(chat, outcome))
+        try:
+            return await outcome
+        finally:
+            typing.cancel()
+            await asyncio.gather(typing, return_exceptions=True)
+
+    async def _typing(self, chat: str, outcome: asyncio.Future[Ended]) -> None:
+        """Every `TYPING_EVERY_S`, until the turn is recorded: a failure of it is
+        nothing."""
+        while not outcome.done():
+            with suppress(NotSentError):
+                await self._sender.typing(chat)
+            await asyncio.wait({outcome}, timeout=TYPING_EVERY_S)
+
+    async def _reply(self, waiting: Waiting, said: Sequence[str]) -> bool:
+        """Send `said` to the chat, cut into parts, and settle the message once the last
+        was sent, or refused: whether to go on with the chat's next message."""
+        for part in cut("\n\n".join(text for text in said if text.strip())):
+            sent = await self._send(waiting.chat, part)
+            if sent == "not_now":
+                logger.warning(
+                    "message %s: its answer couldn't be sent for now: it waits for its"
+                    " chat's next message, or the next start",
+                    waiting.id,
+                )
+                return False
+            if sent != "sent":
+                logger.warning(
+                    "message %s: the channel refused its answer (%s): it is settled",
+                    waiting.id,
+                    sent,
+                )
+                break
+        async with self._database() as db:
+            await inbox.settle(db, waiting.id, now=self._clock())
+            await db.commit()
+        return True
+
+    async def _send(self, chat: str, text: str) -> str:
+        """Send one part: `sent`, `not_now` once `AGAIN_AFTER_S` were waited out, or the
+        status the channel refused it with. A channel that says to wait is waited for,
+        and sent the part again."""
+        pauses = iter(AGAIN_AFTER_S)
+        while True:
+            try:
+                await self._sender.send(chat, text)
+            except NotSentError as error:
+                if error.why == "wait" and error.after is not None:
+                    await pause(error.after.total_seconds())
+                    continue
+                if error.why == "refused":
+                    return f"status {error.status}"
+                wait = next(pauses, None)
+                if wait is None:
+                    return "not_now"
+                await pause(wait)
+            else:
+                return "sent"
+
+
+def _answered(
+    started: starting.Started,
+    outcome: asyncio.Future[Ended],
+    database: async_sessionmaker[AsyncSession],
+    clock: Callable[[], datetime],
+) -> Callable[[Halt], Coroutine[Any, Any, None]]:
+    """The work the runner runs: the turn answered, and how it ended handed to
+    `outcome`, a mistake of Actio's own too, which the chat's task says. A cancellation
+    from outside cancels `outcome`."""
+
+    async def nothing(step: answering.Step) -> None:
+        """Nobody reads along with a channel's turn."""
+
+    async def work(halt: Halt) -> None:
+        try:
+            ended = await started.answer(
+                emit=nothing, halt=halt, clock=clock, open_session=database
+            )
+        except Exception as error:  # noqa: BLE001 - handed to the chat's task, which says it
+            if not outcome.done():
+                outcome.set_exception(error)
+        else:
+            if not outcome.done():
+                outcome.set_result(ended)
+        finally:
+            if not outcome.done():
+                outcome.cancel()
+
+    return work
+
+
+async def _asked_before(db: AsyncSession, question_id: uuid.UUID) -> _Asked | None:
+    """What the question `question_id` left when it was asked already: `None` when it
+    wasn't, or its conversation is gone."""
+    conversation_id = await db.scalar(
+        select(Message.conversation_id).where(Message.id == question_id)
+    )
+    if conversation_id is None:
+        return None
+    last = await db.scalar(
+        select(Turn)
+        .where(Turn.conversation_id == conversation_id, Turn.question_id == question_id)
+        .order_by(Turn.created_at.desc(), Turn.id.desc())
+        .limit(1)
+        .execution_options(populate_existing=True)
+    )
+    if last is None:
+        return None
+    asked = await db.scalar(
+        select(func.count())
+        .select_from(Turn)
+        .where(Turn.conversation_id == conversation_id, Turn.question_id == question_id)
+    )
+    parts = await turns.answer_of(db, last)
+    return _Asked(conversation_id, last.status, last.error, last.credits, parts or [], asked or 0)
+
+
+def said_of(
+    status: str, error: str | None, credits: int | None, parts: Sequence[Part]
+) -> list[str]:
+    """What a turn that ended is answered with, as the page says it: what it wrote, its
+    text alone, and for a turn that failed its explanation, with `COUNTED` where it cost
+    something, and for a conversation too long for its model, that `/new` starts another.
+    A completed turn that wrote no text says so; one interrupted, or stopped, that it
+    broke off."""
+    words = "\n\n".join(
+        part.text for part in parts if isinstance(part, TextPart) and part.text.strip()
+    )
+    if status == "completed":
+        return [words or NO_WORDS]
+    if status == "failed":
+        explanation = EXPLANATIONS.get(error or "internal_error", EXPLANATIONS["internal_error"])
+        if credits:
+            explanation = f"{explanation} {COUNTED}"
+        if error == "context_overflow":
+            explanation = f"{explanation} {START_ANEW}"
+        return [words, explanation]
+    return [words, BROKE_OFF]
+
+
+def units(text: str) -> int:
+    """How long `text` is in UTF-16 code units, as the channel counts it: a character
+    outside the Basic Multilingual Plane, an emoji's, is two."""
+    return len(text.encode("utf-16-le", "surrogatepass")) // 2
+
+
+def cut(text: str, at_most: int = PART_AT_MOST) -> list[str]:
+    """`text` cut into parts of at most `at_most` UTF-16 code units each: at the last
+    empty line, else at the last line's end, else at the last white space, each only
+    where it leaves a part at least half full, so that no line is sent alone before a
+    long word, else between two characters, never inside a surrogate pair. The white space
+    at a cut is left out, and so is that at either end: nothing else is lost, and no part
+    is empty or blank."""
+    parts: list[str] = []
+    rest = text.strip()
+    while rest:
+        if units(rest) <= at_most:
+            parts.append(rest)
+            break
+        window = rest[: _fits(rest, at_most)]
+        at = _cut_at(window, at_most // 2)
+        parts.append(rest[:at].rstrip())
+        rest = rest[at:].lstrip()
+    return parts
+
+
+def _fits(text: str, at_most: int) -> int:
+    """How many characters of `text`, from its start, are `at_most` code units or fewer."""
+    counted = 0
+    for at, character in enumerate(text):
+        counted += 2 if ord(character) > 0xFFFF else 1
+        if counted > at_most:
+            return at
+    return len(text)
+
+
+def _cut_at(window: str, half: int) -> int:
+    """Where `window`, the most of a text that fits a part, is cut: the last empty line,
+    line's end or white space of it that leaves a part of `half` code units or more, in
+    that order, and else its end."""
+    found = [match.start() for match in _EMPTY_LINE.finditer(window)]
+    candidates = [
+        found[-1] if found else -1,
+        window.rfind("\n"),
+        max((at for at, character in enumerate(window) if character.isspace()), default=-1),
+    ]
+    for at in candidates:
+        if at > 0 and units(window[:at].rstrip()) >= half:
+            return at
+    return len(window)
+
+
+def raised(error: BaseException) -> str:
+    """The kind of `error` and the line that raised it, as `KeyError at replies.py:200`:
+    what the code says of it, and nothing of its text."""
+    kind, trace = type(error).__qualname__, error.__traceback__
+    if trace is None:
+        return kind
+    while trace.tb_next is not None:
+        trace = trace.tb_next
+    return f"{kind} at {Path(trace.tb_frame.f_code.co_filename).name}:{trace.tb_lineno}"

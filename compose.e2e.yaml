@@ -85,6 +85,9 @@ services:
       ACTIO_LIMIT_TURNS_PER_USER: 100000/hour
       # Not raised: password attempts per email address. Each test makes up its own
       # address, and the few attempts it makes are what a person would make.
+      # No bot, whatever the shell or .env holds: a stack that polled with a real token
+      # would take the real bot's messages. deploy/tests/test_compose_policy.py holds it.
+      ACTIO_TELEGRAM_BOT_TOKEN: ""
     volumes: *e2e-config
     depends_on:
       fakellm:

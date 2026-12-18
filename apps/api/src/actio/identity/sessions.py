@@ -14,7 +14,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from sqlalchemy import Select, delete, select
+from sqlalchemy import Select, delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from actio.core.ids import new_id
@@ -70,10 +70,38 @@ async def start_session(db: AsyncSession, user: User, *, now: datetime) -> tuple
 
 async def start_guest_session(db: AsyncSession, *, now: datetime) -> tuple[str, Principal]:
     """Create a guest account with its session. Both end when the guest's day is over."""
-    user = User(id=new_id(), is_guest=True, created_at=now, expires_at=now + GUEST_LIFETIME)
-    db.add(user)
-    await db.flush()  # the account first: the session's row points at it
+    # The account first: the session's row points at it.
+    user = await new_guest(db, now=now, expires_at=now + GUEST_LIFETIME)
     return await start_session(db, user, now=now)
+
+
+async def new_guest(db: AsyncSession, *, now: datetime, expires_at: datetime) -> User:
+    """Create a guest account without a session, which lasts until `expires_at`: for a
+    chat on a channel, which is a guest of its own (`actio.channels`), and whose every
+    message moves its end on (`keep_guest`). The guests' sweep deletes it, with all it
+    owns, once that is past (`delete_expired`)."""
+    user = User(id=new_id(), is_guest=True, created_at=now, expires_at=expires_at)
+    db.add(user)
+    await db.flush()
+    return user
+
+
+async def keep_guest(db: AsyncSession, user_id: uuid.UUID, *, until: datetime) -> bool:
+    """Move the end of the guest `user_id` to `until`, holding its row until the
+    transaction ends: whether it is still there. One whose time is over and that the
+    sweep hasn't taken yet is taken up again.
+
+    One statement, which waits for a sweep that holds the row (`delete_expired` takes its
+    batch `FOR UPDATE SKIP LOCKED` and deletes it in the same transaction): once that has
+    committed, the row is gone, and nothing is changed. And a sweep that comes while this
+    transaction holds the row skips it, and finds it renewed after."""
+    kept = await db.scalar(
+        update(User)
+        .where(User.id == user_id, User.is_guest)
+        .values(expires_at=until)
+        .returning(User.id)
+    )
+    return kept is not None
 
 
 async def authenticate(db: AsyncSession, token: str, *, now: datetime) -> Principal | None:
@@ -117,7 +145,7 @@ async def end_all_sessions(db: AsyncSession, user_id: uuid.UUID) -> None:
 async def delete_expired(
     db: AsyncSession, *, now: datetime, limit: int = SWEEP_BATCH
 ) -> tuple[int, int]:
-    """Delete what nobody can use any more: guests whose day is over, with everything
+    """Delete what nobody can use any more: guests whose time is over, with everything
     they own, and sessions that have expired. Returns how many of each were deleted.
 
     Expired rows already can't be used; this only frees their space. So it works in

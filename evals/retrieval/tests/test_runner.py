@@ -42,8 +42,8 @@ from evals.retrieval.tests.conftest import Committed
 from psycopg import sql
 
 from actio import catalog as catalogs
-from actio.api.turns import _embedded
 from actio.catalog import CatalogFile
+from actio.chat.starting import _embedded
 from actio.chat.turns import QUESTIONS_BEFORE
 from actio_fakellm.app import create_app as create_fake_llm
 from actio_fakellm.app import vector_of
@@ -505,8 +505,8 @@ def test_the_eval_asks_as_a_turns_route_does() -> None:
                 Asked("  Which brakes stop the Osprey?", (), OSPREY_BRAKES),
                 Asked("And which bell does it ring?", before, OSPREY_BELL),
             ):
-                # The route's look gives the question, then those before it, newest
-                # first, as many as it searches with.
+                # The look of a turn's start gives the question, then those before it,
+                # newest first, as many as it searches with.
                 words = [asked.text, *reversed(asked.before)][: 1 + QUESTIONS_BEFORE]
                 route = await _embedded(embedder, words, uuid.uuid4())
                 own, second = searching.texts_of(asked)

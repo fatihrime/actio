@@ -751,8 +751,8 @@ class Tooled:
     longest: int
     """The asked model's longest answer: what each later request holds credits for."""
     new_id: Callable[[], uuid.UUID]
-    """Where each later request's reservation takes its id: the route's maker, so that a
-    test knows it."""
+    """Where each later request's reservation takes its id: the maker the turn was begun
+    with (`actio.chat.starting`), a route's, so that a test knows it."""
     earlier: tuple[str, ...]
     """The addresses the earlier answers of the turn's branch keep of their calls
     (`actio.chat.context.earlier_addresses`): what its model was given beside each request's
@@ -859,8 +859,9 @@ async def answer(
     # Whether the model's failure is one a question's words can bring about, and the turn
     # is counted all the same (`used`).
     counted_though_failed = False
-    # Every request asked, the first one's credits held by the route, and each later
-    # one's here: the beat renews each hold, and the record counts each request.
+    # Every request asked, the first one's credits held where the turn was begun
+    # (`actio.chat.starting`), and each later one's here: the beat renews each hold, and
+    # the record counts each request.
     asked = [_Request(reserved, begun=0)]
     holds = [reserved]
     # The model that answered: the link of the first request's walk that handed something

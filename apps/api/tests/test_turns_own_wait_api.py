@@ -30,12 +30,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from valkey.asyncio import Valkey
 
 import actio.app
-from actio.api.rate_limits import in_words
 from actio.chat.models import Conversation
 from actio.core.budget import Budgets
 from actio.core.ids import new_id
 from actio.core.resources import Resources, open_resources
 from actio.core.settings import Settings
+from actio.core.text import in_words
 from actio_llm import (
     Finish,
     FinishReason,

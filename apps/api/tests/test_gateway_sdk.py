@@ -52,9 +52,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from actio.api import gateway as gateway_routes
 from actio.api.dependencies import get_new_id
 from actio.api.openai_format import reset_after
-from actio.api.rate_limits import in_words
 from actio.app import create_app
 from actio.core.settings import Settings
+from actio.core.text import in_words
 from actio.identity import accounts
 from actio.identity.passwords import Passwords
 from actio_llm import (

@@ -3,8 +3,8 @@ developer gateway's answers say of it in their headers.
 
 `GET /api/usage` answers with the caller's plan and its windows: the session, which
 opens with the first question and lasts some hours, and the week. What a question may
-cost, and when it is refused, is decided where turns start (`actio.api.turns`); this
-only reads.
+cost, and when it is refused, is decided where turns start (`actio.chat.starting`);
+this only reads.
 
 A chat completion, a message and a response say the same of the account whose key asked,
 in headers of Actio's own, the same in every form (`usage_headers`, ADR 0049): each window as it

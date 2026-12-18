@@ -236,8 +236,8 @@ async def _apart(
 def _account(user: str) -> uuid.UUID | None:
     """The account whose counters these are, by the id the engine keeps them under: the
     text of a UUID, as the API writes it. `None` for anything else. Whether an account
-    of that id still exists is not asked: a guest's is deleted after a day, and its rows
-    of the ledger and its counters stay."""
+    of that id still exists is not asked: a guest's is deleted once its time is over,
+    and its rows of the ledger and its counters stay."""
     try:
         user_id = uuid.UUID(user)
     except ValueError:

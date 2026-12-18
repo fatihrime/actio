@@ -32,7 +32,10 @@ from fastapi import Depends, Request
 
 from actio.api.dependencies import AppResources, AppSettings, KeyUse, Now
 from actio.api.problems import Limit, Problem
+from actio.chat.starting import TOO_MANY_MESSAGES
 from actio.core.rate_limit import (
+    GUESTS_ADDRESS,
+    TURNS_USER,
     Charged,
     Left,
     LimiterUnavailableError,
@@ -41,6 +44,7 @@ from actio.core.rate_limit import (
     Take,
 )
 from actio.core.settings import Settings
+from actio.core.text import in_words
 from actio.identity.accounts import normalize_email
 
 logger = logging.getLogger(__name__)
@@ -136,7 +140,7 @@ class RateLimits:
         """Count a new guest account against the client's address."""
         await self._spend(
             "Too many new guests from your network.",
-            Take("guests-address", self._address, self._settings.limit_guests_per_address),
+            Take(GUESTS_ADDRESS, self._address, self._settings.limit_guests_per_address),
             limit="guests",
         )
 
@@ -188,8 +192,9 @@ class RateLimits:
         this only keeps one account from asking faster than anyone could read.
         """
         await self._spend(
-            "Too many messages in a short time.",
-            Take("turns-user", str(user_id), self._settings.limit_turns_per_user),
+            # The words a channel says too, where it counts its chats' questions.
+            TOO_MANY_MESSAGES,
+            Take(TURNS_USER, str(user_id), self._settings.limit_turns_per_user),
             limit="turn_pace",
         )
 
@@ -282,22 +287,6 @@ class RateLimits:
 def _try_again(what: str, seconds: int) -> str:
     """A refusal's words: why, then how long to wait, in words (`in_words`)."""
     return f"{what} Try again in {in_words(seconds)}."
-
-
-def in_words(seconds: int) -> str:
-    """How long a wait is, for a person: in the largest unit that still says enough,
-    rounded up, so that nobody tries again too early."""
-    if seconds == 1:
-        return "1 second"
-    if seconds < 120:
-        return f"{seconds} seconds"
-    minutes = math.ceil(seconds / 60)
-    if minutes < 120:
-        return f"{minutes} minutes"
-    hours = math.ceil(minutes / 60)
-    if hours < 48:
-        return f"{hours} hours"
-    return f"{math.ceil(hours / 24)} days"
 
 
 def get_rate_limits(

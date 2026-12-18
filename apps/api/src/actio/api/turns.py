@@ -56,15 +56,18 @@ answered so only when every ready model's provider said to wait.
 The conversation's and the question's ids are chosen by whoever sends them, as a
 browser does before it has heard from the server. The question's id also makes a
 repeated request harmless: the same message is never asked twice.
+
+What a turn's start does between its pace and its stream, from the model's chain to the
+credits held, is written once below the routes, for whoever begins turns
+(`actio.chat.starting`, ADR 0022, revision of 2026-12-17). The route keeps what is
+HTTP's: the request, its pace, the problem each refusal is answered with, the stream's
+first chunk and its opening, the commit, and the readers.
 """
 
-import asyncio
 import logging
-import math
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import aclosing, suppress
-from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Self
 
@@ -95,27 +98,19 @@ from actio.api.dependencies import (
 )
 from actio.api.described import Described
 from actio.api.problems import Problem
-from actio.api.rate_limits import Limits, in_words
+from actio.api.rate_limits import Limits
 from actio.api.usage import UNAVAILABLE
-from actio.catalog import Embedder, OfferedModel, Spent, UnknownModelError
-from actio.chat import answering, attachments, context, tree, turns
+from actio.catalog import Catalog, UnknownModelError
+from actio.chat import answering, attachments, context, starting, tree, turns
 from actio.chat.answering import Ended, Halt
 from actio.chat.events import EventsLostError, EventsUnavailableError, TurnEvents
 from actio.chat.parts import TextPart
 from actio.chat.readers import Reader, TooManyReadersError
+from actio.chat.tools import Toolbox
 from actio.chat.turns import Begun
-from actio.core.budget import Budgets, BudgetsUnavailableError
+from actio.core.budget import Budgets
 from actio.identity.sessions import Principal
-from actio.knowledge import search
-from actio.knowledge.models import VECTOR_LENGTH
-from actio.usage.limits import (
-    Account,
-    LimitReachedError,
-    Reserved,
-    UsageLimits,
-    UsageUnavailableError,
-)
-from actio_llm import ChatRequest, LLMError, prompt_tokens
+from actio.usage.limits import Account, LimitReachedError, UsageLimits, UsageUnavailableError
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["conversations"], responses=NO_SESSION)
@@ -135,27 +130,6 @@ read along with isn't started."""
 
 ATTACHED_AT_MOST = 10
 """How many documents one question may bring."""
-
-SEARCHED_WITHIN = timedelta(seconds=15)
-"""How long a turn's question is given to be embedded, before the turn is refused. Its
-own, shorter than its provider's time for the model that embeds, 90 s unless the models
-file says otherwise: a person waits for it. A question of 16 tokens took 48 ms on the
-development machine (ADR 0057, "Measured"); a question that follows others is embedded
-with its second text in the same request, which took 47 ms with a second text of 169
-characters, and 122 ms with one of 1,600, the most (ADR 0058, revision "a question that
-follows others is searched with them too")."""
-
-NOT_SEARCHED_HERE = (
-    "This installation can't answer from documents: it has no model that embeds texts."
-)
-"""For the 403 of a turn that has documents where the models file names no model that
-embeds texts: its question can't be embedded, and the turn would answer without them."""
-
-CANT_BE_SEARCHED = (
-    "The documents of this conversation can't be searched right now. Try again in a moment."
-)
-"""For the 503 of a turn that has documents and whose question couldn't be embedded: it
-is refused, never answered without them."""
 
 NO_SUCH_DOCUMENT = "No such document."
 """For the 404 of a question that brings a document the account hasn't got."""
@@ -339,113 +313,27 @@ async def start_turn(
 
     With `tools`, the model may call the chat's tools, which the server runs: each call
     streams as a part of the answer, and the model goes on with what it gave."""
+    # A model nobody offers is the request's own mistake, refused before its attempt is
+    # counted: the turn's start looks it up again, by the same name.
     try:
-        offered = catalog.get(body.model)
+        catalog.get(body.model)
     except UnknownModelError:
         raise Problem(422, f"No model is called {body.model!r}. See GET /api/models.") from None
     await limits.turn(principal.user_id)
-    # The model, and those that stand in for it: one that isn't ready is passed over. By
-    # what is known, without waiting while a model of the chain is ready by it: a person
-    # waits for this, and the walk moves on when a `ready` that was old is wrong.
-    chain = await catalog.chain_as_known(offered.name, now=now)
-    if not chain.ready:
-        raise not_ready(offered.name, chain.status.state)
-    # Whether the turn can ask for reasoning is the first ready one's to say. It is asked
-    # first, unless the request is larger than its room while another has room, when it
-    # is passed over, or its budget has nothing left for the request while another's has,
-    # when it is asked last (below). Neither changes what the turn may ask.
-    if body.thinking and not chain.ready[0][1].thinking:
-        raise Problem(422, "This model can't reason before it answers.", model=offered.name)
-
-    plan = usage.plans.plan_for(is_guest=principal.is_guest, own_plan=principal.own_plan)
-    # Whether the turn has documents, by what is known before it begins, holding nothing,
-    # and the words its search asks with; then the transaction is ended, so that no
-    # database connection is held while they are embedded: the pool's connections are
-    # every request's.
-    words = await _words_searched(db, body, conversation_id, principal.user_id)
-    await db.commit()
-    searching = None
-    if words is not None:
-        if catalog.embedder is None:
-            raise Problem(403, NOT_SEARCHED_HERE)
-        searching = await _embedded(catalog.embedder, words, conversation_id)
-    begun = await _begin(
-        db, body, conversation_id, principal.user_id, offered, new_id(), now, plan.answers_at_once
+    started = await _begun(
+        db,
+        body,
+        conversation_id,
+        principal,
+        catalog,
+        usage,
+        resources.budgets,
+        toolbox,
+        new_id,
+        now,
     )
-    found = await found_for(db, begun, searching)
-    # Before the passages, an outline of each of the turn's documents, its headings, in
-    # the order they were attached: one statement, for a turn shown passages alone (ADR
-    # 0058, revision "an outline of each document stands before its passages"). Read
-    # before the turn's row is changed, below: after it, the session would write the row
-    # for this statement, and once more when the transaction ends.
-    outlines = (
-        await search.outlines(db, [document.id for document in begun.documents]) if found else []
-    )
-    # Where each passage its model is shown came from, on the turn's row, said from the
-    # stream's first chunk on (ADR 0059).
-    turns.show(begun.turn, found)
-    messages = context.for_model(begun.history, now=now, found=found, outlines=outlines)
-    # Actio's guess at the prompt: what the credits are held by, what each model's room
-    # is held against, and what a request is first counted as in a model's budget.
-    tokens = prompt_tokens(messages)
-    # The chat's tools, offered to each ready model that can call them, when the request
-    # asks and the turn is shown no passages (ADR 0068): those models are told so, and
-    # the others are asked as without them. Where the chain has both, the guess is the
-    # larger of the two readings.
-    offering = body.tools and bool(toolbox) and not found
-    told_of_tools = context.for_model(begun.history, now=now, tools=True) if offering else messages
-    if offering and any(status.tools for _, status in chain.ready):
-        tokens = max(tokens, prompt_tokens(told_of_tools, toolbox.specs))
-    # What the providers' plans have left for the request, for each ready model that has
-    # a budget (ADR 0030). A look that can't be had refuses nothing by itself, and has
-    # nobody asked last for a budget's count: the log says so below, with the turn's id,
-    # or with the conversation's when the turn is refused for now all the same.
-    try:
-        spent = await chain.look(resources.budgets, tokens, now=now)
-        unread = None
-    except BudgetsUnavailableError as error:
-        spent, unread = {}, type(error.__cause__).__name__
-    # And each ready model whose provider said to wait, until that is over: it has no
-    # budget left meanwhile, whatever the look said, or whether it could be had.
-    spent = chain.with_own_waits(spent, now)
-    # Which ready models keep failing, by their breakers, now (ADR 0031): decided here
-    # once, and never again while the turn runs.
-    failing = chain.failing(now)
-    # Who is asked, in which order: a ready model whose room is smaller than the guess is
-    # passed over while another has room, and one that has no budget left for the
-    # request, by the look or by its provider's word, is asked after those that have
-    # some. When no model with room has budget, the turn is refused for now; when none
-    # has room, a guess never refuses a turn: when none has budget either, only a
-    # provider's word has a model asked last, or the turn refused when every one's
-    # provider said to wait. Within each of those, one that keeps failing is asked after
-    # those that don't, which refuses nothing.
-    asked = chain.asked_with(tokens, spent, failing)
-    if asked.refused is not None:
-        # Before anything is committed or held: nothing of the turn is left behind, and
-        # the credits are never touched. By the conversation's id: the turn's row is
-        # rolled back. Names and numbers alone. A look that couldn't be had is said
-        # first, as it is below for a turn that runs.
-        if unread is not None:
-            logger.warning(
-                "conversation %s: the models' budgets couldn't be read (%s), and by Actio's"
-                " own count each is taken to have some left",
-                conversation_id,
-                unread,
-            )
-        logger.warning(
-            "conversation %s: no model has budget left for the request, which is refused"
-            " for about %d s: %s",
-            conversation_id,
-            asked.refused.seconds,
-            asked.waits(),
-        )
-        raise _no_budget(offered, asked.refused)
-    # Before anything is committed: a turn that is refused here leaves nothing behind.
-    # The credits are held for the asked model, at its price, whoever answers.
-    reserved = await _reserve(usage, db, principal, begun, offered, tokens, now)
+    begun, answer_id = started.begun, started.answer_id
     turn = begun.turn
-    turn.capped_by_usage = reserved.capped
-    answer_id = new_id()
     # The stream begins before the turn does, with the turn as it starts. So whoever
     # finds a turn running also finds a stream to follow.
     start = {
@@ -458,111 +346,19 @@ async def start_turn(
     try:
         await events.open(turn.id, ui_stream.event(start))
     except EventsUnavailableError:
-        await usage.release(reserved, now=now)
+        await usage.release(started.reserved, now=now)
         raise Problem(503, CANT_BE_READ) from None
     try:
         await db.commit()
     except Exception:
-        await usage.release(reserved, now=now)  # the turn never started
+        await usage.release(started.reserved, now=now)  # the turn never started
         await events.discard(turn.id)
         raise
 
-    for passed, status in chain.passed_over:
-        logger.warning(
-            "turn %s: model %s is %s, and is passed over", turn.id, passed.name, status.state
-        )
-    for passed in asked.too_small:
-        # Numbers alone: never a word of the question.
-        logger.warning(
-            "turn %s: model %s has room for %d tokens, and the request is about %d: it is"
-            " passed over",
-            turn.id,
-            passed.name,
-            passed.room,
-            tokens,
-        )
-    if unread is not None:
-        logger.warning(
-            "turn %s: the models' budgets couldn't be read (%s), and by Actio's own count each"
-            " is taken to have some left",
-            turn.id,
-            unread,
-        )
-    for passed, short in asked.spent:
-        logger.warning(
-            "turn %s: model %s has no budget left for the request for about %d s (%s): it is"
-            " asked after those that have",
-            turn.id,
-            passed.name,
-            short.seconds,
-            short.limit,
-        )
-    for passed, said in asked.failing:
-        if said.wait is None:
-            logger.warning(
-                "turn %s: model %s is failing, and it is asked after models that aren't while"
-                " one request tries it",
-                turn.id,
-                passed.name,
-            )
-        else:
-            logger.warning(
-                "turn %s: model %s is failing, and for about %d s more it is asked after models"
-                " that aren't",
-                turn.id,
-                passed.name,
-                said.seconds,
-            )
-    asking = [
-        answering.Asking(
-            model,
-            ChatRequest(
-                model=model.model,
-                messages=told_of_tools if offering and status.tools else messages,
-                tools=toolbox.specs if offering and status.tools else (),
-                # No more than was held for the asked model, whoever answers.
-                max_output_tokens=min(model.max_output_tokens, reserved.max_output_tokens),
-                context_window=model.context_window,
-                # A model that reasons by default must be told not to. One that can't
-                # reason must not be told anything: its server refuses the setting.
-                thinking=body.thinking if status.thinking else None,
-            ),
-        )
-        for model, status in asked.models
-    ]
-    # What a later request of the turn needs, when its model calls a tool: the tools,
-    # and whose credits it holds, for the asked model's longest answer, under an id of
-    # the route's maker; and what each of its calls is handed beside its request's
-    # messages, the addresses the branch's earlier answers' tools gave (ADR 0074).
-    tooled = (
-        answering.Tooled(
-            toolbox,
-            Account(principal.user_id, is_guest=principal.is_guest, own_plan=principal.own_plan),
-            offered.max_output_tokens,
-            new_id,
-            context.earlier_addresses(begun.history),
-        )
-        if offering
-        else None
-    )
+    started.say_how_asked()
     runner.start(
         turn.id,
-        lambda halt: _write(
-            begun,
-            asking,
-            answer_id,
-            resources.database,
-            clock,
-            usage,
-            reserved,
-            _Outlet(events, turn.id),
-            halt,
-            account=principal.user_id,
-            budgets=resources.budgets,
-            tokens=tokens,
-            ask_for_title=catalog.titles is not None,
-            tooled=tooled,
-        ),
+        lambda halt: _write(started, resources.database, clock, _Outlet(events, turn.id), halt),
     )
     # The turn has started: its own reader is part of it, however many the account has.
     return _following(events, turn.id, readers.start(principal.user_id))
@@ -648,38 +444,54 @@ async def cancel_turn(
     return TurnOut.of(turn, answer=answer)
 
 
-async def _begin(
+async def _begun(
     db: AsyncSession,
     body: TurnRequest,
     conversation_id: uuid.UUID,
-    user_id: uuid.UUID,
-    offered: OfferedModel,
-    turn_id: uuid.UUID,
+    principal: Principal,
+    catalog: Catalog,
+    usage: UsageLimits,
+    budgets: Budgets,
+    toolbox: Toolbox,
+    new_id: Callable[[], uuid.UUID],
     now: datetime,
-    answers_at_once: int | None,
-) -> Begun:
-    """Start the turn, or say as a problem why it can't start."""
-    shared: dict[str, Any] = {
-        "user_id": user_id,
-        "conversation_id": conversation_id,
-        "model": offered.name,
-        "thinking": body.thinking,
-        "turn_id": turn_id,
-        "now": now,
-        "answers_at_once": answers_at_once,
-    }
-    try:
-        if body.message is not None:
-            return await turns.ask(
-                db,
-                message_id=body.message.id,
-                parent_id=body.parent_id,
-                parts=list(body.message.parts),
-                documents=body.message.documents,
-                **shared,
-            )
+) -> starting.Started:
+    """Begin the turn the request asks for (`starting.begin`), or say as a problem why it
+    can't begin. Nothing of it is committed."""
+    question: starting.NewQuestion | starting.AnswerAgain
+    if body.message is not None:
+        question = starting.NewQuestion(
+            body.message.id, body.message.parts, body.parent_id, body.message.documents
+        )
+    else:
         assert body.answer_to is not None  # noqa: S101 - the request model requires one of the two
-        return await turns.answer_again(db, question_id=body.answer_to, **shared)
+        question = starting.AnswerAgain(body.answer_to)
+    try:
+        return await starting.begin(
+            db,
+            Account(principal.user_id, is_guest=principal.is_guest, own_plan=principal.own_plan),
+            conversation_id,
+            question,
+            model=body.model,
+            thinking=body.thinking,
+            tools=body.tools,
+            now=now,
+            catalog=catalog,
+            usage=usage,
+            budgets=budgets,
+            toolbox=toolbox,
+            new_id=new_id,
+        )
+    except starting.NoModelReadyError as error:
+        raise not_ready(error.model, error.state) from None
+    except starting.CantReasonError as error:
+        raise Problem(
+            422, "This model can't reason before it answers.", model=error.model
+        ) from None
+    except starting.NotSearchedHereError:
+        raise Problem(403, starting.NOT_SEARCHED_HERE) from None
+    except starting.CantBeSearchedError:
+        raise Problem(503, starting.CANT_BE_SEARCHED) from None
     except attachments.NoSuchDocumentError as error:
         raise Problem(404, NO_SUCH_DOCUMENT, document_id=str(error.document_id)) from None
     except attachments.NotReadyError as error:
@@ -720,177 +532,38 @@ async def _begin(
         raise Problem(409, "This id is already in use. Choose another.") from None
     except turns.TooManyAnswersError as error:
         raise _too_many_answers(error.running, error.at_once) from None
-
-
-@dataclass(frozen=True, slots=True)
-class Searching:
-    """What a turn's search asks with, each text with its vector: the question's own
-    (`search.asked_with`), and for a question that follows others on its branch, the
-    question with those before it (`search.asked_after`), `None` for one that follows
-    none."""
-
-    asked: search.Sought
-    after: search.Sought | None = None
-
-
-async def _words_searched(
-    db: AsyncSession, body: TurnRequest, conversation_id: uuid.UUID, user_id: uuid.UUID
-) -> list[str] | None:
-    """The question's words, then those of the questions of its branch before it, newest
-    first, `turns.QUESTIONS_BEFORE` at the most, when the turn has documents by what is
-    known before it begins, holding nothing; else `None`. It has when the message brings
-    some, or when the conversation, the account's own, has a document attached on any
-    branch, one statement. Then, for a new question that follows an answer, the questions
-    up from that answer are read, two statements; for a question answered again, the
-    question and those up from it, and a question that isn't there, or isn't a question,
-    is `None`, and `_begin` says so. All by the account's id: of another account's
-    conversation nothing is read."""
-    # What is read here is what the branch holds when the turn begins: a message's
-    # parent never changes, and a message is never changed once written. So nothing is
-    # looked at again once the conversation is held.
-    if body.message is not None:
-        if not body.message.documents and not await attachments.attached_in(
-            db, conversation_id, user_id=user_id
-        ):
-            return None
-        before = (
-            []
-            if body.parent_id is None
-            else await turns.questions_up_from(
-                db,
-                conversation_id,
-                body.parent_id,
-                user_id=user_id,
-                at_most=turns.QUESTIONS_BEFORE,
-            )
-        )
-        return [context.asked_in(body.message.parts)] + [
-            context.asked_in(question.parts) for question in before
-        ]
-    assert body.answer_to is not None  # noqa: S101 - the request model requires one of the two
-    if not await attachments.attached_in(db, conversation_id, user_id=user_id):
-        return None
-    up = await turns.questions_up_from(
-        db, conversation_id, body.answer_to, user_id=user_id, at_most=turns.QUESTIONS_BEFORE + 1
-    )
-    if not up or up[0].id != body.answer_to:
-        return None
-    return [context.asked_in(question.parts) for question in up]
-
-
-async def _embedded(
-    embedder: Embedder, words: Sequence[str], conversation_id: uuid.UUID
-) -> Searching:
-    """What a search asks with of `words`, the question's and those of the questions
-    before it, newest first, each text with its vector, which `embedder` makes: the
-    question's own (`search.asked_with`), and the question with those before it
-    (`search.asked_after`) unless there is no such text, both in one request, given
-    `SEARCHED_WITHIN` of its own. Its model's error, the time over, another number of
-    vectors than texts, or a vector of another length than a passage's, is the 503 of
-    `CANT_BE_SEARCHED`, with one warning, the conversation's id and the error's kind or
-    the two numbers: never the error's text, which a server may write the question into,
-    nor a question."""
-    question, *before = words
-    texts = [search.asked_with(question)]
-    after = search.asked_after(question, before)
-    if after is not None:
-        texts.append(after)
-    try:
-        async with asyncio.timeout(SEARCHED_WITHIN.total_seconds()):
-            vectors = await embedder.embed(texts)
-    except (LLMError, TimeoutError) as error:
-        logger.warning(
-            "conversation %s: its question couldn't be embedded (%s), and is refused",
-            conversation_id,
-            type(error).__name__,
-        )
-        raise Problem(503, CANT_BE_SEARCHED) from None
-    if len(vectors) != len(texts):
-        logger.warning(
-            "conversation %s: its question was embedded as %d vectors, where %d texts were"
-            " sent, and is refused",
-            conversation_id,
-            len(vectors),
-            len(texts),
-        )
-        raise Problem(503, CANT_BE_SEARCHED)
-    for vector in vectors:
-        if len(vector) != VECTOR_LENGTH:
-            logger.warning(
-                "conversation %s: its question was embedded as %d numbers, where a"
-                " passage's vector has %d, and is refused",
-                conversation_id,
-                len(vector),
-                VECTOR_LENGTH,
-            )
-            raise Problem(503, CANT_BE_SEARCHED)
-    return Searching(
-        search.Sought(texts[0], vectors[0]),
-        None if after is None else search.Sought(after, vectors[1]),
-    )
-
-
-async def found_for(
-    db: AsyncSession, begun: Begun, searching: Searching | None
-) -> list[search.Found]:
-    """The passages of the turn's documents found for its question, by what its search
-    asks with, `searching`, the question's own text and for a question that follows
-    others the second one too: none for a turn whose branch has no documents. A turn that
-    turns out to have documents and no vector, its look having found none before they
-    were attached meanwhile, is refused, the 503 of `CANT_BE_SEARCHED`: never searched by
-    its words alone, and never embedded while its conversation is held."""
-    if not begun.documents:
-        return []
-    if searching is None:
-        logger.warning(
-            "conversation %s: documents were attached before its turn began, its question"
-            " wasn't embedded, and is refused",
-            begun.conversation.id,
-        )
-        raise Problem(503, CANT_BE_SEARCHED)
-    return await search.find(
-        db,
-        [document.id for document in begun.documents],
-        asked=searching.asked,
-        after=searching.after,
-    )
+    except starting.NoBudgetError as error:
+        raise _no_budget(error) from None
+    except UsageUnavailableError:
+        raise Problem(503, UNAVAILABLE) from None
+    except LimitReachedError as reached:
+        raise _limit_reached(reached, now) from None
 
 
 def _too_many_answers(running: int, at_once: int) -> Problem:
     """The 429 for a turn that would be one more answer than the plan allows at once.
     No `Retry-After`: nobody knows when an answer ends. `at_once` is the plan's limit."""
-    if running == 1:
-        said = (
-            "An answer is already being written for you, and your plan allows one at a "
-            "time. Wait for it to finish, or stop it."
-        )
-    else:
-        share = "as many as" if running == at_once else "more than"
-        said = (
-            f"{running} answers are already being written for you, {share} your plan "
-            "allows at once. Wait for one to finish, or stop one."
-        )
-    return Problem(429, said, limit="answers_at_once", at_once=at_once)
+    return Problem(
+        429, starting.too_many_answers(running, at_once), limit="answers_at_once", at_once=at_once
+    )
 
 
-def _no_budget(offered: OfferedModel, refused: Spent) -> Problem:
-    """The 429 for a turn that is refused for now (`Asked.refused`): some ready models
-    of the chain of `offered`, the model asked, have room for it, and none of those has
-    budget left for it, by the look or by its provider's own wait; or none has room for
-    it, and every ready one's provider said to wait. It says how long until one has, by
-    what refused it, and the model asked, as the 503 names it: in its words by its
-    title, and as `model` by its name. Another model on offer may answer at once. No
-    `window`: it is no usage limit of the account's, and the provider's limit stays in
-    the log."""
+def _no_budget(refused: starting.NoBudgetError) -> Problem:
+    """The 429 for a turn that is refused for now (`starting.NoBudgetError`): some ready
+    models of the asked model's chain have room for it, and none of those has budget left
+    for it, by the look or by its provider's own wait; or none has room for it, and every
+    ready one's provider said to wait. It says how long until one has, by what refused
+    it, and the model asked, as the 503 names it: in its words by its title, and as
+    `model` by its name. Another model on offer may answer at once. No `window`: it is no
+    usage limit of the account's, and the provider's limit stays in the log."""
     seconds = refused.seconds
     return Problem(
         429,
-        f"{offered.title} can't take this message right now: this installation has reached"
-        f" a limit of its models' providers. Try again in {in_words(seconds)}.",
+        starting.no_budget(refused.title, seconds),
         headers={"Retry-After": str(seconds)},
         limit="providers_budget",
         retry_after=seconds,
-        model=offered.name,
+        model=refused.model,
     )
 
 
@@ -905,58 +578,26 @@ def _too_many_readers(reading: int, at_once: int) -> str:
     )
 
 
-async def _reserve(
-    usage: UsageLimits,
-    db: AsyncSession,
-    principal: Principal,
-    begun: Begun,
-    offered: OfferedModel,
-    prompt: int,
-    now: datetime,
-) -> Reserved:
-    """Hold the credits the turn may cost, or say as a problem why it can't run: for
-    `offered`, the model the turn asks, at its price and up to its longest answer, for
-    a prompt of about `prompt` tokens.
-
-    The hold lasts as long as a turn may stay `running`: one that outlives it is given
-    up on, and gets nothing counted.
-    """
-    try:
-        return await usage.reserve(
-            db,
-            Account(principal.user_id, is_guest=principal.is_guest, own_plan=principal.own_plan),
-            begun.turn.id,
-            key_id=None,  # a session asked: a turn names no API key
-            model=offered.name,
-            prompt_tokens=prompt,
-            max_output_tokens=offered.max_output_tokens,
-            hold_for=turns.STALE_AFTER,
-            now=now,
-        )
-    except UsageUnavailableError:
-        raise Problem(503, UNAVAILABLE) from None
-    except LimitReachedError as reached:
-        raise _limit_reached(reached, now) from None
-
-
 def _limit_reached(reached: LimitReachedError, now: datetime) -> Problem:
     """The 429 for a turn that doesn't fit: which window is full, and when it starts
-    over. The words are for a person; the members beside them are for a page that
-    wants to count down, or to offer a model that costs nothing."""
+    over. The words are for a person, the same wherever a turn is begun
+    (`starting.limit_reached`); the members beside them are for a page that wants to
+    count down, or to offer a model that costs nothing."""
     window = reached.window  # `session` or `week`: the word reads as it is
+    said = starting.limit_reached(reached, now)
     if reached.resets_at is None:
         return Problem(
             429,
-            f"This message alone needs more than your plan allows in a {window}.",
+            said,
             limit="usage",
             window=window,
             resets_at=None,
             alternatives=reached.alternatives,
         )
-    seconds = max(1, math.ceil((reached.resets_at - now).total_seconds()))
+    seconds = starting.resets_in(reached.resets_at, now)
     return Problem(
         429,
-        f"You've reached your usage limit for this {window}. It resets in {in_words(seconds)}.",
+        said,
         headers={"Retry-After": str(seconds)},
         limit="usage",
         retry_after=seconds,
@@ -1027,32 +668,19 @@ class _Outlet:
 
 
 async def _write(
-    begun: Begun,
-    asking: Sequence[answering.Asking],
-    answer_id: uuid.UUID,
+    started: starting.Started,
     open_session: async_sessionmaker[AsyncSession],
     clock: Callable[[], datetime],
-    usage: UsageLimits,
-    reserved: Reserved,
     out: _Outlet,
     halt: Halt,
-    *,
-    account: uuid.UUID,
-    budgets: Budgets,
-    tokens: int,
-    ask_for_title: bool,
-    tooled: answering.Tooled | None = None,
 ) -> None:
-    """The turn itself: ask the models of `asking`, the one it names and those that
-    stand in for it, that are ready, and send what the one that answers writes as
-    chunks, from `start-step` to `[DONE]`. `start` was sent when the stream was opened.
-    At a model's gate, the turn waits as the answer of `account`, the account that asked
-    it. What each request to a model takes of its budget is counted in `budgets`, from
-    `tokens`, the guess at the prompt. `ask_for_title`: a model is named for titles, and
-    the conversation's first turn that completes asks it for one (`turns.finish`).
-    `tooled`: what the turn needs to run the tools its model calls, and to ask it again.
+    """The turn itself, `started`, once it is committed: ask its models, the one it names
+    and those that stand in for it, that are ready, and send what the one that answers
+    writes as chunks, from `start-step` to `[DONE]` (`Started.answer`). `start` was sent
+    when the stream was opened.
 
     This runs in a task of its own (`actio.chat.running`), whoever reads."""
+    begun, answer_id = started.begun, started.answer_id
     turn = begun.turn
     running = TurnOut.of(turn, answer=None)
     await out.send({"type": "start-step"})
@@ -1062,24 +690,8 @@ async def _write(
             await out.send(chunk)
 
     try:
-        ended = await answering.answer(
-            asking,
-            model=turn.model,
-            account=account,
-            conversation_id=turn.conversation_id,
-            turn_id=turn.id,
-            answer_id=answer_id,
-            open_session=open_session,
-            clock=clock,
-            usage=usage,
-            reserved=reserved,
-            budgets=budgets,
-            tokens=tokens,
-            emit=emit,
-            halt=halt,
-            on_beat=out.keep,
-            ask_for_title=ask_for_title,
-            tooled=tooled,
+        ended = await started.answer(
+            emit=emit, halt=halt, clock=clock, open_session=open_session, on_beat=out.keep
         )
     except Exception:
         # Something of Actio's own failed. Readers are told, and read the conversation.

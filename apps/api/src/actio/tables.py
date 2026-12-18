@@ -10,6 +10,7 @@ import importlib
 from actio.core.database import Base
 
 MODULES = (
+    "actio.channels.models",
     "actio.chat.models",
     "actio.identity.models",
     "actio.knowledge.models",

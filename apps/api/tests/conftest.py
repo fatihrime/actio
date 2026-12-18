@@ -52,6 +52,7 @@ from actio.catalog import (
     OwnWait,
     budget_of,
 )
+from actio.channels.telegram import Telegram
 from actio.chat import running as turn_runner
 from actio.chat.events import TurnEvents
 from actio.chat.tools import Toolbox
@@ -1035,6 +1036,7 @@ class OpenApp(Protocol):
         plans: Plans | None = None,
         with_worker: bool = False,
         toolbox: Toolbox | None = None,
+        telegram: Telegram | None = None,
     ) -> AbstractAsyncContextManager[httpx.AsyncClient]: ...
 
 
@@ -1049,9 +1051,12 @@ def open_app(clock: Clock, catalog: Catalog, server_ids: ServerIds) -> OpenApp:
     reads the time from `clock`, and takes the ids of the turns and answers it creates
     from `server_ids`. `address` is the network address the app sees the requests come
     from. `passwords` replaces the cheap password hasher, to watch it, `catalog` the
-    fake models, `plans` the usage limits, which are otherwise out of reach, and
-    `toolbox` the chat's tools, which are otherwise the shipped ones.
-    `with_worker=True` runs the worker inside the app, as `actio --role all` does.
+    fake models, `plans` the usage limits, which are otherwise out of reach, `toolbox`
+    the chat's tools, which are otherwise the shipped ones, and `telegram` the client of
+    Telegram's Bot API, which settings with a bot's token otherwise build to ask
+    Telegram itself: a test's reaches a stand-in (`test_telegram.StandIn`), and none
+    asks Telegram. `with_worker=True` runs the worker inside the app, as
+    `actio --role all` does.
     """
     fake_models = catalog
 
@@ -1065,6 +1070,7 @@ def open_app(clock: Clock, catalog: Catalog, server_ids: ServerIds) -> OpenApp:
         plans: Plans | None = None,
         with_worker: bool = False,
         toolbox: Toolbox | None = None,
+        telegram: Telegram | None = None,
     ) -> AsyncIterator[httpx.AsyncClient]:
         offered = catalog or fake_models
         app = create_app(
@@ -1074,6 +1080,7 @@ def open_app(clock: Clock, catalog: Catalog, server_ids: ServerIds) -> OpenApp:
             plans=plans or plans_for_tests(models=[model.name for model in offered]),
             with_worker=with_worker,
             toolbox=toolbox,
+            telegram=telegram,
         )
         app.dependency_overrides[get_clock] = lambda: lambda: clock.now
         app.dependency_overrides[get_new_id] = lambda: server_ids
@@ -1099,6 +1106,7 @@ class StartApp(Protocol):
         catalog: Catalog | None = None,
         plans: Plans | None = None,
         toolbox: Toolbox | None = None,
+        telegram: Telegram | None = None,
     ) -> Awaitable[httpx.AsyncClient]: ...
 
 
@@ -1116,6 +1124,7 @@ async def start_app(open_app: OpenApp) -> AsyncIterator[StartApp]:
             catalog: Catalog | None = None,
             plans: Plans | None = None,
             toolbox: Toolbox | None = None,
+            telegram: Telegram | None = None,
         ) -> httpx.AsyncClient:
             return await stack.enter_async_context(
                 open_app(
@@ -1125,6 +1134,7 @@ async def start_app(open_app: OpenApp) -> AsyncIterator[StartApp]:
                     catalog=catalog,
                     plans=plans,
                     toolbox=toolbox,
+                    telegram=telegram,
                 )
             )
 

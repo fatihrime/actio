@@ -1,0 +1,83 @@
+# 0077. A Telegram chat is a guest whose messages are fetched by the API's process
+
+- **Status:** accepted
+- **Date:** 2026-12-17
+
+## Context
+
+Phase 5 brings the chat to other services' chats, the channels: first an assistant on Telegram, then a support bot on WhatsApp. This record is the first: an installation with a Telegram bot's token answers the private text messages its bot is sent, each a question of a conversation, answered by the models file's default model as a question in the page is, under the same limits, and the answer sent back as a message.
+
+What the choice had to fit:
+
+- **A message has to become a turn by the very order a question in the page does:** the models' chain, the plan's answers at once, the room, the budgets, the breakers, the credits. Since this step's first part that order is written once, below the routes ([ADR 0022](0022-turns-that-run-apart-from-their-request.md), revision of 2026-12-17).
+- **The gate in front of a model's server is one a process** ([ADR 0023](0023-answers-that-wait-their-turn.md)), and so is the runner that halts the answers being written at a stop: a process that answers beside the API's would ask the same server past its gate.
+- **Telegram gives a bot two ways to have its messages:** a long poll, which a program asks, or a webhook, an address of the installation's that Telegram calls. Many installations run on a laptop, behind a router, with no address anyone can reach.
+- **Telegram keeps a message nobody confirmed for 24 hours**, and has no key against a message sent twice.
+- **The token is in the address of every call**, and whoever has it is the bot.
+- **Who writes to a bot is anyone who finds it:** there is no account of the installation's behind a Telegram chat, and nobody logs in.
+- **WhatsApp comes next,** on the same tables.
+
+## Options considered
+
+1. **How the messages come:**
+    1. **A long poll** (chosen): works behind any router, and asks nothing of the installation's reachability. One program may poll a token at a time.
+    2. **A webhook:** an address Telegram can reach, with TLS, which a laptop hasn't got. Later, maybe, for an installation that has one.
+2. **Where the bot runs:**
+    1. **In the API's process,** a task of its lifespan (chosen): its turns pass the API's gates, and its runner halts them at a stop.
+    2. **In the worker:** the worker has a gate of its own, which the API's doesn't know of, and runs one job at a time.
+    3. **A process of its own:** a third gate, and a third container to keep.
+3. **Who a chat is:**
+    1. **A guest of its own** (chosen): on the guests' plan, with its own limits, made with the chat's first message and kept 30 days after its last, then deleted by the guests' sweep that exists, with everything it has.
+    2. **One account for every chat:** one plan's limits shared by everyone who writes, and one person could spend them all.
+    3. **Linking a chat to an account of the page:** a person who has one would keep their plan; later, beside this.
+4. **What a message is between Telegram and the answer:**
+    1. **Stored before it is confirmed** (chosen): each update kept in its own transaction, and confirmed by the next poll; answered from the table, settled only once its answer was sent. Nothing is lost by a restart, and a message delivered twice is one row, never asked twice.
+    2. **Answered from memory:** a restart in the middle loses what was confirmed and not answered.
+
+## Decision
+
+**A private message to the installation's Telegram bot is taken in, stored, and only then confirmed; each chat is a guest of its own; and the API's process, where the token is set, polls the bot's messages and answers each chat's waiting messages one at a time, as questions begun by the one order a turn has.**
+
+- **Where:** `actio.channels`, a layer of its own between `tables` and `chat`, which knows no web framework and reads no clock: `models`, the tables; `inbox`, taking a message in; `replies`, answering a chat's waiting messages; and `telegram`, Telegram's own, its Bot API's client, how its updates are fetched and read and how a text is sent. All but `telegram` know nothing of Telegram's form, for WhatsApp.
+- **The tables,** one migration (0026): `channel_chats`, a chat by its channel, the installation's account there, the bot's id, the part of its token before the colon, and its id there, with the guest it is and the conversation its next question goes to; `channel_messages`, each message as it came, with the database's own count of its arrival, its kind, `text` or `unreadable`, and its text until it is settled. A message's id is its question's too, so that one asked already is never asked again.
+- **The client** asks through a transport alone, never through `httpx2`'s client, which writes a request's address in the log: the token is in it. Every failure is a kind, whose text is the kind alone, with nothing chained to it. It is the one module of the channels that imports the HTTP client.
+- **Taking in:** each update, in order, in one transaction: the chat found or made, its guest kept for 30 days from that message, the message inserted once. The next poll confirms it by its offset. Postgres or Valkey away: the message is tried again after a pause that grows, and neither it nor what is behind it is confirmed. Passed over, and confirmed: anything that isn't a message in a private chat from a person, and a message that breaks on an error of Actio's own, which would break each time and hold up everyone behind it. A new chat counts against the new guests' limit, under the channel's name; past it nothing is kept, and the person is told once.
+- **The guest and the sweep:** a message's keeping of its guest is one `UPDATE` of the guest's row, which waits for a sweep that holds it and then finds it gone, when the chat is made anew; a sweep that comes while it holds the row skips it.
+- **Answering:** one message at a time in a chat, in their order, different chats beside each other. `/start` greets, `/new` lets go of the conversation, neither asks a model. A question is counted against its guest's pace, the page's, begun through `actio.chat.starting` with the default model, no thinking, no tools and no title, and run in the app's runner. Its answer is the text of what was recorded, cut into parts of 4,096 UTF-16 code units at the most, each sent with no preview of its links: Telegram's servers would fetch the first address of a message the moment it is sent, so a link a model wrote could carry something out with nobody clicking it ([ADR 0074](0074-once-something-from-the-web-was-read-read-page-reads-only-an-address-that-was-given.md)'s reasoning). A refusal is the sentence the page shows. The message is settled once the last part was sent.
+- **After a stop or a crash:** a turn interrupted by a stop sends nothing, and its message waits; at the next start a message asked already is answered from its record, asked once more when its turn was interrupted.
+- **Failures:** Telegram told to wait is waited for; a send that fails for now is tried again a few times, then at the chat's next message, once Telegram is reached again, or at the next start; a refused one, a blocked bot's, settles the message with a line. A poll that fails is asked again after a pause that grows to a minute; another program's poll is said once, and asked again every 30 s; a refused token ends the polling with one line that names its variable. Whatever goes wrong with Telegram, the API stays up, and starts without waiting for it.
+- **The token** is `ACTIO_TELEGRAM_BOT_TOKEN`, which `compose.yaml` gives the API alone, from `TELEGRAM_BOT_TOKEN` in `.env`. The end-to-end stack sets it empty, always: a stack that polled with a real token, from the shell it was started in, would take the real bot's messages. A test in `deploy/tests/` holds both.
+
+## Consequences
+
+- **A person can talk to the installation from their phone,** through Telegram, without an account of the page, and the installation needs no address the world can reach.
+- **Every chat costs the installation as a guest does,** on the guests' plan, and for as long as it goes on writing: 30 new ones an hour by default, the new guests' limit, so what the bot can cost grows with the chats it has.
+- **The installation is reachable from outside** while the token is set, by anyone who finds the bot, even when it runs on a laptop.
+
+### What it leaves
+
+- **the answer arrives whole:** nothing is shown while it is written but Telegram's "typing", and there is no way to stop it;
+- **Markdown isn't drawn:** the answer goes as the plain text the model wrote;
+- **groups, files, voice notes, documents and the chat's tools** are not taken; a photo or a voice note is answered that only text can be read;
+- **several messages are answered one by one,** never as one question;
+- **a chat can't be linked to an account of the page,** and keeps the guests' plan;
+- **an answer may be sent twice** after a crash between its end and its send: Telegram has no key against it;
+- **one installation per token:** a second one's poll takes the messages from the first, which says so once in its log;
+- **the person told that too many new people are writing loses that message:** nothing of it is kept.
+
+### How to reverse it
+
+Unset the token: nothing is polled, and nothing else changes. In the code: `actio.channels` and its layer in `pyproject.toml`, its line in `actio.tables`, migration 0026 down, which drops both tables and leaves the guests to the sweep, `TelegramBot` in `actio.app`, the setting and its lines in `compose.yaml`, `compose.e2e.yaml`, `scripts/with-dev-env.sh` and `.env.example`, `sessions.new_guest` and `keep_guest`, `with_title` of `starting.begin`, the shared names `TOO_MANY_MESSAGES`, `too_fast`, `GUESTS_ADDRESS` and `TURNS_USER`, and the tests that hold them.
+
+## Measured
+
+On 2026-12-17, by a probe outside the repository, on Telegram's server, with the maintainer's bot and no message sent to anyone:
+
+- two polls with one token: the newer one waited on, and the older was answered 409 as it came, "terminated by other getUpdates request";
+- a wrong secret is 401 `Unauthorized`; a text that isn't a token's form is 404 `Not Found`, as a method that doesn't exist is;
+- a poll with a `timeout` of 50 s was answered empty after 50.3 s, and one with messages waiting after 0.2 s, the same ones each time while no `offset` confirmed them;
+- an unknown chat and an empty text are each a 400, and the HTTP status is the answer's `error_code`.
+
+Read in Telegram's documentation of that day (Bot API 10.5, of 2026-11-22), and not measured: an update nobody confirmed is kept for 24 hours at the most; a poll doesn't work while a webhook is set; a message has 1 to 4,096 characters, and a chat takes about one a second, with short bursts, then answers 429 with `retry_after`; `typing` shows for 5 seconds or less; an id has up to 52 bits. The documentation names no header for the token, and no key against a message sent twice.
+
+Neither measured nor read there: that a person who blocked the bot is a 403, and whether a message's 4,096 characters are counted as UTF-16 code units, which is the safe side of the two readings.

@@ -35,6 +35,7 @@ from actio.api.described import Described
 from actio.api.problems import Problem
 from actio.api.rate_limits import Limits
 from actio.catalog import Spent, UnknownModelError, look_at_chains
+from actio.chat.starting import NOT_READY
 from actio.core.budget import BudgetsUnavailableError
 
 router = APIRouter(tags=["models"], responses=NO_SESSION)
@@ -48,16 +49,12 @@ longer than every model's room is asked all the same, where this one may be refu
 since a guess at a request's size never refuses it (ADR 0029), unless every ready
 model's provider said to wait (ADR 0030, revision of 2026-12-07)."""
 
-NOT_READY = {
-    "missing": "This model isn't on its server yet.",
-    "unreachable": "This model's server can't be reached.",
-}
-
 
 def not_ready(model: str, state: str) -> Problem:
     """The 503 for a model that can't answer right now, by its name and its status:
-    `missing` or `unreachable`. The words are for a person, and `model_status` is for
-    a page that says what to do about it."""
+    `missing` or `unreachable`. The words are for a person, the same wherever a turn is
+    begun (`actio.chat.starting.NOT_READY`), and `model_status` is for a page that says
+    what to do about it."""
     return Problem(503, NOT_READY[state], model=model, model_status=state)
 
 
@@ -172,7 +169,7 @@ async def list_models(
         chain = chains[offered.name]
         first = chain.ready[0][1] if chain.ready else None
         # What the shortest question to it would meet now: the reads a turn's start
-        # makes, in its order, and the one rule it is decided by (`start_turn`). None of
+        # makes, in its order, and the one rule it is decided by (`starting.begin`). None of
         # them writes anything, or counts as a try of a model.
         spent = chain.with_own_waits(looked.get(offered.name, {}), now)
         failing = chain.failing(now)

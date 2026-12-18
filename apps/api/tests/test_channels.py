@@ -1,0 +1,361 @@
+"""A channel's parts that need no channel: an answer cut into the parts a channel takes,
+what a turn that ended is answered with, and the inbox, against a real Postgres, with
+the guest a chat is and the guests' sweep. The whole of it, through the app and a
+stand-in for Telegram, is in `test_channels_api.py`."""
+
+import asyncio
+import uuid
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from apps.api.tests.test_keys_api import until_waiting_for_a_lock
+from hypothesis import given, settings
+from hypothesis import strategies as st
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from actio.channels import inbox
+from actio.channels.inbox import KEPT_FOR, Incoming, TooManyNewError
+from actio.channels.models import ChannelChat, ChannelMessage
+from actio.channels.replies import BROKE_OFF, NO_WORDS, START_ANEW, cut, said_of, units
+from actio.chat import conversations, tree, turns
+from actio.chat.answering import COUNTED, EXPLANATIONS
+from actio.chat.models import Conversation
+from actio.chat.parts import Part, ReasoningPart, TextPart
+from actio.core.database import create_engine, create_session_factory
+from actio.core.ids import new_id
+from actio.identity import sessions
+from actio.identity.models import User
+
+pytestmark = pytest.mark.anyio
+
+NOON = datetime(2026, 12, 17, 12, 0, tzinfo=UTC)
+CHAT = "4210734119"
+
+
+# --- An answer cut into parts -------------------------------------------------------
+
+# UTF-8 holds no half of a surrogate pair: what is cut is what can be stored.
+TEXTS = st.text(st.characters(codec="utf-8") | st.sampled_from(" \n\n\t😀"), max_size=3_000)
+
+
+@settings(deadline=None, max_examples=300)
+@given(text=TEXTS, at_most=st.integers(min_value=4, max_value=64))
+def test_a_cut_loses_nothing_but_the_white_space_at_a_cut_and_no_part_passes_the_bound(
+    text: str, at_most: int
+) -> None:
+    """Read back in order, the parts are the text, but for the white space at each cut
+    and at either end; each is within the bound, counted in UTF-16 code units, none is
+    blank, and none ends or begins inside a surrogate pair."""
+    parts = cut(text, at_most)
+
+    at = 0
+    body = text.strip()
+    for part in parts:
+        assert units(part) <= at_most
+        assert part.strip() == part != ""
+        assert body.startswith(part, at)
+        at += len(part)
+        while at < len(body) and body[at].isspace():
+            at += 1
+        # Each part is whole characters, so a pair is never split.
+        part.encode("utf-16-le")
+    assert at == len(body)
+
+
+def test_an_answer_is_cut_at_its_last_empty_line_that_leaves_a_part_half_full() -> None:
+    first, second = "a" * 30, "b" * 30
+
+    assert cut(f"{first}\n\n{second}", 40) == [first, second]
+    # The empty line leaves too little: the last line's end does it.
+    assert cut(f"aaa\n\n{'c' * 20}\n{'d' * 20}", 40) == [f"aaa\n\n{'c' * 20}", "d" * 20]
+    # No line's end: the last white space; none either: between two characters.
+    assert cut(f"{'e' * 30} {'f' * 20}", 40) == ["e" * 30, "f" * 20]
+    assert cut("g" * 50, 40) == ["g" * 40, "g" * 10]
+
+
+def test_a_character_outside_the_basic_plane_counts_as_two() -> None:
+    """As Telegram counts: an emoji is two code units, and is never cut in two."""
+    assert units("😀") == 2
+    assert cut("😀" * 21, 40) == ["😀" * 20, "😀"]
+    assert cut("   \n\t ", 40) == []
+
+
+# --- What a turn that ended is answered with ---------------------------------------
+
+
+def test_a_turn_that_ended_is_answered_as_the_page_says_it() -> None:
+    """Its text alone, never its reasoning; a failed one with its explanation, and
+    `COUNTED` where it cost something; a conversation too long, with how to start
+    another; no words, and a turn that broke off, each in a sentence."""
+    written: list[Part] = [ReasoningPart(text="thinking"), TextPart(text="A saddle.")]
+    thought: list[Part] = [ReasoningPart(text="thinking")]
+
+    assert said_of("completed", None, 12, written) == ["A saddle."]
+    assert said_of("completed", None, 12, thought) == [NO_WORDS]
+    assert said_of("failed", "model_unavailable", None, []) == [
+        "",
+        EXPLANATIONS["model_unavailable"],
+    ]
+    assert said_of("failed", "tool_not_offered", 7, written) == [
+        "A saddle.",
+        f"{EXPLANATIONS['tool_not_offered']} {COUNTED}",
+    ]
+    assert said_of("failed", "context_overflow", None, []) == [
+        "",
+        f"{EXPLANATIONS['context_overflow']} {START_ANEW}",
+    ]
+    assert said_of("interrupted", None, None, written) == ["A saddle.", BROKE_OFF]
+
+
+# --- Taking a message in ------------------------------------------------------------
+
+
+def incoming(message: str, text: str | None = "Name a bike part.", chat: str = CHAT) -> Incoming:
+    return Incoming(chat=chat, message=message, text=text)
+
+
+async def admitted() -> None:
+    """The new guests' limit, with room."""
+
+
+async def taken_in(db: AsyncSession, message: Incoming, *, now: datetime = NOON) -> uuid.UUID:
+    chat_id = await inbox.take_in(
+        db,
+        message,
+        channel="telegram",
+        account="7421936508",
+        now=now,
+        new_id=new_id,
+        admits=admitted,
+    )
+    await db.commit()
+    return chat_id
+
+
+async def guest_of(db: AsyncSession, chat_id: uuid.UUID) -> User | None:
+    user_id = await db.scalar(select(ChannelChat.user_id).where(ChannelChat.id == chat_id))
+    found = await db.scalar(
+        select(User).where(User.id == user_id).execution_options(populate_existing=True)
+    )
+    await db.commit()
+    return found
+
+
+async def count(db: AsyncSession, table: type) -> int:
+    counted = await db.scalar(select(func.count()).select_from(table)) or 0
+    await db.commit()
+    return counted
+
+
+async def test_a_chats_first_message_makes_a_guest_kept_thirty_days_and_each_moves_that_on(
+    db: AsyncSession,
+) -> None:
+    """A guest without a session, on the guests' plan; each message of the chat keeps it
+    `KEPT_FOR` from that message, the one guest."""
+    chat_id = await taken_in(db, incoming("1"))
+    first = await guest_of(db, chat_id)
+    assert first is not None
+    first_id, first_until = first.id, first.expires_at
+    later = await taken_in(db, incoming("2"), now=NOON + timedelta(days=10))
+    kept = await guest_of(db, chat_id)
+
+    assert timedelta(days=30) == KEPT_FOR
+    assert later == chat_id
+    assert kept is not None
+    assert (first_id, first.is_guest, first.plan) == (kept.id, True, None)
+    assert first_until == NOON + KEPT_FOR
+    assert kept.expires_at == NOON + timedelta(days=40)
+    assert await count(db, ChannelChat) == 1
+    waiting = await inbox.next_waiting(db, chat_id)
+    assert waiting is not None
+    assert (waiting.chat, waiting.user_id, waiting.text) == (CHAT, first.id, "Name a bike part.")
+
+
+async def test_a_message_delivered_twice_is_kept_once_and_its_text_made_storable(
+    db: AsyncSession,
+) -> None:
+    chat_id = await taken_in(db, incoming("1", "A\x00B"))
+    await taken_in(db, incoming("1", "A\x00B"))
+
+    assert await count(db, ChannelMessage) == 1
+    waiting = await inbox.next_waiting(db, chat_id)
+    assert waiting is not None
+    assert waiting.text == "A\ufffdB"
+
+
+@pytest.mark.parametrize("text", [None, "  \n "], ids=["a photo", "white space alone"])
+async def test_a_message_without_text_waits_as_one_that_cant_be_read(
+    db: AsyncSession, text: str | None
+) -> None:
+    chat_id = await taken_in(db, incoming("1", text))
+
+    waiting = await inbox.next_waiting(db, chat_id)
+    assert waiting is not None
+    assert waiting.text is None
+    kind = await db.scalar(select(ChannelMessage.kind))
+    assert kind == "unreadable"
+
+
+async def test_a_chats_messages_wait_in_the_order_they_came_and_a_settled_one_keeps_no_text(
+    db: AsyncSession,
+) -> None:
+    chat_id = await taken_in(db, incoming("2", "First"))
+    await taken_in(db, incoming("1", "Second"))
+    first = await inbox.next_waiting(db, chat_id)
+    assert first is not None
+    await inbox.settle(db, first.id, now=NOON)
+    await db.commit()
+    second = await inbox.next_waiting(db, chat_id)
+
+    assert (first.text, second.text if second else None) == ("First", "Second")
+    settled = await db.scalar(select(ChannelMessage.text).where(ChannelMessage.id == first.id))
+    assert settled is None
+    assert await inbox.waiting_chats(db, channel="telegram", account="7421936508") == [chat_id]
+
+
+async def test_a_new_chat_past_the_new_guests_limit_keeps_nothing(db: AsyncSession) -> None:
+    async def refused() -> None:
+        raise TooManyNewError(timedelta(minutes=2))
+
+    with pytest.raises(TooManyNewError):
+        await inbox.take_in(
+            db,
+            incoming("1"),
+            channel="telegram",
+            account="7421936508",
+            now=NOON,
+            new_id=new_id,
+            admits=refused,
+        )
+    await db.rollback()
+
+    assert (await count(db, ChannelChat), await count(db, User)) == (0, 0)
+
+
+# --- The guest and the guests' sweep ------------------------------------------------
+
+
+async def test_a_silent_chat_is_swept_with_everything_after_thirty_days_and_made_anew(
+    db: AsyncSession,
+) -> None:
+    """Its guest, the chat, its messages and its conversation go with the sweep that
+    exists; the chat's next message makes a new chat, with a new guest. A guest whose
+    time is over and that the sweep hasn't taken yet is taken up again."""
+    chat_id = await taken_in(db, incoming("1"))
+    guest = await guest_of(db, chat_id)
+    assert guest is not None
+    conversation = await conversations.create(db, new_id(), user_id=guest.id, now=NOON)
+    await inbox.hold_on_to(db, chat_id, conversation.id)
+    await db.commit()
+
+    later = NOON + KEPT_FOR + timedelta(minutes=1)
+    taken_up = await taken_in(db, incoming("2"), now=later)
+    kept = await guest_of(db, chat_id)
+    assert (taken_up, kept.id if kept else None) == (chat_id, guest.id)
+
+    swept = await sessions.delete_expired(db, now=later + KEPT_FOR)
+    await db.commit()
+    assert swept == (1, 0)
+    assert [
+        await count(db, table) for table in (User, ChannelChat, ChannelMessage, Conversation)
+    ] == [
+        0,
+        0,
+        0,
+        0,
+    ]
+
+    anew = await taken_in(db, incoming("3"), now=later + KEPT_FOR)
+    made = await guest_of(db, anew)
+    assert anew != chat_id
+    assert made is not None
+    assert made.id != guest.id
+
+
+async def test_a_message_that_comes_while_the_sweep_holds_its_guest_makes_the_chat_anew(
+    migrated: str,
+) -> None:
+    """The sweep takes its batch `FOR UPDATE SKIP LOCKED` and deletes it in the same
+    transaction: the message's keeping of its guest waits for it, finds the guest gone
+    once it has committed, and makes the chat anew. A sweep that comes while the message
+    holds the guest skips it, and finds it kept."""
+    engine = create_engine(migrated)
+    database = create_session_factory(engine)
+    try:
+        async with database() as db:
+            chat_id = await taken_in(db, incoming("1"))
+        expired = NOON + KEPT_FOR + timedelta(minutes=1)
+        async with database() as sweeping, database() as looking, database() as watching:
+            assert await sessions.delete_expired(sweeping, now=expired) == (1, 0)
+            taking = asyncio.create_task(taken_in(looking, incoming("2"), now=expired))
+            await until_waiting_for_a_lock(watching, 1)
+            await sweeping.commit()
+            anew = await asyncio.wait_for(taking, 5)
+
+        async with database() as db:
+            assert anew != chat_id
+            made = await guest_of(db, anew)
+            assert made is not None
+            assert made.expires_at == expired + KEPT_FOR
+            assert await count(db, ChannelMessage) == 1
+
+        # The other way round: the message holds the guest, and the sweep skips it.
+        later = expired + timedelta(days=1)
+        async with database() as holding, database() as db:
+            await inbox.take_in(
+                holding,
+                incoming("3"),
+                channel="telegram",
+                account="7421936508",
+                now=later,
+                new_id=new_id,
+                admits=admitted,
+            )
+            skipped = await sessions.delete_expired(db, now=expired + KEPT_FOR)
+            await db.commit()
+            await holding.commit()
+            after = await sessions.delete_expired(db, now=expired + KEPT_FOR)
+            await db.commit()
+            kept = await guest_of(db, anew)
+
+        assert (skipped, after) == ((0, 0), (0, 0))
+        assert kept is not None
+        assert kept.expires_at == later + KEPT_FOR
+    finally:
+        await engine.dispose()
+
+
+async def test_a_new_question_follows_the_answer_its_conversation_ends_at(db: AsyncSession) -> None:
+    """Or, where it ends at a question that got no answer, takes that question's place."""
+    _, guest = await sessions.start_guest_session(db, now=NOON)
+    begun = await turns.ask(
+        db,
+        user_id=guest.user_id,
+        conversation_id=new_id(),
+        message_id=new_id(),
+        parent_id=None,
+        parts=[TextPart(text="First")],
+        model="standard",
+        thinking=False,
+        turn_id=new_id(),
+        now=NOON,
+    )
+    await db.commit()
+    conversation_id = begun.conversation.id
+
+    unanswered = await inbox.follows(db, conversation_id)
+    answer = await tree.append(
+        db,
+        begun.conversation,
+        message_id=new_id(),
+        parent_id=begun.turn.question_id,
+        role="assistant",
+        parts=[TextPart(text="An answer.")],
+        now=NOON,
+    )
+    await db.commit()
+
+    assert unanswered is None
+    assert await inbox.follows(db, conversation_id) == answer.id
+    assert await inbox.follows(db, new_id()) is None

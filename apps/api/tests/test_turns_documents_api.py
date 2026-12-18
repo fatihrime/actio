@@ -50,21 +50,18 @@ from sqlalchemy.pool import QueuePool
 import actio.app
 from actio.api import conversations as conversation_routes
 from actio.api import turns as turn_routes
-from actio.api.problems import Problem
 from actio.api.turns import (
-    CANT_BE_SEARCHED,
     NO_SUCH_DOCUMENT,
     NOT_READ,
-    NOT_SEARCHED_HERE,
     STILL_READ,
     TOO_MANY_PASSAGES,
-    found_for,
 )
 from actio.catalog import Catalog, Embedder
-from actio.chat import attachments, context, tree
+from actio.chat import attachments, context, starting, tree
 from actio.chat import turns as turn_rules
 from actio.chat.models import Attachment, Conversation, Message, Turn
 from actio.chat.parts import TextPart
+from actio.chat.starting import CANT_BE_SEARCHED, NOT_SEARCHED_HERE, found_for
 from actio.chat.turns import Begun
 from actio.core.database import create_engine, create_session_factory
 from actio.core.ids import new_id
@@ -296,11 +293,11 @@ async def attached(db: AsyncSession) -> list[tuple[uuid.UUID, uuid.UUID, uuid.UU
 
 
 def told_of_searches(caplog: pytest.LogCaptureFixture) -> list[str]:
-    """What the turns' routes logged as warnings, in order."""
+    """What a turn's start logged as warnings, in order."""
     return [
         record.getMessage()
         for record in caplog.records
-        if record.name == "actio.api.turns" and record.levelno == logging.WARNING
+        if record.name == "actio.chat.starting" and record.levelno == logging.WARNING
     ]
 
 
@@ -1430,8 +1427,8 @@ async def test_a_question_that_cant_be_embedded_is_refused_and_nothing_is_kept(
     warning, by the conversation's id and the error's kind, or the two lengths: no word
     of the question, of a passage or of the error's text. The question is given 15
     seconds, made short here."""
-    assert timedelta(seconds=15) == turn_routes.SEARCHED_WITHIN
-    monkeypatch.setattr(turn_routes, "SEARCHED_WITHIN", timedelta(seconds=0.05))
+    assert timedelta(seconds=15) == starting.SEARCHED_WITHIN
+    monkeypatch.setattr(starting, "SEARCHED_WITHIN", timedelta(seconds=0.05))
     model = lineup.add("standard", TextDelta("Never."), DONE)
     assert catalog.embedder is not None
     one_an_hour = settings.model_copy(update={"limit_turns_per_user": Rate.parse("1/hour")})
@@ -1439,7 +1436,7 @@ async def test_a_question_that_cant_be_embedded_is_refused_and_nothing_is_kept(
     handbook = await a_document(db, me, *HANDBOOK)
     chat = Chat(browser)
 
-    with caplog.at_level(logging.WARNING, logger="actio.api.turns"):
+    with caplog.at_level(logging.WARNING, logger="actio.chat.starting"):
         refused = await chat.ask(CHAIN, documents=[handbook])
     paced = await chat.ask(CHAIN, documents=[handbook])
 
@@ -1497,7 +1494,7 @@ async def test_a_second_text_that_cant_be_embedded_refuses_the_turn_and_nothing_
     assert first.status_code == 200
     kept, used = await rows(db), await used_now(browser)
 
-    with caplog.at_level(logging.WARNING, logger="actio.api.turns"):
+    with caplog.at_level(logging.WARNING, logger="actio.chat.starting"):
         refused = await chat.ask("And the saddle?", after=first)
 
     assert (refused.status_code, refused.headers["content-type"]) == (503, PROBLEM)
@@ -1627,13 +1624,14 @@ async def test_a_turn_whose_branch_has_documents_its_look_didnt_find_is_refused(
     begun = Begun(conversation, Turn(id=new_id()), [], [], [document])
 
     with (
-        caplog.at_level(logging.WARNING, logger="actio.api.turns"),
-        pytest.raises(Problem) as refused,
+        caplog.at_level(logging.WARNING, logger="actio.chat.starting"),
+        pytest.raises(starting.CantBeSearchedError) as refused,
     ):
         await found_for(db, begun, None)
     nothing = await found_for(db, Begun(conversation, Turn(id=new_id()), [], [], []), None)
 
-    assert (refused.value.status, refused.value.detail) == (503, CANT_BE_SEARCHED)
+    # The refusal the route answers 503 with `CANT_BE_SEARCHED`, as the tests above hold.
+    assert refused.type is starting.CantBeSearchedError
     assert told_of_searches(caplog) == [
         f"conversation {conversation.id}: documents were attached before its turn began, its"
         " question wasn't embedded, and is refused"
@@ -1655,8 +1653,8 @@ async def test_a_found_passage_is_found_through_the_search_with_what_the_turn_as
     asked = sought(search.asked_with(WHEN_ARE_BRAKES_CHANGED))
     second = sought(f"{WHEN_ARE_BRAKES_CHANGED}\n\n{ABOUT_THE_KESTREL}")
 
-    alone = await found_for(db, begun, turn_routes.Searching(asked))
-    with_it = await found_for(db, begun, turn_routes.Searching(asked, second))
+    alone = await found_for(db, begun, starting.Searching(asked))
+    with_it = await found_for(db, begun, starting.Searching(asked, second))
 
     assert "Kestrel" not in [passage.heading for passage in alone]
     assert "Kestrel" in [passage.heading for passage in with_it]

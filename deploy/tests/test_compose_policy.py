@@ -25,6 +25,7 @@ import pytest
 from actio import catalog
 from actio.api import anthropic_format, documents, openai_format, problems, ui_stream
 from actio.api.turns import MAX_QUESTION_CHARS
+from actio.channels.replies import LAST_SENDS_S
 from actio.chat.running import GRACE, LAST_WORDS
 from actio.cli import KEEPS_A_CONNECTION_S, WAITS_FOR_REQUESTS_S
 from actio.core import alive, jobs
@@ -341,6 +342,56 @@ def test_a_cloud_providers_key_set_in_env_reaches_the_api_and_the_worker(
     assert environment()[key] is None  # left out
 
 
+def telegram_config(*files: str, token: str | None) -> dict[str, Any]:
+    """`docker compose config` for these files, with `TELEGRAM_BOT_TOKEN` in the shell
+    when `token` is given, and never otherwise: a developer's shell may export it."""
+    env = os.environ | {"POSTGRES_PASSWORD": "placeholder", "VALKEY_PASSWORD": "placeholder"}
+    env.pop("TELEGRAM_BOT_TOKEN", None)
+    if token is not None:
+        env["TELEGRAM_BOT_TOKEN"] = token
+    command = ["docker", "compose", "--env-file", ".env.example"]
+    for name in files:
+        command += ["--file", name]
+    result = subprocess.run(  # noqa: S603 - the docker CLI, with arguments fixed here
+        [*command, "config", "--format", "json"],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    config: dict[str, Any] = json.loads(result.stdout)
+    return config
+
+
+def test_the_telegram_bots_token_reaches_the_api_alone_and_never_the_e2e_stacks() -> None:
+    """Whoever has the token is the bot: the API's process alone polls with it, and the
+    worker, the web app and the migration job are not given it, by any name. The end-to-
+    end stack sets it empty whatever the shell holds: a stack that polled with a real
+    token would take the real bot's messages. And `make dev` gives the native API the
+    same, from `.env`."""
+    token = "1234567:a-made-up-token"
+    given = telegram_config("compose.yaml", token=token)
+    none = telegram_config("compose.yaml", token=None)
+    e2e = telegram_config("compose.yaml", "compose.e2e.yaml", token=token)
+    script = (ROOT / "scripts" / "with-dev-env.sh").read_text()
+
+    assert given["services"]["api"]["environment"]["ACTIO_TELEGRAM_BOT_TOKEN"] == token
+    assert none["services"]["api"]["environment"]["ACTIO_TELEGRAM_BOT_TOKEN"] == ""
+    assert e2e["services"]["api"]["environment"]["ACTIO_TELEGRAM_BOT_TOKEN"] == ""
+    for config in (given, e2e):
+        for name, service in config["services"].items():
+            if name == "api":
+                continue
+            environment = service.get("environment") or {}
+            assert not [key for key in environment if "TELEGRAM" in key], name
+            assert token not in json.dumps(service), name
+    assert token not in json.dumps(e2e["services"]["api"])
+    assert re.findall(r"^export ACTIO_TELEGRAM_BOT_TOKEN=.*$", script, re.M) == [
+        'export ACTIO_TELEGRAM_BOT_TOKEN="${TELEGRAM_BOT_TOKEN:-}"'
+    ]
+
+
 def test_the_api_is_given_the_time_it_takes_to_end_its_answers(stack: dict[str, Any]) -> None:
     """Told to stop, the API doesn't drop the answers that are being written. It gives
     them a moment to finish, then halts what is left and records it as interrupted,
@@ -351,15 +402,17 @@ def test_the_api_is_given_the_time_it_takes_to_end_its_answers(stack: dict[str, 
     - the web server's, for the requests it is answering, readers among them. Longer
       than the first, or a reader is cut off before the answer has ended;
     - Docker's, `stop_grace_period`, after which it kills the container: ten seconds
-      unless the file says otherwise. Longer than the second and one more recording,
-      or a turn is left `running` with what it had written lost.
+      unless the file says otherwise. Longer than the second, one more recording and the
+      channels' last sends, `LAST_SENDS_S`, or a turn is left `running` with what it had
+      written lost.
 
-    See ADR 0022."""
+    See ADR 0022, and ADR 0077 for the last sends."""
     answers_take = GRACE + LAST_WORDS
     server_waits = timedelta(seconds=WAITS_FOR_REQUESTS_S)
+    last_sends = timedelta(seconds=LAST_SENDS_S)
 
     assert answers_take < server_waits
-    assert server_waits + LAST_WORDS < docker_waits(stack["services"]["api"])
+    assert server_waits + LAST_WORDS + last_sends < docker_waits(stack["services"]["api"])
 
 
 def docker_waits(svc: dict[str, Any]) -> timedelta:

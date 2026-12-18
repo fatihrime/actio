@@ -559,3 +559,15 @@ So "Stop ends the reading at once", in "The page, in this step" above, holds onc
 - **a question that got no answer, a 500 or a proxy's 502, may still be stored after the page read that it hadn't,** as before ([ADR 0061](0061-files-are-attached-to-a-question-in-its-box.md), "Measured");
 - **a conversation left in a question's first moment, whose question the server then refuses:** nobody is on the page to be told, and its files go with the hour. A usage limit's refusal is handed to the usage limits all the same, which hold it for the session;
 - **the request of a conversation that was left stays open until it is answered,** or for 20 s.
+
+### 2026-12-17: a turn is begun below the routes, since a channel begins turns too
+
+**What changed:** what a turn's start does between its pace and its stream, "Starting a turn" above with all that later decisions added to it, the models' chain, the documents' search, the plan's answers at once, the room, the budgets, the breakers and the credits, is written once, below the routes: `begin` in `actio.chat.starting`. A channel begins turns too, the first a private chat on Telegram, whose message has to become a turn by the very order a message in the page does: written twice, the two orders would drift apart.
+
+**Why only now:** until Phase 5 the page was the only caller, and the order lived in its route, `start_turn` in `actio.api.turns`, where nothing but HTTP could use it. The gateway's requests have no turn: a chat completion, a message and a response are asked by an order of their own ([ADR 0035](0035-a-chat-completion-is-asked-as-a-turn-is.md)), which stays where it is.
+
+**What stays the route's:** the request and its body, an unknown model refused before the pace, the pace (`limits.turn`), the problem each refusal is answered with, the `start` chunk, the stream's opening, the commit, the credits given back when either fails, and the readers. A refusal leaves `begin` as an exception of the domain, never as a `Problem`. What a person is told of one that isn't about HTTP, the usage limit's, the providers' budget's, the answers at once', a model not ready's and the search's, is there too, for a route and a channel alike.
+
+**Nothing else changed:** no status, member, sentence, order of checks, statement or log line's text; the lines that moved are the logger `actio.chat.starting`'s. `begin` commits once, as the route did, to end its first read, which wrote nothing, before the question is embedded; the turn is its caller's to commit, as "Starting a turn" says.
+
+**Tests:** the route's are the tests of the move; `test_starting.py` adds a turn begun and answered with no HTTP in the way, and a refusal that leaves nothing behind once its caller rolls back.

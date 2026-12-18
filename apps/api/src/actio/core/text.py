@@ -16,6 +16,9 @@ JSON from outside that is passed on as it is, such as a tool's schema or the arg
 of a call of it, goes through `storable_json`: its strings as `storable` makes them, at
 every level, and a number that JSON's text can't write, or more levels than it looks
 through, said, so that its taker refuses it where it comes in.
+
+And one piece of text for a person, which every refusal that names a wait says alike:
+how long the wait is, in words (`in_words`).
 """
 
 import math
@@ -68,3 +71,19 @@ def storable_json(value: Any, levels: int = NESTED_AT_MOST) -> Any:
     if isinstance(value, list):
         return [storable_json(item, levels - 1) for item in value]
     return value
+
+
+def in_words(seconds: int) -> str:
+    """How long a wait is, for a person: in the largest unit that still says enough,
+    rounded up, so that nobody tries again too early."""
+    if seconds == 1:
+        return "1 second"
+    if seconds < 120:
+        return f"{seconds} seconds"
+    minutes = math.ceil(seconds / 60)
+    if minutes < 120:
+        return f"{minutes} minutes"
+    hours = math.ceil(minutes / 60)
+    if hours < 48:
+        return f"{hours} hours"
+    return f"{math.ceil(hours / 24)} days"

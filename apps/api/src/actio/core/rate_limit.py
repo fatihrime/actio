@@ -50,6 +50,15 @@ any limit's pace: 2.1 s at the most was seen with 600 at once from one API key, 
 request may wait 30 s for a database connection on its way there."""
 
 
+GUESTS_ADDRESS = "guests-address"
+"""The limit of new guests, by the network address they come from: the page's, and a
+channel's new chats, under the channel's name (`actio.channels.inbox`)."""
+
+TURNS_USER = "turns-user"
+"""The limit of the questions one account puts to a model, a guest's included: the
+page's, and a channel's chat's, by the account's id, in the one bucket."""
+
+
 class LimiterUnavailableError(Exception):
     """Valkey didn't answer, so nothing could be counted."""
 

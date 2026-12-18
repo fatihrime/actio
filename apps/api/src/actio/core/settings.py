@@ -100,6 +100,12 @@ class Settings(PlanSettings):
     ``compose.yaml`` points at its container, and ``make dev`` at the port that publishes
     it on 127.0.0.1."""
 
+    telegram_bot_token: SecretStr | None = None
+    """The token of the installation's Telegram bot, as @BotFather gives it: the API's
+    process then answers the private text messages the bot is sent (ADR 0077). Unset, or
+    empty, there is no bot. A secret: whoever has it is the bot. ``compose.yaml`` gives
+    it to the API alone, from ``TELEGRAM_BOT_TOKEN`` in ``.env``."""
+
     alive_file: Path | None = None
     """A file the worker touches while it works, for a health check to look at
     (``actio.core.alive``). ``compose.yaml`` sets it for the worker's container. Unset,
@@ -143,6 +149,12 @@ class Settings(PlanSettings):
         if parts.path not in ("", "/") or parts.query or parts.fragment:
             raise ValueError("must be an address only, with no path")
         return f"{parts.scheme}://{parts.netloc}"
+
+    @field_validator("telegram_bot_token", mode="before")
+    @classmethod
+    def _empty_is_none(cls, value: object) -> object:
+        # `compose.yaml` passes the variable on as empty where `.env` has no token.
+        return None if value == "" else value
 
     @field_validator("valkey_url")
     @classmethod

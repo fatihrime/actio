@@ -106,7 +106,7 @@ export interface JoinOptions {
  * answered it, is still waited for, counted from that moment: then it is given up as it
  * is, and the server may still store its question. Above the 15 s the API gives a
  * question to be embedded before it refuses it (`SEARCHED_WITHIN` in
- * `apps/api/src/actio/api/turns.py`). Without a bound, a Stop on a connection that died
+ * `apps/api/src/actio/chat/starting.py`). Without a bound, a Stop on a connection that died
  * would wait for as long as the browser does. */
 export const GIVEN_UP_AFTER_MS = 20_000;
 

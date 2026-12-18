@@ -37,7 +37,7 @@ its form that a refusal on the way says (`_Said`): no line of the order is writt
 and each route answers what came of it in its own form, whole, or as a stream, which all
 three send by one order (`_Asked.answered_as`, `_streamed`), each in the events of its form
 (`_Form`). A request is asked as a turn is
-(`actio.api.turns.start_turn`), in its order, before a model is asked: the key's pace,
+(`actio.chat.starting.begin`), in its order, before a model is asked: the key's pace,
 where a turn's start asks the chat's, and the
 place it takes among what its key has under way; then the model's chain by what is
 known of it, the room, the providers' budgets, a provider's own wait and the breakers,
@@ -167,7 +167,6 @@ from actio.api.rate_limits import (
     Noun,
     RateLimits,
     TooFast,
-    in_words,
 )
 from actio.api.responses_format import (
     OpenAIResponse,
@@ -184,6 +183,7 @@ from actio.core.at_once import AtOnce, AtOnceUnavailableError, Place
 from actio.core.budget import Budgets, BudgetsUnavailableError
 from actio.core.rate_limit import Left
 from actio.core.resources import Resources
+from actio.core.text import in_words
 from actio.identity.keys import KeyHolder
 from actio.usage.limits import (
     Account,
@@ -1269,7 +1269,7 @@ async def _ask(
     request_id: uuid.UUID,
 ) -> _Asked:
     """Ask the models for what a request of the gateway's `wanted`, as a turn is asked,
-    in `start_turn`'s order, whichever form it was asked in, and wait for the first of
+    in `starting.begin`'s order, whichever form it was asked in, and wait for the first of
     these: its outcome, its first piece handed on, for a request that is streamed, or its
     program's hang-up, heard through `receive`, which stops its model. A refusal on the
     way is raised as a `Problem`, in words of the form's where they name it (`said`), and

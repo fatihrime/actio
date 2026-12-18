@@ -1,0 +1,47 @@
+# A Telegram bot
+
+An installation can have a Telegram bot: each private text message the bot is sent is a question, answered by the default model of `config/models.toml` as a question in the page is, under the same limits, and the answer comes back as a message. See [ADR 0077](../adr/0077-a-telegram-chat-is-a-guest-whose-messages-are-fetched-by-the-apis-process.md).
+
+## Make a bot, and give its token to Actio
+
+1. In Telegram, write `/newbot` to [@BotFather](https://t.me/BotFather), Telegram's own bot for bots, and answer its two questions: the bot's name, and its username, which ends in `bot`. It answers with the bot's token, such as `1234567890:AA…`.
+2. Put the token in `.env`, the file `make bootstrap` made:
+
+    ```sh
+    TELEGRAM_BOT_TOKEN=1234567890:AA…
+    ```
+
+3. Start the stack, `make up` or `make dev`. The API starts whether or not Telegram answers, and says in its log what goes wrong with it.
+4. Open the bot by its link, `https://t.me/` and its username, such as `https://t.me/my_actio_bot`, check that the username Telegram shows is the one @BotFather gave, and write to it. Don't search for the bot's name: a search leads to strangers' bots of similar names, which can answer as if they were yours (seen on 2026-12-17).
+
+**Whoever has the token is the bot:** they can read what people write to it, and answer in its name. Keep it in `.env` alone, which is never committed. If it got out, write `/revoke` to @BotFather: it makes a new token, and the old one stops working. Then put the new one in `.env`, and start the stack again.
+
+Only one installation may use a token at a time: when two ask Telegram for the bot's messages, Telegram answers the newest alone, and the other one says so in its log.
+
+## What it does
+
+- **Each chat is a conversation of its own,** and each message in it a question, answered with the earlier ones of the conversation in mind. `/new` starts a new conversation; `/start`, which Telegram sends when someone opens the bot, is answered with a greeting.
+- **The answer comes whole,** once it is written. Meanwhile the chat says that the bot is typing.
+- **A refusal is said in the page's words:** a usage limit reached, too many messages in a short time, or no model that can answer now.
+- **Only text is read:** a photo, a voice note or a file is answered that only text can be read for now.
+
+## Who can write, and what it costs
+
+**Anyone who finds the bot can write to it.** Each chat is a guest of its own, as someone who opens the page without an account is, on the guests' plan of `config/plans.toml`, with its usage limits: what a guest may ask, everyone who writes to the bot may ask too, each on their own. New chats count against the limit of new guests, `ACTIO_LIMIT_GUESTS_PER_ADDRESS`, 30 an hour by default: past it, a new person is told to try again later, and nothing of their message is kept. A chat that was let in stays a guest for as long as it goes on writing, so what the bot can cost grows with the chats it has: lower the limit, or the guests' plan, to spend less, and unset the token to end it.
+
+**It makes the installation reachable from outside,** even when it runs on a laptop behind a router: nobody can open the page, but anyone can send its models questions through Telegram, and Telegram's servers carry every message and every answer.
+
+## What is kept, and for how long
+
+- **The conversations,** as a guest's are: a chat's questions and their answers, until 30 days after its last message, when the chat, its guest and its conversations are deleted together. Each message moves that day 30 days on.
+- **A message until it is answered:** its text is kept while it waits, and then only as its question. A message is taken in before Telegram is told it was had, so a restart loses none; one that came while the API was stopped is answered when it starts again, if that is within the 24 hours Telegram keeps it.
+- **Nothing of who wrote:** no name, and no phone number. The chat's id on Telegram is kept, to send the answers to, and is in no line of the log.
+
+## What it doesn't do yet
+
+- the answer isn't shown while it is written, and can't be stopped;
+- the model's Markdown isn't drawn: the answer is its plain text;
+- groups, files, voice notes, documents and the chat's tools;
+- a chat linked to an account of the page, with its plan;
+- several messages taken as one question: each is answered in turn;
+- after a crash between an answer's end and its sending, the answer may come twice.

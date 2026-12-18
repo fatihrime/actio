@@ -22,11 +22,13 @@ from actio.api import (
     turns,
     usage,
 )
+from actio.api.dependencies import get_clock, get_new_id
 from actio.api.metrics import CountedRequests, Counts
 from actio.api.no_store import NoStore
 from actio.api.request_ids import NamedRequests
 from actio.api.same_origin import SameOriginOnly
 from actio.catalog import Catalog, open_catalog
+from actio.channels.telegram import Telegram, TelegramBot
 from actio.chat import tools
 from actio.chat.events import TurnEvents
 from actio.chat.readers import TurnReaders
@@ -88,20 +90,27 @@ def create_app(
     plans: Plans | None = None,
     with_worker: bool = False,
     toolbox: Toolbox | None = None,
+    telegram: Telegram | None = None,
 ) -> FastAPI:
     """The application. Without `settings`, they are read from the environment.
 
-    Tests replace four parts: `passwords`, with a cheap hasher, `catalog`, with models
-    served by a fake, `plans`, with limits a test can reach, and `toolbox`, with tools
-    of their own. Without them, the models file and the plans file are read when the app
-    starts, and a mistake in either stops the app from starting, and a turn that asks
+    Tests replace five parts: `passwords`, with a cheap hasher, `catalog`, with models
+    served by a fake, `plans`, with limits a test can reach, `toolbox`, with tools
+    of their own, and `telegram`, with a client of Telegram's Bot API that reaches a
+    stand-in of theirs. Without them, the models file and the plans file are read when
+    the app starts, and a mistake in either stops the app from starting, a turn that asks
     for tools is offered the shipped ones (`tools.shipped`), with the one fetcher the app
     reads the web through, and the web search where the settings name one
-    (`searxng_url`).
+    (`searxng_url`), and the bot, where the settings have its token, asks Telegram.
 
     `with_worker` runs the worker inside the app, on the app's resources and its
     catalog, for as long as the app runs (`actio.worker.run_inside`), and `/api/readyz`
     says whether it works.
+
+    With a Telegram bot's token (`telegram_bot_token`), the app answers the private text
+    messages the bot is sent, for as long as it runs (`actio.channels.telegram`, ADR
+    0077): it starts without waiting for Telegram, and stops polling at the stop signal.
+    Without one, nothing is polled, whatever `telegram` is.
     """
     settings = settings or Settings()
 
@@ -148,11 +157,16 @@ def create_app(
             if inside is not None:
                 # It ends before the resources are closed: the job in hand uses them.
                 stack.push_async_callback(inside.ended)
+            bot = _bot(app, settings, resources, offered, runner, telegram)
+            if bot is not None:
+                # After the answers being written are recorded, and before the resources
+                # are closed: a chat's last reply is sent from the record, and settled.
+                stack.push_async_callback(bot.ended)
             # The web server tells the application to shut down only after the
             # requests it was answering have ended. The answers being written have to
             # hear it sooner, so that they end while their readers are still there.
             # So does the worker: the job in hand gets its grace while the web server
-            # waits for its requests, not after.
+            # waits for its requests, not after. And the bot polls no more.
             loop = asyncio.get_running_loop()
 
             def told_to_stop() -> None:
@@ -160,6 +174,8 @@ def create_app(
                 loop.call_soon_threadsafe(runner.stopping)
                 if inside is not None:
                     loop.call_soon_threadsafe(inside.stop)
+                if bot is not None:
+                    loop.call_soon_threadsafe(bot.stop)
 
             # uvicorn takes a SIGINT that follows another signal for "quit at once", and
             # then never shuts the application down: nothing below would run. A server
@@ -177,6 +193,10 @@ def create_app(
                 # Before that, the worker is told to stop, if nothing told it yet: its
                 # grace and the answers' run together.
                 stack.callback(inside.stop)
+            if bot is not None:
+                # And the bot: no new turn is begun while the running ones end.
+                stack.callback(bot.stop)
+                bot.start()
             yield
 
     app = FastAPI(
@@ -222,6 +242,34 @@ def create_app(
     app.include_router(gateway.router)
     app.include_router(metrics.router)
     return app
+
+
+def _bot(
+    app: FastAPI,
+    settings: Settings,
+    resources: Resources,
+    catalog: Catalog,
+    runner: TurnRunner,
+    telegram: Telegram | None,
+) -> TelegramBot | None:
+    """The installation's Telegram bot, where the settings have its token: `None`
+    otherwise. It reads the time and makes ids as the routes do, through the app's own
+    `Clock` and `NewId`, which a test sets."""
+    token = settings.telegram_bot_token
+    if token is None:
+        return None
+    clock = app.dependency_overrides.get(get_clock, get_clock)()
+    new_id = app.dependency_overrides.get(get_new_id, get_new_id)()
+    return TelegramBot(
+        telegram if telegram is not None else Telegram(token.get_secret_value()),
+        settings=settings,
+        resources=resources,
+        catalog=catalog,
+        usage=app.state.usage,
+        runner=runner,
+        clock=clock,
+        new_id=new_id,
+    )
 
 
 def create_app_with_worker() -> FastAPI:

@@ -19,8 +19,8 @@ class UsageEntry(Base):
     table is what they are rebuilt from, so a row is never changed and never deleted:
     the database refuses both (see migration `0007`).
 
-    `user_id` is not a foreign key. A guest's account is deleted a day after it was
-    created, and its rows here stay: they then name an id that belongs to nobody. Nor is
+    `user_id` is not a foreign key. A guest's account is deleted once its time is over,
+    and its rows here stay: they then name an id that belongs to nobody. Nor is
     `key_id`, for the same reason: the rows here outlive the keys they name. An API key's
     row goes with its account, and a key revoked before migration 0018 left none, while
     the rows here that name it stay.

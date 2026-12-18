@@ -22,4 +22,6 @@ export ACTIO_VALKEY_URL="valkey://:${VALKEY_PASSWORD}@127.0.0.1:${ACTIO_VALKEY_P
 export ACTIO_SEARXNG_URL="http://127.0.0.1:${ACTIO_SEARXNG_PORT:-8088}"
 # The address the browser uses, through Caddy.
 export ACTIO_PUBLIC_URL="http://localhost:${ACTIO_HTTP_PORT:-8080}"
+# The Telegram bot's token, as compose.yaml gives it to the API: empty, there is no bot.
+export ACTIO_TELEGRAM_BOT_TOKEN="${TELEGRAM_BOT_TOKEN:-}"
 exec "$@"

@@ -1,0 +1,89 @@
+"""The tables behind the channels: a chat on a channel, and each message it sent."""
+
+import uuid
+from datetime import datetime
+from typing import Literal
+
+from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
+    ForeignKey,
+    Identity,
+    Index,
+    String,
+    UniqueConstraint,
+    text,
+)
+from sqlalchemy.orm import Mapped, mapped_column
+
+from actio.chat.models import Conversation
+from actio.core.database import Base
+from actio.identity.models import User
+
+Channel = Literal["telegram"]
+Kind = Literal["text", "unreadable"]
+
+
+class ChannelChat(Base):
+    """A chat on a channel, such as a private chat with the installation's Telegram bot:
+    a guest account of its own, and the conversation its questions go to.
+
+    It goes with its account, which the guests' sweep deletes once the chat has been
+    silent for `inbox.KEPT_FOR`, with its conversations."""
+
+    __tablename__ = "channel_chats"
+    __table_args__ = (
+        UniqueConstraint("channel", "account", "external_id"),
+        CheckConstraint("channel IN ('telegram')", name="channel_is_known"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    channel: Mapped[Channel] = mapped_column(String)
+    """The service the chat is on."""
+    account: Mapped[str]
+    """Which of the installation's accounts on the channel it is held with: on Telegram,
+    the bot's id, the part of its token before the colon, which is no secret."""
+    external_id: Mapped[str]
+    """The chat's id there, as text."""
+    # Named through their classes: loading this module loads the tables it points at.
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey(User.id, ondelete="CASCADE"), index=True)
+    """The guest the chat is."""
+    conversation_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey(Conversation.id, ondelete="SET NULL"), index=True
+    )
+    """The conversation its next question goes to. Empty until its first question, and
+    after `/new`."""
+    created_at: Mapped[datetime]
+
+
+class ChannelMessage(Base):
+    """A message a chat sent, kept from when it is taken in until it is answered.
+
+    Its id is also the id of the question's message: a message taken in twice is one
+    row, and one asked already is never asked again (`turns.AlreadyAskedError`)."""
+
+    __tablename__ = "channel_messages"
+    __table_args__ = (
+        UniqueConstraint("chat_id", "external_id"),
+        CheckConstraint("kind IN ('text', 'unreadable')", name="kind_is_known"),
+        # A question's text is its message's once it is answered: none is kept twice.
+        CheckConstraint("settled_at IS NULL OR text IS NULL", name="settled_keeps_no_text"),
+        # The waiting messages of a chat, in the order they came.
+        Index(None, "chat_id", "arrival", postgresql_where=text("settled_at IS NULL")),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    chat_id: Mapped[uuid.UUID] = mapped_column(ForeignKey(ChannelChat.id, ondelete="CASCADE"))
+    external_id: Mapped[str]
+    """The message's id on the channel, as text: one in its chat."""
+    arrival: Mapped[int] = mapped_column(BigInteger, Identity())
+    """The order messages came in, the database's own count: a chat's are answered by
+    it."""
+    kind: Mapped[Kind] = mapped_column(String)
+    """`text`, or `unreadable`: a photo, a voice note, anything but text."""
+    text: Mapped[str | None]
+    """What was written, made storable, while the message waits; emptied once it is
+    settled."""
+    received_at: Mapped[datetime]
+    settled_at: Mapped[datetime | None]
+    """When it was answered, or let go of. Empty while it waits."""

@@ -1,12 +1,12 @@
 """The product's search, asked as a turn's route asks it, on a database of the eval's
 own.
 
-**What a question is searched with** is the recipe of `actio.api.turns._embedded`,
-written again here with `actio.knowledge.search`, since `actio.api` would bring the web
-framework in (`texts_of`): the question's own text, `search.asked_with`, and for one with
-questions before it the second text, `search.asked_after`, of the question and of those
-before it, newest first, `actio.chat.turns.QUESTIONS_BEFORE` at the most. A test holds the
-two recipes alike.
+**What a question is searched with** is the recipe of `actio.chat.starting._embedded`,
+written again here with `actio.knowledge.search`, since that one embeds the texts as it
+makes them, and the eval's vectors are recorded (`texts_of`): the question's own text,
+`search.asked_with`, and for one with questions before it the second text,
+`search.asked_after`, of the question and of those before it, newest first,
+`actio.chat.turns.QUESTIONS_BEFORE` at the most. A test holds the two recipes alike.
 
 **The database** holds one account, and each document of the knowledge base as a `ready`
 row of `documents` with its passages, each with the vector recorded for what is embedded

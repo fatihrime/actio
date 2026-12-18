@@ -24,11 +24,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from valkey.asyncio import Valkey
 from valkey.exceptions import ConnectionError as ValkeyConnectionError
 
-from actio.api.rate_limits import in_words
 from actio.chat import turns
 from actio.chat.models import Conversation, Message, Turn
 from actio.core.ids import new_id
 from actio.core.settings import Settings
+from actio.core.text import in_words
 from actio.identity import accounts
 from actio.usage.limits import UsageLimits, held_for_prompt
 from actio.usage.models import Uncounted, UsageEntry
