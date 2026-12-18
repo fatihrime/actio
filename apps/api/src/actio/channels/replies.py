@@ -15,12 +15,14 @@ a stop halts it and the shutdown waits for it, and nothing of it goes to the str
 events the page reads along with: nobody follows it there. While it runs, the channel
 shows that an answer is being written (`Sender.typing`).
 
-What is sent back is the text of what was recorded, never the reasoning, cut into parts
-the channel takes (`cut`); a refusal's sentence, the very one the page shows
-(`actio.chat.starting`); a failed turn's explanation after what it wrote. Only once the
-last part was sent is the message settled: a crash between the two sends the answer
-again, which is the price of losing none, since a channel such as Telegram has no key
-against a message sent twice.
+What is sent back is the text of what was recorded, never the reasoning, as the words a
+model wrote (`Words`), drawn from their Markdown a part a message (`actio.channels.drawing`,
+ADR 0078); a refusal's sentence, the very one the page shows (`actio.chat.starting`); a
+failed turn's explanation, a message of its own after what it wrote. Actio's own sentences
+are sent as they are, cut into parts the channel takes (`cut`), and so is a part of the
+words too long to draw, or one the channel can't draw. Only once the last part was sent is
+the message settled: a crash between the two sends the answer again, which is the price
+of losing none, since a channel such as Telegram has no key against a message sent twice.
 
 A waiting message that was asked already, by a process that stopped or died, is answered
 from its record (`_asked`): a turn that ended is sent as it was recorded; one interrupted
@@ -53,7 +55,7 @@ from sqlalchemy.exc import TimeoutError as NoConnectionError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from actio.catalog import Catalog
-from actio.channels import inbox
+from actio.channels import drawing, inbox
 from actio.channels.inbox import Waiting
 from actio.channels.models import Channel
 from actio.chat import answering, starting, tree, turns
@@ -69,8 +71,8 @@ from actio.usage.limits import Account, LimitReachedError, UsageLimits, UsageUna
 logger = logging.getLogger(__name__)
 
 PART_AT_MOST = 4096
-"""The longest part of an answer sent as one message, in UTF-16 code units: Telegram's
-bound, which its documentation counts in characters, taken on the safe side."""
+"""The longest part of a text sent as one plain message, in UTF-16 code units: Telegram's
+bound, which it counts in characters, as measured, taken on the safe side."""
 
 TYPING_EVERY_S = 4.0
 """How often the channel is told that an answer is being written: Telegram shows it for
@@ -137,11 +139,12 @@ async def pause(seconds: float) -> None:
 class NotSentError(Exception):
     """A text the channel didn't take: `wait`, it said to wait that long (`after`);
     `for_now`, it couldn't be reached or failed; `refused`, it won't take it, as from a
-    bot a person blocked. Its text is the kind alone."""
+    bot a person blocked; `undrawable`, it won't draw what a model wrote, which may be sent
+    as its text. Its text is the kind alone."""
 
     def __init__(
         self,
-        why: Literal["wait", "for_now", "refused"],
+        why: Literal["wait", "for_now", "refused", "undrawable"],
         *,
         after: timedelta | None = None,
         status: int | None = None,
@@ -154,16 +157,41 @@ class NotSentError(Exception):
 
 
 class Sender(Protocol):
-    """How a channel is sent a text, and told that an answer is being written."""
+    """How a channel is sent a text, as it is or drawn, and told that an answer is being
+    written. What it is handed is in no channel's form: a model's words in their
+    Markdown."""
 
     async def send(self, chat: str, text: str) -> None:
-        """Send `text` to the chat `chat`, by its id on the channel. Raises
+        """Send `text` to the chat `chat`, by its id on the channel, as it is. Raises
         `NotSentError`."""
+        ...
+
+    async def send_drawn(self, chat: str, markdown: str) -> None:
+        """Send `markdown`, what a model wrote, to the chat `chat`, drawn as the channel
+        draws it, in one message: a part of `drawing.parts`, which isn't too long. A
+        channel that draws nothing may send it as it is. Raises `NotSentError`,
+        `undrawable` where the channel won't draw it."""
         ...
 
     async def typing(self, chat: str) -> None:
         """Show in the chat that an answer is being written. Raises `NotSentError`."""
         ...
+
+
+@dataclass(frozen=True, slots=True)
+class Words:
+    """What a model wrote, its Markdown, as it is answered with: sent drawn, where Actio's
+    own sentences, each a plain `str`, are sent as they are."""
+
+    text: str
+
+
+type Said = Words | str
+"""One thing a message is answered with: a model's words, or a sentence of Actio's own."""
+
+type Sent = Literal["sent", "not_now"] | NotSentError
+"""How a send ended: sent; not now, once `AGAIN_AFTER_S` were waited out; or the channel's
+refusal, `refused` or `undrawable`."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -321,7 +349,7 @@ class Replies:
             return False
         return await self._reply(waiting, said)
 
-    async def _said_to(self, waiting: Waiting) -> list[str] | None:
+    async def _said_to(self, waiting: Waiting) -> list[Said] | None:
         """What the message is answered with: `None` while it waits, the process
         stopping."""
         if waiting.text is None:
@@ -336,7 +364,7 @@ class Replies:
             return [NEW_CONVERSATION]
         return await self._asked(waiting)
 
-    async def _asked(self, waiting: Waiting) -> list[str] | None:
+    async def _asked(self, waiting: Waiting) -> list[Said] | None:
         """The answer to the question of `waiting`, asked now, or from its record when it
         was asked already: `None` when the process is stopping, or its turn was
         interrupted by it, and the message waits."""
@@ -366,7 +394,7 @@ class Replies:
 
     async def _turn(
         self, waiting: Waiting, before: _Asked | None, *, counted: bool
-    ) -> list[str] | Literal["again"] | None:
+    ) -> list[Said] | Literal["again"] | None:
         """Ask the question of `waiting` now: a new one, or, `before`, once more. Its pace
         is counted first, unless it was `counted` already: a person sent it once, however
         often it is looked at. What it is answered with, `_AGAIN` when the conversation
@@ -473,11 +501,16 @@ class Replies:
                 await self._sender.typing(chat)
             await asyncio.wait({outcome}, timeout=TYPING_EVERY_S)
 
-    async def _reply(self, waiting: Waiting, said: Sequence[str]) -> bool:
-        """Send `said` to the chat, cut into parts, and settle the message once the last
-        was sent, or refused: whether to go on with the chat's next message."""
-        for part in cut("\n\n".join(text for text in said if text.strip())):
-            sent = await self._send(waiting.chat, part)
+    async def _reply(self, waiting: Waiting, said: Sequence[Said]) -> bool:
+        """Send `said` to the chat, in its order, each a message or more of its own: what
+        a model wrote drawn (`_drawn`), and Actio's own sentences as they are, cut into
+        parts (`_plain`); and settle the message once the last part was sent, or refused:
+        whether to go on with the chat's next message."""
+        for one in said:
+            if isinstance(one, Words):
+                sent = await self._drawn(waiting, one.text)
+            else:
+                sent = await self._plain(waiting.chat, one)
             if sent == "not_now":
                 logger.warning(
                     "message %s: its answer couldn't be sent for now: it waits for its"
@@ -485,11 +518,11 @@ class Replies:
                     waiting.id,
                 )
                 return False
-            if sent != "sent":
+            if isinstance(sent, NotSentError):
                 logger.warning(
-                    "message %s: the channel refused its answer (%s): it is settled",
+                    "message %s: the channel refused its answer (status %s): it is settled",
                     waiting.id,
-                    sent,
+                    sent.status,
                 )
                 break
         async with self._database() as db:
@@ -497,20 +530,79 @@ class Replies:
             await db.commit()
         return True
 
-    async def _send(self, chat: str, text: str) -> str:
-        """Send one part: `sent`, `not_now` once `AGAIN_AFTER_S` were waited out, or the
-        status the channel refused it with. A channel that says to wait is waited for,
-        and sent the part again."""
+    async def _drawn(self, waiting: Waiting, markdown: str) -> Sent:
+        """Send what a model wrote, drawn, a part a message (`drawing.parts`): a part too
+        long to draw, or one the channel won't draw, is sent as its text instead, with a
+        line in the log, and so are the words whole when they can't be cut. How the first
+        part that wasn't sent ended, or `sent`."""
+        try:
+            # In a thread: reading a long answer can take a quarter of a second, measured.
+            found = await asyncio.to_thread(drawing.parts, markdown)
+        except drawing.NotDrawnError as not_drawn:
+            # `long`, its tables too large to read; `unread`, a mistake of the parser's.
+            logger.info(
+                "message %s: its answer isn't read to be drawn (%s): it is sent as its text",
+                waiting.id,
+                not_drawn.why,
+            )
+            return await self._plain(waiting.chat, markdown)
+        # A mistake of the reader's: the words go as their text, so that an answer that
+        # can't be read doesn't hold up its chat for good. Its kind and its line.
+        except Exception as error:  # noqa: BLE001 - the reason is the comment above
+            logger.warning(
+                "message %s: its answer couldn't be cut to be drawn, on an error nobody"
+                " expected: %s: it is sent as its text",
+                waiting.id,
+                raised(error),
+            )
+            return await self._plain(waiting.chat, markdown)
+        for part in found:
+            if part.too_long:
+                logger.info(
+                    "message %s: a part of its answer is too long to draw: it is sent as its text",
+                    waiting.id,
+                )
+                sent = await self._plain(waiting.chat, part.markdown)
+            else:
+                sent = await self._send(waiting.chat, part.markdown, drawn=True)
+                if isinstance(sent, NotSentError) and sent.why == "undrawable":
+                    logger.warning(
+                        "message %s: the channel won't draw a part of its answer (%s): it is"
+                        " sent as its text",
+                        waiting.id,
+                        f"status {sent.status}" if sent.status else "not written",
+                    )
+                    sent = await self._plain(waiting.chat, part.markdown)
+            if sent != "sent":
+                return sent
+        return "sent"
+
+    async def _plain(self, chat: str, text: str) -> Sent:
+        """Send `text` as it is, cut into parts: how the first part that wasn't sent
+        ended, or `sent`."""
+        for part in cut(text):
+            sent = await self._send(chat, part)
+            if sent != "sent":
+                return sent
+        return "sent"
+
+    async def _send(self, chat: str, text: str, *, drawn: bool = False) -> Sent:
+        """Send one part, as it is, or `drawn`. A channel that says to wait is waited for,
+        and sent the part again; one that fails for now is tried again after each of
+        `AGAIN_AFTER_S`."""
         pauses = iter(AGAIN_AFTER_S)
         while True:
             try:
-                await self._sender.send(chat, text)
+                if drawn:
+                    await self._sender.send_drawn(chat, text)
+                else:
+                    await self._sender.send(chat, text)
             except NotSentError as error:
                 if error.why == "wait" and error.after is not None:
                     await pause(error.after.total_seconds())
                     continue
-                if error.why == "refused":
-                    return f"status {error.status}"
+                if error.why in ("refused", "undrawable"):
+                    return error
                 wait = next(pauses, None)
                 if wait is None:
                     return "not_now"
@@ -578,25 +670,25 @@ async def _asked_before(db: AsyncSession, question_id: uuid.UUID) -> _Asked | No
 
 def said_of(
     status: str, error: str | None, credits: int | None, parts: Sequence[Part]
-) -> list[str]:
+) -> list[Said]:
     """What a turn that ended is answered with, as the page says it: what it wrote, its
-    text alone, and for a turn that failed its explanation, with `COUNTED` where it cost
-    something, and for a conversation too long for its model, that `/new` starts another.
-    A completed turn that wrote no text says so; one interrupted, or stopped, that it
-    broke off."""
+    text alone, as the model's `Words`, and for a turn that failed its explanation, with
+    `COUNTED` where it cost something, and for a conversation too long for its model, that
+    `/new` starts another. A completed turn that wrote no text says so; one interrupted, or
+    stopped, that it broke off. What Actio says is a plain `str`."""
     words = "\n\n".join(
         part.text for part in parts if isinstance(part, TextPart) and part.text.strip()
     )
     if status == "completed":
-        return [words or NO_WORDS]
+        return [Words(words) if words else NO_WORDS]
     if status == "failed":
         explanation = EXPLANATIONS.get(error or "internal_error", EXPLANATIONS["internal_error"])
         if credits:
             explanation = f"{explanation} {COUNTED}"
         if error == "context_overflow":
             explanation = f"{explanation} {START_ANEW}"
-        return [words, explanation]
-    return [words, BROKE_OFF]
+        return [Words(words), explanation]
+    return [Words(words), BROKE_OFF]
 
 
 def units(text: str) -> int:

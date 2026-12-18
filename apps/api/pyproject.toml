@@ -22,6 +22,7 @@ dependencies = [
     "procrastinate==3.11.0",
     "prometheus-client>=0.26.0",
     "pypdfium2>=5.15.2",
+    "markdown-it-py>=4.2.0",
 ]
 
 [project.scripts]

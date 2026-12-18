@@ -1,25 +1,29 @@
 """Telegram's Bot API, as the bot's client asks it, against a stand-in for Telegram at
 the transport's level (`StandIn`): no test asks Telegram.
 
-How a poll asks and confirms, how an update is read, how a text is sent, and what each of
-Telegram's failures is taken for; and that the token, which is in every address, is in no
-error's text and no line of the log, at any level. The stand-in is the end-to-end tests'
-too (`test_channels_api.py`).
+How a poll asks and confirms, how an update is read, how a text is sent, as it is or as a
+rich message, and what each of Telegram's failures is taken for; and that the token, which
+is in every address, is in no error's text and no line of the log, at any level. The
+stand-in is the end-to-end tests' too (`test_channels_api.py`).
 """
 
 import asyncio
 import copy
 import json
 import logging
+import re
+import threading
 from collections import defaultdict
+from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from typing import Any
 
 import httpx2
 import pytest
 
-from actio.channels import telegram
+from actio.channels import drawing, telegram
 from actio.channels.inbox import Incoming
+from actio.channels.replies import NotSentError
 from actio.channels.telegram import Telegram, TelegramError, Why, read
 
 pytestmark = pytest.mark.anyio
@@ -40,9 +44,11 @@ class StandIn(httpx2.AsyncBaseTransport):
 
     It holds updates until a poll confirms them, by an offset past their ids, as Telegram
     does, and answers a poll as soon as it holds one, or empty after the poll's own
-    `timeout`. It records every call, and what is sent. A test tells it what to answer a
-    method's next calls instead (`fail`), or to hold a method's answers until it sets
-    their event (`hold`). An address that names another token is a 404, as Telegram's."""
+    `timeout`. It records every call, and what is sent, as it is (`sent`, `texts`) and
+    drawn (`drawn`, `htmls`), and both in their order (`messages`). A test tells it what
+    to answer a method's next calls instead (`fail`), or to hold a method's answers until
+    it sets their event (`hold`). An address that names another token is a 404, as
+    Telegram's."""
 
     def __init__(self, token: str = TOKEN) -> None:
         self.token = token
@@ -111,6 +117,30 @@ class StandIn(httpx2.AsyncBaseTransport):
         """The texts sent to the chat `chat`, in order."""
         return [payload["text"] for payload in self.sent(chat)]
 
+    def drawn(self, chat: int | None = None) -> list[dict[str, Any]]:
+        """What `sendRichMessage` was asked with, in order: to the chat `chat` alone, where
+        it is given."""
+        return [
+            payload
+            for method, payload in self.asked
+            if method == "sendRichMessage" and (chat is None or payload["chat_id"] == chat)
+        ]
+
+    def htmls(self, chat: int) -> list[str]:
+        """The rich messages' HTML sent to the chat `chat`, in order."""
+        return [payload["rich_message"]["html"] for payload in self.drawn(chat)]
+
+    def messages(self, chat: int) -> list[tuple[str, str]]:
+        """What was sent to the chat `chat`, in order: `("text", …)` as it is, and
+        `("html", …)` drawn."""
+        return [
+            ("text", payload["text"])
+            if method == "sendMessage"
+            else ("html", payload["rich_message"]["html"])
+            for method, payload in self.asked
+            if method in ("sendMessage", "sendRichMessage") and payload["chat_id"] == chat
+        ]
+
     def calls(self, method: str) -> int:
         return sum(1 for asked, _ in self.asked if asked == method)
 
@@ -132,7 +162,7 @@ class StandIn(httpx2.AsyncBaseTransport):
             await held.wait()
         if method == "getUpdates":
             return await self._updates(payload)
-        if method == "sendMessage":
+        if method in ("sendMessage", "sendRichMessage"):
             return _answer(200, {"ok": True, "result": {"message_id": 1}})
         return _answer(200, {"ok": True, "result": True})
 
@@ -257,7 +287,116 @@ async def test_a_text_is_sent_as_it_is_without_a_preview_of_its_links(stand_in: 
     ]
 
 
+async def test_a_rich_message_is_sent_as_its_html_and_nothing_else(stand_in: StandIn) -> None:
+    """It has no preview to disable, and Telegram's servers fetched none of its addresses,
+    measured (ADR 0078): the addresses in its text are left to Telegram's detection."""
+    html = "<p><b>A saddle</b>, https://example.org</p>"
+
+    await client_of(stand_in).send_rich("4210734119", html)
+
+    assert stand_in.asked == [
+        ("sendRichMessage", {"chat_id": 4_210_734_119, "rich_message": {"html": html}}),
+    ]
+
+
+async def test_the_bots_sender_draws_a_models_words_and_takes_a_400_for_one_it_cant(
+    stand_in: StandIn,
+) -> None:
+    """The HTML is the writer's, which `replies` never sees; a rich message Telegram won't
+    take is `undrawable`, sent as its text instead, and a text it won't take is
+    `refused`."""
+    sender = telegram._Sender(client_of(stand_in))
+
+    await sender.send_drawn("4210734119", "**A saddle**")
+    stand_in.fail("sendRichMessage", refusal(400), refusal(403))
+    stand_in.fail("sendMessage", refusal(400))
+    with pytest.raises(NotSentError) as undrawable:
+        await sender.send_drawn("4210734119", "**A saddle**")
+    with pytest.raises(NotSentError) as blocked:
+        await sender.send_drawn("4210734119", "**A saddle**")
+    with pytest.raises(NotSentError) as refused:
+        await sender.send("4210734119", "A saddle")
+
+    assert stand_in.htmls(4_210_734_119)[0] == "<p><b>A saddle</b></p>"
+    assert [(error.value.why, error.value.status) for error in (undrawable, blocked, refused)] == [
+        ("undrawable", 400),
+        ("refused", 403),
+        ("refused", 400),
+    ]
+
+
+async def test_words_the_writer_wont_write_are_undrawable_and_nothing_is_asked(
+    stand_in: StandIn, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A list ten deep, whose innermost item the parser would leave out: Telegram is asked
+    nothing, and the words go as their text. No mistake, so no line of the sender's."""
+    sender = telegram._Sender(client_of(stand_in))
+    deep = "\n".join("  " * level + f"- item{level}" for level in range(10))
+
+    with pytest.raises(NotSentError) as not_written:
+        await sender.send_drawn("4210734119", deep)
+
+    assert (not_written.value.why, not_written.value.status) == ("undrawable", None)
+    assert stand_in.asked == []
+    assert [record for record in caplog.records if record.name == telegram.__name__] == []
+
+
+async def test_the_html_is_written_in_a_thread_of_its_own(
+    stand_in: StandIn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reading a long answer takes long enough, measured, to hold up every answer the
+    process is writing: it isn't read in the loop's thread."""
+    threads: list[threading.Thread] = []
+    write = drawing.telegram_html
+
+    def written(markdown: str) -> str:
+        threads.append(threading.current_thread())
+        return write(markdown)
+
+    monkeypatch.setattr(drawing, "telegram_html", written)
+
+    await telegram._Sender(client_of(stand_in)).send_drawn("4210734119", "**A saddle**")
+
+    assert stand_in.htmls(4_210_734_119) == ["<p><b>A saddle</b></p>"]
+    assert len(threads) == 1
+    assert threads[0] is not threading.current_thread()
+
+
+async def test_a_mistake_of_the_writers_is_undrawable_and_one_line_that_quotes_nothing(
+    stand_in: StandIn, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """An error nobody expected while the HTML is written: the words go as their text, so
+    that their chat isn't held up for good, and the log says the error's kind and its line,
+    never its text."""
+
+    def broken(markdown: str) -> str:
+        raise RuntimeError(f"can't write {markdown}")
+
+    monkeypatch.setattr(drawing, "telegram_html", broken)
+    sender = telegram._Sender(client_of(stand_in))
+
+    with pytest.raises(NotSentError) as not_written:
+        await sender.send_drawn("4210734119", "**A saddle**")
+
+    assert (not_written.value.why, not_written.value.status) == ("undrawable", None)
+    assert not_written.value.__cause__ is None
+    assert stand_in.asked == []
+    [line] = [record.getMessage() for record in caplog.records if record.name == telegram.__name__]
+    assert re.fullmatch(
+        r"telegram: an answer couldn't be written to be drawn, on an error nobody expected:"
+        r" RuntimeError at test_telegram\.py:\d+",
+        line,
+    )
+    assert "saddle" not in caplog.text
+
+
 # --- What a failure is taken for ----------------------------------------------------
+
+SENDS: dict[str, Callable[[Telegram], Awaitable[None]]] = {
+    "sendMessage": lambda client: client.send("4210734119", "An answer."),
+    "sendRichMessage": lambda client: client.send_rich("4210734119", "<p>An answer.</p>"),
+}
+"""Each way a text is sent, as it is and as a rich message."""
 
 
 @pytest.mark.parametrize(
@@ -291,15 +430,16 @@ async def test_a_text_is_sent_as_it_is_without_a_preview_of_its_links(stand_in: 
         "no answer",
     ],
 )
+@pytest.mark.parametrize("method", list(SENDS))
 async def test_each_failure_is_a_kind_whose_text_says_nothing_of_the_address(
-    stand_in: StandIn, failure: Failure, why: Why, retry_after: int | None
+    stand_in: StandIn, failure: Failure, why: Why, retry_after: int | None, method: str
 ) -> None:
     """Its text is its kind alone, and nothing is chained to it: the libraries' errors
-    may quote the address, which holds the token."""
-    stand_in.fail("sendMessage", failure)
+    may quote the address, which holds the token. A rich message's failures are a text's."""
+    stand_in.fail(method, failure)
 
     with pytest.raises(TelegramError) as raised:
-        await client_of(stand_in).send("4210734119", "An answer.")
+        await SENDS[method](client_of(stand_in))
 
     assert (raised.value.why, raised.value.retry_after) == (why, retry_after)
     assert str(raised.value) == why

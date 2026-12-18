@@ -109,6 +109,7 @@ nav = [
     { "0075. A passage is quoted line by line, and what Actio didn't write holds no mark of a model's template" = "adr/0075-a-passage-is-quoted-line-by-line-and-what-actio-didnt-write-holds-no-mark-of-a-models-template.md" },
     { "0076. The red-team asks two questions: what a model follows, and what the code lets out" = "adr/0076-the-red-team-asks-two-questions-what-a-model-follows-and-what-the-code-lets-out.md" },
     { "0077. A Telegram chat is a guest whose messages are fetched by the API's process" = "adr/0077-a-telegram-chat-is-a-guest-whose-messages-are-fetched-by-the-apis-process.md" },
+    { "0078. An answer's Markdown is drawn as rich HTML that Actio writes" = "adr/0078-an-answers-markdown-is-drawn-as-rich-html-that-actio-writes.md" },
     { "Template" = "adr/0000-template.md" },
   ] },
 ]

@@ -22,7 +22,8 @@ Only one installation may use a token at a time: when two ask Telegram for the b
 
 - **Each chat is a conversation of its own,** and each message in it a question, answered with the earlier ones of the conversation in mind. `/new` starts a new conversation; `/start`, which Telegram sends when someone opens the bot, is answered with a greeting.
 - **The answer comes whole,** once it is written. Meanwhile the chat says that the bot is typing.
-- **A refusal is said in the page's words:** a usage limit reached, too many messages in a short time, or no model that can answer now.
+- **The answer's formatting is drawn,** as in the page: headings, bold, italics, struck text, code, code blocks with their language, lists, quotations, tables, dividers and links. What Telegram can't draw arrives as the model wrote it: math, a task list's boxes, and a tag the model wrote. A picture is a link to it, and a link to anything but a web page is its text with its address after it. An answer Telegram refuses to draw, as one of more than 500 blocks, arrives as the model wrote it, asterisks and all, and so does one with a list ten deep, or with tables of more than 10,000 cells. See [ADR 0078](../adr/0078-an-answers-markdown-is-drawn-as-rich-html-that-actio-writes.md).
+- **A refusal is said in the page's words:** a usage limit reached, too many messages in a short time, or no model that can answer now. So is a failed answer's explanation, in a message of its own after what the model wrote.
 - **Only text is read:** a photo, a voice note or a file is answered that only text can be read for now.
 
 ## Who can write, and what it costs
@@ -40,7 +41,6 @@ Only one installation may use a token at a time: when two ask Telegram for the b
 ## What it doesn't do yet
 
 - the answer isn't shown while it is written, and can't be stopped;
-- the model's Markdown isn't drawn: the answer is its plain text;
 - groups, files, voice notes, documents and the chat's tools;
 - a chat linked to an account of the page, with its plan;
 - several messages taken as one question: each is answered in turn;

@@ -1,5 +1,5 @@
 """Telegram's own: its Bot API's client, how the bot's updates are fetched and read, and
-how a text is sent (ADR 0077).
+how a text is sent, as it is or drawn (ADR 0077, ADR 0078).
 
 A method of the Bot API is a `POST` of JSON to `https://api.telegram.org/bot<token>/<method>`.
 **The token is in the address**, and whoever has it is the bot: so an address is never
@@ -40,7 +40,7 @@ from typing import Any
 import httpx2
 
 from actio.catalog import Catalog
-from actio.channels import inbox, replies
+from actio.channels import drawing, inbox, replies
 from actio.channels.inbox import Incoming
 from actio.channels.models import Channel
 from actio.channels.replies import DATABASE_AWAY, NotSentError, Replies, raised
@@ -193,6 +193,13 @@ class Telegram:
             {"chat_id": int(chat), "text": text, "link_preview_options": {"is_disabled": True}},
         )
 
+    async def send_rich(self, chat: str, html: str) -> None:
+        """Send `html`, of the tags Telegram draws, to the chat `chat` as a rich message,
+        and nothing else: such a message has no preview, and none of its addresses was
+        fetched by Telegram's servers, as measured, an address Telegram finds in its text
+        among them (ADR 0078)."""
+        await self._call("sendRichMessage", {"chat_id": int(chat), "rich_message": {"html": html}})
+
     async def typing(self, chat: str) -> None:
         """Show in the chat that the bot is writing, for 5 seconds or less."""
         await self._call("sendChatAction", {"chat_id": int(chat), "action": "typing"})
@@ -308,7 +315,9 @@ def read(update: object) -> tuple[int | None, Incoming | None]:
 
 
 class _Sender:
-    """How `replies` sends a text through the bot, its failures in no channel's form."""
+    """How `replies` sends a text through the bot, its failures in no channel's form: a
+    model's words drawn as the HTML `actio.channels.drawing` writes of them, which
+    `replies` never sees."""
 
     def __init__(self, client: Telegram) -> None:
         self._client = client
@@ -319,6 +328,27 @@ class _Sender:
         except TelegramError as error:
             raise _not_sent(error) from None
 
+    async def send_drawn(self, chat: str, markdown: str) -> None:
+        try:
+            # In a thread: reading a long answer can take a quarter of a second, measured.
+            html = await asyncio.to_thread(drawing.telegram_html, markdown)
+        except drawing.NotDrawnError:
+            raise NotSentError("undrawable") from None
+        # A mistake of the reader's or the writer's: the words go as their text, so that
+        # an answer that can't be written doesn't hold up its chat for good. Its kind and
+        # its line, never its text.
+        except Exception as error:  # noqa: BLE001 - the reason is the comment above
+            logger.warning(
+                "telegram: an answer couldn't be written to be drawn, on an error nobody"
+                " expected: %s",
+                raised(error),
+            )
+            raise NotSentError("undrawable") from None
+        try:
+            await self._client.send_rich(chat, html)
+        except TelegramError as error:
+            raise _not_sent(error, drawn=True) from None
+
     async def typing(self, chat: str) -> None:
         try:
             await self._client.typing(chat)
@@ -326,11 +356,19 @@ class _Sender:
             raise _not_sent(error) from None
 
 
-def _not_sent(error: TelegramError) -> NotSentError:
-    """`error` as `replies` takes it: a wait, a refusal, or a failure for now, a refused
-    token's among them, so that the message waits for a start with a token that works."""
+UNDRAWABLE = 400
+"""The status of a rich message Telegram won't draw, whose words may be sent as their text:
+too many blocks, too deep, too many columns, too long, or nothing to show."""
+
+
+def _not_sent(error: TelegramError, *, drawn: bool = False) -> NotSentError:
+    """`error` as `replies` takes it: a wait, a refusal, a rich message that isn't drawn,
+    or a failure for now, a refused token's among them, so that the message waits for a
+    start with a token that works."""
     if error.why is Why.TOO_FAST:
         return NotSentError("wait", after=timedelta(seconds=error.retry_after or 1), status=429)
+    if error.why is Why.REFUSED and drawn and error.status == UNDRAWABLE:
+        return NotSentError("undrawable", status=error.status)
     if error.why is Why.REFUSED:
         return NotSentError("refused", status=error.status)
     return NotSentError("for_now", status=error.status)

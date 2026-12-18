@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from actio.channels import inbox
 from actio.channels.inbox import KEPT_FOR, Incoming, TooManyNewError
 from actio.channels.models import ChannelChat, ChannelMessage
-from actio.channels.replies import BROKE_OFF, NO_WORDS, START_ANEW, cut, said_of, units
+from actio.channels.replies import BROKE_OFF, NO_WORDS, START_ANEW, Words, cut, said_of, units
 from actio.chat import conversations, tree, turns
 from actio.chat.answering import COUNTED, EXPLANATIONS
 from actio.chat.models import Conversation
@@ -85,27 +85,34 @@ def test_a_character_outside_the_basic_plane_counts_as_two() -> None:
 
 
 def test_a_turn_that_ended_is_answered_as_the_page_says_it() -> None:
-    """Its text alone, never its reasoning; a failed one with its explanation, and
-    `COUNTED` where it cost something; a conversation too long, with how to start
-    another; no words, and a turn that broke off, each in a sentence."""
-    written: list[Part] = [ReasoningPart(text="thinking"), TextPart(text="A saddle.")]
+    """Its text alone, never its reasoning, as the model's words, which are drawn; a
+    failed one with its explanation, and `COUNTED` where it cost something; a
+    conversation too long, with how to start another; no words, and a turn that broke
+    off, each in a sentence of Actio's own, a plain text."""
+    written: list[Part] = [
+        ReasoningPart(text="thinking"),
+        TextPart(text="A **saddle**."),
+        TextPart(text=" "),
+        TextPart(text="- a wheel"),
+    ]
     thought: list[Part] = [ReasoningPart(text="thinking")]
+    words = Words("A **saddle**.\n\n- a wheel")
 
-    assert said_of("completed", None, 12, written) == ["A saddle."]
+    assert said_of("completed", None, 12, written) == [words]
     assert said_of("completed", None, 12, thought) == [NO_WORDS]
     assert said_of("failed", "model_unavailable", None, []) == [
-        "",
+        Words(""),
         EXPLANATIONS["model_unavailable"],
     ]
     assert said_of("failed", "tool_not_offered", 7, written) == [
-        "A saddle.",
+        words,
         f"{EXPLANATIONS['tool_not_offered']} {COUNTED}",
     ]
     assert said_of("failed", "context_overflow", None, []) == [
-        "",
+        Words(""),
         f"{EXPLANATIONS['context_overflow']} {START_ANEW}",
     ]
-    assert said_of("interrupted", None, None, written) == ["A saddle.", BROKE_OFF]
+    assert said_of("interrupted", None, None, written) == [words, BROKE_OFF]
 
 
 # --- Taking a message in ------------------------------------------------------------

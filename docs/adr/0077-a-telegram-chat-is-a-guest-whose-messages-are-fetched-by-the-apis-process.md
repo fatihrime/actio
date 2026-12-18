@@ -81,3 +81,11 @@ On 2026-12-17, by a probe outside the repository, on Telegram's server, with the
 Read in Telegram's documentation of that day (Bot API 10.5, of 2026-11-22), and not measured: an update nobody confirmed is kept for 24 hours at the most; a poll doesn't work while a webhook is set; a message has 1 to 4,096 characters, and a chat takes about one a second, with short bursts, then answers 429 with `retry_after`; `typing` shows for 5 seconds or less; an id has up to 52 bits. The documentation names no header for the token, and no key against a message sent twice.
 
 Neither measured nor read there: that a person who blocked the bot is a 403, and whether a message's 4,096 characters are counted as UTF-16 code units, which is the safe side of the two readings.
+
+## Revisions
+
+### 2026-12-18: an answer's Markdown is drawn, and a plain message's 4,096 are characters
+
+Since [ADR 0078](0078-an-answers-markdown-is-drawn-as-rich-html-that-actio-writes.md), what a model wrote is drawn: it is sent as rich messages of HTML that Actio writes of its Markdown, and Actio's own sentences, a refusal, an explanation, the greeting, are sent as plain texts, as before, each a message of its own after the words. "Markdown isn't drawn", above, no longer holds.
+
+A plain message's 4,096 characters were measured that day: they are counted as characters, not as UTF-16 code units, since 4,096 emoji were taken and 4,097 letters refused. `replies.cut` still counts code units, on the safe side.

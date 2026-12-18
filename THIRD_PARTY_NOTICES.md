@@ -2,7 +2,7 @@
 
 Actio's own code is [MIT-licensed](LICENSE). Its dependencies are declared in the `pyproject.toml` files and `uv.lock` (Python), and in the `package.json` files and `pnpm-lock.yaml` (JavaScript). They are installed from the package registries: none of their code is copied into this repository.
 
-This file records what Actio's three container images ship: the API's, the web app's, and the proxy's; and the program that runs beside them under the AGPL, SearXNG, whose image Actio pulls and never builds (below). The API image was checked on 2026-11-11, on 2026-11-14 for the one package it gained since (`tzdata`), and on 2026-11-18 for the seven that came with the job queue, and on 2026-12-06 for the one that came with the counts at `/metrics` (`prometheus-client`), and on 2026-12-10 for the one that came with the reading of documents (`pypdfium2`); the web image on 2026-11-14, and on 2026-11-21 for the one package it lost (`@streamdown/code`, whose work a plugin written here does, with Shiki, which the image had already); the proxy image on 2026-11-18. Each check read the installed packages' own metadata, inside the built image.
+This file records what Actio's three container images ship: the API's, the web app's, and the proxy's; and the program that runs beside them under the AGPL, SearXNG, whose image Actio pulls and never builds (below). The API image was checked on 2026-11-11, on 2026-11-14 for the one package it gained since (`tzdata`), and on 2026-11-18 for the seven that came with the job queue, and on 2026-12-06 for the one that came with the counts at `/metrics` (`prometheus-client`), and on 2026-12-10 for the one that came with the reading of documents (`pypdfium2`), and on 2026-12-18 for the two that came with the drawing of an answer's Markdown in a Telegram chat (`markdown-it-py`, `mdurl`); the web image on 2026-11-14, and on 2026-11-21 for the one package it lost (`@streamdown/code`, whose work a plugin written here does, with Shiki, which the image had already); the proxy image on 2026-11-18. Each check read the installed packages' own metadata, inside the built image.
 
 ## Components under the LGPL
 
@@ -22,11 +22,11 @@ Actio allows LGPL libraries that are used unmodified, as separate libraries ([AD
 
 ## Everything else the images ship
 
-**The API image** (Python, 48 packages besides Actio's own three): MIT, BSD-3-Clause, Apache-2.0, BSD-2-Clause, ISC and PSF-2.0 licenses, and one public-domain dedication.
+**The API image** (Python, 50 packages besides Actio's own three): MIT, BSD-3-Clause, Apache-2.0, BSD-2-Clause, ISC and PSF-2.0 licenses, and one public-domain dedication.
 
 | License | Packages |
 |---|---|
-| MIT | alembic, annotated-doc, annotated-types, anyio, argon2-cffi, argon2-cffi-bindings, attrs, croniter, fastapi, h11, httptools, mako, procrastinate, pydantic, pydantic-core, pydantic-settings, pyyaml, sqlalchemy, truststore, typing-inspection, valkey, watchfiles |
+| MIT | alembic, annotated-doc, annotated-types, anyio, argon2-cffi, argon2-cffi-bindings, attrs, croniter, fastapi, h11, httptools, mako, markdown-it-py, mdurl, procrastinate, pydantic, pydantic-core, pydantic-settings, pyyaml, sqlalchemy, truststore, typing-inspection, valkey, watchfiles |
 | MIT-0 | cffi |
 | MIT and PSF-2.0 | greenlet |
 | MIT or Apache-2.0 | uvloop |
