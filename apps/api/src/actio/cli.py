@@ -16,18 +16,29 @@ plan away, so that it has the one the file names for accounts again. It reads th
 file alone, and connects to the database alone, and of the settings it reads those two's
 alone (`PlanSettings`): it runs without Valkey's.
 
-A setting that is missing or wrong ends any role, and `actio plan`, with one line and
-status 2, as a mistake in a file of `config/` does: each such setting named by its
-environment variable, with what is wrong with it, and never the value it was given,
-since the database's address holds a password.
+So does ``knowledge``, for the installation's knowledge base, which a channel's chats are
+answered from (ADR 0080): ``actio knowledge FOLDER`` replaces it with the files of the
+folder, ``actio knowledge`` says what it holds, and ``actio knowledge --none`` empties
+it. It reads the folder here, and the models file, to refuse a load that no model would
+embed; it connects to the database alone, and of the settings it reads those two's alone
+(`KnowledgeSettings`).
+
+A setting that is missing or wrong ends any role, `actio plan` and `actio knowledge`, with
+one line and status 2, as a mistake in a file of `config/` does: each such setting named
+by its environment variable, with what is wrong with it, and never the value it was
+given, since the database's address holds a password.
 """
 
 import argparse
 import asyncio
 import copy
 import logging
+import os
+import stat
 import sys
-from collections.abc import Sequence
+import uuid
+from collections.abc import Callable, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -39,10 +50,11 @@ from uvicorn.config import LOGGING_CONFIG
 
 from actio import worker
 from actio.catalog import CatalogError, read_file
-from actio.core import jobs, schema
+from actio.core import ids, jobs, schema
 from actio.core.database import create_engine, create_session_factory
-from actio.core.settings import PlanSettings, Settings
+from actio.core.settings import DatabaseSettings, KnowledgeSettings, PlanSettings, Settings
 from actio.identity import accounts
+from actio.knowledge import base, documents, search
 from actio.usage.plans import Plan, Plans, PlansError
 from actio.usage.plans import load as load_plans
 from actio.usage.plans import read_file as read_plans
@@ -50,6 +62,8 @@ from actio.usage.plans import read_file as read_plans
 ROLES = ("api", "migrate", "worker", "all")
 
 PLAN_USAGE = "actio plan EMAIL [NAME | --default]"
+
+KNOWLEDGE_USAGE = "actio knowledge [FOLDER | --none]"
 
 WAITS_FOR_REQUESTS_S = 25
 """How long the web server waits, when it is told to stop, for the requests it is
@@ -88,10 +102,17 @@ def main(argv: Sequence[str] | None = None) -> None:
     if given and given[0] == "plan":
         _plan(given[1:])
         return
+    if given and given[0] == "knowledge":
+        _knowledge(given[1:])
+        return
     parser = argparse.ArgumentParser(
         prog="actio",
         description="Run an Actio process.",
-        epilog=f"{PLAN_USAGE} says which plan an account is on, or puts it on another.",
+        epilog=(
+            f"{PLAN_USAGE} says which plan an account is on, or puts it on another."
+            f" {KNOWLEDGE_USAGE} loads the installation's knowledge base from a folder,"
+            " says what it holds, or empties it."
+        ),
     )
     parser.add_argument(
         "--role", choices=ROLES, default="api", help="process to run (default: %(default)s)"
@@ -169,7 +190,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
 
 
-def _read[Read: PlanSettings](settings: type[Read], parser: argparse.ArgumentParser) -> Read:
+def _read[Read: DatabaseSettings](settings: type[Read], parser: argparse.ArgumentParser) -> Read:
     """The settings `settings` holds, from the environment; or, when one is missing or
     wrong, the end of the process, with one line on stderr and status 2: see
     `_what_is_wrong`."""
@@ -197,7 +218,13 @@ def _what_is_wrong(error: ValidationError) -> str:
 
 class PlanError(Exception):
     """What keeps `actio plan` from doing what it was asked, in one line: no account has
-    the address, or the database can't be reached or isn't at this code's migration."""
+    the address."""
+
+
+class DatabaseError(Exception):
+    """What keeps a command beside the roles, `actio plan` or `actio knowledge`, from
+    doing what it was asked, in one line: the database can't be reached, or isn't at this
+    code's migration."""
 
 
 def _plan(argv: Sequence[str]) -> None:
@@ -247,7 +274,7 @@ def _plan(argv: Sequence[str]) -> None:
                 change=args.name is not None or args.default,
             )
         )
-    except PlanError as error:
+    except (PlanError, DatabaseError) as error:
         parser.exit(1, f"actio: {error}\n")
     sys.stdout.write(f"{said}\n")
 
@@ -255,7 +282,7 @@ def _plan(argv: Sequence[str]) -> None:
 async def plan(database_url: str, plans: Plans, email: str, *, to: str | None, change: bool) -> str:
     """Say which plan the account with the address `email` is on. With `change`, put it on
     the plan `to` of `plans`, of its own, or with `None` take its own plan away, and
-    commit that. Returns the line to say. Raises `PlanError`.
+    commit that. Returns the line to say. Raises `PlanError`, and `DatabaseError`.
 
     The database's migration is read first: at another than this code's, the account's
     plan may have no column to be read from or written to."""
@@ -285,17 +312,17 @@ async def plan(database_url: str, plans: Plans, email: str, *, to: str | None, c
 
 
 async def _at_this_codes_migration(db: AsyncSession) -> None:
-    """Raise `PlanError` unless the database can be reached, and is at the migration this
-    code expects."""
+    """Raise `DatabaseError` unless the database can be reached, and is at the migration
+    this code expects."""
     try:
         revision = await schema.current(await db.connection())
     except (SQLAlchemyError, OSError) as error:
         # The driver's own words, in one line: SQLAlchemy adds a second one about itself.
         said = str(getattr(error, "orig", None) or error).splitlines()[0]
-        raise PlanError(f"couldn't connect to the database: {said}") from error
+        raise DatabaseError(f"couldn't connect to the database: {said}") from error
     mismatch = schema.mismatch(revision, schema.head())
     if mismatch is not None:
-        raise PlanError(mismatch)
+        raise DatabaseError(mismatch)
 
 
 def _on(plans: Plans, own: str | None) -> str:
@@ -312,6 +339,257 @@ def _on(plans: Plans, own: str | None) -> str:
 
 def _named(found: Plan) -> str:
     return f'"{found.name}" ({found.title})'
+
+
+class NotLoadedError(Exception):
+    """Why `actio knowledge FOLDER` keeps nothing of the folder, in one line: the folder,
+    or the first of its files that is wrong, and what is wrong with it."""
+
+
+def _knowledge(argv: Sequence[str]) -> None:
+    """`actio knowledge`: replace the installation's knowledge base with a folder's files,
+    say what it holds, or empty it. Success is said on stdout; a failure is one line on
+    stderr, and status 1 for the database, 2 for anything wrong with what it was given:
+    the settings, the models file, the folder or one of its files. Nothing is changed
+    then."""
+    parser = argparse.ArgumentParser(
+        prog="actio",
+        usage=KNOWLEDGE_USAGE,
+        description=(
+            "Replace the installation's knowledge base, which the channels' chats are"
+            " answered from, with the files of a folder; say what it holds; or empty it."
+        ),
+    )
+    which = parser.add_mutually_exclusive_group()
+    which.add_argument(
+        "folder",
+        metavar="FOLDER",
+        nargs="?",
+        type=Path,
+        help=(
+            "keep every file under it, at any depth, whose name and folders' names don't"
+            " begin with a dot, in the place of what the knowledge base holds"
+        ),
+    )
+    which.add_argument("--none", action="store_true", help="empty the knowledge base")
+    args = parser.parse_args(argv)
+
+    # The database's address and the models file alone: nothing here asks Valkey.
+    settings = _read(KnowledgeSettings, parser)
+    files: list[base.File] | None = None
+    if args.folder is not None:
+        try:
+            # The models file, as for the roles: a mistake in it is one line. No model is
+            # asked anything here.
+            offered = read_file(settings.models_file)
+        except CatalogError as error:
+            parser.exit(2, f"actio: {error}\n")
+        if offered.embeddings is None:
+            parser.exit(
+                2,
+                f"actio: {settings.models_file} names no model that embeds texts"
+                " ([embeddings]): no document of the knowledge base would ever be ready\n",
+            )
+        try:
+            files = _files_in(args.folder)
+        except NotLoadedError as error:
+            parser.exit(2, f"actio: {error}\n")
+    elif args.none:
+        files = []
+    try:
+        said = asyncio.run(
+            knowledge(settings.database_url.get_secret_value(), files, now=datetime.now(UTC))
+        )
+    except DatabaseError as error:
+        parser.exit(1, f"actio: {error}\n")
+    sys.stdout.write(f"{said}\n")
+
+
+def _files_in(folder: Path) -> list[base.File]:
+    """The files the knowledge base is loaded from: every regular file under `folder`, at
+    any depth, whose name doesn't begin with a dot and that lies in no folder whose name
+    does, in the order of their paths under it, segment by segment. A symbolic link is
+    passed over, never followed, and so is anything else that isn't a regular file. Each
+    named by its file's name alone, made one line (`documents.cleaned`), its kind told
+    by its bytes (`documents.kind_of`).
+
+    Raises `NotLoadedError` for the folder that isn't one, holds no such file or more
+    than `base.FILES_AT_MOST`, or can't be listed, and for the first file, in that order,
+    whose name is nothing once made one line, that is empty or longer than
+    `documents.MAX_BYTES`, by its size before any of it is read, or of no kind Actio
+    reads, or that can't be read: by its path under the folder. And for the folder whose
+    files, read in that order, are together more than `base.BYTES_AT_MOST`, as soon as
+    they are: never more than that and one file is held."""
+    if not folder.is_dir():
+        raise NotLoadedError(f"{folder} is not a folder")
+    found = sorted(_paths_under(folder))
+    if not found:
+        raise NotLoadedError(
+            f"{folder} holds no file to read: none whose name, or a folder's above it,"
+            " doesn't begin with a dot"
+        )
+    if len(found) > base.FILES_AT_MOST:
+        raise NotLoadedError(
+            f"{folder} holds {len(found)} files, and the knowledge base takes"
+            f" {base.FILES_AT_MOST} at the most"
+        )
+    files: list[base.File] = []
+    read = 0
+    for under in found:
+        file = _file(folder, under)
+        read += len(file.content)
+        if read > base.BYTES_AT_MOST:
+            raise NotLoadedError(
+                f"{folder} holds more than {base.BYTES_AT_MOST:,} bytes of files, which the"
+                f" knowledge base takes at the most: {under} is the first past them"
+            )
+        files.append(file)
+    return files
+
+
+def _paths_under(folder: Path) -> list[Path]:
+    """The paths under `folder` of its regular files, as `_files_in` takes them, in no
+    order."""
+    found: list[Path] = []
+
+    def unlisted(error: OSError) -> None:
+        raise error
+
+    try:
+        # Not following a link: one to a folder is among the names, as a link to a file.
+        for at, folders, names in folder.walk(on_error=unlisted):
+            folders[:] = [name for name in folders if not name.startswith(".")]
+            for name in names:
+                path = at / name
+                if not name.startswith(".") and stat.S_ISREG(path.lstat().st_mode):
+                    found.append(path.relative_to(folder))
+    except OSError as error:
+        raise NotLoadedError(
+            f"{_named_by(folder, error)} can't be read: {error.strerror}"
+        ) from None
+    return found
+
+
+def _file(folder: Path, under: Path) -> base.File:
+    """The file at `under`, a path under `folder`, as the knowledge base keeps it, or
+    `NotLoadedError` for what is wrong with it."""
+    name = documents.cleaned(under.name)
+    if name is None:
+        raise NotLoadedError(
+            f"{under}: its name is blank, or longer than {documents.NAME_MAX} characters,"
+            " once it is made one line"
+        )
+    path = folder / under
+    try:
+        size = path.lstat().st_size
+        if size > documents.MAX_BYTES:
+            raise NotLoadedError(_too_long(under, size))
+        # Never through a link put in its place since it was listed.
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as opened:
+            # A byte more than is taken, for a file that grew since its size was read.
+            content = opened.read(documents.MAX_BYTES + 1)
+    except OSError as error:
+        raise NotLoadedError(f"{under} can't be read: {error.strerror}") from None
+    if not content:
+        raise NotLoadedError(f"{under} is empty")
+    if len(content) > documents.MAX_BYTES:
+        raise NotLoadedError(_too_long(under, len(content)))
+    kind = documents.kind_of(content)
+    if kind is None:
+        raise NotLoadedError(
+            f"{under} is of no kind Actio reads: a PDF, a Word file (.docx), or text in UTF-8"
+        )
+    return base.File(name, kind, content)
+
+
+def _too_long(under: Path, size: int) -> str:
+    return f"{under} is {size:,} bytes, and a document is {documents.MAX_BYTES:,} bytes at the most"
+
+
+def _named_by(folder: Path, error: OSError) -> Path:
+    """The folder that `error`, of listing one, names, by its path under `folder` where it
+    is one below it, else as it names it, or `folder` when it names none."""
+    if error.filename is None:
+        return folder
+    named = Path(os.fsdecode(error.filename))
+    return named.relative_to(folder) if named != folder and named.is_relative_to(folder) else named
+
+
+async def knowledge(
+    database_url: str,
+    files: Sequence[base.File] | None,
+    *,
+    now: datetime,
+    new_id: Callable[[], uuid.UUID] = ids.new_id,
+) -> str:
+    """Say what the knowledge base holds, with `files` `None`; else replace it with
+    `files`, which none empties, at `now`, the documents' ids made by `new_id`, and
+    commit that. Returns what to say. Raises `DatabaseError`.
+
+    The database's migration is read first, as for `actio plan`: at another than this
+    code's, a document of no account may have no column to be kept in."""
+    engine = create_engine(database_url)
+    try:
+        async with create_session_factory(engine)() as db:
+            await _at_this_codes_migration(db)
+            if files is None:
+                return _held(await base.held(db))
+            loaded = await base.put(db, files, new_id=new_id, now=now)
+            await db.commit()
+            return _loaded(loaded)
+    finally:
+        await engine.dispose()
+
+
+def _held(held: Sequence[base.Held]) -> str:
+    """What `actio knowledge` says the knowledge base holds."""
+    if not held:
+        return (
+            "The knowledge base holds no documents: actio knowledge FOLDER loads the files"
+            " of a folder into it."
+        )
+    passages = sum(document.passages for document in held)
+    said = [
+        f"The knowledge base holds {_many(len(held), 'document')},"
+        f" with {_many(passages, 'passage')} in all:"
+    ]
+    for document in held:
+        state = (
+            document.state
+            if document.failed_for is None
+            else f"{document.state} ({document.failed_for})"
+        )
+        said.append(f"- {state}, {_many(document.passages, 'passage')}: {document.name}")
+    if passages > search.PASSAGES_AT_MOST:
+        said.append(
+            f"A channel's question is searched among every one of its {passages:,}"
+            f" passages, compared one by one, about 10 ms a thousand: more than the"
+            f" {search.PASSAGES_AT_MOST:,} a conversation's own documents may have."
+        )
+    return "\n".join(said)
+
+
+def _loaded(loaded: base.Loaded) -> str:
+    """What `actio knowledge` says once it replaced the knowledge base, or emptied it."""
+    if not loaded.kept:
+        if not loaded.before:
+            return "The knowledge base held no documents: nothing was deleted."
+        return f"The knowledge base is empty now: {_many(loaded.before, 'document')} deleted."
+    replaced = (
+        "in the place of none"
+        if not loaded.before
+        else f"in the place of the {_many(loaded.before, 'document')} it held"
+    )
+    return (
+        f"The knowledge base holds {_many(len(loaded.kept), 'document')} now, {replaced}.\n"
+        "The worker reads and embeds them: actio knowledge says when each is ready, and"
+        " until then the channels' chats are answered from those that are."
+    )
+
+
+def _many(count: int, thing: str) -> str:
+    """`count` things, in words: `1 document`, `2 documents`."""
+    return f"{count:,} {thing}" if count == 1 else f"{count:,} {thing}s"
 
 
 def _log_config(settings: Settings) -> dict[str, Any]:

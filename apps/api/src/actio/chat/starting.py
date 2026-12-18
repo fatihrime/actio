@@ -8,10 +8,11 @@ stream that is opened, written once for whoever begins turns, a route or a chann
    (`Catalog.chain_as_known`): refused when none of them is ready, and when reasoning is
    asked of one that can't;
 2. whether the turn has documents, and the words its search asks with, read holding
-   nothing; then the session's transaction is ended, its first read's, which wrote
-   nothing, so that no database connection is held while the question is embedded (ADR
-   0058): refused when the installation has no model that embeds texts, or the question
-   can't be embedded, never answered without its documents;
+   nothing, and for a channel's turn the installation's knowledge base's `ready`
+   documents (ADR 0080); then the session's transaction is ended, its first read's,
+   which wrote nothing, so that no database connection is held while the question is
+   embedded (ADR 0058): refused when the installation has no model that embeds texts, or
+   the question can't be embedded, never answered without its documents;
 3. the turn itself (`turns.ask`, `turns.answer_again`), and the plan's answers at once
    with it; the passages found for its question, an outline of each of its documents,
    and where each passage its model is shown came from (`turns.show`, ADR 0059); the
@@ -34,8 +35,8 @@ A refusal is an exception. Those of the modules below pass through as they are: 
 (`NoModelReadyError`, `CantReasonError`, `NotSearchedHereError`, `CantBeSearchedError`,
 `NoBudgetError`), each with what a caller needs to say it. What a person is told of a
 refusal, where it isn't about HTTP, is here too, for every caller to say alike
-(`NOT_READY`, `NOT_SEARCHED_HERE`, `CANT_BE_SEARCHED`, `too_many_answers`, `no_budget`,
-`limit_reached`).
+(`NOT_READY`, `NOT_SEARCHED_HERE`, `CANT_BE_SEARCHED`, `CANT_BE_LOOKED_UP`,
+`too_many_answers`, `no_budget`, `limit_reached`).
 
 Nothing here knows about HTTP, or about the format a browser reads, and nothing reads the
 clock: `now` comes in.
@@ -59,7 +60,7 @@ from actio.chat.tools import Toolbox
 from actio.chat.turns import Begun
 from actio.core.budget import Budgets, BudgetsUnavailableError
 from actio.core.text import in_words
-from actio.knowledge import search
+from actio.knowledge import base, search
 from actio.knowledge.models import VECTOR_LENGTH
 from actio.usage.limits import Account, LimitReachedError, Reserved, UsageLimits
 from actio_llm import ChatRequest, LLMError, prompt_tokens
@@ -95,6 +96,12 @@ CANT_BE_SEARCHED = (
 )
 """For a turn that has documents and whose question couldn't be embedded: it is refused,
 never answered without them (`CantBeSearchedError`)."""
+
+CANT_BE_LOOKED_UP = "What you asked can't be looked up right now. Try again in a moment."
+"""For a channel's turn, searched in the installation's knowledge base, whose question
+couldn't be embedded (`CantBeSearchedError`): a chat has no documents of its own, which
+`CANT_BE_SEARCHED` speaks of. It is refused, never answered without the knowledge
+base."""
 
 
 class NoModelReadyError(Exception):
@@ -325,6 +332,7 @@ async def begin(
     toolbox: Toolbox,
     new_id: Callable[[], uuid.UUID],
     with_title: bool = True,
+    knowledge: bool = False,
 ) -> Started:
     """Begin a turn of `account`'s in the conversation `conversation_id`, which answers
     `question`, a new one or one answered again, by the model called `model`, or the
@@ -337,6 +345,9 @@ async def begin(
     reservation's, come from `new_id`, in that order. `with_title`: the conversation's
     first turn that completes asks the catalog's model for titles for one, where it names
     one; a channel's chat has no list of conversations to show it in, and asks none.
+    `knowledge`: the turn's documents are its branch's and the installation's knowledge
+    base's `ready` ones (`base.searched`, ADR 0080), searched together, with no outline
+    of the knowledge base's: a channel's turn, never a page's.
 
     Nothing of the turn is committed: its caller commits it, and gives `reserved` back
     when it can't. The one commit here ends the session's first transaction, of reads
@@ -362,10 +373,15 @@ async def begin(
 
     plan = usage.plans.plan_for(is_guest=account.is_guest, own_plan=account.own_plan)
     # Whether the turn has documents, by what is known before it begins, holding nothing,
-    # and the words its search asks with; then the transaction is ended, so that no
+    # and the words its search asks with: for a channel's turn, the knowledge base's
+    # `ready` documents among them (ADR 0080). Then the transaction is ended, so that no
     # database connection is held while they are embedded: the pool's connections are
-    # every request's.
-    words = await _words_searched(db, question, conversation_id, account.user_id)
+    # every request's. A document of the knowledge base deleted meanwhile is one whose
+    # passages the search doesn't find: nothing refuses the turn for it.
+    known = await base.searched(db) if knowledge else []
+    words = await _words_searched(
+        db, question, conversation_id, account.user_id, searched_anyway=bool(known)
+    )
     await db.commit()
     searching = None
     if words is not None:
@@ -383,12 +399,13 @@ async def begin(
         now,
         plan.answers_at_once,
     )
-    found = await found_for(db, begun, searching)
+    found = await found_for(db, begun, searching, knowledge=known)
     # Before the passages, an outline of each of the turn's documents, its headings, in
     # the order they were attached: one statement, for a turn shown passages alone (ADR
     # 0058, revision "an outline of each document stands before its passages"). Read
     # before the turn's row is changed, below: after it, the session would write the row
-    # for this statement, and once more when the transaction ends.
+    # for this statement, and once more when the transaction ends. The branch's alone:
+    # the knowledge base has none, its headings costing more than they gave (ADR 0080).
     outlines = (
         await search.outlines(db, [document.id for document in begun.documents]) if found else []
     )
@@ -554,22 +571,27 @@ async def _words_searched(
     question: NewQuestion | AnswerAgain,
     conversation_id: uuid.UUID,
     user_id: uuid.UUID,
+    *,
+    searched_anyway: bool = False,
 ) -> list[str] | None:
     """The question's words, then those of the questions of its branch before it, newest
     first, `turns.QUESTIONS_BEFORE` at the most, when the turn has documents by what is
     known before it begins, holding nothing; else `None`. It has when the message brings
     some, or when the conversation, the account's own, has a document attached on any
-    branch, one statement. Then, for a new question that follows an answer, the questions
-    up from that answer are read, two statements; for a question answered again, the
-    question and those up from it, and a question that isn't there, or isn't a question,
-    is `None`, and `_begin` says so. All by the account's id: of another account's
-    conversation nothing is read."""
+    branch, one statement; or, `searched_anyway`, when the knowledge base has some for it,
+    and that statement isn't sent. Then, for a new question that follows an answer, the
+    questions up from that answer are read, two statements; for a question answered
+    again, the question and those up from it, and a question that isn't there, or isn't a
+    question, is `None`, and `_begin` says so. All by the account's id: of another
+    account's conversation nothing is read."""
     # What is read here is what the branch holds when the turn begins: a message's
     # parent never changes, and a message is never changed once written. So nothing is
     # looked at again once the conversation is held.
     if isinstance(question, NewQuestion):
-        if not question.documents and not await attachments.attached_in(
-            db, conversation_id, user_id=user_id
+        if (
+            not searched_anyway
+            and not question.documents
+            and not await attachments.attached_in(db, conversation_id, user_id=user_id)
         ):
             return None
         before = (
@@ -586,7 +608,9 @@ async def _words_searched(
         return [context.asked_in(question.parts)] + [
             context.asked_in(earlier.parts) for earlier in before
         ]
-    if not await attachments.attached_in(db, conversation_id, user_id=user_id):
+    if not searched_anyway and not await attachments.attached_in(
+        db, conversation_id, user_id=user_id
+    ):
         return None
     up = await turns.questions_up_from(
         db,
@@ -653,15 +677,23 @@ async def _embedded(
 
 
 async def found_for(
-    db: AsyncSession, begun: Begun, searching: Searching | None
+    db: AsyncSession,
+    begun: Begun,
+    searching: Searching | None,
+    *,
+    knowledge: Sequence[uuid.UUID] = (),
 ) -> list[search.Found]:
     """The passages of the turn's documents found for its question, by what its search
     asks with, `searching`, the question's own text and for a question that follows
-    others the second one too: none for a turn whose branch has no documents. A turn that
-    turns out to have documents and no vector, its look having found none before they
-    were attached meanwhile, is refused (`CantBeSearchedError`): never searched by its
-    words alone, and never embedded while its conversation is held."""
-    if not begun.documents:
+    others the second one too: none for a turn whose branch has no documents, and that
+    is given no documents of the knowledge base's, `knowledge`, the ids its look read
+    (ADR 0080). The branch's and the knowledge base's are searched together, in one
+    search, the branch's first; one of the knowledge base's deleted since the look has
+    no passage found. A turn that turns out to have documents and no vector, its look
+    having found none before they were attached meanwhile, is refused
+    (`CantBeSearchedError`): never searched by its words alone, and never embedded while
+    its conversation is held."""
+    if not begun.documents and not knowledge:
         return []
     if searching is None:
         logger.warning(
@@ -672,7 +704,7 @@ async def found_for(
         raise CantBeSearchedError
     return await search.find(
         db,
-        [document.id for document in begun.documents],
+        [document.id for document in begun.documents] + list(knowledge),
         asked=searching.asked,
         after=searching.after,
     )

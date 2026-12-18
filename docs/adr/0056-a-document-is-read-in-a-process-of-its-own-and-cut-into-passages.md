@@ -232,3 +232,7 @@ The rest of this record stands.
 ### 2026-12-11: a document that failed, or stayed waiting, is cleared away after an hour
 
 Two items under "What it leaves" say less than holds now ([ADR 0060](0060-a-document-goes-with-the-last-conversation-that-holds-it.md)). "A failed document is never tried again: its owner deletes it and uploads it again" still holds, and a failed document its owner leaves alone is deleted by a job of the worker's once an hour has passed since its upload, as every document that no question brought is. Of "a document can stay `waiting` … nothing looks for documents left waiting: its owner deletes it", the end no longer holds: no question can bring a document that isn't `ready`, so that job clears a document left `waiting` too, an hour after its upload. Nothing reads it again. The rest of this record stands.
+
+### 2026-12-18: a document of the knowledge base is never cleared away
+
+The revision above holds of an account's documents alone ([ADR 0080](0080-an-installations-knowledge-base-is-documents-of-no-account-which-a-channels-chats-are-answered-from.md)). A document of no account, one of the installation's knowledge base, is read as any document is, and the worker's job never clears it away: one that failed, or stayed `waiting`, stays until the next load replaces it, or `actio knowledge --none` empties the knowledge base, and `actio knowledge` says which it is. The rest of this record stands.

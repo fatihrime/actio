@@ -20,7 +20,9 @@ embeds them deferred (`actio.knowledge.embedding`), or why it wasn't read, `fail
 once, whatever runs it again or beside it.
 
 Every lookup takes the id of the account that is asking, and finds only what belongs to
-it: someone else's document and one that doesn't exist look the same. Like the rest of
+it: someone else's document and one that doesn't exist look the same, and so does one
+of no account, the installation's knowledge base's (`actio.knowledge.base`), whose null
+account no account's id equals. Like the rest of
 the domain modules, these functions never commit, and take the time as `now`: all but
 `read`, the job's, which works in transactions of its own, and dates nothing.
 """
@@ -195,6 +197,26 @@ async def keep(
     )
     if (held or 0) >= at_most:
         raise TooManyDocumentsError(held or 0, at_most)
+    return await write(
+        db, user_id=user_id, name=name, kind=kind, content=content, document_id=document_id, now=now
+    )
+
+
+async def write(
+    db: AsyncSession,
+    *,
+    user_id: uuid.UUID | None,
+    name: str,
+    kind: Kind,
+    content: bytes | bytearray,
+    document_id: uuid.UUID,
+    now: datetime,
+) -> Document:
+    """Write the document's two rows, its own, `waiting`, of the account `user_id` or of
+    none, the installation's, and its bytes', and defer the job that reads it, `READ`,
+    with its id, in the caller's transaction, never in a savepoint. Returns the
+    document's row. What `keep` does once it has counted the account's documents, and
+    `actio.knowledge.base.put` for the knowledge base's: it checks nothing itself."""
     document = Document(
         id=document_id,
         user_id=user_id,

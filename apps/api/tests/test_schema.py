@@ -758,6 +758,64 @@ def test_a_turns_passages_come_with_their_migration_and_go_with_it(database_url:
         assert connection.execute(PASSAGES_OF_TURNS).fetchall() == [(TURN_ID, True, None)]
 
 
+INSTALLATIONS_ID = "01900000-0000-7000-8000-000000000035"
+
+KEEP_A_DOCUMENT = (
+    "INSERT INTO documents (id, user_id, name, kind, byte_count, uploaded_at, state)"
+    " VALUES (%s, %s, 'returns.md', 'text', 5, now(), 'waiting')"
+)
+
+DOCUMENTS_BY_ACCOUNT = "SELECT id::text, user_id::text FROM documents ORDER BY id"
+
+
+def test_a_document_of_no_account_comes_with_its_migration_and_goes_with_it(
+    database_url: str,
+) -> None:
+    """Migration 0027 lets a document have no account, the installation's knowledge
+    base's (ADR 0080): migrated up from 0026, one is kept with no account, and one with an
+    account as before, which goes with its account still. Going back deletes the one of
+    no account, its bytes with it, keeps the account's, and makes an account required
+    again; going forward again takes one of no account again."""
+    schema.upgrade(database_url)
+    schema.downgrade(database_url, "0026")
+    with psycopg.connect(database_url) as connection:
+        connection.execute(
+            "INSERT INTO users (id, is_guest, created_at, email, password_hash)"
+            " VALUES (%s, false, now(), 'deniz@example.com', 'a hash')",
+            (DENIZ_ID,),
+        )
+        connection.execute(KEEP_A_DOCUMENT, (DOCUMENT_ID, DENIZ_ID))
+        connection.commit()
+        with pytest.raises(psycopg.errors.NotNullViolation, match="user_id"):
+            connection.execute(KEEP_A_DOCUMENT, (INSTALLATIONS_ID, None))
+        connection.rollback()
+
+    schema.upgrade(database_url)
+
+    with psycopg.connect(database_url) as connection:
+        connection.execute(KEEP_A_DOCUMENT, (INSTALLATIONS_ID, None))
+        connection.execute(
+            "INSERT INTO document_contents (document_id, content) VALUES (%s, 'abcde')",
+            (INSTALLATIONS_ID,),
+        )
+        assert connection.execute(DOCUMENTS_BY_ACCOUNT).fetchall() == [
+            (DOCUMENT_ID, str(DENIZ_ID)),
+            (INSTALLATIONS_ID, None),
+        ]
+    schema.downgrade(database_url, "0026")
+    with psycopg.connect(database_url) as connection:
+        assert connection.execute(DOCUMENTS_BY_ACCOUNT).fetchall() == [(DOCUMENT_ID, str(DENIZ_ID))]
+        assert connection.execute("SELECT count(*) FROM document_contents").fetchone() == (0,)
+        with pytest.raises(psycopg.errors.NotNullViolation, match="user_id"):
+            connection.execute(KEEP_A_DOCUMENT, (INSTALLATIONS_ID, None))
+        connection.rollback()
+    assert schema.upgrade(database_url) == schema.head()
+    with psycopg.connect(database_url) as connection:
+        connection.execute(KEEP_A_DOCUMENT, (INSTALLATIONS_ID, None))
+        connection.execute("DELETE FROM users")
+        assert connection.execute(DOCUMENTS_BY_ACCOUNT).fetchall() == [(INSTALLATIONS_ID, None)]
+
+
 ALEMBIC_INI = Path(__file__).resolve().parents[1] / "alembic.ini"
 """The configuration `make migration` writes a new migration through."""
 

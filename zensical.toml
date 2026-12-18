@@ -19,6 +19,7 @@ nav = [
     { "The retrieval eval" = "guides/retrieval-eval.md" },
     { "The red-team" = "guides/red-team.md" },
     { "A Telegram bot" = "guides/telegram.md" },
+    { "The knowledge base" = "guides/knowledge-base.md" },
   ] },
   { "Architecture" = "architecture.md" },
   { "Development" = "development.md" },
@@ -111,6 +112,7 @@ nav = [
     { "0077. A Telegram chat is a guest whose messages are fetched by the API's process" = "adr/0077-a-telegram-chat-is-a-guest-whose-messages-are-fetched-by-the-apis-process.md" },
     { "0078. An answer's Markdown is drawn as rich HTML that Actio writes" = "adr/0078-an-answers-markdown-is-drawn-as-rich-html-that-actio-writes.md" },
     { "0079. A Telegram answer is shown while it is written, and its Stop stops it" = "adr/0079-a-telegram-answer-is-shown-while-it-is-written-and-its-stop-stops-it.md" },
+    { "0080. An installation's knowledge base is documents of no account, which a channel's chats are answered from" = "adr/0080-an-installations-knowledge-base-is-documents-of-no-account-which-a-channels-chats-are-answered-from.md" },
     { "Template" = "adr/0000-template.md" },
   ] },
 ]

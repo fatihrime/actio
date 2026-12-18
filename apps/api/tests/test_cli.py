@@ -24,6 +24,7 @@ from actio.api.request_ids import InAccessLine
 from actio.core import jobs, schema
 from actio.core.database import create_engine, create_session_factory
 from actio.core.settings import Settings
+from actio.knowledge import base, documents, search
 
 DATABASE = "postgresql://actio:pw@127.0.0.1:1/actio"
 VALKEY = "valkey://127.0.0.1:1/0"
@@ -1127,4 +1128,563 @@ def test_plan_runs_as_its_own_process_says_one_line_and_leaves_nothing_open() ->
     assert (ran.returncode, ran.stderr) == (0, "")
     assert ran.stdout == (
         f"{ADA} is now on the plan {ON_DEV}. Before, it was on {ON_THE_ACCOUNTS_PLAN}.\n"
+    )
+
+
+# --- actio knowledge ------------------------------------------------------------------
+
+MODELS_THAT_EMBED = """\
+default = "standard"
+
+[providers.local]
+kind = "ollama"
+
+[models.standard]
+title = "Standard"
+provider = "local"
+model = "a-chat-model"
+context_window = 8192
+max_output_tokens = 1024
+
+[embeddings]
+provider = "local"
+model = "a-model-that-embeds"
+"""
+"""A models file of the tests' own, which names a model that embeds texts."""
+
+RETURNS = b"# Returns\n\nA Velora bicycle may be returned within 30 days.\n"
+SHIPPING = b"# Shipping\n\nVelora ships within two working days.\n"
+
+LOADED_AFTER = (
+    "The worker reads and embeds them: actio knowledge says when each is ready, and until"
+    " then the channels' chats are answered from those that are.\n"
+)
+"""What the command says after it loaded a folder, how many it kept and replaced."""
+
+
+def knowledge_within_ten_seconds(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give the command ten seconds with its database, as `plan_within_ten_seconds`."""
+    run = cli.knowledge
+
+    async def within_ten_seconds(*args: Any, **kwargs: Any) -> str:
+        async with asyncio.timeout(10):
+            return await run(*args, **kwargs)
+
+    monkeypatch.setattr(cli, "knowledge", within_ten_seconds)
+
+
+@pytest.fixture
+def installation(migrated: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> str:
+    """A migrated database that the command is pointed at, with a models file of the
+    test's own that names a model that embeds, and nothing of the real `config/`."""
+    models = tmp_path / "models.toml"
+    models.write_text(MODELS_THAT_EMBED)
+    monkeypatch.setenv("ACTIO_DATABASE_URL", migrated)
+    monkeypatch.setenv("ACTIO_MODELS_FILE", str(models))
+    monkeypatch.setenv("ACTIO_PLANS_FILE", str(tmp_path / "missing.toml"))
+    knowledge_within_ten_seconds(monkeypatch)
+    return migrated
+
+
+def a_folder(root: Path, files: dict[str, bytes]) -> Path:
+    """A folder under `root` that holds `files`, each by its path under it."""
+    folder = root / "kb"
+    folder.mkdir(parents=True)
+    for path, content in files.items():
+        (folder / path).parent.mkdir(parents=True, exist_ok=True)
+        (folder / path).write_bytes(content)
+    return folder
+
+
+def knowledge(capsys: pytest.CaptureFixture[str], *args: str) -> tuple[int | str | None, str, str]:
+    """Run `actio knowledge` with `args`, as `python -m actio knowledge` runs it: the
+    status it ends with, and what it wrote on stdout and on stderr."""
+    status: int | str | None = 0
+    try:
+        cli.main(["knowledge", *args])
+    except SystemExit as stopped:
+        status = stopped.code
+    out, err = capsys.readouterr()
+    return status, out, err
+
+
+def held(database_url: str) -> list[tuple[str, str, str, str]]:
+    """The knowledge base's documents, in the order they were kept, by the jobs deferred
+    for them: each one's name, kind and state, and the transaction that last wrote its
+    row."""
+    with psycopg.connect(database_url) as connection:
+        rows = connection.execute(
+            "SELECT d.name, d.kind, d.state, d.xmin::text FROM documents d"
+            " JOIN procrastinate_jobs j ON j.args->>'document_id' = d.id::text"
+            " WHERE d.user_id IS NULL ORDER BY j.id"
+        ).fetchall()
+    return [tuple(row) for row in rows]
+
+
+def files_of(database_url: str) -> list[bytes]:
+    """The bytes of the knowledge base's documents, in the order they were kept."""
+    with psycopg.connect(database_url) as connection:
+        rows = connection.execute(
+            "SELECT c.content FROM document_contents c JOIN documents d ON d.id = c.document_id"
+            " JOIN procrastinate_jobs j ON j.args->>'document_id' = d.id::text"
+            " WHERE d.user_id IS NULL ORDER BY j.id"
+        ).fetchall()
+    return [bytes(row[0]) for row in rows]
+
+
+def test_knowledge_keeps_a_folders_files_by_their_names_in_the_order_of_their_paths(
+    installation: str, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """At any depth, by their paths segment by segment, so that a folder's files stand
+    together: `en/` before `en-gb/`, where the paths' text would put `en-gb/` first. Each
+    by its file's name alone, `waiting`, its bytes as they are. Passed over: a file whose
+    name begins with a dot, a folder whose name does with all it holds, a link to a file
+    and a link to a folder, which would make the same files twice."""
+    folder = a_folder(
+        tmp_path,
+        {
+            "top.md": b"# Velora\n\nA top page.\n",
+            "en/returns.md": RETURNS,
+            "en/shipping.md": SHIPPING,
+            "en-gb/colour.md": b"# Colour\n\nVelora frames come in five colours.\n",
+            "tr/returns.md": "# İade\n\nVelora bisikleti 30 gün içinde iade edilebilir.\n".encode(),
+            ".hidden.md": b"# Hidden\n",
+            "en/.draft.md": b"# Draft\n",
+            ".git/notes.md": b"# Not a page\n",
+        },
+    )
+    (folder / "linked.md").symlink_to(folder / "top.md")
+    (folder / "linked").symlink_to(folder / "en", target_is_directory=True)
+
+    said = knowledge(capsys, str(folder))
+
+    assert said == (
+        0,
+        "The knowledge base holds 5 documents now, in the place of none.\n" + LOADED_AFTER,
+        "",
+    )
+    assert [row[:3] for row in held(installation)] == [
+        ("returns.md", "text", "waiting"),
+        ("shipping.md", "text", "waiting"),
+        ("colour.md", "text", "waiting"),
+        ("top.md", "text", "waiting"),
+        ("returns.md", "text", "waiting"),
+    ]
+    assert files_of(installation)[:2] == [RETURNS, SHIPPING]
+
+
+def test_knowledge_replaces_what_it_held_and_says_how_many(
+    installation: str, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    first = a_folder(tmp_path / "first", {"returns.md": RETURNS, "shipping.md": SHIPPING})
+    knowledge(capsys, str(first))
+    second = a_folder(tmp_path / "second", {"warranty.md": b"# Warranty\n\nFive years.\n"})
+
+    said = knowledge(capsys, str(second))
+
+    assert said == (
+        0,
+        "The knowledge base holds 1 document now, in the place of the 2 documents it held.\n"
+        + LOADED_AFTER,
+        "",
+    )
+    assert [row[0] for row in held(installation)] == ["warranty.md"]
+
+
+SPACES = "   "
+"""A file's name that `documents.cleaned` makes nothing of: it begins with no dot."""
+
+NOTHING_TO_READ = (
+    "{folder} holds no file to read: none whose name, or a folder's above it, doesn't begin"
+    " with a dot"
+)
+
+
+@pytest.mark.parametrize(
+    ("files", "said"),
+    [
+        ({}, NOTHING_TO_READ),
+        ({".hidden.md": RETURNS, ".git/notes.md": RETURNS}, NOTHING_TO_READ),
+        ({"en/returns.md": RETURNS, "en/empty.md": b""}, "en/empty.md is empty"),
+        (
+            {"en/returns.md": RETURNS, "en/returns.txt": "Velora".encode("utf-16")},
+            "en/returns.txt is of no kind Actio reads: a PDF, a Word file (.docx), or text"
+            " in UTF-8",
+        ),
+        (
+            {"returns.md": RETURNS, f"en/{SPACES}": RETURNS},
+            f"en/{SPACES}: its name is blank, or longer than 255 characters, once it is made"
+            " one line",
+        ),
+        (
+            {f"page-{number:03}.md": RETURNS for number in range(101)},
+            "{folder} holds 101 files, and the knowledge base takes 100 at the most",
+        ),
+    ],
+    ids=[
+        "an empty folder",
+        "nothing but what begins with a dot",
+        "an empty file",
+        "a file of no kind",
+        "a name that is nothing once made one line",
+        "101 files",
+    ],
+)
+def test_knowledge_refuses_a_folder_it_cant_load_in_one_line_and_changes_nothing(
+    files: dict[str, bytes],
+    said: str,
+    installation: str,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    """The line names the folder, or the file by its path under it, and says why; the
+    knowledge base is as it was, its rows not even written again."""
+    knowledge(capsys, str(a_folder(tmp_path / "before", {"returns.md": RETURNS})))
+    before = held(installation)
+    folder = a_folder(tmp_path, files)
+
+    refused = knowledge(capsys, str(folder))
+
+    assert refused == (2, "", f"actio: {said.format(folder=folder)}\n")
+    assert held(installation) == before
+
+
+def test_knowledge_refuses_files_that_are_together_too_many_bytes_and_changes_nothing(
+    installation: str,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Counted as the files are read, in their order: the line names the first file past
+    the bound. Files that are together exactly the bound are kept."""
+    knowledge(capsys, str(a_folder(tmp_path / "before", {"returns.md": RETURNS})))
+    before = held(installation)
+    monkeypatch.setattr(base, "BYTES_AT_MOST", 2 * len(RETURNS))
+    over = a_folder(tmp_path / "over", {"a.md": RETURNS, "b.md": RETURNS, "c.md": b"x"})
+    exactly = a_folder(tmp_path / "exactly", {"a.md": RETURNS, "b.md": RETURNS})
+
+    refused = knowledge(capsys, str(over))
+
+    assert refused == (
+        2,
+        "",
+        f"actio: {over} holds more than {2 * len(RETURNS):,} bytes of files, which the"
+        " knowledge base takes at the most: c.md is the first past them\n",
+    )
+    assert held(installation) == before
+
+    status, _, wrong = knowledge(capsys, str(exactly))
+    assert (status, wrong) == (0, "")
+    assert len(held(installation)) == 2
+
+
+@pytest.mark.parametrize("given", ["a file", "nothing"])
+def test_knowledge_refuses_what_is_no_folder(
+    given: str, installation: str, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    path = tmp_path / "returns.md"
+    if given == "a file":
+        path.write_bytes(RETURNS)
+
+    assert knowledge(capsys, str(path)) == (2, "", f"actio: {path} is not a folder\n")
+    assert held(installation) == []
+
+
+def test_knowledge_refuses_a_file_too_long_by_its_size_and_never_reads_it(
+    installation: str,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A byte longer than a document may be, made sparse: its size says so before any of
+    it is read, and it is never opened. The file before it in the folder's order is
+    read."""
+    folder = a_folder(tmp_path, {"a.md": RETURNS})
+    with (folder / "b.pdf").open("wb") as large:
+        large.truncate(documents.MAX_BYTES + 1)
+    opened: list[str] = []
+    really_open = os.open
+
+    def noting(path: Any, *args: Any, **kwargs: Any) -> int:
+        opened.append(os.fsdecode(path))
+        return really_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", noting)
+
+    refused = knowledge(capsys, str(folder))
+
+    assert refused == (
+        2,
+        "",
+        "actio: b.pdf is 10,000,001 bytes, and a document is 10,000,000 bytes at the most\n",
+    )
+    assert str(folder / "a.md") in opened
+    assert str(folder / "b.pdf") not in opened
+    assert held(installation) == []
+
+
+def test_knowledge_refuses_a_load_no_model_would_embed(
+    installation: str,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A models file without `[embeddings]`: nothing loaded would ever be `ready`."""
+    models = tmp_path / "no-embeddings.toml"
+    models.write_text(MODELS_THAT_EMBED.split("[embeddings]")[0])
+    monkeypatch.setenv("ACTIO_MODELS_FILE", str(models))
+    folder = a_folder(tmp_path, {"returns.md": RETURNS})
+
+    assert knowledge(capsys, str(folder)) == (
+        2,
+        "",
+        f"actio: {models} names no model that embeds texts ([embeddings]): no document of"
+        " the knowledge base would ever be ready\n",
+    )
+    assert held(installation) == []
+
+
+def test_knowledge_says_a_mistake_in_the_models_file_in_one_line(
+    installation: str,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    models = tmp_path / "broken.toml"
+    models.write_text(MODELS_THAT_EMBED.replace('default = "standard"', 'default = "nope"'))
+    monkeypatch.setenv("ACTIO_MODELS_FILE", str(models))
+
+    status, out, err = knowledge(capsys, str(a_folder(tmp_path, {"returns.md": RETURNS})))
+
+    assert (status, out) == (2, "")
+    assert err.startswith(f"actio: {models}: ")
+    assert err.count("\n") == 1
+    assert held(installation) == []
+
+
+def test_knowledge_takes_a_folder_or_none_and_not_both(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    assert knowledge(capsys, str(tmp_path), "--none") == (
+        2,
+        "",
+        "usage: actio knowledge [FOLDER | --none]\n"
+        "actio: error: argument --none: not allowed with argument FOLDER\n",
+    )
+
+
+def of_no_account(database_url: str, name: str, state: str, passages: int) -> None:
+    """A document of the knowledge base, `state`, with `passages` passages, written by
+    hand as its reading leaves one: `failed` for `error`."""
+    with psycopg.connect(database_url) as connection:
+        [(document_id,)] = connection.execute(
+            "INSERT INTO documents (id, user_id, name, kind, byte_count, uploaded_at, state,"
+            " failed_for) VALUES (gen_random_uuid(), NULL, %s, 'text', 5, now(), %s,"
+            " CASE WHEN %s = 'failed' THEN 'error' END) RETURNING id",
+            (name, state, state),
+        ).fetchall()
+        for position in range(passages):
+            connection.execute(
+                "INSERT INTO passages (document_id, position, text) VALUES (%s, %s, 'Velora')",
+                (document_id, position),
+            )
+
+
+def written(database_url: str) -> list[tuple[str, str]]:
+    """Each document's id and the transaction that last wrote its row, with how many jobs
+    the queue has."""
+    with psycopg.connect(database_url) as connection:
+        rows = connection.execute(
+            "SELECT id::text, xmin::text FROM documents ORDER BY id"
+        ).fetchall()
+        [(jobs_queued,)] = connection.execute("SELECT count(*) FROM procrastinate_jobs").fetchall()
+    return [tuple(row) for row in rows] + [("jobs", str(jobs_queued))]
+
+
+def test_knowledge_says_what_it_holds_with_states_and_passages_and_writes_nothing(
+    installation: str, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A line a document, by name, its state, the reason of a failed one and its
+    passages; and, past the passages a conversation's documents may have, made few here,
+    a line that says a search compares every one. No models file is read: it is gone."""
+    monkeypatch.setenv("ACTIO_MODELS_FILE", "/nowhere/models.toml")
+    of_no_account(installation, "shipping.md", "waiting", 0)
+    of_no_account(installation, "returns.md", "ready", 2)
+    of_no_account(installation, "broken.pdf", "failed", 0)
+    of_no_account(installation, "warranty.md", "ready", 1)
+    before = written(installation)
+
+    listed = knowledge(
+        capsys,
+    )
+    monkeypatch.setattr(search, "PASSAGES_AT_MOST", 2)
+    past_the_bound = knowledge(capsys)
+
+    said = (
+        "The knowledge base holds 4 documents, with 3 passages in all:\n"
+        "- failed (error), 0 passages: broken.pdf\n"
+        "- ready, 2 passages: returns.md\n"
+        "- waiting, 0 passages: shipping.md\n"
+        "- ready, 1 passage: warranty.md\n"
+    )
+    assert listed == (0, said, "")
+    assert past_the_bound == (
+        0,
+        said + "A channel's question is searched among every one of its 3 passages, compared"
+        " one by one, about 10 ms a thousand: more than the 2 a conversation's own documents"
+        " may have.\n",
+        "",
+    )
+    assert written(installation) == before
+
+
+@pytest.mark.usefixtures("installation")
+def test_knowledge_says_so_when_it_holds_none(capsys: pytest.CaptureFixture[str]) -> None:
+    assert knowledge(capsys) == (
+        0,
+        "The knowledge base holds no documents: actio knowledge FOLDER loads the files of a"
+        " folder into it.\n",
+        "",
+    )
+
+
+def test_knowledge_none_empties_it_and_says_how_many_went(
+    installation: str, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no models file to read; and an account's document stays."""
+    monkeypatch.setenv("ACTIO_MODELS_FILE", "/nowhere/models.toml")
+    of_no_account(installation, "returns.md", "ready", 2)
+    of_no_account(installation, "shipping.md", "waiting", 0)
+    with psycopg.connect(installation) as connection:
+        connection.execute(
+            "INSERT INTO users (id, is_guest, created_at, email, password_hash)"
+            " VALUES ('01900000-0000-7000-8000-000000000001', false, now(), %s, 'a hash')",
+            (ADA,),
+        )
+        connection.execute(
+            "INSERT INTO documents (id, user_id, name, kind, byte_count, uploaded_at, state)"
+            " VALUES (gen_random_uuid(), '01900000-0000-7000-8000-000000000001', 'ada.md',"
+            " 'text', 5, now(), 'waiting')"
+        )
+
+    emptied = knowledge(capsys, "--none")
+    again = knowledge(capsys, "--none")
+
+    assert emptied == (0, "The knowledge base is empty now: 2 documents deleted.\n", "")
+    assert again == (0, "The knowledge base held no documents: nothing was deleted.\n", "")
+    with psycopg.connect(installation) as connection:
+        assert connection.execute("SELECT name FROM documents").fetchall() == [("ada.md",)]
+        assert connection.execute("SELECT count(*) FROM passages").fetchone() == (0,)
+
+
+@pytest.mark.parametrize("asked", [[], ["--none"], ["FOLDER"]], ids=["say", "empty", "load"])
+def test_knowledge_says_in_one_line_that_it_cant_connect_to_its_database(
+    asked: list[str],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Nothing listens where the settings point: status 1, as for `actio plan`."""
+    models = tmp_path / "models.toml"
+    models.write_text(MODELS_THAT_EMBED)
+    monkeypatch.setenv("ACTIO_MODELS_FILE", str(models))
+    knowledge_within_ten_seconds(monkeypatch)
+    folder = a_folder(tmp_path, {"returns.md": RETURNS})
+    args = [str(folder) if each == "FOLDER" else each for each in asked]
+
+    status, out, err = knowledge(capsys, *args)
+
+    assert (status, out) == (1, "")
+    assert err.startswith(
+        "actio: couldn't connect to the database: connection failed:"
+        ' connection to server at "127.0.0.1", port 1 failed: '
+    )
+    assert err.count("\n") == 1
+
+
+@pytest.mark.parametrize("at", [None, "0026"], ids=["never migrated", "an older migration"])
+def test_knowledge_on_a_database_that_isnt_migrated_says_so_in_one_line(
+    at: str | None,
+    database_url: str,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """At 0026 a document must have an account: the line says what to do, and nothing is
+    kept."""
+    if at is not None:
+        schema.upgrade(database_url)
+        schema.downgrade(database_url, at)
+    models = tmp_path / "models.toml"
+    models.write_text(MODELS_THAT_EMBED)
+    monkeypatch.setenv("ACTIO_DATABASE_URL", database_url)
+    monkeypatch.setenv("ACTIO_MODELS_FILE", str(models))
+    knowledge_within_ten_seconds(monkeypatch)
+
+    where = "was never migrated" if at is None else f"is at migration {at}"
+    assert knowledge(capsys, str(a_folder(tmp_path, {"returns.md": RETURNS}))) == (
+        1,
+        "",
+        f"actio: the database {where}, and this code needs {schema.head()}:"
+        ' run "actio --role migrate" first\n',
+    )
+
+
+@pytest.mark.parametrize(
+    ("given", "said"),
+    [
+        (None, "actio: ACTIO_DATABASE_URL isn't set\n"),
+        (
+            f"mysql://actio:{PASSWORD}@db.internal:3306/actio",
+            "actio: ACTIO_DATABASE_URL is wrong: must start with postgresql://\n",
+        ),
+    ],
+    ids=["unset", "of another kind"],
+)
+def test_knowledge_without_its_database_setting_says_so_and_not_what_it_was_given(
+    given: str | None,
+    said: str,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Before anything is read, and with nothing asked of a database; and no setting of
+    Valkey's, which it never asks, is read."""
+    if given is None:
+        monkeypatch.delenv("ACTIO_DATABASE_URL")
+    else:
+        monkeypatch.setenv("ACTIO_DATABASE_URL", given)
+    monkeypatch.delenv("ACTIO_VALKEY_URL")
+    monkeypatch.setattr(cli, "knowledge", lambda *_args, **_kwargs: pytest.fail("it connected"))
+
+    assert knowledge(capsys) == (2, "", said)
+
+
+@pytest.mark.usefixtures("installation")
+def test_knowledge_runs_as_its_own_process_and_leaves_nothing_open(tmp_path: Path) -> None:
+    """As `make knowledge dir=…` runs it, without Valkey's settings, with Python told to
+    say what a process left open; then `make knowledge` lists what it kept."""
+    folder = a_folder(tmp_path, {"returns.md": RETURNS})
+    environment = {key: value for key, value in os.environ.items() if key != "ACTIO_VALKEY_URL"}
+
+    def ran(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(  # noqa: S603 - this interpreter, running the command under test
+            [sys.executable, "-W", "always::ResourceWarning", "-m", "actio", "knowledge", *args],
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+
+    loaded = ran(str(folder))
+    listed = ran()
+
+    assert (loaded.returncode, loaded.stderr) == (0, "")
+    assert loaded.stdout == (
+        "The knowledge base holds 1 document now, in the place of none.\n" + LOADED_AFTER
+    )
+    assert (listed.returncode, listed.stderr) == (0, "")
+    assert listed.stdout == (
+        "The knowledge base holds 1 document, with 0 passages in all:\n"
+        "- waiting, 0 passages: returns.md\n"
     )

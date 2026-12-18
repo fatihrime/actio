@@ -93,3 +93,7 @@ A plain message's 4,096 characters were measured that day: they are counted as c
 ### 2026-12-18: an answer is shown while it is written, and can be stopped
 
 Since [ADR 0079](0079-a-telegram-answer-is-shown-while-it-is-written-and-its-stop-stops-it.md), an answer is shown in the chat while it is written, about once a second, as the draft of a rich message, and the draft's Stop stops its turn, as the page's Stop does: the turn is answered with what it wrote. "The answer arrives whole", above, no longer holds, but in an app that shows no draft. The poll asks for two kinds of update, `message` and `stopped_message_generation`, a press of the Stop, which is kept nowhere. "A turn interrupted by a stop", under "After a stop or a crash" above, is the process's stop.
+
+### 2026-12-18: a chat's question is answered from the installation's knowledge base
+
+Since [ADR 0080](0080-an-installations-knowledge-base-is-documents-of-no-account-which-a-channels-chats-are-answered-from.md), an installation has a knowledge base, documents of no account that `actio knowledge` loads, and a chat's question is searched among its `ready` ones and answered from the passages found, as a question in the page is from its conversation's documents: under "Answering" above, the question is begun with the knowledge base too (`knowledge=True`). A refusal is still the sentence the page shows, but for a question that couldn't be embedded, which a chat is told can't be looked up right now (`CANT_BE_LOOKED_UP`). With no knowledge base, nothing changed. The rest of this record stands.

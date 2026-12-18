@@ -49,7 +49,7 @@ pytestmark = pytest.mark.anyio
 
 async def a_document(
     db: AsyncSession,
-    user_id: uuid.UUID,
+    user_id: uuid.UUID | None,
     *passages: tuple[str | None, str],
     name: str = "handbook.md",
     kind: Kind = "text",
@@ -57,7 +57,8 @@ async def a_document(
     pages: Sequence[int | None] = (),
     document_id: uuid.UUID | None = None,
 ) -> uuid.UUID:
-    """A document of the account `user_id`, made through the database, `state`, with
+    """A document of the account `user_id`, or of none, the installation's knowledge
+    base's, for `None`, made through the database, `state`, with
     these passages, each a heading and a text, by position, on the pages `pages` says
     for a PDF, and each with the fake model's vector for what is embedded of it, as the
     job that embeds them writes it, under `document_id`, or an id of its own. Committed.

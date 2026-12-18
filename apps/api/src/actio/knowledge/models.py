@@ -1,5 +1,6 @@
-"""The tables behind documents: a document an account uploaded, its bytes, apart, and
-the passages its text was cut into, each with its vector and its words."""
+"""The tables behind documents: a document an account uploaded, or one of the
+installation's knowledge base, its bytes, apart, and the passages its text was cut into,
+each with its vector and its words."""
 
 import uuid
 from collections.abc import Callable, Sequence
@@ -102,7 +103,13 @@ class Document(Base):
     It is the account's until the account deletes it, or until no question's attachment
     names it any more: it goes with the last conversation that held it, or, held by
     none, once an hour has passed since its upload (ADR 0060). It goes with the account
-    too."""
+    too.
+
+    A document of no account is the installation's: its knowledge base, which a
+    channel's chats are answered from, loaded by `actio knowledge` and replaced whole by
+    the next load (`actio.knowledge.base`, ADR 0080). No account's lookup finds one,
+    since each compares `user_id` with the account's, which a null never equals, and the
+    worker's clearing-away leaves it."""
 
     __tablename__ = "documents"
     __table_args__ = (
@@ -119,14 +126,16 @@ class Document(Base):
             "(state = 'failed') = (failed_for IS NOT NULL)", name="failed_for_a_reason"
         ),
         CheckConstraint("tries >= 0", name="tries_from_0"),
-        # For the list of an account's documents, newest first.
+        # For the list of an account's documents, newest first, and the knowledge base's,
+        # whose `user_id` is null.
         Index(None, "user_id", "uploaded_at", "id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
     # The accounts' table is named through its class, not as the text "users.id": so
     # loading this module loads that one.
-    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey(User.id, ondelete="CASCADE"))
+    user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey(User.id, ondelete="CASCADE"))
+    """The account it is of, or nothing for one of the installation's knowledge base."""
     name: Mapped[str]
     """The file's name as it was uploaded with, made one line (`documents.cleaned`)."""
     kind: Mapped[Kind] = mapped_column(String)

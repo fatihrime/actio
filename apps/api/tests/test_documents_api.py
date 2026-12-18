@@ -42,9 +42,11 @@ from actio.api.documents import (
 from actio.catalog import Catalog
 from actio.core import jobs
 from actio.core.database import create_engine, create_session_factory
+from actio.core.ids import new_id
 from actio.core.rate_limit import Rate
 from actio.core.resources import Resources, open_resources
 from actio.core.settings import Settings
+from actio.knowledge import base
 from actio.knowledge.documents import MAX_BYTES, READ
 from actio.knowledge.embedding import EMBED, as_embedded
 from actio.knowledge.models import Document, DocumentContent, Passage
@@ -843,6 +845,40 @@ async def test_another_accounts_document_is_not_found_not_deleted_and_not_listed
     assert read.json()["detail"] == deleted.json()["detail"] == "You have no document with this id."
     assert listed["documents"] == []
     assert (await mine.get(f"{PATH}/{made['id']}")).json() == made
+    assert await rows(db) == (1, 1)
+
+
+async def test_a_document_of_the_knowledge_base_is_found_by_no_guest_and_no_account(
+    uploads: Any, db: AsyncSession
+) -> None:
+    """A document of no account, the installation's (ADR 0080), `ready`, with a passage:
+    for a guest and for an account, not listed, and its read, its delete and its
+    passage's read 404, in the words of one that isn't there; and it is there still."""
+    guest = await uploads()
+    account = await uploads()
+    account.cookies.clear()
+    assert (await account.post("/api/account", json=DENIZ)).status_code == 201
+    loaded = await base.put(db, [base.File("returns.md", "text", MANUAL)], new_id=new_id, now=NOON)
+    [document] = loaded.kept
+    db.add(Passage(document_id=document.id, position=0, text="Returns within 30 days."))
+    document.state = "ready"
+    await db.commit()
+    its = f"{PATH}/{document.id}"
+
+    for browser in (guest, account):
+        listed = (await browser.get(PATH)).json()
+        read = await browser.get(its)
+        deleted = await browser.delete(its)
+        passage = await browser.get(f"{its}/passages/0")
+
+        assert listed["documents"] == []
+        assert (read.status_code, deleted.status_code, passage.status_code) == (404, 404, 404)
+        assert (
+            read.json()["detail"]
+            == deleted.json()["detail"]
+            == "You have no document with this id."
+        )
+        assert passage.json()["detail"] == NO_PASSAGE
     assert await rows(db) == (1, 1)
 
 

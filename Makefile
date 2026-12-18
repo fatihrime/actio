@@ -6,7 +6,7 @@ export NEXT_TELEMETRY_DISABLED := 1
 # `make dev` layers the development overlay on top of compose.yaml.
 DEV_COMPOSE := docker compose --file compose.yaml --file compose.dev.yaml
 
-.PHONY: help doctor bootstrap install up dev down smoke migration plan openapi docs check lint fmt test test-live test-cloud e2e build demo-record preflight eval-agents eval-retrieval eval-redteam
+.PHONY: help doctor bootstrap install up dev down smoke migration plan knowledge openapi docs check lint fmt test test-live test-cloud e2e build demo-record preflight eval-agents eval-retrieval eval-redteam
 
 help: ## List available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | \
@@ -67,6 +67,29 @@ plan: ## Say which plan an account is on, or put it on another: make plan email=
 	    docker compose exec -T api python -m actio plan "$(email)" $(plan) $(args); \
 	else \
 	    ./scripts/with-dev-env.sh uv run actio plan "$(email)" $(plan) $(args); \
+	fi
+
+# Replaces the installation's knowledge base, which the channels' chats are answered from,
+# with the files of a folder (dir=FOLDER), says what it holds, or empties it
+# (args=--none), where the API runs (ADR 0080). While `make up` runs the API's container,
+# a folder is handed to a one-off container of the API's service, mounted read-only, on
+# the stack's database, and the rest is asked of the running one; otherwise it runs
+# natively, on the database of `make dev`. The folder is checked first: Docker would make
+# one that is missing; its path is made whole by the shell, since make's own way cuts
+# one at a space. After an update of the repository, run `make up` first: a container
+# built before this command answers with the roles' usage line and "unrecognized
+# arguments: knowledge …". The worker reads and embeds what is loaded.
+knowledge: ## Load the knowledge base the channels answer from, say what it holds, or empty it: make knowledge dir=evals/retrieval/kb/velora
+	@test -z "$(dir)" || test -d "$(dir)" || { echo "make knowledge: $(dir) is not a folder"; exit 1; }
+	@if [ -n "$$(docker compose ps --quiet --status running api 2>/dev/null)" ]; then \
+	    if [ -n "$(dir)" ]; then \
+	        docker compose run --rm --no-deps -T -v "$$(cd "$(dir)" && pwd)":/knowledge:ro api \
+	            python -m actio knowledge /knowledge $(args); \
+	    else \
+	        docker compose exec -T api python -m actio knowledge $(args); \
+	    fi; \
+	else \
+	    ./scripts/with-dev-env.sh uv run actio knowledge $(if $(dir),"$$(cd "$(dir)" && pwd)") $(args); \
 	fi
 
 # The API's description of itself is kept as a file, and the web app's types are

@@ -229,7 +229,8 @@ async def clear_away(
     """Delete a batch of the documents that no attachment names and that were uploaded
     `KEPT_UNSENT_FOR` before `now`, or earlier, any account's and in any state, with
     their bytes and passages: a file uploaded and never sent, a `failed` one nobody
-    deleted, and one a conversation's delete passed over (`let_go`). The ids deleted.
+    deleted, and one a conversation's delete passed over (`let_go`). Never one of no
+    account, the installation's knowledge base's (ADR 0080). The ids deleted.
 
     `limit` at the most, the oldest first, then by their ids. The batch is taken by a
     statement of its own, which asks itself whether an attachment names a document, so
@@ -242,6 +243,9 @@ async def clear_away(
         select(Document.id)
         .where(
             Document.uploaded_at <= now - KEPT_UNSENT_FOR,
+            # An account's: the installation's knowledge base, of no account, goes only
+            # with the next load (`actio.knowledge.base`), and no question brings it.
+            Document.user_id.is_not(None),
             ~exists().where(Attachment.document_id == Document.id),
         )
         .order_by(Document.uploaded_at, Document.id)

@@ -1,6 +1,7 @@
 """Documents below the API, against a real Postgres: a file's kind told by its bytes, its
 name made one line, and keeping, counting, listing, reading, deleting and handing over
-an account's documents. Every file here is made by the test, of fictional words."""
+an account's documents, and none of the installation's knowledge base. Every file here
+is made by the test, of fictional words."""
 
 import asyncio
 import io
@@ -23,7 +24,7 @@ from actio.core.ids import new_id
 from actio.identity import sessions
 from actio.identity.models import User
 from actio.identity.sessions import GUEST_LIFETIME
-from actio.knowledge import documents
+from actio.knowledge import base, documents
 from actio.knowledge.documents import CHECKED_BY, MAX_BYTES, NAME_MAX, PDF_WITHIN
 from actio.knowledge.models import Document, DocumentContent, FailedFor, Kind, Passage, State
 
@@ -605,6 +606,60 @@ async def test_the_largest_file_is_kept_whole(db: AsyncSession) -> None:
 
     assert document.byte_count == MAX_BYTES
     assert await documents.content_of(db, document.id) == largest
+
+
+# --- The installation's knowledge base, which no account reaches --------------------------
+
+
+async def of_the_knowledge_base(db: AsyncSession) -> uuid.UUID:
+    """A document of no account, as the knowledge base keeps it (ADR 0080), with two
+    passages. Committed. Its id."""
+    loaded = await base.put(db, [base.File("returns.md", "text", MANUAL)], new_id=new_id, now=NOON)
+    await db.commit()
+    [document] = loaded.kept
+    await passages_written(db, document.id, "Velora", "Cycles")
+    return document.id
+
+
+async def test_no_account_finds_reads_deletes_lists_or_counts_a_document_of_no_account(
+    db: AsyncSession,
+) -> None:
+    """A guest's and a lasting account's lookups each compare the account's id, which
+    the knowledge base's null never equals: the document is found, read and deleted by
+    none, listed for none, and counted against none, an account of one document's
+    keeping its own; and it is there still, with its bytes and passages."""
+    _, guest = await sessions.start_guest_session(db, now=NOON)
+    deniz = await an_account(db)
+    installations = await of_the_knowledge_base(db)
+
+    for who in (guest.user_id, deniz):
+        assert await documents.one(db, document_id=installations, user_id=who) is None
+        assert (
+            await documents.passage(db, document_id=installations, position=0, user_id=who) is None
+        )
+        assert not await documents.delete_one(db, document_id=installations, user_id=who)
+        assert await documents.listed(db, who) == []
+        await kept(db, who, at_most=1)
+    await db.commit()
+
+    assert await documents.content_of(db, installations) == MANUAL
+    assert await passages_of(db, installations) == ["Velora", "Cycles"]
+
+
+async def test_a_guests_login_hands_over_no_document_of_no_account(db: AsyncSession) -> None:
+    _, guest = await sessions.start_guest_session(db, now=NOON)
+    deniz = await an_account(db)
+    guests = await kept(db, guest.user_id)
+    await db.commit()
+    installations = await of_the_knowledge_base(db)
+
+    await documents.move_all(db, from_user=guest.user_id, to_user=deniz)
+    await db.commit()
+
+    assert [document.id for document in await documents.listed(db, deniz)] == [guests.id]
+    still = await db.scalar(select(Document.user_id).where(Document.id == installations))
+    assert still is None
+    assert await db.scalar(select(func.count()).select_from(Document)) == 2
 
 
 # --- The account's row, held while it is counted --------------------------------------

@@ -55,14 +55,15 @@ LONG_AGO = NOON - timedelta(days=365)
 
 async def a_file(
     db: AsyncSession,
-    user_id: uuid.UUID,
+    user_id: uuid.UUID | None,
     *,
     uploaded_at: datetime = NOON,
     state: State = "ready",
     name: str = "handbook.md",
     document_id: uuid.UUID | None = None,
 ) -> uuid.UUID:
-    """A document of the account `user_id`, as an upload, its reading and its embedding
+    """A document of the account `user_id`, or of none for `None`, the installation's
+    knowledge base's, as an upload, its reading and its embedding
     leave one: its bytes, and two passages with their vectors, `state`, uploaded at
     `uploaded_at`, under `document_id`, or an id of its own. Committed. Its id."""
     document_id = await a_document(
@@ -617,3 +618,25 @@ async def test_the_job_clears_any_accounts_a_guests_and_a_lasting_ones(db: Async
 
     assert set(cleared) == made
     assert await rows(db) == (0, 0, 0, 0)
+
+
+async def test_the_job_leaves_the_installations_documents_and_clears_an_accounts(
+    db: AsyncSession,
+) -> None:
+    """A document of no account, the knowledge base's (ADR 0080), is older than the hour
+    in each of its states, and no attachment names it: it goes only with the next load.
+    An account's as old goes, in a batch of one, where the knowledge base's, older by
+    their ids, take no place."""
+    me = await someone(db)
+    knowledge = {
+        await a_file(db, None, uploaded_at=LONG_AGO, state=state, name=f"{state}.md")
+        for state in ("waiting", "embedding", "ready", "failed")
+    }
+    unsent = await a_file(db, me, uploaded_at=LONG_AGO)
+
+    cleared = await attachments.clear_away(db, now=NOON + AN_HOUR, limit=1)
+    await db.commit()
+
+    assert cleared == [unsent]
+    assert await left(db) == knowledge
+    assert await attachments.clear_away(db, now=NOON + AN_HOUR) == []

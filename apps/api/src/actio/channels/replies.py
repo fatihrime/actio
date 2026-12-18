@@ -9,7 +9,8 @@ beside each other, each in a task of its own that ends when its chat has nothing
 A text is a question, but for two commands, `/start`, which is greeted, and `/new`, which
 lets go of the chat's conversation; neither asks a model. A question is counted against
 its guest's pace, as the page's are (`TURNS_USER`), and begun as the page's are, through
-`actio.chat.starting`: the default model, no thinking, no tools, and no title. Its parent
+`actio.chat.starting`: the default model, no thinking, no tools, and no title, and
+answered from the installation's knowledge base, where it has one (ADR 0080). Its parent
 is the answer its chat's conversation ends at. It runs in the app's `TurnRunner`, so that
 a stop halts it and the shutdown waits for it, and nothing of it goes to the stream of
 events the page reads along with: nobody follows it there. While it runs, the channel
@@ -21,9 +22,11 @@ Stop does (`Replies.stop_answer`), and the turn is answered with what it wrote.
 
 What is sent back is the text of what was recorded, never the reasoning, as the words a
 model wrote (`Words`), drawn from their Markdown a part a message (`actio.channels.drawing`,
-ADR 0078); a refusal's sentence, the very one the page shows (`actio.chat.starting`); a
-failed turn's explanation, a message of its own after what it wrote; and for a turn
-stopped before it wrote any words, that it was (`STOPPED`). Actio's own sentences
+ADR 0078); a refusal's sentence, the very one the page shows (`actio.chat.starting`),
+but for a question that couldn't be looked up in the knowledge base, which has a sentence
+of its own there (`CANT_BE_LOOKED_UP`); a failed turn's explanation, a message of its own
+after what it wrote; and for a turn stopped before it wrote any words, that it was
+(`STOPPED`). Actio's own sentences
 are sent as they are, cut into parts the channel takes (`cut`), and so is a part of the
 words too long to draw, or one the channel can't draw. Only once the last part was sent is
 the message settled: a crash between the two sends the answer again, which is the price
@@ -527,6 +530,9 @@ class Replies:
                     toolbox=Toolbox(),
                     new_id=self._new_id,
                     with_title=False,
+                    # Answered from the installation's knowledge base, where it has one
+                    # (ADR 0080).
+                    knowledge=True,
                 )
             except turns.StillAnsweringError:
                 # A turn of a process that is gone: given up on once silent long enough.
@@ -545,7 +551,8 @@ class Replies:
             except starting.NotSearchedHereError:
                 return [starting.NOT_SEARCHED_HERE]
             except starting.CantBeSearchedError:
-                return [starting.CANT_BE_SEARCHED]
+                # A chat has no documents of its own: the knowledge base couldn't be.
+                return [starting.CANT_BE_LOOKED_UP]
             except turns.TooManyAnswersError as error:
                 return [starting.too_many_answers(error.running, error.at_once)]
             except starting.NoBudgetError as error:

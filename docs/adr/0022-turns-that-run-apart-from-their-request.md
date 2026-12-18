@@ -571,3 +571,7 @@ So "Stop ends the reading at once", in "The page, in this step" above, holds onc
 **Nothing else changed:** no status, member, sentence, order of checks, statement or log line's text; the lines that moved are the logger `actio.chat.starting`'s. `begin` commits once, as the route did, to end its first read, which wrote nothing, before the question is embedded; the turn is its caller's to commit, as "Starting a turn" says.
 
 **Tests:** the route's are the tests of the move; `test_starting.py` adds a turn begun and answered with no HTTP in the way, and a refusal that leaves nothing behind once its caller rolls back.
+
+### 2026-12-18: a channel's turn is begun with the installation's knowledge base, and told of the search in a sentence of its own
+
+`begin` takes `knowledge`, which the channels' replies alone pass: with it, the look before the first commit reads the `ready` documents of the installation's knowledge base too, and the turn is searched among them beside its branch's ([ADR 0080](0080-an-installations-knowledge-base-is-documents-of-no-account-which-a-channels-chats-are-answered-from.md)). So "for a route and a channel alike", in the revision of 2026-12-17, no longer holds of one sentence: a chat whose question couldn't be embedded is told `CANT_BE_LOOKED_UP`, which stands in `actio.chat.starting` beside `CANT_BE_SEARCHED`, the page's, since that one speaks of the documents of the conversation, and a chat has none of its own. The order, the one commit and every other sentence are as they were. The rest of this record stands.

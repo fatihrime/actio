@@ -325,22 +325,24 @@ async def test_a_question_brings_documents_and_each_row_says_which_question_and_
     assert shown.endswith(f"</passage>\n\n{CHAIN}")
 
 
-@pytest.mark.parametrize("whose", ["another account's", "nobody's"])
+@pytest.mark.parametrize("whose", ["another account's", "nobody's", "the installation's"])
 async def test_a_document_the_account_hasnt_got_is_not_found_and_nothing_is_kept(
     guest: Any, lineup: Any, db: AsyncSession, embedding: Embedding, whose: str
 ) -> None:
     """Named by its id, after one that is the account's own: nothing is kept, no
     conversation, question, turn or attachment, no credit held and no model asked. The
     question was embedded, before the turn began, and its vector is thrown away: no row
-    keeps one."""
+    keeps one. The installation's, a document of its knowledge base, of no account (ADR
+    0080), is one the account hasn't got: the attach looks it up by the account's id."""
     model = lineup.add("standard", TextDelta("Never."), DONE)
     browser, me = await guest()
     mine = await a_document(db, me, *HANDBOOK)
-    missing = (
-        await a_document(db, await an_account(db), *TYRES)
-        if whose == "another account's"
-        else new_id()
-    )
+    if whose == "another account's":
+        missing = await a_document(db, await an_account(db), *TYRES)
+    elif whose == "the installation's":
+        missing = await a_document(db, None, *TYRES)
+    else:
+        missing = new_id()
     passages = await count(db, Passage)
 
     refused = await Chat(browser).ask(CHAIN, documents=[mine, missing])
@@ -1093,6 +1095,36 @@ async def test_a_turn_without_documents_is_asked_as_ever_and_nothing_is_embedded
     assert "attached documents" not in told
     assert told.count("\n\n") == 2
     assert embedding.asked == []
+
+
+@pytest.mark.parametrize("who", ["a guest", "an account"])
+async def test_a_pages_turn_is_never_searched_in_the_installations_knowledge_base(
+    guest: Any, lineup: Any, db: AsyncSession, embedding: Embedding, clock: Any, who: str
+) -> None:
+    """The knowledge base is a channel's (ADR 0080): with one `ready`, whose passage
+    shares the question's words, a page's turn without documents embeds nothing and is
+    asked as ever, its record showing no passage; and a turn with documents of its own is
+    shown theirs alone."""
+    model = lineup.add("standard", TextDelta("An answer."), DONE)
+    browser, me = await guest()
+    if who == "an account":
+        # The guest signs up, and keeps its id.
+        made = await browser.post("/api/account", json=DENIZ)
+        assert made.status_code == 201, made.text
+        assert (made.json()["id"], made.json()["is_guest"]) == (str(me), False)
+    await a_document(db, None, *HANDBOOK, name="velora-care.md")
+    tyres = await a_document(db, me, *TYRES, name="tyres.md")
+
+    without = await Chat(browser).ask(CHAIN)
+    with_its_own = await Chat(browser).ask(CHAIN, documents=[tyres])
+
+    assert without.status_code == with_its_own.status_code == 200
+    assert model.requests[0].messages == [System(context.instructions(clock.now)), User(CHAIN)]
+    assert passages_of(without, "start") == []
+    shown = last_said(model.requests[1])
+    assert blocks_in(shown) == [(1, "tyres.md", None, None, quoted(TYRES[0][1]))]
+    assert "velora-care.md" not in shown
+    assert embedding.asked == [[CHAIN]]
 
 
 async def test_a_name_and_a_heading_cant_end_the_opening_line(

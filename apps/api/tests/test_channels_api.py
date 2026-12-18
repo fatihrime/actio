@@ -13,28 +13,46 @@ import asyncio
 import logging
 import re
 import threading
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Callable, Sequence
+from datetime import timedelta
 from typing import Any
 
 import pytest
+from apps.api.tests.test_documents import NOON
+from apps.api.tests.test_search import a_document
 from apps.api.tests.test_telegram import SECRET, TOKEN, StandIn, client_of, refusal
+from apps.api.tests.test_turns_documents_api import (
+    CHAIN,
+    HANDBOOK,
+    TYRES,
+    Embedding,
+    blocks_in,
+    found_for_question,
+    last_said,
+    quoted,
+    recorded_of,
+)
 from pydantic import SecretStr
 from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 from valkey.asyncio import Valkey
 
+from actio.catalog import Catalog, Embedder
 from actio.channels import drawing, inbox, replies, telegram
 from actio.channels.models import ChannelChat, ChannelMessage
 from actio.channels.replies import GREETING, NEW_CONVERSATION, UNREADABLE
-from actio.chat import starting, turns
+from actio.chat import context, starting, turns
 from actio.chat.answering import EXPLANATIONS
 from actio.chat.models import Conversation, Turn
 from actio.chat.running import TurnRunner
 from actio.core.budget import Budgets
+from actio.core.database import create_engine, create_session_factory
+from actio.core.ids import new_id
 from actio.core.rate_limit import Rate
 from actio.core.settings import Settings
 from actio.identity.models import User
+from actio.knowledge import base
 from actio.usage.limits import UsageLimits
 from actio_llm import (
     Assistant,
@@ -44,6 +62,7 @@ from actio_llm import (
     ProviderUnavailableError,
     ReasoningDelta,
     StreamEvent,
+    System,
     TextDelta,
     Usage,
 )
@@ -109,14 +128,19 @@ def _nothing_of_telegram_in_the_log(caplog: pytest.LogCaptureFixture) -> Any:
 @pytest.fixture
 def bot(start_app: Any, with_bot: Settings, stand_in: StandIn, lineup: Any) -> Callable[..., Any]:
     """Start the app with the bot, its models the `lineup`'s, on the test's settings with
-    a token, or on those given; `plans` as a test needs them."""
+    a token, or on those given; `plans` as a test needs them; and `embedder` its model
+    that embeds texts, none unless given."""
 
     async def started(
-        *, settings: Settings | None = None, plans: Any = None, titles: str | None = None
+        *,
+        settings: Settings | None = None,
+        plans: Any = None,
+        titles: str | None = None,
+        embedder: Embedder | None = None,
     ) -> Any:
         return await start_app(
             settings or with_bot,
-            catalog=lineup.catalog(titles=titles),
+            catalog=lineup.catalog(titles=titles, embedder=embedder),
             plans=plans,
             telegram=client_of(stand_in),
         )
@@ -595,6 +619,240 @@ async def test_too_many_new_chats_are_told_so_once_and_nothing_of_them_is_kept(
     await until(lambda: stand_in.offsets[-1] == last["update_id"] + 1)
     assert stand_in.texts(BOB) == [inbox.too_many_new(3600)]
     assert await rows(db, ChannelChat) == 1
+
+
+# --- Answered from the knowledge base ---------------------------------------------------
+
+CARE = "velora-care-guide.md"
+"""The name of a document of the knowledge base: in no line of the log."""
+
+
+@pytest.fixture
+def embedding(catalog: Catalog) -> Embedding:
+    """The fake's model that embeds, noting what it is asked."""
+    assert catalog.embedder is not None
+    return Embedding(catalog.embedder)
+
+
+async def shown_on_its_row(db: AsyncSession) -> list[Any]:
+    """The passages each turn's model was shown, as its row keeps them, in the order the
+    turns began: `None` for a turn shown none."""
+    found = list(await db.scalars(select(Turn.passages).order_by(Turn.created_at, Turn.id)))
+    await db.commit()
+    return found
+
+
+async def test_a_question_is_shown_the_passages_of_the_knowledge_base_found_for_it(
+    bot: Any,
+    stand_in: StandIn,
+    lineup: Any,
+    db: AsyncSession,
+    embedding: Embedding,
+    clock: Any,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A `ready` document of no account, the installation's (ADR 0080): the question is
+    embedded, searched there as a turn with documents is, and its model shown the
+    passages found in the question's message, as blocks before its words, told
+    `PASSAGES` as its instructions' last paragraph, and shown no outline; the turn's row
+    says the passages shown; and the answer is sent as ever. No line of the log, at any
+    level, holds a word of the question, of a passage or of the document's name."""
+    model = lineup.add("standard", TextDelta("Oil it monthly."), DONE)
+    care = await a_document(db, None, *HANDBOOK, name=CARE)
+    found = await found_for_question(db, [care], CHAIN)
+    await bot(embedder=embedding)
+
+    stand_in.message(ADA, CHAIN)
+    await until(lambda: len(stand_in.drawn(ADA)) == 1)
+    await settled(db)
+
+    [request] = model.requests
+    assert request.messages[0] == System(context.instructions(clock.now, passages=True))
+    assert request.messages[0].content.endswith(f"\n\n{context.PASSAGES}")
+    assert last_said(request) == f"{context.shown(found)}\n\n{CHAIN}"
+    assert [passage.heading for passage in found] == ["Chain care", "Saddle"]
+    assert "<outline" not in last_said(request)
+    assert embedding.asked == [[CHAIN]]
+    assert await shown_on_its_row(db) == [recorded_of(found)]
+    assert stand_in.htmls(ADA) == ["<p>Oil it monthly.</p>"]
+    for word in (CHAIN, "How often", "lubricant", "newton", CARE, "velora-care"):
+        assert word not in caplog.text, word
+
+
+async def test_a_chats_second_question_is_searched_with_the_first_too(
+    bot: Any, stand_in: StandIn, lineup: Any, db: AsyncSession, embedding: Embedding
+) -> None:
+    """As a question that follows others on its branch is: its own words, and those of
+    the question before it, in the embedder's one request."""
+    lineup.add("standard", TextDelta("Monthly."), DONE)
+    await a_document(db, None, *HANDBOOK, name=CARE)
+    await bot(embedder=embedding)
+
+    stand_in.message(ADA, CHAIN)
+    await until(lambda: len(stand_in.drawn(ADA)) == 1)
+    stand_in.message(ADA, "And the saddle?")
+    await until(lambda: len(stand_in.drawn(ADA)) == 2)
+
+    assert embedding.asked == [[CHAIN], ["And the saddle?", f"And the saddle?\n\n{CHAIN}"]]
+
+
+async def test_a_document_of_the_knowledge_base_that_isnt_ready_gives_no_passage(
+    bot: Any, stand_in: StandIn, lineup: Any, db: AsyncSession, embedding: Embedding
+) -> None:
+    """Only the `ready` ones are searched: one being read, one being embedded and one
+    that failed, each with passages, are shown none."""
+    model = lineup.add("standard", TextDelta("Monthly."), DONE)
+    await a_document(db, None, *TYRES, name="tyres.md")
+    for state in ("waiting", "embedding", "failed"):
+        await a_document(db, None, *HANDBOOK, name=f"{state}.md", state=state)
+    await bot(embedder=embedding)
+
+    stand_in.message(ADA, CHAIN)
+    await until(lambda: len(stand_in.drawn(ADA)) == 1)
+
+    [request] = model.requests
+    assert blocks_in(last_said(request)) == [(1, "tyres.md", None, None, quoted(TYRES[0][1]))]
+
+
+@pytest.mark.parametrize("held", ["none", "none ready"])
+async def test_without_a_ready_document_a_question_is_asked_as_ever_and_nothing_embedded(
+    bot: Any,
+    stand_in: StandIn,
+    lineup: Any,
+    db: AsyncSession,
+    embedding: Embedding,
+    clock: Any,
+    held: str,
+) -> None:
+    """A knowledge base that holds nothing, or nothing `ready`: the request is today's,
+    to the character, and the turn's row shows nothing."""
+    model = lineup.add("standard", TextDelta("A saddle."), DONE)
+    if held == "none ready":
+        await a_document(db, None, *HANDBOOK, name=CARE, state="waiting")
+    await bot(embedder=embedding)
+
+    stand_in.message(ADA, CHAIN)
+    await until(lambda: len(stand_in.drawn(ADA)) == 1)
+    await settled(db)
+
+    [request] = model.requests
+    assert request.messages == [System(context.instructions(clock.now)), Asked(CHAIN)]
+    assert embedding.asked == []
+    assert await shown_on_its_row(db) == [None]
+
+
+async def test_a_knowledge_base_without_a_model_that_embeds_is_answered_that_it_cant_be(
+    bot: Any, stand_in: StandIn, lineup: Any, db: AsyncSession
+) -> None:
+    """The models file names none: the chat is told so, in the page's words, and the
+    message settled, with no turn and no model asked."""
+    model = lineup.add("standard", TextDelta("Never."), DONE)
+    await a_document(db, None, *HANDBOOK, name=CARE)
+    await bot()
+
+    stand_in.message(ADA, CHAIN)
+    await until(lambda: stand_in.texts(ADA) == [starting.NOT_SEARCHED_HERE])
+    await settled(db)
+
+    assert model.requests == []
+    assert await rows(db, Turn) == 0
+
+
+@pytest.mark.parametrize(
+    "failing",
+    [{"error": ProviderUnavailableError("busy")}, {"held": True}],
+    ids=["the embedder fails", "the embedder is slower than its time"],
+)
+async def test_a_question_that_cant_be_looked_up_is_told_so_and_nothing_is_held(
+    bot: Any,
+    stand_in: StandIn,
+    lineup: Any,
+    db: AsyncSession,
+    catalog: Catalog,
+    monkeypatch: pytest.MonkeyPatch,
+    failing: dict[str, Any],
+) -> None:
+    """Never answered without the knowledge base: the chat is sent `CANT_BE_LOOKED_UP`,
+    plain, since a chat has no documents of its own that `CANT_BE_SEARCHED` would speak
+    of; the message is settled, no turn is left, and no credit was held. The question is
+    given 15 seconds, made short here."""
+    monkeypatch.setattr(starting, "SEARCHED_WITHIN", timedelta(seconds=0.05))
+    reserved: list[Any] = []
+    reserving = UsageLimits.reserve
+
+    async def noting(self: UsageLimits, *args: Any, **kwargs: Any) -> Any:
+        reserved.append(args)
+        return await reserving(self, *args, **kwargs)
+
+    monkeypatch.setattr(UsageLimits, "reserve", noting)
+    model = lineup.add("standard", TextDelta("Never."), DONE)
+    await a_document(db, None, *HANDBOOK, name=CARE)
+    assert catalog.embedder is not None
+    await bot(embedder=Embedding(catalog.embedder, **failing))
+
+    stand_in.message(ADA, CHAIN)
+    await until(lambda: stand_in.texts(ADA) == [starting.CANT_BE_LOOKED_UP])
+    await settled(db)
+
+    assert starting.CANT_BE_LOOKED_UP == (
+        "What you asked can't be looked up right now. Try again in a moment."
+    )
+    assert stand_in.sent(ADA)[0]["link_preview_options"] == {"is_disabled": True}
+    assert model.requests == []
+    assert await rows(db, Turn) == 0
+    assert reserved == []
+
+
+class Replacing(Embedding):
+    """The fake's model that embeds, which replaces the knowledge base first, with a file
+    of its own, as a load at that moment would: the ids the turn's look read are gone by
+    its search."""
+
+    def __init__(self, real: Embedder, database_url: str) -> None:
+        super().__init__(real)
+        self.database_url = database_url
+
+    async def embed(self, texts: Sequence[str]) -> list[list[float]]:
+        engine = create_engine(self.database_url)
+        try:
+            async with create_session_factory(engine)() as db:
+                warranty = base.File("warranty.md", "text", b"# Warranty\n\nFive years.\n")
+                await base.put(db, [warranty], new_id=new_id, now=NOON)
+                await db.commit()
+        finally:
+            await engine.dispose()
+        return await super().embed(texts)
+
+
+async def test_the_knowledge_base_replaced_while_a_question_is_embedded_shows_none_of_it(
+    bot: Any,
+    stand_in: StandIn,
+    lineup: Any,
+    db: AsyncSession,
+    catalog: Catalog,
+    migrated: str,
+    clock: Any,
+) -> None:
+    """Between the turn's look and its search: the documents it read are gone, and the
+    one kept in their place is still to be read. The question is answered without
+    passages, as one with none found, and with no error."""
+    model = lineup.add("standard", TextDelta("Monthly."), DONE)
+    await a_document(db, None, *HANDBOOK, name=CARE)
+    assert catalog.embedder is not None
+    replacing = Replacing(catalog.embedder, migrated)
+    await bot(embedder=replacing)
+
+    stand_in.message(ADA, CHAIN)
+    await until(lambda: len(stand_in.drawn(ADA)) == 1)
+    await settled(db)
+
+    [request] = model.requests
+    assert request.messages == [System(context.instructions(clock.now)), Asked(CHAIN)]
+    assert replacing.asked == [[CHAIN]]
+    assert stand_in.htmls(ADA) == ["<p>Monthly.</p>"]
+    assert await statuses(db) == ["completed"]
+    assert await shown_on_its_row(db) == [None]
+    assert [held.name for held in await base.held(db)] == ["warranty.md"]
 
 
 # --- Sending fails -------------------------------------------------------------------
@@ -1588,6 +1846,39 @@ async def test_an_answer_stopped_by_a_shutdown_is_asked_again_at_the_next_start(
     statuses = (await db.scalars(select(Turn.status).order_by(Turn.created_at, Turn.id))).all()
     assert list(statuses) == ["interrupted", "completed"]
     assert await waiting(db) == 0
+
+
+async def test_a_question_asked_again_at_the_next_start_is_searched_in_the_knowledge_base_too(
+    open_app: Any,
+    with_bot: Settings,
+    stand_in: StandIn,
+    lineup: Any,
+    db: AsyncSession,
+    embedding: Embedding,
+) -> None:
+    """A question that is there already, answered once more (`starting.AnswerAgain`):
+    embedded and shown the knowledge base's passages as it was the first time (ADR
+    0080), never refused for having no documents of its own."""
+    hold = asyncio.Event()
+    model = lineup.add("standard", TextDelta("Oil it"), hold, TextDelta(" monthly."), DONE)
+    care = await a_document(db, None, *HANDBOOK, name=CARE)
+    found = await found_for_question(db, [care], CHAIN)
+    catalog = lineup.catalog(embedder=embedding)
+    async with open_app(with_bot, catalog=catalog, telegram=client_of(stand_in)):
+        stand_in.message(ADA, CHAIN)
+        await asyncio.wait_for(model.waiting.wait(), PATIENCE_S)
+    assert await waiting(db) == 1
+    hold.set()
+
+    async with open_app(with_bot, catalog=catalog, telegram=client_of(stand_in)):
+        await until(lambda: len(stand_in.drawn(ADA)) == 1)
+
+    assert stand_in.htmls(ADA) == ["<p>Oil it monthly.</p>"]
+    assert stand_in.sent() == []
+    assert embedding.asked == [[CHAIN], [CHAIN]]
+    first, again = model.requests
+    assert last_said(again) == last_said(first) == f"{context.shown(found)}\n\n{CHAIN}"
+    assert await shown_on_its_row(db) == [recorded_of(found), recorded_of(found)]
 
 
 async def test_an_answer_recorded_and_never_sent_is_sent_at_the_next_start(

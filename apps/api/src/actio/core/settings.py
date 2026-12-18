@@ -24,11 +24,9 @@ def _rate(value: object) -> object:
 RateSetting = Annotated[Rate, NoDecode, BeforeValidator(_rate)]
 
 
-class PlanSettings(BaseSettings):
-    """What ``actio plan`` reads, and nothing else: the database's address and the plans
-    file. So it runs where the settings it doesn't use are unset, or wrong, as Valkey's
-    may be. ``Settings``, which every role reads, holds these too, as they are written
-    here."""
+class DatabaseSettings(BaseSettings):
+    """The database's address, which every process reads, and each command beside the
+    roles: ``PlanSettings`` and ``KnowledgeSettings`` add what each of those reads."""
 
     model_config = SettingsConfigDict(env_prefix="ACTIO_", frozen=True)
 
@@ -39,16 +37,33 @@ class PlanSettings(BaseSettings):
     A password with characters such as ``@`` or ``/`` must be percent-encoded.
     """
 
-    plans_file: Path = Path("config/plans.toml")
-    """The file that says what the models cost, and how much each kind of account may
-    use. Found the same way as the models file."""
-
     @field_validator("database_url")
     @classmethod
     def _is_postgres(cls, value: SecretStr) -> SecretStr:
         if not value.get_secret_value().startswith(("postgresql://", "postgres://")):
             raise ValueError("must start with postgresql://")
         return value
+
+
+class PlanSettings(DatabaseSettings):
+    """What ``actio plan`` reads, and nothing else: the database's address and the plans
+    file. So it runs where the settings it doesn't use are unset, or wrong, as Valkey's
+    may be. ``Settings``, which every role reads, holds these too, as they are written
+    here."""
+
+    plans_file: Path = Path("config/plans.toml")
+    """The file that says what the models cost, and how much each kind of account may
+    use. Found the same way as the models file."""
+
+
+class KnowledgeSettings(DatabaseSettings):
+    """What ``actio knowledge`` reads, and nothing else: the database's address and the
+    models file, which says whether the installation has a model that embeds texts. So it
+    runs where the settings it doesn't use are unset, or wrong, as Valkey's may be.
+    ``Settings`` holds the models file too, by the same default."""
+
+    models_file: Path = Path("config/models.toml")
+    """The file that lists the models on offer, as ``Settings.models_file``."""
 
 
 class Settings(PlanSettings):
