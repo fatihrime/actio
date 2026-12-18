@@ -89,3 +89,7 @@ Neither measured nor read there: that a person who blocked the bot is a 403, and
 Since [ADR 0078](0078-an-answers-markdown-is-drawn-as-rich-html-that-actio-writes.md), what a model wrote is drawn: it is sent as rich messages of HTML that Actio writes of its Markdown, and Actio's own sentences, a refusal, an explanation, the greeting, are sent as plain texts, as before, each a message of its own after the words. "Markdown isn't drawn", above, no longer holds.
 
 A plain message's 4,096 characters were measured that day: they are counted as characters, not as UTF-16 code units, since 4,096 emoji were taken and 4,097 letters refused. `replies.cut` still counts code units, on the safe side.
+
+### 2026-12-18: an answer is shown while it is written, and can be stopped
+
+Since [ADR 0079](0079-a-telegram-answer-is-shown-while-it-is-written-and-its-stop-stops-it.md), an answer is shown in the chat while it is written, about once a second, as the draft of a rich message, and the draft's Stop stops its turn, as the page's Stop does: the turn is answered with what it wrote. "The answer arrives whole", above, no longer holds, but in an app that shows no draft. The poll asks for two kinds of update, `message` and `stopped_message_generation`, a press of the Stop, which is kept nowhere. "A turn interrupted by a stop", under "After a stop or a crash" above, is the process's stop.

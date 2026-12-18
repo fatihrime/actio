@@ -13,12 +13,17 @@ its guest's pace, as the page's are (`TURNS_USER`), and begun as the page's are,
 is the answer its chat's conversation ends at. It runs in the app's `TurnRunner`, so that
 a stop halts it and the shutdown waits for it, and nothing of it goes to the stream of
 events the page reads along with: nobody follows it there. While it runs, the channel
-shows that an answer is being written (`Sender.typing`).
+shows that an answer is being written (`Sender.typing`), and what its text holds so far,
+never the reasoning, about once a second, as a draft of the message that follows
+(`Sender.send_draft`, ADR 0079). The draft has a Stop, which the channel hands back by
+the chat and the draft's number (`StopAsked`): it stops that answer alone, as the page's
+Stop does (`Replies.stop_answer`), and the turn is answered with what it wrote.
 
 What is sent back is the text of what was recorded, never the reasoning, as the words a
 model wrote (`Words`), drawn from their Markdown a part a message (`actio.channels.drawing`,
 ADR 0078); a refusal's sentence, the very one the page shows (`actio.chat.starting`); a
-failed turn's explanation, a message of its own after what it wrote. Actio's own sentences
+failed turn's explanation, a message of its own after what it wrote; and for a turn
+stopped before it wrote any words, that it was (`STOPPED`). Actio's own sentences
 are sent as they are, cut into parts the channel takes (`cut`), and so is a part of the
 words too long to draw, or one the channel can't draw. Only once the last part was sent is
 the message settled: a crash between the two sends the answer again, which is the price
@@ -42,7 +47,7 @@ import logging
 import math
 import re
 import uuid
-from collections.abc import Callable, Coroutine, Sequence
+from collections.abc import Callable, Coroutine, Iterable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -59,7 +64,7 @@ from actio.channels import drawing, inbox
 from actio.channels.inbox import Waiting
 from actio.channels.models import Channel
 from actio.chat import answering, starting, tree, turns
-from actio.chat.answering import COUNTED, EXPLANATIONS, Ended, Halt
+from actio.chat.answering import COUNTED, EXPLANATIONS, Ended, Halt, Wrote
 from actio.chat.models import Message, Turn
 from actio.chat.parts import Part, TextPart
 from actio.chat.running import TurnRunner
@@ -77,6 +82,16 @@ bound, which it counts in characters, as measured, taken on the safe side."""
 TYPING_EVERY_S = 4.0
 """How often the channel is told that an answer is being written: Telegram shows it for
 5 seconds or less."""
+
+DRAFT_EVERY_S = 1.0
+"""How long after a draft the text is looked at again for the next: Telegram took one
+draft a second for 184 s, and refused two a second after 19.7 s, measured (ADR 0079)."""
+
+DRAFT_PACED_FROM = 4_000
+"""How long an answer's text may be, in characters, before the wait after its draft grows
+in proportion to it (`DRAFT_EVERY_S` for each `DRAFT_PACED_FROM`): each draft draws the
+whole text again, which took 25 ms of 30,000 ordinary characters, and 243 ms of 30,000
+open brackets, measured."""
 
 AGAIN_AFTER_S = (1.0, 2.0, 5.0, 15.0, 30.0, 60.0)
 """The pauses before a message is tried again, when a send failed for now or Valkey or
@@ -112,7 +127,10 @@ NO_WORDS = "The model answered with no words."
 """What a completed turn that wrote no text is answered with."""
 
 BROKE_OFF = "The answer broke off before it was finished."
-"""Said after what was written of a turn that was interrupted twice, or stopped."""
+"""Said after what was written of a turn that was interrupted twice."""
+
+STOPPED = "Stopped before anything was written."
+"""What a turn its Stop stopped before it wrote any words is answered with."""
 
 START_ANEW = "Send /new to start a new conversation."
 """Said after the explanation of a conversation too long for its model."""
@@ -158,8 +176,8 @@ class NotSentError(Exception):
 
 class Sender(Protocol):
     """How a channel is sent a text, as it is or drawn, and told that an answer is being
-    written. What it is handed is in no channel's form: a model's words in their
-    Markdown."""
+    written, and shown what it holds so far. What it is handed is in no channel's form: a
+    model's words in their Markdown."""
 
     async def send(self, chat: str, text: str) -> None:
         """Send `text` to the chat `chat`, by its id on the channel, as it is. Raises
@@ -176,6 +194,25 @@ class Sender(Protocol):
     async def typing(self, chat: str) -> None:
         """Show in the chat that an answer is being written. Raises `NotSentError`."""
         ...
+
+    async def send_draft(self, chat: str, number: int, markdown: str) -> None:
+        """Show `markdown`, what a model has written so far, in the chat `chat` as a draft
+        of the message that follows, drawn as `send_drawn` draws it, with a Stop the
+        channel hands back with the chat and `number` (`StopAsked`): `number` is the
+        draft's, one for each question, every draft of one answer shown as one text that
+        grows. Raises `NotSentError`, `undrawable` where the channel won't draw it."""
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class StopAsked:
+    """A person pressed the Stop of an answer's draft, as a channel delivered it, in no
+    channel's own form. Of the moment: kept nowhere."""
+
+    chat: str
+    """The chat's id on the channel."""
+    number: int
+    """The draft's number, as it was sent (`draft_number`)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -204,6 +241,36 @@ class _Asked:
     credits: int | None
     parts: list[Part]
     turns: int
+
+
+class _Writing:
+    """An answer being written for a chat, from when its turn is handed to the runner
+    until it is recorded: what its text parts hold so far, by their number, never its
+    reasoning, noted as the turn writes it (`note`); the task that shows it as drafts;
+    and whether its Stop was asked for."""
+
+    def __init__(self, message_id: uuid.UUID, turn_id: uuid.UUID) -> None:
+        self.message_id = message_id
+        """The message it answers, by which the log names it."""
+        self.turn_id = turn_id
+        self.texts: dict[int, list[str]] = {}
+        """The pieces of each text part, by the part's number in the answer."""
+        self.changed = asyncio.Event()
+        """Set when a piece of text is noted, and cleared by whoever looks at it."""
+        self.stopped = False
+        """Whether its Stop was asked for: no draft is sent after it."""
+        self.drafts: asyncio.Task[None] | None = None
+
+    def note(self, step: answering.Step) -> None:
+        """Note what `step` writes of a text part. Awaits nothing, and raises nothing."""
+        if isinstance(step, Wrote) and step.kind == "text":
+            self.texts.setdefault(step.number, []).append(step.text)
+            self.changed.set()
+
+    def markdown(self) -> str:
+        """The text so far, as the message that follows will be made of it
+        (`words_of`)."""
+        return words_of("".join(pieces) for _, pieces in sorted(self.texts.items()))
 
 
 _AGAIN: Literal["again"] = "again"
@@ -245,6 +312,11 @@ class Replies:
         self._chats: dict[uuid.UUID, asyncio.Task[None]] = {}
         self._woken: set[uuid.UUID] = set()
         self._stopping = False
+        self._writing: dict[tuple[str, int], _Writing] = {}
+        """The answers being written, by their chat's id on the channel and their draft's
+        number."""
+        self._stops: set[asyncio.Task[bool]] = set()
+        """The Stops whose turns are being stopped: kept until each is done."""
 
     def wake(self, chat_id: uuid.UUID) -> None:
         """A message of the chat waits: answer it, after those before it."""
@@ -270,11 +342,31 @@ class Replies:
         """Asked anew each time: the process may be told while a turn is begun, or runs."""
         return self._stopping
 
+    def stop_answer(self, chat: str, number: int) -> None:
+        """A person pressed the Stop of the draft `number` in the chat `chat`, by its id
+        on the channel: the answer being written there under that number is shown no
+        more, and its turn is stopped by the runner, as the page's Stop stops one, in a
+        task of its own, so that this holds up nothing. Another chat's number, an answer
+        that has ended and a number nobody wrote stop nothing."""
+        writing = self._writing.get((chat, number))
+        if writing is None or writing.stopped:
+            return
+        writing.stopped = True
+        # Ended now, so that no draft whose HTML is being drawn is asked after the Stop.
+        if writing.drafts is not None:
+            writing.drafts.cancel()
+        logger.info("message %s: the Stop of its answer was taken", writing.message_id)
+        stopping = asyncio.create_task(
+            self._runner.stop(writing.turn_id), name=f"stop-{writing.turn_id}"
+        )
+        self._stops.add(stopping)
+        stopping.add_done_callback(self._stops.discard)
+
     async def ended(self) -> None:
-        """At the shutdown, once the turns are recorded: give the chats' tasks
-        `LAST_SENDS_S` to end, and end the others."""
+        """At the shutdown, once the turns are recorded: give the chats' tasks, and the
+        Stops being taken, `LAST_SENDS_S` to end, and end the others."""
         self.stop()
-        tasks = set(self._chats.values())
+        tasks = {*self._chats.values(), *self._stops}
         if not tasks:
             return
         _, left = await asyncio.wait(tasks, timeout=LAST_SENDS_S)
@@ -472,26 +564,35 @@ class Replies:
                 await self._usage.release(started.reserved, now=now)  # it never started
                 raise
         started.say_how_asked()
-        ended = await self._run(started, waiting.chat)
+        ended = await self._run(started, waiting)
         if ended.recorded != "recorded" or ended.ending.status == "interrupted":
-            # Interrupted by a stop, the message waits for the next start. Given up on
-            # meanwhile, or gone with its conversation, it is looked at again.
+            # Interrupted by the process's stop, the message waits for the next start.
+            # Given up on meanwhile, or gone with its conversation, it is looked at again.
             return None if self._told_to_stop() else _AGAIN
         return said_of(ended.ending.status, ended.ending.error, ended.credits, ended.ending.parts)
 
-    async def _run(self, started: starting.Started, chat: str) -> Ended:
+    async def _run(self, started: starting.Started, waiting: Waiting) -> Ended:
         """Run the turn in the app's runner, saying all the while that an answer is being
-        written, and wait until it is recorded."""
+        written, and showing what it has written as drafts, under the number its message
+        makes (`draft_number`), whose Stop stops it (`stop_answer`); and wait until it is
+        recorded. Both end before anything of the answer is sent."""
         outcome: asyncio.Future[Ended] = asyncio.get_running_loop().create_future()
+        turn_id = started.begun.turn.id
+        number = draft_number(waiting.id)
+        writing = _Writing(waiting.id, turn_id)
         self._runner.start(
-            started.begun.turn.id, _answered(started, outcome, self._database, self._clock)
+            turn_id, _answered(started, outcome, writing, self._database, self._clock)
         )
-        typing = asyncio.create_task(self._typing(chat, outcome))
+        typing = asyncio.create_task(self._typing(waiting.chat, outcome))
+        drafts = writing.drafts = asyncio.create_task(self._drafts(waiting.chat, number, writing))
+        self._writing[waiting.chat, number] = writing
         try:
             return await outcome
         finally:
+            self._writing.pop((waiting.chat, number), None)
             typing.cancel()
-            await asyncio.gather(typing, return_exceptions=True)
+            drafts.cancel()
+            await asyncio.gather(typing, drafts, return_exceptions=True)
 
     async def _typing(self, chat: str, outcome: asyncio.Future[Ended]) -> None:
         """Every `TYPING_EVERY_S`, until the turn is recorded: a failure of it is
@@ -500,6 +601,53 @@ class Replies:
             with suppress(NotSentError):
                 await self._sender.typing(chat)
             await asyncio.wait({outcome}, timeout=TYPING_EVERY_S)
+
+    async def _drafts(self, chat: str, number: int, writing: _Writing) -> None:
+        """Until it is cancelled, as the turn is recorded: once the text has changed, its
+        whole as a draft under `number`, and after it a pause of `DRAFT_EVERY_S`, longer
+        in proportion past `DRAFT_PACED_FROM` characters, before the text is looked at
+        again. No draft of a blank text; none of one longer than a message is drawn of,
+        from where on its typing line alone goes on; none once its Stop was asked for.
+
+        A draft that fails changes nothing of the turn or of the message that follows.
+        Told to wait, nothing is sent until the wait is over, and that draft isn't sent
+        again: the next is of the newer text. Refused, or words the channel's writer won't
+        write (`undrawable` with no status), no more drafts are sent for the answer;
+        anything else, a draft the channel won't draw among them, that draft is let go,
+        and the next tried at its time. An error nobody expected ends the answer's drafts,
+        with one line."""
+        shown = ""
+        try:
+            while True:
+                await writing.changed.wait()
+                writing.changed.clear()
+                markdown = writing.markdown()
+                if writing.stopped or len(markdown) > drawing.DRAWN_AT_MOST:
+                    return
+                if not markdown or markdown == shown:
+                    continue
+                shown = markdown
+                try:
+                    await self._sender.send_draft(chat, number, markdown)
+                except NotSentError as error:
+                    # Refused by the channel, or words its writer won't write, which the
+                    # same text, longer, seldom makes drawable: no draw of each a second.
+                    if error.why == "refused" or (
+                        error.why == "undrawable" and error.status is None
+                    ):
+                        return
+                    if error.why == "wait" and error.after is not None:
+                        await pause(error.after.total_seconds())
+                        continue
+                await pause(DRAFT_EVERY_S * max(1.0, len(markdown) / DRAFT_PACED_FROM))
+        # A mistake of Actio's own: the answer is no longer shown while it is written, and
+        # nothing else changes. Its kind and its line, never its text.
+        except Exception as error:  # noqa: BLE001 - the reason is the comment above
+            logger.warning(
+                "message %s: its answer's drafts ended on an error nobody expected: %s",
+                writing.message_id,
+                raised(error),
+            )
 
     async def _reply(self, waiting: Waiting, said: Sequence[Said]) -> bool:
         """Send `said` to the chat, in its order, each a message or more of its own: what
@@ -614,21 +762,22 @@ class Replies:
 def _answered(
     started: starting.Started,
     outcome: asyncio.Future[Ended],
+    writing: _Writing,
     database: async_sessionmaker[AsyncSession],
     clock: Callable[[], datetime],
 ) -> Callable[[Halt], Coroutine[Any, Any, None]]:
-    """The work the runner runs: the turn answered, and how it ended handed to
-    `outcome`, a mistake of Actio's own too, which the chat's task says. A cancellation
-    from outside cancels `outcome`."""
+    """The work the runner runs: the turn answered, what it writes noted in `writing`
+    for its drafts, and how it ended handed to `outcome`, a mistake of Actio's own too,
+    which the chat's task says. A cancellation from outside cancels `outcome`."""
 
-    async def nothing(step: answering.Step) -> None:
-        """Nobody reads along with a channel's turn."""
+    async def noted(step: answering.Step) -> None:
+        """Nobody reads along with a channel's turn: what it writes is noted, for its
+        drafts, and nothing is awaited or raised."""
+        writing.note(step)
 
     async def work(halt: Halt) -> None:
         try:
-            ended = await started.answer(
-                emit=nothing, halt=halt, clock=clock, open_session=database
-            )
+            ended = await started.answer(emit=noted, halt=halt, clock=clock, open_session=database)
         except Exception as error:  # noqa: BLE001 - handed to the chat's task, which says it
             if not outcome.done():
                 outcome.set_exception(error)
@@ -674,11 +823,10 @@ def said_of(
     """What a turn that ended is answered with, as the page says it: what it wrote, its
     text alone, as the model's `Words`, and for a turn that failed its explanation, with
     `COUNTED` where it cost something, and for a conversation too long for its model, that
-    `/new` starts another. A completed turn that wrote no text says so; one interrupted, or
-    stopped, that it broke off. What Actio says is a plain `str`."""
-    words = "\n\n".join(
-        part.text for part in parts if isinstance(part, TextPart) and part.text.strip()
-    )
+    `/new` starts another. A completed turn that wrote no text says so; one stopped, by
+    its Stop, is what it wrote alone, or that it was stopped before it wrote anything
+    (`STOPPED`); one interrupted, that it broke off. What Actio says is a plain `str`."""
+    words = words_of(part.text for part in parts if isinstance(part, TextPart))
     if status == "completed":
         return [Words(words) if words else NO_WORDS]
     if status == "failed":
@@ -688,7 +836,24 @@ def said_of(
         if error == "context_overflow":
             explanation = f"{explanation} {START_ANEW}"
         return [Words(words), explanation]
+    if status == "stopped":
+        return [Words(words) if words else STOPPED]
     return [Words(words), BROKE_OFF]
+
+
+def words_of(texts: Iterable[str]) -> str:
+    """The words of an answer's text parts, `texts`, in their order, as it is answered
+    with: those that aren't blank, an empty line between each. The one join for what was
+    recorded and for a draft of what is being written, so that the last draft is the
+    beginning of the message that follows."""
+    return "\n\n".join(text for text in texts if text.strip())
+
+
+def draft_number(message_id: uuid.UUID) -> int:
+    """The number of the drafts of the answer to the message `message_id`, made of its
+    id: never 0, which Telegram refuses, the same after a restart, and a whole number
+    that JSON carries exactly, of 2**53 - 1 at the most."""
+    return message_id.int % (2**53 - 1) + 1
 
 
 def units(text: str) -> int:

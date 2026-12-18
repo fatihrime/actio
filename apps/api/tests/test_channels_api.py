@@ -1,9 +1,10 @@
 """The installation's Telegram bot, end to end: the app polls a stand-in for Telegram at
 the transport's level (`test_telegram.StandIn`), takes each private message in, answers
 it with the models file's default model as a question in the page is, under the same
-limits, and sends the answer back, drawn from its Markdown as a rich message, and Actio's
-own sentences as plain texts. No test asks Telegram, and none sleeps through a wait: the
-channels' pauses are noted, and waited out at once.
+limits, shows the answer while it is written, as drafts whose Stop stops it, and sends it
+back, drawn from its Markdown as a rich message, and Actio's own sentences as plain texts.
+No test asks Telegram, and none sleeps through a wait: the channels' pauses are noted, and
+waited out at once.
 
 Whatever a test here does, no line of the log holds the token or a chat's id on Telegram,
 at any level."""
@@ -29,6 +30,7 @@ from actio.channels.replies import GREETING, NEW_CONVERSATION, UNREADABLE
 from actio.chat import starting, turns
 from actio.chat.answering import EXPLANATIONS
 from actio.chat.models import Conversation, Turn
+from actio.chat.running import TurnRunner
 from actio.core.budget import Budgets
 from actio.core.rate_limit import Rate
 from actio.core.settings import Settings
@@ -40,6 +42,7 @@ from actio_llm import (
     Finish,
     FinishReason,
     ProviderUnavailableError,
+    ReasoningDelta,
     StreamEvent,
     TextDelta,
     Usage,
@@ -154,6 +157,25 @@ async def settled(db: AsyncSession) -> None:
 def history(request: ChatRequest) -> list[Any]:
     """What a model was asked with, but its instructions."""
     return list(request.messages[1:])
+
+
+async def message_ids(db: AsyncSession) -> list[Any]:
+    """The ids of the messages kept, in the order they came in."""
+    found = list(await db.scalars(select(ChannelMessage.id).order_by(ChannelMessage.arrival)))
+    await db.commit()
+    return found
+
+
+async def statuses(db: AsyncSession) -> list[str]:
+    """The turns' statuses, in the order they began."""
+    found: list[str] = [*await db.scalars(select(Turn.status).order_by(Turn.created_at, Turn.id))]
+    await db.commit()
+    return found
+
+
+def htmls_of(drafts: list[dict[str, Any]]) -> list[str]:
+    """The HTML of each draft, in order."""
+    return [draft["rich_message"]["html"] for draft in drafts]
 
 
 # --- A message answered ---------------------------------------------------------------
@@ -983,6 +1005,559 @@ async def test_an_app_without_a_token_polls_nothing(
     assert (await browser.get("/api/healthz")).status_code == 200
     await asyncio.sleep(0.2)
     assert stand_in.asked == []
+
+
+# --- An answer shown while it is written ---------------------------------------------
+
+
+async def test_an_answer_is_shown_as_a_draft_while_it_is_written_then_sent_whole(
+    bot: Any, stand_in: StandIn, lineup: Any, db: AsyncSession
+) -> None:
+    """After its first piece, before the turn ends: a draft of that piece's HTML, with the
+    Stop button, whose press leaves its text in the chat; then the message of the whole,
+    after every draft. Every draft of one answer under one number, made of its message's
+    id, never 0, and a second question's under another."""
+    first, second = asyncio.Event(), asyncio.Event()
+    model = lineup.add(
+        "standard",
+        TextDelta("A saddle"),
+        first,
+        TextDelta(" and a chain."),
+        DONE,
+        later=[[TextDelta("A bell"), second, TextDelta("."), DONE]],
+    )
+    await bot()
+    stand_in.message(ADA, "Name a bike part.")
+    await asyncio.wait_for(model.waiting.wait(), PATIENCE_S)
+    await until(lambda: len(stand_in.drafts(ADA)) == 1)
+
+    assert stand_in.drawn() == []
+    [asked] = await message_ids(db)
+    assert stand_in.drafts(ADA) == [
+        {
+            "chat_id": ADA,
+            "draft_id": replies.draft_number(asked),
+            "rich_message": {"html": "<p>A saddle</p>"},
+            "can_stop": True,
+            "keep_on_stop": True,
+        }
+    ]
+    first.set()
+    await until(lambda: len(stand_in.drawn(ADA)) == 1)
+    await settled(db)
+    stand_in.message(ADA, "And another?")
+    await until(lambda: "<p>A bell</p>" in htmls_of(stand_in.drafts(ADA)))
+    second.set()
+    await until(lambda: len(stand_in.drawn(ADA)) == 2)
+    await settled(db)
+
+    shown = stand_in.messages(ADA, drafts=True)
+    end = shown.index(("html", "<p>A saddle and a chain.</p>"))
+    assert shown[0] == ("draft", "<p>A saddle</p>")
+    assert {kind for kind, _ in shown[:end]} == {"draft"}
+    assert shown[end + 1] == ("draft", "<p>A bell</p>")
+    assert {kind for kind, _ in shown[end + 1 : -1]} == {"draft"}
+    assert shown[-1] == ("html", "<p>A bell.</p>")
+    _, again = await message_ids(db)
+    numbers = [draft["draft_id"] for draft in stand_in.drafts(ADA)]
+    assert numbers == [replies.draft_number(asked)] * end + [replies.draft_number(again)] * (
+        len(shown) - end - 2
+    )
+    assert replies.draft_number(asked) != replies.draft_number(again)
+    assert 0 not in numbers
+
+
+async def test_the_reasoning_a_model_writes_is_in_no_draft(
+    bot: Any, stand_in: StandIn, lineup: Any, db: AsyncSession
+) -> None:
+    """Its text parts alone, joined as the message that follows joins them: the last
+    draft is the message's beginning."""
+    hold = asyncio.Event()
+    model = lineup.add(
+        "standard",
+        ReasoningDelta("I weigh a saddle"),
+        TextDelta("A saddle"),
+        ReasoningDelta("And a chain?"),
+        TextDelta("A chain"),
+        hold,
+        DONE,
+    )
+    await bot()
+    stand_in.message(ADA, "Name two bike parts.")
+    await asyncio.wait_for(model.waiting.wait(), PATIENCE_S)
+    whole = "<p>A saddle</p><p>A chain</p>"
+    await until(lambda: whole in htmls_of(stand_in.drafts(ADA)))
+    hold.set()
+    await until(lambda: len(stand_in.drawn(ADA)) == 1)
+    await settled(db)
+
+    assert stand_in.htmls(ADA) == [whole]
+    assert htmls_of(stand_in.drafts(ADA))[-1] == whole
+    for html in htmls_of(stand_in.drafts(ADA)):
+        assert "weigh" not in html
+        assert "?" not in html
+
+
+async def test_between_two_drafts_the_pause_is_a_second_and_longer_past_a_long_text(
+    bot: Any, stand_in: StandIn, lineup: Any, waits: list[float]
+) -> None:
+    """`DRAFT_EVERY_S`, through the channels' pause; past `DRAFT_PACED_FROM` characters,
+    longer in proportion to the text, which each draft draws whole again."""
+    first, second, third = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    lineup.add(
+        "standard",
+        TextDelta("A saddle"),
+        first,
+        TextDelta(" " + "x" * 7_991),
+        second,
+        TextDelta("y" * 4_000),
+        third,
+        DONE,
+    )
+    await bot()
+    stand_in.message(ADA, "Name a bike part.")
+    await until(lambda: len(stand_in.drafts(ADA)) == 1)
+    await until(lambda: len(waits) == 1)
+    first.set()
+    await until(lambda: len(stand_in.drafts(ADA)) == 2)
+    await until(lambda: len(waits) == 2)
+    second.set()
+    await until(lambda: len(stand_in.drafts(ADA)) == 3)
+    await until(lambda: len(waits) == 3)
+    third.set()
+    await until(lambda: len(stand_in.drawn(ADA)) == 1)
+
+    assert (replies.DRAFT_EVERY_S, replies.DRAFT_PACED_FROM) == (1.0, 4_000)
+    # The second draft's text is 8,000 characters, the third's 12,000: twice the pause,
+    # and three times.
+    assert waits == [1.0, 2.0, 3.0]
+
+
+async def test_a_draft_told_to_wait_is_waited_for_and_the_next_is_of_the_newer_text(
+    bot: Any, stand_in: StandIn, lineup: Any, db: AsyncSession, waits: list[float]
+) -> None:
+    """Telegram's seconds, through the channels' pause: the draft it refused isn't sent
+    again, and the message arrives whole."""
+    first, second = asyncio.Event(), asyncio.Event()
+    lineup.add("standard", TextDelta("A saddle"), first, TextDelta(" and a chain"), second, DONE)
+    stand_in.fail("sendRichMessageDraft", refusal(429, retry_after=5))
+    await bot()
+    stand_in.message(ADA, "Name a bike part.")
+    await until(lambda: 5.0 in waits)
+    first.set()
+    await until(lambda: len(stand_in.drafts(ADA)) == 2)
+    second.set()
+    await until(lambda: len(stand_in.drawn(ADA)) == 1)
+    await settled(db)
+
+    assert htmls_of(stand_in.drafts(ADA)) == ["<p>A saddle</p>", "<p>A saddle and a chain</p>"]
+    assert stand_in.htmls(ADA) == ["<p>A saddle and a chain</p>"]
+
+
+@pytest.mark.parametrize(
+    "failure", [refusal(500), refusal(400)], ids=["a failing server", "one it won't draw"]
+)
+async def test_a_draft_that_fails_is_let_go_and_the_next_is_tried_at_its_time(
+    bot: Any, stand_in: StandIn, lineup: Any, db: AsyncSession, failure: Any
+) -> None:
+    """Nothing of the turn or of its message changes: the next draft is of the newer text,
+    and the message arrives whole, drawn."""
+    first, second = asyncio.Event(), asyncio.Event()
+    lineup.add("standard", TextDelta("A saddle"), first, TextDelta(" and a chain"), second, DONE)
+    stand_in.fail("sendRichMessageDraft", failure)
+    await bot()
+    stand_in.message(ADA, "Name a bike part.")
+    await until(lambda: stand_in.calls("sendRichMessageDraft") == 1)
+    first.set()
+    await until(lambda: stand_in.calls("sendRichMessageDraft") == 2)
+    second.set()
+    await until(lambda: len(stand_in.drawn(ADA)) == 1)
+    await settled(db)
+
+    assert htmls_of(stand_in.drafts(ADA)) == ["<p>A saddle</p>", "<p>A saddle and a chain</p>"]
+    assert stand_in.htmls(ADA) == ["<p>A saddle and a chain</p>"]
+    assert stand_in.sent() == []
+
+
+async def test_after_a_refused_draft_no_more_are_asked_for_that_answer(
+    bot: Any, stand_in: StandIn, lineup: Any, db: AsyncSession
+) -> None:
+    """403, as from a person who blocked the bot: the answer goes on unshown, and its
+    message is sent as ever."""
+    first, second, wrote = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    lineup.add(
+        "standard",
+        TextDelta("A saddle"),
+        first,
+        TextDelta(" and a chain"),
+        wrote.set,
+        second,
+        DONE,
+    )
+    stand_in.fail("sendRichMessageDraft", refusal(403))
+    await bot()
+    stand_in.message(ADA, "Name a bike part.")
+    await until(lambda: stand_in.calls("sendRichMessageDraft") == 1)
+    first.set()
+    await asyncio.wait_for(wrote.wait(), PATIENCE_S)
+    # Time for a draft of the newer text, which must not come.
+    await asyncio.sleep(0.1)
+    second.set()
+    await until(lambda: len(stand_in.drawn(ADA)) == 1)
+    await settled(db)
+
+    assert stand_in.calls("sendRichMessageDraft") == 1
+    assert stand_in.htmls(ADA) == ["<p>A saddle and a chain</p>"]
+
+
+@pytest.mark.parametrize(
+    "unwritten",
+    [lambda: drawing.NotDrawnError("deep"), lambda: RuntimeError("can't write a saddle")],
+    ids=["words it won't write", "a mistake of its own"],
+)
+async def test_words_the_writer_wont_write_end_the_drafts_of_their_answer(
+    bot: Any,
+    stand_in: StandIn,
+    lineup: Any,
+    db: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    unwritten: Any,
+) -> None:
+    """The same text, longer, would be read again each second for nothing, and a mistake
+    of the writer's said in the log each time: the writer is asked once for the answer's
+    drafts, and once more for its message, which goes as its text."""
+    first, second, wrote = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    lineup.add(
+        "standard",
+        TextDelta("A saddle"),
+        first,
+        TextDelta(" and a chain"),
+        wrote.set,
+        second,
+        DONE,
+    )
+    asked: list[str] = []
+
+    def refusing(markdown: str) -> str:
+        asked.append(markdown)
+        raise unwritten()
+
+    monkeypatch.setattr(drawing, "telegram_html", refusing)
+    await bot()
+    stand_in.message(ADA, "Name a bike part.")
+    await until(lambda: len(asked) == 1)
+    first.set()
+    await asyncio.wait_for(wrote.wait(), PATIENCE_S)
+    # Time for a draft of the newer text, which must not be written.
+    await asyncio.sleep(0.1)
+    assert asked == ["A saddle"]
+    second.set()
+    await until(lambda: stand_in.texts(ADA) == ["A saddle and a chain"])
+    await settled(db)
+
+    assert asked == ["A saddle", "A saddle and a chain"]
+    assert stand_in.calls("sendRichMessageDraft") == 0
+    mistakes = [line for line in said_by(caplog, telegram.__name__) if "nobody expected" in line]
+    assert len(mistakes) == (2 if isinstance(unwritten(), RuntimeError) else 0)
+
+
+async def test_a_mistake_in_the_drafts_ends_them_with_one_line_and_the_answer_arrives(
+    bot: Any,
+    stand_in: StandIn,
+    lineup: Any,
+    db: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An error nobody expected, where a draft is sent: it reaches neither the turn nor the
+    chat's task, and the log says its kind and its line, never its text."""
+    hold = asyncio.Event()
+    lineup.add("standard", TextDelta("A saddle"), hold, TextDelta("."), DONE)
+    asked: list[str] = []
+
+    async def broken(*given: Any) -> None:
+        asked.append(given[-1])
+        # The chat's id on the channel, the draft's number and the text: none is said.
+        raise RuntimeError(f"can't show {given[1:]}")
+
+    monkeypatch.setattr(telegram._Sender, "send_draft", broken)
+    await bot()
+    stand_in.message(ADA, "Name a bike part.")
+    await until(lambda: len(asked) == 1)
+    hold.set()
+    await until(lambda: len(stand_in.drawn(ADA)) == 1)
+    await settled(db)
+
+    assert stand_in.htmls(ADA) == ["<p>A saddle.</p>"]
+    assert await statuses(db) == ["completed"]
+    [asked_of] = await message_ids(db)
+    [line] = said_by(caplog, replies.__name__)
+    assert re.fullmatch(
+        rf"message {asked_of}: its answer's drafts ended on an error nobody expected:"
+        r" RuntimeError at test_channels_api\.py:\d+",
+        line,
+    )
+    assert "can't show" not in caplog.text
+
+
+async def test_a_drafts_call_that_never_answers_holds_up_neither_the_turn_nor_its_message(
+    bot: Any, stand_in: StandIn, lineup: Any, db: AsyncSession
+) -> None:
+    """The drafts are ended as the turn is recorded, before anything of the answer is sent:
+    well before the call's own time would be over."""
+    assert telegram.CALLED_WITHIN_S > PATIENCE_S
+    hold = asyncio.Event()
+    lineup.add("standard", TextDelta("A saddle"), hold, TextDelta("."), DONE)
+    stand_in.hold("sendRichMessageDraft")
+    await bot()
+    stand_in.message(ADA, "Name a bike part.")
+    await until(lambda: stand_in.calls("sendRichMessageDraft") == 1)
+    hold.set()
+
+    await until(lambda: len(stand_in.drawn(ADA)) == 1)
+    await settled(db)
+    assert stand_in.htmls(ADA) == ["<p>A saddle.</p>"]
+    assert await statuses(db) == ["completed"]
+
+
+async def test_a_text_longer_than_a_message_is_drawn_of_is_no_longer_shown(
+    bot: Any, stand_in: StandIn, lineup: Any, db: AsyncSession
+) -> None:
+    """Past `drawing.DRAWN_AT_MOST` characters, no draft is asked; the answer arrives, a
+    part a message."""
+    first, second, wrote = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    long = "x" * drawing.DRAWN_AT_MOST
+    lineup.add(
+        "standard", TextDelta("A saddle.\n\n"), first, TextDelta(long), wrote.set, second, DONE
+    )
+    await bot()
+    stand_in.message(ADA, "Name a bike part.")
+    await until(lambda: len(stand_in.drafts(ADA)) == 1)
+    first.set()
+    await asyncio.wait_for(wrote.wait(), PATIENCE_S)
+    # Time for a draft of the longer text, which must not come.
+    await asyncio.sleep(0.1)
+    second.set()
+    await until(lambda: len(stand_in.drawn(ADA)) == 2)
+    await settled(db)
+
+    assert htmls_of(stand_in.drafts(ADA)) == ["<p>A saddle.</p>"]
+    assert stand_in.messages(ADA) == [("html", "<p>A saddle.</p>"), ("html", f"<p>{long}</p>")]
+
+
+# --- A person's Stop --------------------------------------------------------------------
+
+
+async def test_a_stop_of_the_drafts_chat_and_number_stops_the_turn_and_sends_what_it_wrote(
+    bot: Any, stand_in: StandIn, lineup: Any, db: AsyncSession, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Recorded `stopped`, as the page's Stop records a turn; what it had written sent as
+    one rich message, with no sentence after it, and the message settled; the Stop's update
+    confirmed; and one line in the log, of the message's id, never of the chat or the
+    text."""
+    hold = asyncio.Event()
+    model = lineup.add("standard", TextDelta("A **saddle**"), hold, TextDelta(" never."), DONE)
+    await bot()
+    stand_in.message(ADA, "Name a bike part.")
+    await asyncio.wait_for(model.waiting.wait(), PATIENCE_S)
+    await until(lambda: len(stand_in.drafts(ADA)) == 1)
+    [draft] = stand_in.drafts(ADA)
+
+    stop = stand_in.stop(ADA, draft["draft_id"])
+    await until(lambda: len(stand_in.drawn(ADA)) == 1)
+    await settled(db)
+    await until(lambda: stand_in.offsets[-1] == stop["update_id"] + 1)
+
+    assert stand_in.htmls(ADA) == ["<p>A <b>saddle</b></p>"]
+    assert stand_in.sent() == []
+    assert len(stand_in.drafts(ADA)) == 1
+    assert await statuses(db) == ["stopped"]
+    [asked] = await message_ids(db)
+    [line] = [record for record in caplog.records if record.name == replies.__name__]
+    assert (line.levelno, line.getMessage()) == (
+        logging.INFO,
+        f"message {asked}: the Stop of its answer was taken",
+    )
+    assert "saddle" not in caplog.text
+
+
+async def test_no_draft_is_asked_once_the_stop_was_taken(
+    bot: Any,
+    stand_in: StandIn,
+    lineup: Any,
+    db: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Telegram still takes a draft under a stopped number, measured: the bot itself
+    writes no more. Here the turn's halt is held back, and its model writes on after the
+    Stop was taken: nothing more is shown, and what it wrote by its halt is the message."""
+    first, more, wrote = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    lineup.add(
+        "standard",
+        TextDelta("A saddle"),
+        first,
+        TextDelta(" and a chain"),
+        wrote.set,
+        more,
+        DONE,
+    )
+    stopping, may_stop = TurnRunner.stop, asyncio.Event()
+
+    async def held_back(self: TurnRunner, turn_id: Any) -> bool:
+        await may_stop.wait()
+        return await stopping(self, turn_id)
+
+    monkeypatch.setattr(TurnRunner, "stop", held_back)
+    await bot()
+    stand_in.message(ADA, "Name a bike part.")
+    await until(lambda: len(stand_in.drafts(ADA)) == 1)
+    stop = stand_in.stop(ADA, stand_in.drafts(ADA)[0]["draft_id"])
+    await until(lambda: stand_in.offsets[-1] == stop["update_id"] + 1)
+    first.set()
+    await asyncio.wait_for(wrote.wait(), PATIENCE_S)
+    # Time for a draft of the newer text, which must not come.
+    await asyncio.sleep(0.1)
+    may_stop.set()
+    await until(lambda: len(stand_in.drawn(ADA)) == 1)
+    await settled(db)
+
+    assert htmls_of(stand_in.drafts(ADA)) == ["<p>A saddle</p>"]
+    assert stand_in.htmls(ADA) == ["<p>A saddle and a chain</p>"]
+    assert await statuses(db) == ["stopped"]
+
+
+async def test_a_stop_before_any_word_is_answered_that_it_was_stopped(
+    bot: Any, stand_in: StandIn, lineup: Any, db: AsyncSession
+) -> None:
+    """In a sentence of Actio's own, plain: nothing was shown, and nothing is drawn."""
+    hold = asyncio.Event()
+    model = lineup.add("standard", hold, TextDelta("Never."), DONE)
+    await bot()
+    stand_in.message(ADA, "Name a bike part.")
+    await asyncio.wait_for(model.waiting.wait(), PATIENCE_S)
+    [asked] = await message_ids(db)
+    stand_in.stop(ADA, replies.draft_number(asked))
+
+    await until(lambda: stand_in.texts(ADA) == [replies.STOPPED])
+    await settled(db)
+    assert stand_in.drawn() == []
+    assert stand_in.drafts(ADA) == []
+    assert await statuses(db) == ["stopped"]
+
+
+async def test_a_stop_of_another_number_or_of_another_chat_stops_nothing(
+    bot: Any, stand_in: StandIn, lineup: Any, db: AsyncSession, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A Stop stops only the answer of the chat it came from, under the number that chat's
+    draft was written with: one of another number, one of another chat with the right
+    number, and one of a group under that chat's id stop nothing, and the answer is
+    written to its end."""
+    hold = asyncio.Event()
+    model = lineup.add("standard", TextDelta("A saddle"), hold, TextDelta("."), DONE)
+    await bot()
+    stand_in.message(ADA, "Name a bike part.")
+    await asyncio.wait_for(model.waiting.wait(), PATIENCE_S)
+    await until(lambda: len(stand_in.drafts(ADA)) == 1)
+    number = stand_in.drafts(ADA)[0]["draft_id"]
+    stand_in.stop(ADA, number + 1)
+    stand_in.stop(BOB, number)
+    last = stand_in.stop(ADA, number, chat_type="group")
+    await until(lambda: stand_in.offsets[-1] == last["update_id"] + 1)
+    hold.set()
+
+    await until(lambda: len(stand_in.drawn(ADA)) == 1)
+    await settled(db)
+    assert stand_in.htmls(ADA) == ["<p>A saddle.</p>"]
+    assert await statuses(db) == ["completed"]
+    assert said_by(caplog, replies.__name__) == []
+
+
+async def test_a_stop_after_its_answer_ended_does_nothing_and_the_next_question_is_answered(
+    bot: Any, stand_in: StandIn, lineup: Any, db: AsyncSession, caplog: pytest.LogCaptureFixture
+) -> None:
+    lineup.add("standard", TextDelta("A saddle."), DONE)
+    await bot()
+    stand_in.message(ADA, "Name a bike part.")
+    await until(lambda: len(stand_in.drawn(ADA)) == 1)
+    await settled(db)
+    [asked] = await message_ids(db)
+    stand_in.stop(ADA, replies.draft_number(asked))
+    stand_in.message(ADA, "And another?")
+
+    await until(lambda: len(stand_in.drawn(ADA)) == 2)
+    await settled(db)
+    assert stand_in.htmls(ADA) == ["<p>A saddle.</p>", "<p>A saddle.</p>"]
+    assert await statuses(db) == ["completed", "completed"]
+    assert said_by(caplog, replies.__name__) == []
+
+
+async def test_a_stop_still_being_taken_at_the_shutdown_is_ended_with_it(
+    open_app: Any,
+    with_bot: Settings,
+    stand_in: StandIn,
+    lineup: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`Replies.ended` leaves no task of a Stop: one whose runner never answers is given
+    `LAST_SENDS_S` with the chats' tasks, and ended."""
+    monkeypatch.setattr(replies, "LAST_SENDS_S", 0.05)
+    never, hold = asyncio.Event(), asyncio.Event()
+
+    async def never_answering(*_: Any) -> bool:
+        await never.wait()
+        return False
+
+    def stops() -> list[str]:
+        return [
+            task.get_name() for task in asyncio.all_tasks() if task.get_name().startswith("stop-")
+        ]
+
+    monkeypatch.setattr(TurnRunner, "stop", never_answering)
+    lineup.add("standard", TextDelta("A saddle"), hold, TextDelta("."), DONE)
+    async with open_app(with_bot, catalog=lineup.catalog(), telegram=client_of(stand_in)):
+        stand_in.message(ADA, "Name a bike part.")
+        await until(lambda: len(stand_in.drafts(ADA)) == 1)
+        stop = stand_in.stop(ADA, stand_in.drafts(ADA)[0]["draft_id"])
+        await until(lambda: stand_in.offsets[-1] == stop["update_id"] + 1)
+        assert len(stops()) == 1
+    hold.set()
+
+    assert stops() == []
+
+
+async def test_a_stopped_answer_never_sent_is_sent_at_the_next_start_with_what_it_wrote(
+    open_app: Any,
+    with_bot: Settings,
+    stand_in: StandIn,
+    lineup: Any,
+    db: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A crash between the stopped turn's end and its send: the next start answers from
+    its record, with what it wrote, drawn, and no sentence after it; the model isn't asked
+    again."""
+    monkeypatch.setattr(replies, "LAST_SENDS_S", 0.05)
+    hold = asyncio.Event()
+    model = lineup.add("standard", TextDelta("A **saddle**"), hold, TextDelta(" never."), DONE)
+    sending = stand_in.hold("sendRichMessage")
+    async with open_app(with_bot, catalog=lineup.catalog(), telegram=client_of(stand_in)):
+        stand_in.message(ADA, "Name a bike part.")
+        await until(lambda: len(stand_in.drafts(ADA)) == 1)
+        stand_in.stop(ADA, stand_in.drafts(ADA)[0]["draft_id"])
+        await until(lambda: stand_in.calls("sendRichMessage") == 1)
+    assert await waiting(db) == 1
+    assert await statuses(db) == ["stopped"]
+    del stand_in.holding["sendRichMessage"]
+    sending.set()
+
+    async with open_app(with_bot, catalog=lineup.catalog(), telegram=client_of(stand_in)):
+        await until(lambda: stand_in.calls("sendRichMessage") == 2)
+        await settled(db)
+
+    assert stand_in.htmls(ADA) == ["<p>A <b>saddle</b></p>", "<p>A <b>saddle</b></p>"]
+    assert stand_in.sent() == []
+    assert len(model.requests) == 1
 
 
 # --- A stop, and a crash --------------------------------------------------------------

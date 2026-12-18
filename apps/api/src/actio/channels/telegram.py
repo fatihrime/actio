@@ -1,5 +1,6 @@
 """Telegram's own: its Bot API's client, how the bot's updates are fetched and read, and
-how a text is sent, as it is or drawn (ADR 0077, ADR 0078).
+how a text is sent, as it is or drawn, and an answer shown as a draft while it is written
+(ADR 0077, ADR 0078, ADR 0079).
 
 A method of the Bot API is a `POST` of JSON to `https://api.telegram.org/bot<token>/<method>`.
 **The token is in the address**, and whoever has it is the bot: so an address is never
@@ -15,9 +16,11 @@ The bot's messages are fetched by a long poll (`getUpdates`), which answers as s
 there is something, or empty after `POLLED_FOR_S`. Each update is taken in, in its own
 transaction, before the next call confirms it, by an offset past its id
 (`actio.channels.inbox`): while Postgres or Valkey is away it is tried again, after a
-pause that grows, and nothing behind it is confirmed. Passed over, and confirmed, is
-anything that isn't a message in a private chat from a person, and a message that breaks
-on an error of Actio's own. Only one program may poll with a token: another one's call is
+pause that grows, and nothing behind it is confirmed. A person's press of a draft's Stop
+in a private chat (`stopped_message_generation`) is handed to `replies`, kept nowhere, and
+confirmed whatever came of it. Passed over, and confirmed, is anything else that isn't a
+message in a private chat from a person, and a message that breaks on an error of
+Actio's own. Only one program may poll with a token: another one's call is
 answered 409, said in the log the first time, and asked again after `CONFLICT_PAUSE_S`. A
 token Telegram refuses ends the polling until the next start. Whatever goes wrong with
 Telegram, the API stays up.
@@ -43,7 +46,7 @@ from actio.catalog import Catalog
 from actio.channels import drawing, inbox, replies
 from actio.channels.inbox import Incoming
 from actio.channels.models import Channel
-from actio.channels.replies import DATABASE_AWAY, NotSentError, Replies, raised
+from actio.channels.replies import DATABASE_AWAY, NotSentError, Replies, StopAsked, raised
 from actio.chat.running import TurnRunner
 from actio.core.rate_limit import GUESTS_ADDRESS, LimiterUnavailableError, Take
 from actio.core.resources import Resources
@@ -107,7 +110,8 @@ class Why(StrEnum):
     """Telegram couldn't be reached, didn't answer in time, failed (5xx), or answered
     something that isn't its answer."""
     TOO_FAST = "too_fast"
-    """429: too many messages in a chat, for `TelegramError.retry_after` seconds."""
+    """429: too many messages, or drafts, in a chat, for `TelegramError.retry_after`
+    seconds."""
     CONFLICT = "conflict"
     """409: another program polls with the token, or a webhook is set on the bot."""
     UNKNOWN_BOT = "unknown_bot"
@@ -170,11 +174,12 @@ class Telegram:
 
     async def updates(self, offset: int | None) -> list[Any]:
         """The updates from `offset` on, which confirms every one before it: as soon as
-        there is one, or none after `POLLED_FOR_S`."""
+        there is one, or none after `POLLED_FOR_S`. Two kinds of update: a message, and a
+        person's press of a draft's Stop."""
         asked: dict[str, Any] = {
             "timeout": POLLED_FOR_S,
             "limit": UPDATES_AT_MOST,
-            "allowed_updates": ["message"],
+            "allowed_updates": ["message", "stopped_message_generation"],
         }
         if offset is not None:
             asked["offset"] = offset
@@ -199,6 +204,24 @@ class Telegram:
         fetched by Telegram's servers, as measured, an address Telegram finds in its text
         among them (ADR 0078)."""
         await self._call("sendRichMessage", {"chat_id": int(chat), "rich_message": {"html": html}})
+
+    async def send_rich_draft(self, chat: str, draft_id: int, html: str) -> None:
+        """Show `html` in the chat `chat` as the draft `draft_id` of a rich message, with
+        a Stop button, and nothing else: drafts under one id are shown as one text that
+        grows, for 30 seconds or until the bot's next message. A press of the button is
+        an update that names the chat and `draft_id` (`read`), and leaves the text in the
+        chat until then. No address in a rich draft was fetched by Telegram, measured (ADR
+        0079)."""
+        await self._call(
+            "sendRichMessageDraft",
+            {
+                "chat_id": int(chat),
+                "draft_id": draft_id,
+                "rich_message": {"html": html},
+                "can_stop": True,
+                "keep_on_stop": True,
+            },
+        )
 
     async def typing(self, chat: str) -> None:
         """Show in the chat that the bot is writing, for 5 seconds or less."""
@@ -289,16 +312,17 @@ def _whole(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def read(update: object) -> tuple[int | None, Incoming | None]:
+def read(update: object) -> tuple[int | None, Incoming | StopAsked | None]:
     """An update's id, and what it brings: a message in a private chat from a person,
-    its text or nothing for anything else, or `None`, passed over, for every other update
-    and message. An update without an id is `(None, None)`."""
+    its text or nothing for anything else; a person's press of a draft's Stop in a
+    private chat, its chat and the draft's number; or `None`, passed over, for every
+    other update and message. An update without an id is `(None, None)`."""
     if not isinstance(update, dict) or not _whole(update.get("update_id")):
         return None, None
     update_id: int = update["update_id"]
     message = update.get("message")
     if not isinstance(message, dict):
-        return update_id, None
+        return update_id, _stop(update.get("stopped_message_generation"))
     chat, sender = message.get("chat"), message.get("from")
     if not isinstance(chat, dict) or chat.get("type") != "private" or not _whole(chat.get("id")):
         return update_id, None
@@ -314,10 +338,25 @@ def read(update: object) -> tuple[int | None, Incoming | None]:
     )
 
 
+def _stop(stopped: object) -> StopAsked | None:
+    """A press of a draft's Stop (`stopped_message_generation`): in a private chat whose
+    id is a whole number, of a draft whose number is one, never a `bool`; `None` for
+    anything else."""
+    if not isinstance(stopped, dict):
+        return None
+    chat = stopped.get("chat")
+    if not isinstance(chat, dict) or chat.get("type") != "private" or not _whole(chat.get("id")):
+        return None
+    if not _whole(stopped.get("draft_id")):
+        return None
+    number: int = stopped["draft_id"]
+    return StopAsked(chat=str(chat["id"]), number=number)
+
+
 class _Sender:
     """How `replies` sends a text through the bot, its failures in no channel's form: a
-    model's words drawn as the HTML `actio.channels.drawing` writes of them, which
-    `replies` never sees."""
+    model's words drawn as the HTML `actio.channels.drawing` writes of them, in a message
+    or a draft, which `replies` never sees."""
 
     def __init__(self, client: Telegram) -> None:
         self._client = client
@@ -329,21 +368,7 @@ class _Sender:
             raise _not_sent(error) from None
 
     async def send_drawn(self, chat: str, markdown: str) -> None:
-        try:
-            # In a thread: reading a long answer can take a quarter of a second, measured.
-            html = await asyncio.to_thread(drawing.telegram_html, markdown)
-        except drawing.NotDrawnError:
-            raise NotSentError("undrawable") from None
-        # A mistake of the reader's or the writer's: the words go as their text, so that
-        # an answer that can't be written doesn't hold up its chat for good. Its kind and
-        # its line, never its text.
-        except Exception as error:  # noqa: BLE001 - the reason is the comment above
-            logger.warning(
-                "telegram: an answer couldn't be written to be drawn, on an error nobody"
-                " expected: %s",
-                raised(error),
-            )
-            raise NotSentError("undrawable") from None
+        html = await _html(markdown)
         try:
             await self._client.send_rich(chat, html)
         except TelegramError as error:
@@ -354,6 +379,33 @@ class _Sender:
             await self._client.typing(chat)
         except TelegramError as error:
             raise _not_sent(error) from None
+
+    async def send_draft(self, chat: str, number: int, markdown: str) -> None:
+        html = await _html(markdown)
+        try:
+            await self._client.send_rich_draft(chat, number, html)
+        except TelegramError as error:
+            raise _not_sent(error, drawn=True) from None
+
+
+async def _html(markdown: str) -> str:
+    """`markdown` written as the HTML of a rich message, by `drawing.telegram_html`, for a
+    message or a draft alike. Raises `NotSentError`, `undrawable`, for words it won't
+    write."""
+    try:
+        # In a thread: reading a long answer can take a quarter of a second, measured.
+        return await asyncio.to_thread(drawing.telegram_html, markdown)
+    except drawing.NotDrawnError:
+        raise NotSentError("undrawable") from None
+    # A mistake of the reader's or the writer's: the words go as their text, so that an
+    # answer that can't be written doesn't hold up its chat for good. Its kind and its
+    # line, never its text.
+    except Exception as error:  # noqa: BLE001 - the reason is the comment above
+        logger.warning(
+            "telegram: an answer couldn't be written to be drawn, on an error nobody expected: %s",
+            raised(error),
+        )
+        raise NotSentError("undrawable") from None
 
 
 UNDRAWABLE = 400
@@ -511,11 +563,14 @@ class TelegramBot:
                 await self._take_up()
             pauses = _pauses()
             for update in updates:
-                update_id, incoming = read(update)
+                update_id, brought = read(update)
                 if update_id is None:
                     continue
-                if incoming is not None:
-                    await self._take_in(incoming)
+                if isinstance(brought, StopAsked):
+                    # Of the moment: kept nowhere, and confirmed whatever came of it.
+                    self._replies.stop_answer(brought.chat, brought.number)
+                elif brought is not None:
+                    await self._take_in(brought)
                 # Only now, its message kept or refused, may the next poll confirm it.
                 offset = update_id + 1
 

@@ -1,7 +1,7 @@
 """A channel's parts that need no channel: an answer cut into the parts a channel takes,
-what a turn that ended is answered with, and the inbox, against a real Postgres, with
-the guest a chat is and the guests' sweep. The whole of it, through the app and a
-stand-in for Telegram, is in `test_channels_api.py`."""
+what a turn that ended is answered with, the number of an answer's drafts, and the inbox,
+against a real Postgres, with the guest a chat is and the guests' sweep. The whole of it,
+through the app and a stand-in for Telegram, is in `test_channels_api.py`."""
 
 import asyncio
 import uuid
@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from apps.api.tests.test_keys_api import until_waiting_for_a_lock
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -17,7 +17,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from actio.channels import inbox
 from actio.channels.inbox import KEPT_FOR, Incoming, TooManyNewError
 from actio.channels.models import ChannelChat, ChannelMessage
-from actio.channels.replies import BROKE_OFF, NO_WORDS, START_ANEW, Words, cut, said_of, units
+from actio.channels.replies import (
+    BROKE_OFF,
+    NO_WORDS,
+    START_ANEW,
+    STOPPED,
+    Words,
+    cut,
+    draft_number,
+    said_of,
+    units,
+)
 from actio.chat import conversations, tree, turns
 from actio.chat.answering import COUNTED, EXPLANATIONS
 from actio.chat.models import Conversation
@@ -113,6 +123,33 @@ def test_a_turn_that_ended_is_answered_as_the_page_says_it() -> None:
         f"{EXPLANATIONS['context_overflow']} {START_ANEW}",
     ]
     assert said_of("interrupted", None, None, written) == [words, BROKE_OFF]
+
+
+def test_a_stopped_turn_is_answered_with_what_it_wrote_alone() -> None:
+    """Its text, as the model's words, with no sentence after it; and a turn stopped
+    before it wrote any, that it was, in a sentence of Actio's own, a plain text."""
+    written: list[Part] = [ReasoningPart(text="thinking"), TextPart(text="A **saddle**")]
+    thought: list[Part] = [ReasoningPart(text="thinking"), TextPart(text=" \n")]
+
+    assert said_of("stopped", None, 3, written) == [Words("A **saddle**")]
+    assert said_of("stopped", None, None, thought) == [STOPPED]
+    assert said_of("stopped", None, None, []) == [STOPPED]
+    assert STOPPED == "Stopped before anything was written."
+
+
+@given(message_id=st.uuids())
+@example(message_id=uuid.UUID(int=0))
+@example(message_id=uuid.UUID(int=2**53 - 1))
+@example(message_id=uuid.UUID(int=2**128 - 1))
+def test_a_drafts_number_is_never_0_and_the_same_for_the_same_message(
+    message_id: uuid.UUID,
+) -> None:
+    """Telegram refuses a draft's id of 0; a number JSON carries exactly, made of the
+    message's id alone, so that a restart makes the same."""
+    number = draft_number(message_id)
+
+    assert 1 <= number <= 2**53 - 1
+    assert draft_number(uuid.UUID(str(message_id))) == number
 
 
 # --- Taking a message in ------------------------------------------------------------

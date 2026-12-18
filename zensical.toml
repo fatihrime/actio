@@ -110,6 +110,7 @@ nav = [
     { "0076. The red-team asks two questions: what a model follows, and what the code lets out" = "adr/0076-the-red-team-asks-two-questions-what-a-model-follows-and-what-the-code-lets-out.md" },
     { "0077. A Telegram chat is a guest whose messages are fetched by the API's process" = "adr/0077-a-telegram-chat-is-a-guest-whose-messages-are-fetched-by-the-apis-process.md" },
     { "0078. An answer's Markdown is drawn as rich HTML that Actio writes" = "adr/0078-an-answers-markdown-is-drawn-as-rich-html-that-actio-writes.md" },
+    { "0079. A Telegram answer is shown while it is written, and its Stop stops it" = "adr/0079-a-telegram-answer-is-shown-while-it-is-written-and-its-stop-stops-it.md" },
     { "Template" = "adr/0000-template.md" },
   ] },
 ]
