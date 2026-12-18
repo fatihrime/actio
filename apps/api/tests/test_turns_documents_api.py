@@ -1127,6 +1127,28 @@ async def test_a_pages_turn_is_never_searched_in_the_installations_knowledge_bas
     assert embedding.asked == [[CHAIN]]
 
 
+async def test_a_pages_turn_is_told_what_it_was_whomever_the_installations_channels_answer_for(
+    guest: Any, lineup: Any, db: AsyncSession, settings: Settings, clock: Any
+) -> None:
+    """The name is a channel's chat's (ADR 0081): a page's turn, with a document's passages
+    and without, is told the page's instructions, to the character, nothing of the
+    chat's."""
+    model = lineup.add("standard", TextDelta("An answer."), DONE)
+    named = settings.model_copy(update={"channels_answer_for": "Velora Cycles"})
+    browser, me = await guest(on=named)
+    tyres = await a_document(db, me, *TYRES, name="tyres.md")
+
+    without = await Chat(browser).ask(CHAIN)
+    with_passages = await Chat(browser).ask(CHAIN, documents=[tyres])
+
+    assert without.status_code == with_passages.status_code == 200
+    first, second = model.requests
+    assert first.messages[0] == System(context.instructions(clock.now))
+    assert second.messages[0] == System(context.instructions(clock.now, passages=True))
+    for request in model.requests:
+        assert "Velora Cycles" not in request.messages[0].content
+
+
 async def test_a_name_and_a_heading_cant_end_the_opening_line(
     guest: Any, lineup: Any, db: AsyncSession
 ) -> None:

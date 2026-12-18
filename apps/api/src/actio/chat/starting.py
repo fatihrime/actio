@@ -333,6 +333,7 @@ async def begin(
     new_id: Callable[[], uuid.UUID],
     with_title: bool = True,
     knowledge: bool = False,
+    chat: context.Chat | None = None,
 ) -> Started:
     """Begin a turn of `account`'s in the conversation `conversation_id`, which answers
     `question`, a new one or one answered again, by the model called `model`, or the
@@ -347,7 +348,9 @@ async def begin(
     one; a channel's chat has no list of conversations to show it in, and asks none.
     `knowledge`: the turn's documents are its branch's and the installation's knowledge
     base's `ready` ones (`base.searched`, ADR 0080), searched together, with no outline
-    of the knowledge base's: a channel's turn, never a page's.
+    of the knowledge base's: a channel's turn, never a page's. `chat`: the turn is a
+    channel's chat's, and its model is told so (`context.CHAT`, `CHAT_PASSAGES`, ADR
+    0081); a page's turn never.
 
     Nothing of the turn is committed: its caller commits it, and gives `reserved` back
     when it can't. The one commit here ends the session's first transaction, of reads
@@ -412,7 +415,7 @@ async def begin(
     # Where each passage its model is shown came from, on the turn's row, said from the
     # stream's first chunk on (ADR 0059).
     turns.show(begun.turn, found)
-    messages = context.for_model(begun.history, now=now, found=found, outlines=outlines)
+    messages = context.for_model(begun.history, now=now, found=found, outlines=outlines, chat=chat)
     # Actio's guess at the prompt: what the credits are held by, what each model's room
     # is held against, and what a request is first counted as in a model's budget.
     tokens = prompt_tokens(messages)
@@ -421,7 +424,9 @@ async def begin(
     # the others are asked as without them. Where the chain has both, the guess is the
     # larger of the two readings.
     offering = tools and bool(toolbox) and not found
-    told_of_tools = context.for_model(begun.history, now=now, tools=True) if offering else messages
+    told_of_tools = (
+        context.for_model(begun.history, now=now, tools=True, chat=chat) if offering else messages
+    )
     if offering and any(status.tools for _, status in chain.ready):
         tokens = max(tokens, prompt_tokens(told_of_tools, toolbox.specs))
     # What the providers' plans have left for the request, for each ready model that has

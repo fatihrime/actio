@@ -10,7 +10,9 @@ A text is a question, but for two commands, `/start`, which is greeted, and `/ne
 lets go of the chat's conversation; neither asks a model. A question is counted against
 its guest's pace, as the page's are (`TURNS_USER`), and begun as the page's are, through
 `actio.chat.starting`: the default model, no thinking, no tools, and no title, and
-answered from the installation's knowledge base, where it has one (ADR 0080). Its parent
+answered from the installation's knowledge base, where it has one (ADR 0080). Its model
+is told that it is the AI assistant of whom the installation answers for, and what the
+knowledge base's passages are, in a chat's words (`context.Chat`, ADR 0081). Its parent
 is the answer its chat's conversation ends at. It runs in the app's `TurnRunner`, so that
 a stop halts it and the shutdown waits for it, and nothing of it goes to the stream of
 events the page reads along with: nobody follows it there. While it runs, the channel
@@ -66,7 +68,7 @@ from actio.catalog import Catalog
 from actio.channels import drawing, inbox
 from actio.channels.inbox import Waiting
 from actio.channels.models import Channel
-from actio.chat import answering, starting, tree, turns
+from actio.chat import answering, context, starting, tree, turns
 from actio.chat.answering import COUNTED, EXPLANATIONS, Ended, Halt, Wrote
 from actio.chat.models import Message, Turn
 from actio.chat.parts import Part, TextPart
@@ -118,7 +120,16 @@ GREETING = (
     " question, and I'll reply. Send /new to start a new conversation. Your messages are"
     f" kept for up to {inbox.KEPT_FOR.days} days after the last one."
 )
-"""What `/start` is answered with."""
+"""What `/start` is answered with where the installation names nobody its channels
+answer for (`greeting`)."""
+
+GREETING_FOR = (
+    "Hello! I'm the AI assistant of {name}: write a question, and I'll reply. Send /new"
+    " to start a new conversation. Your messages are kept for up to"
+    f" {inbox.KEPT_FOR.days} days after the last one."
+)
+"""What `/start` is answered with where the installation names whom its channels answer
+for, the name in the place of `{name}` (`greeting`)."""
 
 NEW_CONVERSATION = "Your next message starts a new conversation."
 """What `/new` is answered with."""
@@ -282,7 +293,7 @@ _AGAIN: Literal["again"] = "again"
 
 class Replies:
     """Answers the chats of the installation's `account` on `channel`, through
-    `sender`. See the module."""
+    `sender`, as the assistant of `answers_for`, or of nobody named. See the module."""
 
     def __init__(
         self,
@@ -290,6 +301,7 @@ class Replies:
         *,
         channel: Channel,
         account: str,
+        answers_for: str | None,
         database: async_sessionmaker[AsyncSession],
         catalog: Catalog,
         usage: UsageLimits,
@@ -303,6 +315,7 @@ class Replies:
         self._sender = sender
         self._channel = channel
         self._account = account
+        self._answers_for = answers_for
         self._database = database
         self._catalog = catalog
         self._usage = usage
@@ -451,7 +464,7 @@ class Replies:
             return [UNREADABLE]
         command = _COMMAND.match(waiting.text)
         if command is not None and command[1] == "start":
-            return [GREETING]
+            return [greeting(self._answers_for)]
         if command is not None:
             async with self._database() as db:
                 await inbox.let_go(db, waiting.chat_id)
@@ -531,8 +544,10 @@ class Replies:
                     new_id=self._new_id,
                     with_title=False,
                     # Answered from the installation's knowledge base, where it has one
-                    # (ADR 0080).
+                    # (ADR 0080), as the assistant of whom the installation answers for
+                    # (ADR 0081).
                     knowledge=True,
+                    chat=context.Chat(self._answers_for),
                 )
             except turns.StillAnsweringError:
                 # A turn of a process that is gone: given up on once silent long enough.
@@ -846,6 +861,15 @@ def said_of(
     if status == "stopped":
         return [Words(words) if words else STOPPED]
     return [Words(words), BROKE_OFF]
+
+
+def greeting(answers_for: str | None) -> str:
+    """What `/start` is answered with: `GREETING_FOR` with `answers_for`, whom the
+    installation's channels answer for, in the place of `{name}`, as it is, a brace in it
+    a brace; or `GREETING`, where it names nobody."""
+    if not answers_for:
+        return GREETING
+    return GREETING_FOR.replace("{name}", answers_for)
 
 
 def words_of(texts: Iterable[str]) -> str:

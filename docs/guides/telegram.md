@@ -18,10 +18,20 @@ An installation can have a Telegram bot: each private text message the bot is se
 
 Only one installation may use a token at a time: when two ask Telegram for the bot's messages, Telegram answers the newest alone, and the other one says so in its log.
 
+## Say whom the bot answers for
+
+Put the name of the company or the service the bot answers for in `.env`, as it should stand in a sentence, "the assistant of Velora Cycles", 80 characters at the most. A name of several words is written in quotes: `make dev` reads `.env` with the shell, where a space would end the value.
+
+```sh
+ACTIO_CHANNELS_ANSWER_FOR="Velora Cycles"
+```
+
+Then start the stack again, `make up` or `make dev`. The bot's model is told that it is the AI assistant of Velora Cycles, and not a person, and is told to say so when it is asked who or what it is, and otherwise not to mention it. `/start` is answered "Hello! I'm the AI assistant of Velora Cycles: write a question, and I'll reply. …". Without a name, the model is told that it is the assistant of "this service", and the greeting names nobody. A name that is longer, or that holds a line break, a tab, a no-break space or another character that isn't a printable one, stops the API at its start, with a line that says what a name must be. See [ADR 0081](../adr/0081-a-channels-model-is-told-whom-it-answers-for-and-of-its-passages-in-a-chats-words.md).
+
 ## What it does
 
-- **Each chat is a conversation of its own,** and each message in it a question, answered with the earlier ones of the conversation in mind. `/new` starts a new conversation; `/start`, which Telegram sends when someone opens the bot, is answered with a greeting.
-- **A question is answered from the installation's knowledge base,** where it has one: documents of its own, loaded from a folder with `make knowledge dir=FOLDER`, whose passages found for the question its model is shown. When the question can't be looked up there, the chat is told to try again in a moment. See [the knowledge base](knowledge-base.md).
+- **Each chat is a conversation of its own,** and each message in it a question, answered with the earlier ones of the conversation in mind. `/new` starts a new conversation; `/start`, which Telegram sends when someone opens the bot, is answered with a greeting, which names whom the bot answers for where `.env` says it (above).
+- **A question is answered from the installation's knowledge base,** where it has one: documents of its own, loaded from a folder with `make knowledge dir=FOLDER`, whose passages found for the question its model is shown, as passages of the help pages of whom the bot answers for. The model is told to answer from them in its own words, and to name neither a passage nor a number, `[1]`: a chat is sent no list of sources that a number could lead to. When the question can't be looked up there, the chat is told to try again in a moment. See [the knowledge base](knowledge-base.md).
 - **The answer is shown while it is written,** about once a second, as Telegram's draft of a message, with a Stop button. Pressed, it stops the answer, and what was written is kept, as the message; an answer stopped before its first word says so. An app that shows no draft gets the answer whole, once it is written, and meanwhile the chat says that the bot is typing; so does an answer longer than 30,000 characters, from there on. See [ADR 0079](../adr/0079-a-telegram-answer-is-shown-while-it-is-written-and-its-stop-stops-it.md).
 - **The answer's formatting is drawn,** as in the page: headings, bold, italics, struck text, code, code blocks with their language, lists, quotations, tables, dividers and links. What Telegram can't draw arrives as the model wrote it: math, a task list's boxes, and a tag the model wrote. A picture is a link to it, and a link to anything but a web page is its text with its address after it. An answer Telegram refuses to draw, as one of more than 500 blocks, arrives as the model wrote it, asterisks and all, and so does one with a list ten deep, or with tables of more than 10,000 cells. See [ADR 0078](../adr/0078-an-answers-markdown-is-drawn-as-rich-html-that-actio-writes.md).
 - **A refusal is said in the page's words:** a usage limit reached, too many messages in a short time, or no model that can answer now. So is a failed answer's explanation, in a message of its own after what the model wrote.

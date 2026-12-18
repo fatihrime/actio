@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 import pytest
@@ -175,6 +176,61 @@ def test_there_is_no_web_search_unless_the_settings_say_where_it_is(
 def test_the_web_searchs_address_is_a_server_not_a_path_on_one(url: str) -> None:
     with pytest.raises(ValidationError, match="searxng_url"):
         Settings(searxng_url=url)
+
+
+@pytest.mark.usefixtures("stores")
+def test_the_channels_answer_for_nobody_named_unless_the_settings_name_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A name as it stands in a sentence, without the white space around it; empty, or
+    blank, is nobody (ADR 0081)."""
+    monkeypatch.delenv("ACTIO_CHANNELS_ANSWER_FOR", raising=False)  # a shell may say it
+    assert Settings().channels_answer_for is None
+
+    monkeypatch.setenv("ACTIO_CHANNELS_ANSWER_FOR", "  Velora Cycles ")
+    assert Settings().channels_answer_for == "Velora Cycles"
+
+    for blank in ("", "  "):
+        monkeypatch.setenv("ACTIO_CHANNELS_ANSWER_FOR", blank)
+        assert Settings().channels_answer_for is None
+    assert Settings(channels_answer_for="x" * 80).channels_answer_for == "x" * 80
+
+
+@pytest.mark.usefixtures("stores")
+@pytest.mark.parametrize(
+    "name",
+    ["x" * 81, "Velora\nCycles", "Velora\tCycles", "Velora\x00", "Velora\u00a0Cycles"],
+    ids=["81 characters", "a line break", "a tab", "a control character", "a no-break space"],
+)
+def test_a_name_too_long_or_not_on_one_printable_line_stops_the_process_at_startup(
+    name: str,
+) -> None:
+    with pytest.raises(ValidationError, match="channels_answer_for") as failure:
+        Settings(channels_answer_for=name)
+
+    assert [error["loc"] for error in failure.value.errors()] == [("channels_answer_for",)]
+    assert "must be a name of at most 80 characters, on one line" in str(failure.value)
+
+
+def test_whom_the_channels_answer_for_is_given_to_the_api_alone_from_env() -> None:
+    """By its bare name, passed on from .env when it is set there, as the rate limits are,
+    and to no other service; and .env.example shows it quoted, as a name of several words
+    has to be for `scripts/with-dev-env.sh`, which reads .env with the shell."""
+    root = Path(__file__).resolve().parents[3]
+    compose, example = (root / "compose.yaml").read_text(), (root / ".env.example").read_text()
+    services = compose.partition("\nservices:\n")[2].partition("\nnetworks:\n")[0]
+    blocks = re.split(r"^  ([a-z][a-z0-9_-]*):\n", services, flags=re.M)[1:]
+    given = {
+        name
+        for name, block in zip(blocks[::2], blocks[1::2], strict=True)
+        if "ACTIO_CHANNELS_ANSWER_FOR" in block
+    }
+
+    assert given == {"api"}
+    assert re.findall(r"^ *ACTIO_CHANNELS_ANSWER_FOR:.*$", compose, re.M) == [
+        "      ACTIO_CHANNELS_ANSWER_FOR:"
+    ]
+    assert '\n# ACTIO_CHANNELS_ANSWER_FOR="Velora Cycles"\n' in example
 
 
 @pytest.mark.usefixtures("stores")

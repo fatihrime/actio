@@ -163,6 +163,10 @@ services:
       # messages, and nothing else is given it. Empty there, there is no bot. See
       # docs/adr/0077-a-telegram-chat-is-a-guest-whose-messages-are-fetched-by-the-apis-process.md.
       ACTIO_TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      # Whom the bot answers for, such as "Velora Cycles": its model is told that it is
+      # their AI assistant, and its greeting names them. Passed on from .env when it is
+      # set there; left out, nobody is named. See docs/guides/telegram.md.
+      ACTIO_CHANNELS_ANSWER_FOR:
     networks: [edge, backend, models, search]
     mem_limit: 512m
     # Told to stop, the API first lets the answers that are being written come to an

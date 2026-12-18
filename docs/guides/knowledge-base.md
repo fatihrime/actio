@@ -29,7 +29,7 @@ Each runs where the API runs: while `make up` runs the stack, in the API's conta
 ## What a chat is answered from
 
 - **The `ready` documents alone.** Right after a load, the chats are answered from those that are ready already, or from none, until the worker is done: a document of 10,000 short passages, the most one has, was ready after 4.6 minutes on the development machine.
-- **The passages found for the question,** six at the most, by its words and by its meaning, the question searched together with the three before it in its chat, as in the page. They stand before the question in what its model is sent, and its model is told to answer from them, to name each passage it used by its number, to say so when they don't answer a question about their subject, and to answer in the question's language.
+- **The passages found for the question,** six at the most, by its words and by its meaning, the question searched together with the three before it in its chat, as in the page. They stand before the question in what its model is sent, as passages of the help pages of whom the bot answers for ([`ACTIO_CHANNELS_ANSWER_FOR`](telegram.md#say-whom-the-bot-answers-for)), and its model is told to answer from them in its own words, never mentioning a passage or its number, since the person can't see them, to say that it doesn't have that information when they don't answer a question about their subject, and to answer in the question's language. See [ADR 0081](../adr/0081-a-channels-model-is-told-whom-it-answers-for-and-of-its-passages-in-a-chats-words.md).
 - **When the question can't be looked up,** the model that embeds being away or too slow, the chat is told "What you asked can't be looked up right now. Try again in a moment.", and the question isn't answered without the knowledge base. Should the models file name no model that embeds once documents are loaded, the chat is told that this installation can't answer from documents.
 - **The page's chat never is:** a conversation in the page is answered from the documents its own questions brought, and from none of the knowledge base's.
 
@@ -41,8 +41,9 @@ No account sees the knowledge base: no list of documents in the page shows it, a
 
 ## What it doesn't do yet
 
-- **say who the bot is,** or hand a chat to a person who asks for one;
-- **send its sources:** the numbers an answer names its passages by, `[1]`, lead to nothing in a Telegram chat;
+- **hand a chat to a person** who asks for one;
+- **send its sources:** the model is told to name no passage and no number, and nothing says which page an answer came from;
+- **call its documents anything but help pages:** a chat's model is told they are help pages, whatever they are;
 - **load only what changed:** every load reads and embeds every file again;
 - **hold more than one knowledge base:** one for the whole installation, never one for a single bot or channel;
 - **bound its size by passages:** nothing but the 100 files and their 100 MB does, and a question is compared with every passage of them;

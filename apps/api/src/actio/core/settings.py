@@ -23,6 +23,11 @@ def _rate(value: object) -> object:
 # trying to read the environment variable as JSON first.
 RateSetting = Annotated[Rate, NoDecode, BeforeValidator(_rate)]
 
+ANSWERS_FOR_AT_MOST = 80
+"""The longest name ``Settings.channels_answer_for`` may be, in characters, once the white
+space around it is taken off: a company's or a service's name, which stands twice in what
+a channel's model is told, and twice more where it is shown passages."""
+
 
 class DatabaseSettings(BaseSettings):
     """The database's address, which every process reads, and each command beside the
@@ -121,6 +126,15 @@ class Settings(PlanSettings):
     empty, there is no bot. A secret: whoever has it is the bot. ``compose.yaml`` gives
     it to the API alone, from ``TELEGRAM_BOT_TOKEN`` in ``.env``."""
 
+    channels_answer_for: str | None = None
+    """Whom the installation's channels answer for, such as ``Velora Cycles``: a company's
+    or a service's name as it stands in a sentence, "the assistant of Velora Cycles". A
+    channel's model is told that it is their AI assistant, and the Telegram bot's greeting
+    names them (ADR 0081). Unset, empty or blank, nobody is named, and "this service"
+    stands in the name's place. White space around it is taken off; longer than
+    ``ANSWERS_FOR_AT_MOST``, or with a character that isn't a printable one (``str.isprintable``: a line break, a
+    tab, a no-break space), it is refused. ``compose.yaml`` gives it to the API alone, from ``.env``."""
+
     alive_file: Path | None = None
     """A file the worker touches while it works, for a health check to look at
     (``actio.core.alive``). ``compose.yaml`` sets it for the worker's container. Unset,
@@ -170,6 +184,20 @@ class Settings(PlanSettings):
     def _empty_is_none(cls, value: object) -> object:
         # `compose.yaml` passes the variable on as empty where `.env` has no token.
         return None if value == "" else value
+
+    @field_validator("channels_answer_for")
+    @classmethod
+    def _a_name_on_one_line(cls, value: str | None) -> str | None:
+        name = (value or "").strip()
+        if not name:
+            return None
+        if len(name) > ANSWERS_FOR_AT_MOST or not name.isprintable():
+            raise ValueError(
+                f"must be a name of at most {ANSWERS_FOR_AT_MOST} characters, on one line,"
+                " with no line break, tab, no-break space or other character that isn't"
+                " a printable one"
+            )
+        return name
 
     @field_validator("valkey_url")
     @classmethod

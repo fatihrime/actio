@@ -465,6 +465,7 @@ class TelegramBot:
             _Sender(client),
             channel=CHANNEL,
             account=self._account,
+            answers_for=settings.channels_answer_for,
             database=resources.database,
             catalog=catalog,
             usage=usage,

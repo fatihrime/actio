@@ -113,6 +113,7 @@ nav = [
     { "0078. An answer's Markdown is drawn as rich HTML that Actio writes" = "adr/0078-an-answers-markdown-is-drawn-as-rich-html-that-actio-writes.md" },
     { "0079. A Telegram answer is shown while it is written, and its Stop stops it" = "adr/0079-a-telegram-answer-is-shown-while-it-is-written-and-its-stop-stops-it.md" },
     { "0080. An installation's knowledge base is documents of no account, which a channel's chats are answered from" = "adr/0080-an-installations-knowledge-base-is-documents-of-no-account-which-a-channels-chats-are-answered-from.md" },
+    { "0081. A channel's model is told whom it answers for, and of its passages in a chat's words" = "adr/0081-a-channels-model-is-told-whom-it-answers-for-and-of-its-passages-in-a-chats-words.md" },
     { "Template" = "adr/0000-template.md" },
   ] },
 ]

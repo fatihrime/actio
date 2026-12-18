@@ -1,7 +1,8 @@
 """A channel's parts that need no channel: an answer cut into the parts a channel takes,
-what a turn that ended is answered with, the number of an answer's drafts, and the inbox,
-against a real Postgres, with the guest a chat is and the guests' sweep. The whole of it,
-through the app and a stand-in for Telegram, is in `test_channels_api.py`."""
+what a turn that ended is answered with, the greeting, the number of an answer's drafts,
+and the inbox, against a real Postgres, with the guest a chat is and the guests' sweep.
+The whole of it, through the app and a stand-in for Telegram, is in
+`test_channels_api.py`."""
 
 import asyncio
 import uuid
@@ -19,12 +20,15 @@ from actio.channels.inbox import KEPT_FOR, Incoming, TooManyNewError
 from actio.channels.models import ChannelChat, ChannelMessage
 from actio.channels.replies import (
     BROKE_OFF,
+    GREETING,
+    GREETING_FOR,
     NO_WORDS,
     START_ANEW,
     STOPPED,
     Words,
     cut,
     draft_number,
+    greeting,
     said_of,
     units,
 )
@@ -135,6 +139,19 @@ def test_a_stopped_turn_is_answered_with_what_it_wrote_alone() -> None:
     assert said_of("stopped", None, None, thought) == [STOPPED]
     assert said_of("stopped", None, None, []) == [STOPPED]
     assert STOPPED == "Stopped before anything was written."
+
+
+def test_the_greeting_names_whom_the_installation_answers_for_and_otherwise_is_as_it_was() -> None:
+    """With a name, as it is written, braces and all, the days a chat is kept put in once
+    (ADR 0081); without one, `GREETING`."""
+    assert greeting("Velora Cycles") == (
+        "Hello! I'm the AI assistant of Velora Cycles: write a question, and I'll reply. Send"
+        " /new to start a new conversation. Your messages are kept for up to 30 days after"
+        " the last one."
+    )
+    assert greeting("A{b}c {name}") == GREETING_FOR.replace("{name}", "A{b}c {name}")
+    assert "{name}" in GREETING_FOR
+    assert greeting(None) == greeting("") == GREETING
 
 
 @given(message_id=st.uuids())

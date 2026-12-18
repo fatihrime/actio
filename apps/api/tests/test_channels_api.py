@@ -113,8 +113,21 @@ def stand_in() -> StandIn:
 
 @pytest.fixture
 def with_bot(settings: Settings) -> Settings:
-    """The test's settings, with a bot's made-up token."""
-    return settings.model_copy(update={"telegram_bot_token": SecretStr(TOKEN)})
+    """The test's settings, with a bot's made-up token, answering for nobody named,
+    whatever the shell says."""
+    return settings.model_copy(
+        update={"telegram_bot_token": SecretStr(TOKEN), "channels_answer_for": None}
+    )
+
+
+def answering_for(with_bot: Settings, name: str) -> Settings:
+    """The settings of a bot that answers for `name`."""
+    return with_bot.model_copy(update={"channels_answer_for": name})
+
+
+def chat_passages(name: str) -> str:
+    """The paragraph a chat's model shown passages is told last, with `name`."""
+    return context.CHAT_PASSAGES.replace("{name}", name)
 
 
 @pytest.fixture(autouse=True)
@@ -258,6 +271,27 @@ async def test_a_chats_second_message_is_answered_with_the_first_in_its_history(
         Assistant("A saddle."),
         Asked("And another?"),
     ]
+
+
+@pytest.mark.parametrize("name", [None, "Velora Cycles"], ids=["nobody named", "a name"])
+async def test_a_chats_model_is_told_it_is_the_assistant_of_whom_the_installation_answers_for(
+    bot: Any, stand_in: StandIn, lineup: Any, with_bot: Settings, clock: Any, name: str | None
+) -> None:
+    """In the place of the page's first sentence (ADR 0081), the rest as a page's turn's:
+    the settings' name, or "this service" where they name nobody."""
+    model = lineup.add("standard", TextDelta("Velora's assistant."), DONE)
+    await bot(settings=with_bot.model_copy(update={"channels_answer_for": name}))
+    stand_in.message(ADA, "Who are you?")
+
+    await until(lambda: len(stand_in.drawn(ADA)) == 1)
+
+    [request] = model.requests
+    assert request.messages == [
+        System(context.instructions(clock.now, chat=context.Chat(name))),
+        Asked("Who are you?"),
+    ]
+    assert context.HELPFUL not in request.messages[0].content
+    assert (name or context.NOBODY) in request.messages[0].content
 
 
 class ByQuestion:
@@ -489,6 +523,22 @@ async def test_start_greets_and_new_starts_a_new_conversation_and_neither_asks_a
     assert "/new" in GREETING
 
 
+async def test_start_greets_as_the_assistant_of_whom_the_installation_answers_for(
+    bot: Any, stand_in: StandIn, lineup: Any, with_bot: Settings
+) -> None:
+    """With a name in the settings, the greeting names it (ADR 0081), plain, and asks no
+    model; without one it is `GREETING`, above."""
+    model = lineup.add("standard", TextDelta("Never."), DONE)
+    await bot(settings=answering_for(with_bot, "Velora Cycles"))
+    stand_in.message(ADA, "/start")
+
+    await until(lambda: len(stand_in.messages(ADA)) == 1)
+
+    assert stand_in.messages(ADA) == [("text", replies.greeting("Velora Cycles"))]
+    assert replies.greeting("Velora Cycles") != GREETING
+    assert model.requests == []
+
+
 async def test_a_photo_is_answered_that_only_text_can_be_read(
     bot: Any, stand_in: StandIn, lineup: Any
 ) -> None:
@@ -654,9 +704,10 @@ async def test_a_question_is_shown_the_passages_of_the_knowledge_base_found_for_
     """A `ready` document of no account, the installation's (ADR 0080): the question is
     embedded, searched there as a turn with documents is, and its model shown the
     passages found in the question's message, as blocks before its words, told
-    `PASSAGES` as its instructions' last paragraph, and shown no outline; the turn's row
-    says the passages shown; and the answer is sent as ever. No line of the log, at any
-    level, holds a word of the question, of a passage or of the document's name."""
+    `CHAT_PASSAGES` as its instructions' last paragraph (ADR 0081), and shown no outline;
+    the turn's row says the passages shown; and the answer is sent as ever. No line of
+    the log, at any level, holds a word of the question, of a passage or of the
+    document's name."""
     model = lineup.add("standard", TextDelta("Oil it monthly."), DONE)
     care = await a_document(db, None, *HANDBOOK, name=CARE)
     found = await found_for_question(db, [care], CHAIN)
@@ -667,8 +718,9 @@ async def test_a_question_is_shown_the_passages_of_the_knowledge_base_found_for_
     await settled(db)
 
     [request] = model.requests
-    assert request.messages[0] == System(context.instructions(clock.now, passages=True))
-    assert request.messages[0].content.endswith(f"\n\n{context.PASSAGES}")
+    told = context.instructions(clock.now, passages=True, chat=context.Chat())
+    assert request.messages[0] == System(told)
+    assert request.messages[0].content.endswith(f"\n\n{chat_passages(context.NOBODY)}")
     assert last_said(request) == f"{context.shown(found)}\n\n{CHAIN}"
     assert [passage.heading for passage in found] == ["Chain care", "Saddle"]
     assert "<outline" not in last_said(request)
@@ -677,6 +729,34 @@ async def test_a_question_is_shown_the_passages_of_the_knowledge_base_found_for_
     assert stand_in.htmls(ADA) == ["<p>Oil it monthly.</p>"]
     for word in (CHAIN, "How often", "lubricant", "newton", CARE, "velora-care"):
         assert word not in caplog.text, word
+
+
+async def test_a_question_shown_passages_is_told_they_are_the_help_pages_of_whom_it_answers_for(
+    bot: Any,
+    stand_in: StandIn,
+    lineup: Any,
+    db: AsyncSession,
+    embedding: Embedding,
+    with_bot: Settings,
+    clock: Any,
+) -> None:
+    """The chat's instructions with the settings' name, in both places (ADR 0081), and
+    nothing of the page's paragraph; the question's message still the blocks, then the
+    question."""
+    model = lineup.add("standard", TextDelta("Oil it monthly."), DONE)
+    care = await a_document(db, None, *HANDBOOK, name=CARE)
+    found = await found_for_question(db, [care], CHAIN)
+    await bot(settings=answering_for(with_bot, "Velora Cycles"), embedder=embedding)
+
+    stand_in.message(ADA, CHAIN)
+    await until(lambda: len(stand_in.drawn(ADA)) == 1)
+
+    [request] = model.requests
+    told = context.instructions(clock.now, passages=True, chat=context.Chat("Velora Cycles"))
+    assert request.messages[0] == System(told)
+    assert request.messages[0].content.endswith(f"\n\n{chat_passages('Velora Cycles')}")
+    assert context.PASSAGES not in request.messages[0].content
+    assert last_said(request) == f"{context.shown(found)}\n\n{CHAIN}"
 
 
 async def test_a_chats_second_question_is_searched_with_the_first_too(
@@ -724,8 +804,8 @@ async def test_without_a_ready_document_a_question_is_asked_as_ever_and_nothing_
     clock: Any,
     held: str,
 ) -> None:
-    """A knowledge base that holds nothing, or nothing `ready`: the request is today's,
-    to the character, and the turn's row shows nothing."""
+    """A knowledge base that holds nothing, or nothing `ready`: the request is a chat's
+    without passages, to the character, and the turn's row shows nothing."""
     model = lineup.add("standard", TextDelta("A saddle."), DONE)
     if held == "none ready":
         await a_document(db, None, *HANDBOOK, name=CARE, state="waiting")
@@ -736,7 +816,8 @@ async def test_without_a_ready_document_a_question_is_asked_as_ever_and_nothing_
     await settled(db)
 
     [request] = model.requests
-    assert request.messages == [System(context.instructions(clock.now)), Asked(CHAIN)]
+    told = context.instructions(clock.now, chat=context.Chat())
+    assert request.messages == [System(told), Asked(CHAIN)]
     assert embedding.asked == []
     assert await shown_on_its_row(db) == [None]
 
@@ -847,7 +928,8 @@ async def test_the_knowledge_base_replaced_while_a_question_is_embedded_shows_no
     await settled(db)
 
     [request] = model.requests
-    assert request.messages == [System(context.instructions(clock.now)), Asked(CHAIN)]
+    told = context.instructions(clock.now, chat=context.Chat())
+    assert request.messages == [System(told), Asked(CHAIN)]
     assert replacing.asked == [[CHAIN]]
     assert stand_in.htmls(ADA) == ["<p>Monthly.</p>"]
     assert await statuses(db) == ["completed"]
@@ -1855,22 +1937,25 @@ async def test_a_question_asked_again_at_the_next_start_is_searched_in_the_knowl
     lineup: Any,
     db: AsyncSession,
     embedding: Embedding,
+    clock: Any,
 ) -> None:
     """A question that is there already, answered once more (`starting.AnswerAgain`):
     embedded and shown the knowledge base's passages as it was the first time (ADR
-    0080), never refused for having no documents of its own."""
+    0080), never refused for having no documents of its own, and told as a chat's what
+    the installation answers for and what the passages are (ADR 0081)."""
     hold = asyncio.Event()
     model = lineup.add("standard", TextDelta("Oil it"), hold, TextDelta(" monthly."), DONE)
     care = await a_document(db, None, *HANDBOOK, name=CARE)
     found = await found_for_question(db, [care], CHAIN)
     catalog = lineup.catalog(embedder=embedding)
-    async with open_app(with_bot, catalog=catalog, telegram=client_of(stand_in)):
+    velora = answering_for(with_bot, "Velora Cycles")
+    async with open_app(velora, catalog=catalog, telegram=client_of(stand_in)):
         stand_in.message(ADA, CHAIN)
         await asyncio.wait_for(model.waiting.wait(), PATIENCE_S)
     assert await waiting(db) == 1
     hold.set()
 
-    async with open_app(with_bot, catalog=catalog, telegram=client_of(stand_in)):
+    async with open_app(velora, catalog=catalog, telegram=client_of(stand_in)):
         await until(lambda: len(stand_in.drawn(ADA)) == 1)
 
     assert stand_in.htmls(ADA) == ["<p>Oil it monthly.</p>"]
@@ -1878,6 +1963,8 @@ async def test_a_question_asked_again_at_the_next_start_is_searched_in_the_knowl
     assert embedding.asked == [[CHAIN], [CHAIN]]
     first, again = model.requests
     assert last_said(again) == last_said(first) == f"{context.shown(found)}\n\n{CHAIN}"
+    told = context.instructions(clock.now, passages=True, chat=context.Chat("Velora Cycles"))
+    assert again.messages[0] == first.messages[0] == System(told)
     assert await shown_on_its_row(db) == [recorded_of(found), recorded_of(found)]
 
 
