@@ -99,3 +99,64 @@ Measured on 2026-12-18, on the tree as committed, none of it against Meta's own 
 - **the server before the route:** uvicorn 0.54.0, with either of its parsers, refuses a `Content-Length` of more than 20 digits itself, 400, so that the route's reading of that header never meets one Python can't make a number of;
 - **what nothing may make raise:** `read`, the kinds of a failure, the verification and the signature's check, each at 30,000 made-up examples beside the suite's own, raised nothing; a delivery of 10,000 messages was read in 9 ms, and a signature's header of a million characters refused in under a hundredth of one;
 - **the checks' own worth:** of 105 mistakes planted in a copy of the tree, one at a time, the tests caught 99 at first. The six they let through, a message's id of any length or with a line's end in it, a text read of a picture that carried one, the shared lines under another logger's name, the table model's own check, and the number not told of the stop signal, each got a test, and were caught then.
+
+## Revisions
+
+### 2026-12-20: a chat is the phone number where Meta gives one, and what a delivery passes over is counted in the log
+
+**A chat is known, and sent to, by the person's phone number where a delivery has one, and by their business-scoped user id where it hasn't; and a delivery whose messages are passed over says so in the log, in counts alone.** Meta's own service was met for the first time on 2026-12-20, with the maintainer's own test number: it refused a text sent to the user id, and took the same text sent to the phone number.
+
+#### What no longer holds
+
+- Under "Decision", of **What is read of a delivery**, "`from_user_id` where it is a string, else `from`": it is `from` where it is a string, else `from_user_id`. Of **The chat**, "its id there the person's business-scoped user id, or their phone number where Meta gives none", and "Where Meta gives the user id, the phone number it gives too is stored nowhere": it is the other way round.
+- Under "Decision", of **What is read of a delivery**, what is passed over is still kept nowhere and answered by nothing, and is now counted in the log.
+- Under "Consequences", "Meta's forms and codes are read in its documentation, and nothing of them was tried", and under "What it leaves", "nothing was measured against Meta": what is under "Measured" below was seen.
+- Under "Measured", "Nothing was measured against Meta"; and of the run through a real server, "the chat named by the user id, and no row of the database held the phone number the delivery also gave": the other way round now.
+
+#### Why now
+
+Nothing could be tried on 2026-12-18: Meta refused the maintainer's access token (under "Measured" above). Meta took it again on 2026-12-20, and the first real deliveries came that day. They showed two things this record hadn't foreseen. A test number, where every installation starts, writes only to the numbers on its list of recipients, which knows phone numbers: it refused each text sent to a user id as `recipient`, the API's own three answers among them, each message settled and its answer lost. And one delivery, shortly after the WhatsApp account was subscribed to the app, was answered 200 and left no line in the log, so that what it held can't be known: a delivery whose messages are passed over said nothing of them.
+
+#### Options considered
+
+What the choice had to fit, beside what was seen (under "Measured" below), as read in Meta's documentation on 2026-12-18 (`business-scoped-user-ids`, `webhooks/reference/messages`): `from_user_id` is always included; `from` is included always for a person without a username, and for one with a username if the phone number is available, which it is for 30 days after a message to or from the number, or while the person is in the account's contact book; a user id is made anew when a person changes their number; and where a send has both `to` and `recipient`, `to` wins.
+
+1. **The user id as the key, sent to as `recipient`** (this record as it stood): a test number refuses it, code 131030, and a test number is where every installation starts.
+2. **The user id as the key, and the phone number kept beside it to send to:** a column and a migration on tables both channels share, for one channel; it stores the phone number too; and it buys little, since Meta makes a new user id when a person changes their number, and sends the number for 30 days after a message, which is as long as a chat is kept.
+3. **The phone number where there is one, else the user id** (chosen): no table changes, and the id a chat is kept under is the one a send is taken with.
+
+#### Decision
+
+- **The chat's id** (`whatsapp.read`): `from`, the phone number, where it is a string, else `from_user_id`, the user id, where it is one, either taken only in the form it was taken in before, 1 to 200 of `[A-Za-z0-9.+_-]`. A `from` that is a string not of that form passes the message over, and is never taken by the user id instead, as a user id of another form was never taken by the phone number before. A text goes by the rule it went by: to an id with a period, a user id, as `recipient` with no `to`, and to any other as `to` with no `recipient`. No table, migration, route or setting changed.
+- **Its price:** where Meta gives both, the phone number is now stored, as the chat's id (`channel_chats.external_id`), and the user id nowhere; it is deleted with the guest, 30 days after the chat's last message, and stays out of every line of the log. A chat made under the old key isn't found again, so the person's next message makes a new chat, a new guest: no released version has the channel. And a person whose number stops coming, or starts coming, between two messages is a second chat.
+- **What is passed over is counted** (`whatsapp.Delivery`): `for_another_number`, the messages of a change of the `messages` field for another number than the installation's, or whose metadata can't be read, and `passed_over`, the number's own that `read` passes over, a group's, one of a type no person waits to have answered, and one without a sender's id or an id of its own that can be taken, so that every message object of such a change is read or counted, once. `take_in` says each that isn't zero in one line, after the delivery is read: the first at `warning`, which names the number's variable, `ACTIO_WHATSAPP_PHONE_NUMBER_ID`, since with a wrong id there every delivery is passed over, no send is ever tried, and nothing said so; the second at `info`. Each holds its count and words of Actio's alone: never an id, a phone number, a type as Meta wrote it, or anything else of the payload. A delivery of statuses alone, and one whose every message is kept, says neither. `read` stays pure, and raises nothing.
+
+#### What it leaves
+
+- **no reply was seen on a phone:** the texts the test number took failed later, by a status, the account locked for sending until Meta has verified a business, which is not Actio's to change;
+- **whether a number that is no test number takes a user id as `recipient`** wasn't seen: a person with a user id alone is still sent to so;
+- **the signature of a delivery with a character outside ASCII** wasn't seen: none held one, so that the signature is of the escaped bytes is still as read;
+- **a chat made under the old key** isn't found again: its person's next message is a new chat, with a new guest, and the old one is swept with its guest;
+- **an app subscribed for several numbers is warned at each delivery for another of them,** in words that speak of a wrong setting, though nothing is wrong there: Actio answers one number, and can't tell another number's delivery from its own under a wrong id;
+- **a delivery of statuses alone for another number says nothing still:** the counts are of messages.
+
+#### How to reverse it
+
+In `whatsapp._incoming`, take `from_user_id` first and `from` after it, as before: the chats made under a phone number are then not found again, as the old ones aren't now. The counts are `for_another_number` and `passed_over` of `Delivery`, with their two lines in `WhatsAppNumber.take_in`; and with them go the docstrings and the rule in `conventions/api/channels.md` that say so, and the tests that hold them.
+
+#### Measured
+
+On 2026-12-20, from the recorded deliveries, the probe's output and the API's own log. Times are UTC. The account is the maintainer's own test number, Graph API `v27.0`.
+
+- **A delivery's form is as the documentation says.** Three texts of one person were delivered: `object`, `entry[].changes[]` with `field: "messages"`, `metadata.phone_number_id`, `contacts[]` with `wa_id` and `user_id`, and each message with both `from`, the phone number, 12 digits, and `from_user_id`, two capitals, a period and 16 digits, an `id` of 62 characters, `timestamp`, `type: "text"`, `text.body`.
+- **The signature fits real deliveries:** five deliveries of Meta's were taken (200), each with `X-Hub-Signature-256`, and each also with `X-Hub-Signature`, the SHA-1 one, beside it. None held a character outside ASCII: whether the signature is of escaped bytes is still not seen.
+- **The same text sent both ways by a probe, one after the other:** with `to`, the phone number: 200, accepted; with `recipient`, the user id: 400, code 131030, `OAuthException`, "Recipient phone number not in allowed list". The API's own three answers, sent to the user id as `recipient`, were refused the same way (`Meta refused a text (code 131030)`, three lines): each message settled, its answer lost. A test number writes only to the numbers on its list of recipients, and that list knows phone numbers.
+- **The texts accepted with `to` failed later, by a status:** `statuses[]` with `status: "failed"`, `recipient_id`, the phone number, and `errors[0].code` 131031, the account locked. The log's line was `a message wasn't delivered (code 131031)`, twice. No reply was ever seen on a phone: the account may not send until Meta has verified a business, which is not Actio's to change.
+- **The read receipt with the typing indicator works:** the person's ticks went blue and the indicator showed.
+- **Meta's verification of the address passed** (12:08:20), and delivered nothing: the WhatsApp account had to be subscribed to the app by a call of its own (`POST /{account}/subscribed_apps`, 12:39). The first three messages, written at 12:41:00, 12:46:17 and 12:46:51, arrived together at 12:48:00 to 12:48:03.
+- **One delivery shortly after the subscription was answered 200 and left no line in the log:** what it held is not known.
+
+On the tree as committed, none of it against Meta:
+
+- **through a real server,** a throwaway stack of the end-to-end stack's shape with the channel on and made-up settings: a signed text of a made-up person with both ids, then one of the same person with the phone number alone, were one chat, named by the phone number, and no chat's id held the user id; a text of a person with a user id alone was a second chat, named by it. A delivery of two texts for another number left one line at `warning`, with the count and the variable's name, and one of a reaction, a group's text and a text whose phone number held a space one line at `info`, with the count, three; a delivery of statuses alone left none. No line of the log held a made-up id, number, text or type;
+- **the checks' own worth:** of 30 mistakes planted in a copy of the tree, one at a time, in who a chat is, how a text is addressed, what is counted and what the two lines say, the tests caught all 30. The old order of the two ids, planted again with the app's tests alone, failed 20 of those tests, the one that looks for the user id in every row of the database among them.

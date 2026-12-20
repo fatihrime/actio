@@ -90,6 +90,10 @@ pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated")]
 BOB = "TR.88112233445566778899"
 """Another person's made-up business-scoped user id."""
 
+FROM_BOB: dict[str, Any] = {"user_id": BOB, "phone": None}
+"""Bob's ids, as his messages hold them: he keeps his number to himself, so his chat is
+his user id, and a text to him goes as `recipient`."""
+
 CHALLENGE = "challenge-7351-of-the-stand-in"
 """What Meta's verification sends, made up: in no line of the log."""
 
@@ -192,6 +196,23 @@ def lines_of(caplog: pytest.LogCaptureFixture, level: int) -> list[str]:
         for record in caplog.records
         if record.name == whatsapp.__name__ and record.levelno == level
     ]
+
+
+def for_another_number(count: int) -> str:
+    """The channel's line of a delivery's `count` messages for another number."""
+    return (
+        f"whatsapp: {count} of a delivery's messages weren't for the number whose id is in"
+        " ACTIO_WHATSAPP_PHONE_NUMBER_ID: they were passed over, as every message is while"
+        " that setting is wrong"
+    )
+
+
+def passed_over(count: int) -> str:
+    """The channel's line of a delivery's `count` messages of the number's passed over."""
+    return (
+        f"whatsapp: {count} of a delivery's messages were passed over: a group's, one no"
+        " person waits to have answered, or one without an id that can be taken"
+    )
 
 
 async def held_anywhere(db: AsyncSession, said: str) -> list[str]:
@@ -498,15 +519,17 @@ async def test_a_signed_body_that_isnt_a_json_object_is_answered_200_with_a_line
 # --- A text answered ----------------------------------------------------------------
 
 
-async def test_a_text_from_a_person_with_a_user_id_is_answered_to_it_as_the_model_wrote_it(
+async def test_a_text_from_a_person_with_both_ids_is_answered_to_the_phone_number_as_written(
     number: Any, meta: StandIn, lineup: Any, db: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Kept before the answer, an empty JSON object; asked as a question in the page is,
     of a guest of its own; marked read with the typing indicator by its id while the
     model writes; and answered with one text, the model's Markdown as it wrote it, with no
-    preview of its link, to its user id as `recipient` and no `to`: nothing drawn, its
-    Markdown not even read, and no draft asked for. The chat is keyed by the user id, and
-    the phone number the delivery held too is in no row."""
+    preview of its link, to the phone number as `to` and no `recipient`, which a test
+    number takes, where it refused the user id as `recipient` (ADR 0083, revision of
+    2026-12-20): nothing drawn, its Markdown not even read, and no draft asked for. The
+    chat is keyed by the phone number, and the user id the delivery held too is in no
+    row."""
     asked: list[str] = []
 
     def drawn(*args: Any) -> Any:
@@ -543,7 +566,7 @@ async def test_a_text_from_a_person_with_a_user_id_is_answered_to_it_as_the_mode
         {
             "messaging_product": "whatsapp",
             "recipient_type": "individual",
-            "recipient": USER,
+            "to": PHONE,
             "type": "text",
             "text": {"preview_url": False, "body": "A **saddle**, see https://example.org"},
         },
@@ -552,14 +575,14 @@ async def test_a_text_from_a_person_with_a_user_id_is_answered_to_it_as_the_mode
     assert history(request) == [Asked("Name a bike part.")]
     chat = await db.scalar(select(ChannelChat))
     assert chat is not None
-    assert (chat.channel, chat.account, chat.external_id) == ("whatsapp", NUMBER, USER)
+    assert (chat.channel, chat.account, chat.external_id) == ("whatsapp", NUMBER, PHONE)
     guest = await db.scalar(select(User).where(User.id == chat.user_id))
     assert guest is not None
     assert guest.is_guest
     assert await statuses(db) == ["completed"]
     assert asked == []
-    assert await held_anywhere(db, PHONE) == []
-    assert await held_anywhere(db, USER) == ["channel_chats"]
+    assert await held_anywhere(db, USER) == []
+    assert await held_anywhere(db, PHONE) == ["channel_chats"]
 
 
 @pytest.mark.parametrize("ascii_only", [True, False], ids=["escaped", "as it is"])
@@ -580,7 +603,7 @@ async def test_a_delivery_is_checked_on_its_bytes_as_they_came_escaped_or_not(
     await settled(db)
 
     assert answered.status_code == 200
-    assert meta.texts(USER) == ["Evet, kırmızısı var."]
+    assert meta.texts(PHONE) == ["Evet, kırmızısı var."]
 
 
 async def test_a_text_from_a_person_with_a_phone_number_alone_is_answered_to_it(
@@ -607,6 +630,56 @@ async def test_a_text_from_a_person_with_a_phone_number_alone_is_answered_to_it(
     assert await db.scalar(select(ChannelChat.external_id)) == PHONE
 
 
+async def test_a_text_from_a_person_with_a_user_id_alone_is_answered_to_it(
+    number: Any, meta: StandIn, lineup: Any, db: AsyncSession
+) -> None:
+    """As `recipient`, with no `to`, as for a person with a username who keeps their
+    number to themselves: the chat is keyed by the user id."""
+    lineup.add("standard", TextDelta("A saddle."), DONE)
+    browser = await number()
+
+    await deliver(
+        browser, delivery(text_message("Name a bike part.", message_id="wamid.one", phone=None))
+    )
+    await until(lambda: len(meta.texts()) == 1)
+    await settled(db)
+
+    [sent] = [payload for payload in meta.asked if payload.get("type") == "text"]
+    assert sent == {
+        "messaging_product": "whatsapp",
+        "recipient_type": "individual",
+        "recipient": USER,
+        "type": "text",
+        "text": {"preview_url": False, "body": "A saddle."},
+    }
+    assert await db.scalar(select(ChannelChat.external_id)) == USER
+
+
+@pytest.mark.parametrize("second", ["both ids", "the phone number alone"])
+async def test_two_deliveries_of_one_person_are_one_chat(
+    number: Any, meta: StandIn, lineup: Any, db: AsyncSession, second: str
+) -> None:
+    """The second with both ids again, or with the phone number alone: one chat, kept
+    under the phone number, one guest and one conversation, and both answered to it."""
+    model = lineup.add("standard", TextDelta("A saddle."), DONE)
+    browser = await number()
+
+    await deliver(browser, delivery(text_message("Name a bike part.", message_id="wamid.1")))
+    await until(lambda: len(meta.texts()) == 1)
+    user_id = USER if second == "both ids" else None
+    await deliver(
+        browser,
+        delivery(text_message("And another?", message_id="wamid.2", user_id=user_id)),
+    )
+    await until(lambda: len(meta.texts()) == 2)
+    await settled(db)
+
+    assert meta.texts(PHONE) == ["A saddle.", "A saddle."]
+    assert list(await db.scalars(select(ChannelChat.external_id))) == [PHONE]
+    assert [await rows(db, table) for table in (User, Conversation)] == [1, 1]
+    assert history(model.requests[-1])[0] == Asked("Name a bike part.")
+
+
 async def test_an_answer_longer_than_a_message_takes_is_sent_as_its_texts_cut(
     number: Any, meta: StandIn, lineup: Any, db: AsyncSession
 ) -> None:
@@ -620,7 +693,7 @@ async def test_an_answer_longer_than_a_message_takes_is_sent_as_its_texts_cut(
     await until(lambda: len(meta.texts()) == 2)
     await settled(db)
 
-    assert meta.texts(USER) == [first, second]
+    assert meta.texts(PHONE) == [first, second]
 
 
 async def test_the_typing_indicator_is_asked_again_every_twenty_seconds_while_it_writes(
@@ -670,7 +743,7 @@ async def test_a_delivery_delivered_twice_is_one_row_one_turn_one_answer(
 
     assert (first.status_code, second.status_code) == (200, 200)
     assert len(model.requests) == 1
-    assert meta.texts(USER) == ["A saddle."]
+    assert meta.texts(PHONE) == ["A saddle."]
     assert [await rows(db, table) for table in (ChannelChat, ChannelMessage, Turn)] == [1, 1, 1]
     assert lines_of(caplog, logging.ERROR) == []
 
@@ -722,7 +795,7 @@ async def test_two_messages_of_a_new_chat_delivered_at_once_are_both_kept_in_one
     await asyncio.wait({second}, timeout=0.5)
     held.set()
     answered = await asyncio.wait_for(asyncio.gather(first, second), PATIENCE_S)
-    await until(lambda: len(meta.texts(USER)) == 2)
+    await until(lambda: len(meta.texts(PHONE)) == 2)
     await settled(db)
 
     assert [response.status_code for response in answered] == [200, 200]
@@ -732,7 +805,7 @@ async def test_two_messages_of_a_new_chat_delivered_at_once_are_both_kept_in_one
         await db.scalars(select(ChannelMessage.external_id).order_by(ChannelMessage.arrival))
     )
     assert kept == ["wamid.1", "wamid.2"]
-    assert meta.texts(USER) == ["Echo: One", "Echo: Two"]
+    assert meta.texts(PHONE) == ["Echo: One", "Echo: Two"]
     assert lines_of(caplog, logging.ERROR) == []
 
 
@@ -751,18 +824,18 @@ async def test_a_refused_new_chats_notice_holds_up_no_other_delivery(
         settings=with_number.model_copy(update={"limit_guests_per_address": Rate.parse("1/hour")})
     )
     await deliver(browser, delivery(text_message("Name a bike part.", message_id="wamid.1")))
-    await until(lambda: len(meta.texts(USER)) == 1)
+    await until(lambda: len(meta.texts(PHONE)) == 1)
     slow = meta.hold(to=BOB)
 
     refused = asyncio.create_task(
-        deliver(browser, delivery(text_message("Hi", message_id="wamid.2", user_id=BOB)))
+        deliver(browser, delivery(text_message("Hi", message_id="wamid.2", **FROM_BOB)))
     )
     await until(lambda: len(meta.texts(BOB)) == 1)
     known = await asyncio.wait_for(
         deliver(browser, delivery(text_message("And another?", message_id="wamid.3"))),
         PATIENCE_S,
     )
-    await until(lambda: len(meta.texts(USER)) == 2)
+    await until(lambda: len(meta.texts(PHONE)) == 2)
 
     assert known.status_code == 200
     assert not refused.done()
@@ -786,15 +859,15 @@ async def test_a_deliverys_messages_of_two_chats_are_each_kept_in_order_and_answ
         delivery(
             text_message("hold on to this", message_id="wamid.1"),
             text_message("And then?", message_id="wamid.2"),
-            text_message("Hi", message_id="wamid.3", user_id=BOB),
+            text_message("Hi", message_id="wamid.3", **FROM_BOB),
         ),
     )
     await until(lambda: meta.texts(BOB) == ["Echo: Hi"])
-    assert meta.texts(USER) == []
+    assert meta.texts(PHONE) == []
     model.go.set()
-    await until(lambda: len(meta.texts(USER)) == 2)
+    await until(lambda: len(meta.texts(PHONE)) == 2)
 
-    assert meta.texts(USER) == ["Echo: hold on to this", "Echo: And then?"]
+    assert meta.texts(PHONE) == ["Echo: hold on to this", "Echo: And then?"]
     assert history(model.requests[-1])[0] == Asked("hold on to this")
     kept = list(
         await db.scalars(select(ChannelMessage.external_id).order_by(ChannelMessage.arrival))
@@ -802,10 +875,22 @@ async def test_a_deliverys_messages_of_two_chats_are_each_kept_in_order_and_answ
     assert kept == ["wamid.1", "wamid.2", "wamid.3"]
 
 
-@pytest.mark.parametrize("payload", list(PASSED_OVER.values()), ids=list(PASSED_OVER))
+@pytest.mark.parametrize(
+    ("payload", "elsewhere", "passed"), list(PASSED_OVER.values()), ids=list(PASSED_OVER)
+)
 async def test_what_no_person_waits_to_have_answered_is_answered_200_and_nothing_kept(
-    number: Any, meta: StandIn, lineup: Any, db: AsyncSession, payload: dict[str, Any]
+    number: Any,
+    meta: StandIn,
+    lineup: Any,
+    db: AsyncSession,
+    caplog: pytest.LogCaptureFixture,
+    payload: dict[str, Any],
+    elsewhere: int,
+    passed: int,
 ) -> None:
+    """With one line where it is a message of the `messages` field, its count: at
+    `warning` for another number's, at `info` for the number's passed over; and none for
+    another field's, another object's, or a status."""
     model = lineup.add("standard", TextDelta("Never."), DONE)
     browser = await number()
 
@@ -816,6 +901,114 @@ async def test_what_no_person_waits_to_have_answered_is_answered_200_and_nothing
     assert await rows(db, ChannelChat) == await rows(db, ChannelMessage) == 0
     assert model.requests == []
     assert meta.asked == []
+    assert lines_of(caplog, logging.WARNING) == ([for_another_number(1)] if elsewhere else [])
+    assert lines_of(caplog, logging.INFO) == ([passed_over(1)] if passed else [])
+
+
+async def test_messages_for_another_number_are_one_warning_with_their_count_and_the_variable(
+    number: Any, meta: StandIn, lineup: Any, db: AsyncSession, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Two messages of a change for another number, and one of a change whose metadata
+    can't be read, beside the number's own text, which is kept and answered: one line at
+    `warning`, three, which names the number's variable, since with a wrong id in it every
+    delivery is passed over and nothing is ever sent; and none at `info`."""
+    lineup.add("standard", TextDelta("A saddle."), DONE)
+    browser = await number()
+    elsewhere = delivery(
+        text_message("Hi", message_id="wamid.1"),
+        text_message("Hi again", message_id="wamid.2"),
+        number="730042118865524",
+    )
+    unreadable = delivery(text_message("Hi", message_id="wamid.3"))
+    del unreadable["entry"][0]["changes"][0]["value"]["metadata"]
+    mine = delivery(text_message("Name a bike part.", message_id="wamid.4"))
+
+    answered = await deliver(
+        browser,
+        {
+            "object": "whatsapp_business_account",
+            "entry": [*elsewhere["entry"], *unreadable["entry"], *mine["entry"]],
+        },
+    )
+    await until(lambda: len(meta.texts()) == 1)
+    await settled(db)
+
+    assert answered.status_code == 200
+    assert meta.texts(PHONE) == ["A saddle."]
+    assert await rows(db, ChannelMessage) == 1
+    assert lines_of(caplog, logging.WARNING) == [for_another_number(3)]
+    assert lines_of(caplog, logging.INFO) == []
+
+
+async def test_the_numbers_messages_passed_over_are_one_info_line_with_their_count(
+    number: Any, meta: StandIn, lineup: Any, db: AsyncSession, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A reaction, a group's message, one without an id of its own and one whose phone
+    number can't be taken, beside a text, which is kept and answered: one line at `info`,
+    four; and none at `warning`."""
+    lineup.add("standard", TextDelta("A saddle."), DONE)
+    browser = await number()
+    without_an_id = {
+        key: value for key, value in text_message("Hi", message_id="x").items() if key != "id"
+    }
+
+    answered = await deliver(
+        browser,
+        delivery(
+            text_message(None, message_id="wamid.1", kind="reaction"),
+            text_message("Hi all", message_id="wamid.2", group_id="G.1"),
+            without_an_id,
+            text_message("Hi", message_id="wamid.3", phone="1555 0142273"),
+            text_message("Name a bike part.", message_id="wamid.4"),
+        ),
+    )
+    await until(lambda: len(meta.texts()) == 1)
+    await settled(db)
+
+    assert answered.status_code == 200
+    assert meta.texts(PHONE) == ["A saddle."]
+    assert await rows(db, ChannelMessage) == 1
+    assert lines_of(caplog, logging.INFO) == [passed_over(4)]
+    assert lines_of(caplog, logging.WARNING) == []
+
+
+@pytest.mark.parametrize("held", ["statuses alone", "messages all kept"])
+async def test_a_delivery_of_statuses_alone_or_of_messages_all_kept_says_neither_line(
+    number: Any,
+    meta: StandIn,
+    lineup: Any,
+    db: AsyncSession,
+    caplog: pytest.LogCaptureFixture,
+    held: str,
+) -> None:
+    """A status that a message was delivered, and one that it was read; or two texts, of
+    a person with both ids and of one with a user id alone, each kept and answered: the
+    channel says nothing at `info` or at `warning`."""
+    lineup.add("standard", TextDelta("A saddle."), DONE)
+    browser = await number()
+    payload = (
+        delivery(
+            statuses=[
+                {"id": "wamid.sent-1", "status": "delivered", "recipient_id": PHONE},
+                {"id": "wamid.sent-1", "status": "read", "recipient_id": PHONE},
+            ]
+        )
+        if held == "statuses alone"
+        else delivery(
+            text_message("Name a bike part.", message_id="wamid.1"),
+            text_message("Hi", message_id="wamid.2", **FROM_BOB),
+        )
+    )
+    texts = 0 if held == "statuses alone" else 2
+
+    answered = await deliver(browser, payload)
+    await until(lambda: len(meta.texts()) == texts)
+    await settled(db)
+    await asyncio.sleep(0.1)
+
+    assert answered.status_code == 200
+    assert await rows(db, ChannelMessage) == texts
+    assert lines_of(caplog, logging.INFO) == lines_of(caplog, logging.WARNING) == []
 
 
 @pytest.mark.usefixtures("quiet")
@@ -853,7 +1046,7 @@ async def test_a_picture_is_answered_that_only_text_can_be_read(
     browser = await number()
 
     await deliver(browser, delivery(text_message(None, message_id="wamid.one", kind="image")))
-    await until(lambda: meta.texts(USER) == [UNREADABLE])
+    await until(lambda: meta.texts(PHONE) == [UNREADABLE])
     await settled(db)
 
     assert model.requests == []
@@ -869,10 +1062,10 @@ async def test_a_request_for_a_person_is_answered_that_none_can_take_the_chat_ov
     await deliver(
         browser, delivery(text_message("I want to talk to a human, please.", message_id="wamid.1"))
     )
-    await until(lambda: len(meta.texts(USER)) == 1)
+    await until(lambda: len(meta.texts(PHONE)) == 1)
     await settled(db)
 
-    assert meta.texts(USER) == [NO_PERSON["en"]]
+    assert meta.texts(PHONE) == [NO_PERSON["en"]]
     assert model.requests == []
 
 
@@ -883,14 +1076,14 @@ async def test_new_starts_a_new_conversation_in_a_whatsapp_chat(
     browser = await number()
 
     def answered(count: int) -> Callable[[], bool]:
-        return lambda: len(meta.texts(USER)) == count
+        return lambda: len(meta.texts(PHONE)) == count
 
     for n, said in enumerate(("Name a bike part.", "/new", "And another?")):
         await deliver(browser, delivery(text_message(said, message_id=f"wamid.{n}")))
         await until(answered(n + 1))
     await settled(db)
 
-    assert meta.texts(USER) == ["A saddle.", NEW_CONVERSATION, "A saddle."]
+    assert meta.texts(PHONE) == ["A saddle.", NEW_CONVERSATION, "A saddle."]
     assert [history(request) for request in model.requests] == [
         [Asked("Name a bike part.")],
         [Asked("And another?")],
@@ -927,7 +1120,7 @@ async def test_a_delivery_that_meets_the_database_away_is_503_and_kept_once_when
     browser = await number()
     payload = delivery(
         text_message("One", message_id="wamid.1"),
-        text_message("Two", message_id="wamid.2", user_id=BOB),
+        text_message("Two", message_id="wamid.2", **FROM_BOB),
     )
 
     refused = await deliver(browser, payload)
@@ -940,7 +1133,7 @@ async def test_a_delivery_that_meets_the_database_away_is_503_and_kept_once_when
     await asyncio.sleep(0.1)
 
     assert again.status_code == 200
-    assert (meta.texts(USER), meta.texts(BOB)) == (["Echo: One"], ["Echo: Two"])
+    assert (meta.texts(PHONE), meta.texts(BOB)) == (["Echo: One"], ["Echo: Two"])
     assert len(model.requests) == 2
     assert await rows(db, ChannelMessage) == 2
     assert lines_of(caplog, logging.WARNING) == [
@@ -976,7 +1169,7 @@ async def test_a_message_that_breaks_is_passed_over_and_the_others_are_taken_in(
             text_message("Go on", message_id="wamid.2"),
         ),
     )
-    await until(lambda: meta.texts(USER) == ["Echo: Go on"])
+    await until(lambda: meta.texts(PHONE) == ["Echo: Go on"])
 
     assert answered.status_code == 200
     [line] = lines_of(caplog, logging.ERROR)
@@ -1025,7 +1218,7 @@ async def test_a_send_too_fast_waits_six_seconds_and_is_sent_again(
     await settled(db)
 
     assert PAUSED_FOR_S in waits
-    assert meta.texts(USER) == ["A saddle.", "A saddle."]
+    assert meta.texts(PHONE) == ["A saddle.", "A saddle."]
 
 
 async def test_a_send_meta_fails_is_tried_again_after_a_pause(
@@ -1138,9 +1331,9 @@ async def test_the_new_guests_limit_counts_whatsapps_new_chats_apart_from_telegr
     browser = await number(settings=once, telegram=telegram)
 
     await deliver(browser, delivery(text_message("Name a bike part.", message_id="wamid.1")))
-    await until(lambda: len(meta.texts(USER)) == 1)
+    await until(lambda: len(meta.texts(PHONE)) == 1)
     refused = [
-        await deliver(browser, delivery(text_message("Hi", message_id=f"wamid.{n}", user_id=BOB)))
+        await deliver(browser, delivery(text_message("Hi", message_id=f"wamid.{n}", **FROM_BOB)))
         for n in (2, 3)
     ]
     telegram.message(734_219_865_311, "Name a bike part.")
@@ -1154,7 +1347,7 @@ async def test_the_new_guests_limit_counts_whatsapps_new_chats_apart_from_telegr
     chats = list(await db.execute(select(ChannelChat.channel, ChannelChat.external_id)))
     assert sorted(tuple(chat) for chat in chats) == [
         ("telegram", "734219865311"),
-        ("whatsapp", USER),
+        ("whatsapp", PHONE),
     ]
 
 
@@ -1212,7 +1405,7 @@ async def test_a_message_whose_answer_a_stop_cut_short_is_answered_at_the_next_s
         await until(lambda: len(meta.texts()) == 1)
         await settled(db)
 
-    assert meta.texts(USER) == ["A saddle."]
+    assert meta.texts(PHONE) == ["A saddle."]
     assert await statuses(db) == ["interrupted", "completed"]
 
 
@@ -1270,12 +1463,13 @@ async def test_a_message_kept_before_a_start_is_answered_after_it_with_no_delive
 async def test_the_log_holds_nothing_of_a_person_a_message_or_a_secret_at_any_level(
     number: Any, meta: StandIn, lineup: Any, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """A verification, refused and answered; a delivery unsigned; texts of a person with a
-    user id and of one with a phone number alone, answered; a status that failed; and
-    each kind of a send's failure, too fast, away, the account blocked and refused, each
-    with Meta's words that quote the person: the app's lines, at every level, hold no
-    phone number, person's id, message's id of WhatsApp's, token, secret, verify token,
-    challenge, text, or Meta's words."""
+    """A verification, refused and answered; a delivery unsigned; a delivery's messages for
+    another number, and the number's passed over, each counted in a line; texts of a
+    person with both ids, of one with a user id alone and of ones with a phone number
+    alone, answered; a status that failed; and each kind of a send's failure, too fast,
+    away, the account blocked and refused, each with Meta's words that quote the person:
+    the app's lines, at every level, hold no phone number, person's id, message's id of
+    WhatsApp's, token, secret, verify token, challenge, text, type, or Meta's words."""
     lineup.add("standard", TextDelta("Our reply to Ada."), DONE)
     browser = await number()
     quoting = f"Message to {PHONE} of {USER}"
@@ -1296,10 +1490,24 @@ async def test_the_log_holds_nothing_of_a_person_a_message_or_a_secret_at_any_le
     await browser.get(PATH, params=VERIFIED | {"hub.verify_token": "a-guess"})
     await browser.get(PATH, params=VERIFIED)
     await browser.post(PATH, content=b"{}", headers={SIGNATURE: signature(b"{}", "a-guess")})
+    await deliver(
+        browser,
+        delivery(
+            text_message("Ada's question elsewhere", message_id="wamid.elsewhere"),
+            number="730042118865524",
+        ),
+    )
+    await deliver(
+        browser,
+        delivery(
+            text_message(None, message_id="wamid.reaction", kind="reaction"),
+            text_message("Ada's question unsent", message_id="wamid.unsent", phone=f"{PHONE} "),
+        ),
+    )
     texts = 0
     for n, (failures, sends) in enumerate(failing):
         meta.fail("text", *failures)
-        user_id, phone = {0: (USER, PHONE), 1: (None, PHONE)}.get(n, (None, f"1555014{n:04d}"))
+        user_id, phone = {0: (USER, PHONE), 1: (USER, None)}.get(n, (None, f"1555014{n:04d}"))
         await deliver(
             browser,
             delivery(
@@ -1324,8 +1532,10 @@ async def test_the_log_holds_nothing_of_a_person_a_message_or_a_secret_at_any_le
     assert "whatsapp: Meta refused a text (code 131047)" in logged
     assert not_allowed("a text", 200) in logged
     assert "whatsapp: a message wasn't delivered (code 131026)" in logged
+    assert for_another_number(1) in logged
+    assert passed_over(2) in logged
     for secret in (PHONE, USER, "wamid.", TOKEN, SECRET, VERIFY, CHALLENGE, "a-guess", quoting):
         assert secret not in logged
-    for words in [*said, "Our reply to Ada.", "Ada Lovelace"]:
+    for words in [*said, "Our reply to Ada.", "Ada Lovelace", "Ada's question", "reaction"]:
         assert words not in logged
     assert not re.search(r"1555014\d{4}", logged)

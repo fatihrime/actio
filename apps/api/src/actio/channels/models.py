@@ -46,8 +46,9 @@ class ChannelChat(Base):
     the bot's id, the part of its token before the colon, which is no secret; on
     WhatsApp, the number's id at Meta, no secret either."""
     external_id: Mapped[str]
-    """The chat's id there, as text: on WhatsApp, the person's business-scoped user id
-    where Meta gives one, and else their phone number."""
+    """The chat's id there, as text: on WhatsApp, the person's phone number where Meta
+    gives one, the id a test number takes a text to, as seen on 2026-12-20, and else their
+    business-scoped user id (ADR 0083, revision of 2026-12-20)."""
     # Named through their classes: loading this module loads the tables it points at.
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey(User.id, ondelete="CASCADE"), index=True)
     """The guest the chat is."""

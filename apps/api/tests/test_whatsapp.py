@@ -6,7 +6,8 @@ How a text and a read receipt are sent, and what each of Meta's failures is take
 and that the token, the app's secret and the verify token are in no error's text and no
 line of the log, at any level. The stand-in is the app's tests' too
 (`test_whatsapp_api.py`). Meta's forms are as read in its documentation on 2026-12-18
-and 19, never measured: every person, number and id here is made up.
+and 19, and those of a delivery, a text, a failed status and a read receipt as seen
+against Meta's own service on 2026-12-20: every person, number and id here is made up.
 """
 
 import asyncio
@@ -121,7 +122,8 @@ def text_message(
     **more: Any,
 ) -> dict[str, Any]:
     """A person's message as Meta delivers it: a text, or of another `kind` without one;
-    from a person with a business-scoped user id, a phone number, or both, as given."""
+    from a person with a business-scoped user id, a phone number, or both, as given, both
+    unless told otherwise, as every message seen on 2026-12-20 had them."""
     message: dict[str, Any] = {"id": message_id, "timestamp": "1765000000", "type": kind}
     if phone is not None:
         message["from"] = phone
@@ -337,6 +339,20 @@ JSON = st.recursive(
 )
 """Any JSON value, its objects' members often named as a delivery's."""
 
+MESSAGE = st.fixed_dictionaries(
+    {},
+    optional={
+        "from": st.sampled_from([PHONE, "1555 0142273"]) | JSON,
+        "from_user_id": st.sampled_from([USER, "TR 7300"]) | JSON,
+        "id": st.just("wamid.1") | JSON,
+        "type": st.sampled_from(["text", "image", "reaction"]) | JSON,
+        "text": st.just({"body": "Hi"}) | JSON,
+        "group_id": JSON,
+    },
+)
+"""A message's form, with any JSON value at each place in it, or none: often one that is
+read, often one that is passed over."""
+
 SHAPED = st.fixed_dictionaries(
     {
         "object": st.just("whatsapp_business_account") | JSON,
@@ -349,8 +365,14 @@ SHAPED = st.fixed_dictionaries(
                                 "field": st.just("messages") | JSON,
                                 "value": st.fixed_dictionaries(
                                     {
-                                        "metadata": st.just({"phone_number_id": NUMBER}) | JSON,
-                                        "messages": st.lists(JSON, max_size=3) | JSON,
+                                        "metadata": st.sampled_from(
+                                            [
+                                                {"phone_number_id": NUMBER},
+                                                {"phone_number_id": "730042118865524"},
+                                            ]
+                                        )
+                                        | JSON,
+                                        "messages": st.lists(MESSAGE | JSON, max_size=3) | JSON,
                                         "statuses": st.lists(
                                             st.fixed_dictionaries(
                                                 {"status": st.just("failed") | JSON, "errors": JSON}
@@ -389,6 +411,46 @@ def test_reading_any_json_value_raises_nothing(payload: Any) -> None:
         assert isinstance(incoming.message, str)
         assert incoming.text is None or isinstance(incoming.text, str)
     assert all(code is None or type(code) is int for code in found.undelivered)
+
+
+def message_objects(payload: Any) -> tuple[int, int]:
+    """How many message objects `payload` holds in changes of the `messages` field, the
+    number `NUMBER`'s and those of any other or of none, counted plainly, apart from the
+    reader."""
+    mine = others = 0
+    if not isinstance(payload, dict) or payload.get("object") != "whatsapp_business_account":
+        return mine, others
+    entries = payload.get("entry")
+    for entry in entries if isinstance(entries, list) else []:
+        changes = entry.get("changes") if isinstance(entry, dict) else None
+        for change in changes if isinstance(changes, list) else []:
+            value = change.get("value") if isinstance(change, dict) else None
+            if not isinstance(value, dict) or change.get("field") != "messages":
+                continue
+            listed = value.get("messages")
+            count = (
+                len([m for m in listed if isinstance(m, dict)]) if isinstance(listed, list) else 0
+            )
+            metadata = value.get("metadata")
+            if isinstance(metadata, dict) and metadata.get("phone_number_id") == NUMBER:
+                mine += count
+            else:
+                others += count
+    return mine, others
+
+
+@settings(max_examples=300, deadline=None)
+@given(payload=SHAPED | JSON)
+def test_every_message_of_a_messages_change_is_read_or_counted_once(payload: Any) -> None:
+    """Whatever the payload: those of another number, or of none that can be read, are
+    counted as such, and each of the number's is either read or counted as passed over,
+    so that the log can say what a delivery held that nothing was done with."""
+    mine, others = message_objects(payload)
+
+    found = read(payload, NUMBER)
+
+    assert found.for_another_number == others
+    assert len(found.messages) + found.passed_over == mine
 
 
 HEX = "0123456789abcdefABCDEF"
@@ -466,19 +528,35 @@ def test_a_verification_without_the_verify_token_or_the_mode_or_a_challenge_is_r
 # --- What a delivery holds ------------------------------------------------------------
 
 
-def test_a_text_is_read_as_its_senders_user_id_and_its_own_id_and_its_text() -> None:
-    """By the business-scoped user id where Meta gives one, though it gives the phone
-    number too; and by the phone number where it gives none, as for a person who has a
-    number and no username."""
+def test_a_text_is_read_as_its_senders_phone_number_else_user_id_and_its_own_id_and_text() -> None:
+    """By the phone number where Meta gives one, though it gives the user id too, as every
+    message seen on 2026-12-20 had both: a test number takes a text to the phone number,
+    and refused one to the user id. By the phone number where there is no user id; and by
+    the user id where `from` is missing or no text, as for a person with a username who
+    keeps their number to themselves. Beside a phone number that is taken, the user id is
+    never looked at: one of another form, or that is no text, keeps the message."""
     with_both = text_message("Does it come in red?", message_id="wamid.one")
     phone_alone = text_message("And in blue?", message_id="wamid.two", user_id=None)
+    user_id_alone = text_message("And in green?", message_id="wamid.three", phone=None)
+    from_no_text = text_message("And in grey?", message_id="wamid.four") | {"from": 15550142273}
+    odd_user_id = text_message("And in black?", message_id="wamid.five", user_id="TR 7300")
+    user_id_no_text = text_message("And in white?", message_id="wamid.six") | {"from_user_id": 7}
 
-    assert read(delivery(with_both, phone_alone), NUMBER) == Delivery(
+    assert read(
+        delivery(with_both, phone_alone, user_id_alone, from_no_text, odd_user_id, user_id_no_text),
+        NUMBER,
+    ) == Delivery(
         (
-            Incoming(chat=USER, message="wamid.one", text="Does it come in red?"),
+            Incoming(chat=PHONE, message="wamid.one", text="Does it come in red?"),
             Incoming(chat=PHONE, message="wamid.two", text="And in blue?"),
+            Incoming(chat=USER, message="wamid.three", text="And in green?"),
+            Incoming(chat=USER, message="wamid.four", text="And in grey?"),
+            Incoming(chat=PHONE, message="wamid.five", text="And in black?"),
+            Incoming(chat=PHONE, message="wamid.six", text="And in white?"),
         ),
         (),
+        for_another_number=0,
+        passed_over=0,
     )
 
 
@@ -498,68 +576,162 @@ def test_a_message_of_another_type_is_one_that_cant_be_read(kind: str) -> None:
     message = text_message(None, message_id="wamid.one", kind=kind)
 
     assert read(delivery(message), NUMBER).messages == (
-        Incoming(chat=USER, message="wamid.one", text=None),
+        Incoming(chat=PHONE, message="wamid.one", text=None),
     )
 
 
-PASSED_OVER = {
-    "another number's": delivery(
-        text_message("Hi", message_id="wamid.1"), number="730042118865524"
+PASSED_OVER: dict[str, tuple[dict[str, Any], int, int]] = {
+    "another number's": (
+        delivery(text_message("Hi", message_id="wamid.1"), number="730042118865524"),
+        1,
+        0,
     ),
-    "another field's": delivery(text_message("Hi", message_id="wamid.1"), field="statuses"),
-    "a reaction": delivery(text_message(None, message_id="wamid.1", kind="reaction")),
-    "an edit": delivery(text_message(None, message_id="wamid.1", kind="edit")),
-    "a revoke": delivery(text_message(None, message_id="wamid.1", kind="revoke")),
-    "a system notice": delivery(text_message(None, message_id="wamid.1", kind="system")),
-    "a group's": delivery(text_message("Hi all", message_id="wamid.1", group_id="G.1")),
-    "one with no id": delivery(
-        {key: value for key, value in text_message("Hi", message_id="x").items() if key != "id"}
+    "another field's": (
+        delivery(text_message("Hi", message_id="wamid.1"), field="statuses"),
+        0,
+        0,
     ),
-    "one whose id isn't a text": delivery(text_message("Hi", message_id="x") | {"id": 7}),
-    "one whose id is longer than 1,000": delivery(
-        text_message("Hi", message_id="w" * (MESSAGE_ID_AT_MOST + 1))
+    "a reaction": (delivery(text_message(None, message_id="wamid.1", kind="reaction")), 0, 1),
+    "an edit": (delivery(text_message(None, message_id="wamid.1", kind="edit")), 0, 1),
+    "a revoke": (delivery(text_message(None, message_id="wamid.1", kind="revoke")), 0, 1),
+    "a system notice": (delivery(text_message(None, message_id="wamid.1", kind="system")), 0, 1),
+    "a group's": (delivery(text_message("Hi all", message_id="wamid.1", group_id="G.1")), 0, 1),
+    "one with no id": (
+        delivery(
+            {key: value for key, value in text_message("Hi", message_id="x").items() if key != "id"}
+        ),
+        0,
+        1,
     ),
-    "one whose id holds a line's end": delivery(text_message("Hi", message_id="wamid.1\nwamid.2")),
-    "one with no sender": delivery(
-        text_message("Hi", message_id="wamid.1", user_id=None, phone=None)
+    "one whose id isn't a text": (
+        delivery(text_message("Hi", message_id="x") | {"id": 7}),
+        0,
+        1,
     ),
-    "one whose sender's id isn't a text": delivery(
-        text_message("Hi", message_id="wamid.1") | {"from_user_id": 7, "from": 15550142273}
+    "one whose id is longer than 1,000": (
+        delivery(text_message("Hi", message_id="w" * (MESSAGE_ID_AT_MOST + 1))),
+        0,
+        1,
     ),
-    "one whose sender's id holds a space": delivery(
-        text_message("Hi", message_id="wamid.1", user_id="TR.7300 4211")
+    "one whose id holds a line's end": (
+        delivery(text_message("Hi", message_id="wamid.1\nwamid.2")),
+        0,
+        1,
     ),
-    "one whose sender's id holds a slash": delivery(
-        text_message("Hi", message_id="wamid.1", user_id="TR/73004211")
+    "one with no sender": (
+        delivery(text_message("Hi", message_id="wamid.1", user_id=None, phone=None)),
+        0,
+        1,
     ),
-    "one whose sender's id is longer than 200": delivery(
-        text_message("Hi", message_id="wamid.1", user_id="TR." + "7" * 198)
+    "one whose sender's ids aren't texts": (
+        delivery(
+            text_message("Hi", message_id="wamid.1") | {"from_user_id": 7, "from": 15550142273}
+        ),
+        0,
+        1,
     ),
-    "another object's": delivery(text_message("Hi", message_id="wamid.1")) | {"object": "page"},
-    "a status that was read": delivery(
-        statuses=[{"id": "wamid.sent", "status": "read", "recipient_id": PHONE}]
+    "one whose phone number holds a space, beside a user id": (
+        delivery(text_message("Hi", message_id="wamid.1", phone="1555 0142273")),
+        0,
+        1,
+    ),
+    "one whose phone number is longer than 200, beside a user id": (
+        delivery(text_message("Hi", message_id="wamid.1", phone="1" * 201)),
+        0,
+        1,
+    ),
+    "one whose user id alone holds a space": (
+        delivery(text_message("Hi", message_id="wamid.1", user_id="TR.7300 4211", phone=None)),
+        0,
+        1,
+    ),
+    "one whose user id alone holds a slash": (
+        delivery(text_message("Hi", message_id="wamid.1", user_id="TR/73004211", phone=None)),
+        0,
+        1,
+    ),
+    "one whose user id alone is longer than 200": (
+        delivery(text_message("Hi", message_id="wamid.1", user_id="TR." + "7" * 198, phone=None)),
+        0,
+        1,
+    ),
+    "another object's": (
+        delivery(text_message("Hi", message_id="wamid.1")) | {"object": "page"},
+        0,
+        0,
+    ),
+    "a status that was read": (
+        delivery(statuses=[{"id": "wamid.sent", "status": "read", "recipient_id": PHONE}]),
+        0,
+        0,
     ),
 }
-"""Each delivery that holds nothing to take in, by what it holds."""
+"""Each delivery that holds nothing to take in, by what it holds, with how many of its
+messages `read` counts as for another number, and as the number's passed over."""
 
 
-@pytest.mark.parametrize("payload", list(PASSED_OVER.values()), ids=list(PASSED_OVER))
-def test_what_no_person_waits_to_have_answered_is_passed_over(payload: dict[str, Any]) -> None:
-    assert read(payload, NUMBER) == Delivery((), ())
+@pytest.mark.parametrize(
+    ("payload", "elsewhere", "passed_over"), list(PASSED_OVER.values()), ids=list(PASSED_OVER)
+)
+def test_what_no_person_waits_to_have_answered_is_passed_over_and_counted(
+    payload: dict[str, Any], elsewhere: int, passed_over: int
+) -> None:
+    """Counted where it is a message of a change of the `messages` field: as for another
+    number, or as the number's passed over. Another field's, another object's and a
+    status are no such message."""
+    assert read(payload, NUMBER) == Delivery(
+        (), (), for_another_number=elsewhere, passed_over=passed_over
+    )
 
 
-def test_a_sender_whose_user_id_isnt_of_its_form_isnt_taken_by_their_phone_number() -> None:
-    """The user id where it is a text decides: a person is never two chats by turns."""
-    message = text_message("Hi", message_id="wamid.1", user_id="TR 7300")
+def test_a_sender_whose_phone_number_isnt_of_its_form_isnt_taken_by_their_user_id() -> None:
+    """`from` where it is a text decides: a message whose number can't be taken is passed
+    over, and counted, never kept in a chat of the user id apart from the person's
+    others."""
+    message = text_message("Hi", message_id="wamid.1", phone="1555 0142273")
 
-    assert read(delivery(message), NUMBER).messages == ()
+    assert read(delivery(message), NUMBER) == Delivery((), (), for_another_number=0, passed_over=1)
+
+
+def test_messages_for_another_number_or_for_none_are_counted_apart_from_the_numbers() -> None:
+    """Two messages of a change for another number, and one of a change whose metadata
+    can't be read, are three for another number; of the number's change, a text is read
+    and a reaction is counted as passed over. Another number's failed status is no code of
+    the number's."""
+    elsewhere = delivery(
+        text_message("Hi", message_id="wamid.1"),
+        text_message("Hi again", message_id="wamid.2"),
+        statuses=[{"id": "wamid.sent", "status": "failed", "errors": [{"code": 131026}]}],
+        number="730042118865524",
+    )
+    unreadable = delivery(text_message("Hi", message_id="wamid.3"))
+    unreadable["entry"][0]["changes"][0]["value"]["metadata"] = NUMBER
+    mine = delivery(
+        text_message("Does it come in red?", message_id="wamid.4"),
+        text_message(None, message_id="wamid.5", kind="reaction"),
+    )
+    held = {
+        "object": "whatsapp_business_account",
+        "entry": [*elsewhere["entry"], *unreadable["entry"], *mine["entry"]],
+    }
+
+    assert read(held, NUMBER) == Delivery(
+        (Incoming(chat=PHONE, message="wamid.4", text="Does it come in red?"),),
+        (),
+        for_another_number=3,
+        passed_over=1,
+    )
 
 
 def test_a_sender_of_200_characters_is_taken() -> None:
-    longest = "TR." + "7" * 197
-    message = text_message("Hi", message_id="wamid.1", user_id=longest)
+    """A phone number, and a user id where there is none."""
+    longest_user_id, longest_phone = "TR." + "7" * 197, "1" * 200
+    by_user_id = text_message("Hi", message_id="wamid.1", user_id=longest_user_id, phone=None)
+    by_phone = text_message("Hi", message_id="wamid.2", phone=longest_phone)
 
-    assert [incoming.chat for incoming in read(delivery(message), NUMBER).messages] == [longest]
+    assert [
+        incoming.chat for incoming in read(delivery(by_user_id, by_phone), NUMBER).messages
+    ] == [longest_user_id, longest_phone]
 
 
 def test_a_message_whose_id_is_1000_characters_is_taken() -> None:
@@ -578,7 +750,7 @@ def test_only_a_text_has_a_text_whatever_else_a_message_holds() -> None:
     }
 
     assert read(delivery(picture), NUMBER).messages == (
-        Incoming(chat=USER, message="wamid.1", text=None),
+        Incoming(chat=PHONE, message="wamid.1", text=None),
     )
 
 
@@ -612,7 +784,9 @@ def test_a_failed_status_is_read_as_metas_code_alone() -> None:
         {"id": "wamid.sent-4", "status": "delivered", "recipient_id": PHONE},
     ]
 
-    assert read(delivery(statuses=statuses), NUMBER) == Delivery((), (131047, None, None))
+    assert read(delivery(statuses=statuses), NUMBER) == Delivery(
+        (), (131047, None, None), for_another_number=0, passed_over=0
+    )
 
 
 # --- The four settings ---------------------------------------------------------------

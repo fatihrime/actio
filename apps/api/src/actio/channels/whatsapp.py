@@ -13,11 +13,14 @@ that isn't answered 200 is delivered again, and a message kept twice is one row.
 or Valkey away, the delivery is refused for now (`NotNowError`), and Meta delivers it
 again.
 
-A person is named by their business-scoped user id where the message gives one, and else
-by their phone number: that is the chat's id, sent to as `recipient` or as `to`, and in
-no line of the log. A message of a group, a reaction, a system notice, and a person's
+A person is named by their phone number where the message gives one, and else by their
+business-scoped user id: that is the chat's id, sent to as `to` or as `recipient`, and in
+no line of the log. A test number writes only to the phone numbers on its list of
+recipients, and refused a text sent to a user id, as seen on 2026-12-20 (ADR 0083,
+revision of that day). A message of a group, a reaction, a system notice, and a person's
 change or deletion of a message are passed over; any other type but a text can't be read,
-and is answered so.
+and is answered so. What a delivery passes over, of the number's and for another number,
+is counted in the log, in counts alone.
 
 A text, and a read receipt, are a `POST` of JSON to the number's messages,
 `{API}/{VERSION}/{phone_number_id}/messages`, the token in `Authorization: Bearer`,
@@ -32,8 +35,11 @@ challenge, a message's id on WhatsApp, or the text of Meta's error, which may qu
 number. The web server's access line of a verification, whose query holds the verify
 token and the challenge, is written without its query (`actio.api.request_ids`).
 
-What this rests on of Meta's was read in its documentation on 2026-12-18 and 19, and none
-of it was measured against Meta: each fact is said where it is used.
+What this rests on of Meta's was read in its documentation on 2026-12-18 and 19. The
+verification of the address, a delivery's form and its signature, a text sent with `to`
+and with `recipient`, a failed status and the read receipt were seen against Meta's own
+service on 2026-12-20, with a test number, and the rest wasn't: each fact is said where it
+is used, as seen or as read.
 """
 
 import asyncio
@@ -74,7 +80,7 @@ API = "https://graph.facebook.com"
 VERSION = "v27.0"
 """The Graph API's version asked: its newest, of 2026-11-04, which Meta's examples for
 WhatsApp use, and a version works for two years at least, as read in Meta's documentation
-on 2026-12-18."""
+on 2026-12-18. Its texts and read receipts were answered on 2026-12-20, as seen."""
 
 VARIABLES = {
     "whatsapp_access_token": "ACTIO_WHATSAPP_ACCESS_TOKEN",
@@ -91,7 +97,8 @@ SETTING = VARIABLES["whatsapp_access_token"]
 SIGNATURE = "X-Hub-Signature-256"
 """The header a delivery's signature is in: `sha256=` and the HMAC-SHA256 of the body,
 with the app's secret as the key, in hexadecimal digits, as read in Meta's documentation
-on 2026-12-18."""
+on 2026-12-18. Each of five real deliveries had it, as seen on 2026-12-20, and also
+`X-Hub-Signature`, the SHA-1 one, which is not read."""
 
 BODY_AT_MOST = 2_000_000
 """The largest delivery taken, in bytes: the proxy's bound on the API's routes, which it
@@ -119,7 +126,8 @@ BYTES_AT_MOST = 100_000
 bytes."""
 
 MESSAGE_ID_AT_MOST = 1_000
-"""The longest id of a message that is taken, in characters: Meta's are a few dozen."""
+"""The longest id of a message that is taken, in characters: Meta's are a few dozen, 62
+as seen on 2026-12-20."""
 
 PASSED_OVER = frozenset({"reaction", "system", "edit", "revoke"})
 """The types of a delivered message that no person waits to have answered, which are
@@ -127,10 +135,11 @@ passed over: a reaction to a message, a notice of WhatsApp's, a person's change 
 message they sent and its deletion, as read in Meta's documentation on 2026-12-18."""
 
 _ID = re.compile(r"[A-Za-z0-9.+_-]{1,200}")
-"""A person's id that is taken: a business-scoped user id, two letters of a country, a
-period, and up to 128 letters and digits, a parent one with a second period, or a phone
-number, as read in Meta's documentation on 2026-12-18. It goes into a request and a
-row."""
+"""A person's id that is taken: a phone number, or a business-scoped user id, two letters
+of a country, a period, and up to 128 letters and digits, a parent one with a second
+period, as read in Meta's documentation on 2026-12-18; as seen on 2026-12-20, a phone
+number of 12 digits, and a user id of two capitals, a period and 16 digits. It goes into
+a request and a row."""
 
 _SIGNED = re.compile(r"sha256=([0-9A-Fa-f]{64})")
 """A signature's form, `sha256=` in lower case alone, its digits in either case."""
@@ -172,7 +181,8 @@ class Why(StrEnum):
     is blocked would be lost."""
     REFUSED = "refused"
     """Any other 4xx with a code: the 24 hours since the person's last message over, a
-    number that isn't on WhatsApp, a recipient a test number may not write to."""
+    number that isn't on WhatsApp, a recipient a test number may not write to, 400 and
+    code 131030 as seen on 2026-12-20."""
 
 
 class WhatsAppError(Exception):
@@ -228,8 +238,8 @@ def challenge(query: Mapping[str, str], verify_token: str) -> str | None:
     """What Meta's verification of the webhook's address is answered with, the value of
     `hub.challenge` as it came, where `hub.mode` is `subscribe` and `hub.verify_token` is
     `verify_token`, compared in constant time; `None`, a refusal, for anything else, a
-    parameter missing or empty among it. As read in Meta's documentation on 2026-12-18.
-    Never raises."""
+    parameter missing or empty among it. As read in Meta's documentation on 2026-12-18,
+    and Meta's own verification was answered so on 2026-12-20, as seen. Never raises."""
     mode, token = query.get("hub.mode"), query.get("hub.verify_token")
     found = query.get("hub.challenge")
     if mode != "subscribe" or not token or not found:
@@ -245,7 +255,9 @@ def signed(secret: str, body: bytes, header: str | None) -> bool:
     then 64 hexadecimal digits in either case, compared as bytes in constant time. As read
     in Meta's documentation on 2026-12-18: the signature is of the payload as sent, which
     escapes a character outside ASCII as `\\uXXXX`, so a parse written out again would
-    differ. Never raises."""
+    differ. It fitted five real deliveries, as seen on 2026-12-20, none of which held a
+    character outside ASCII: that it is of escaped bytes is still as read. Never
+    raises."""
     if header is None:
         return False
     found = _SIGNED.fullmatch(header)
@@ -269,23 +281,35 @@ class Delivery:
     undelivered: tuple[int | None, ...]
     """Meta's error code of each message of the number's that it says wasn't delivered,
     a `failed` status: `None` where it gave none that is a whole number."""
+    for_another_number: int
+    """How many of its messages were in a change for another number than the
+    installation's, or for none that can be read: an app may be subscribed for several,
+    and with a wrong id in the setting every message is one of these."""
+    passed_over: int
+    """How many of its messages for the installation's number were passed over: a
+    group's, one of a type no person waits to have answered, and one without a sender's
+    id or an id of its own that can be taken."""
 
 
 def read(payload: object, phone_number_id: str) -> Delivery:
     """What a delivery, `payload`, holds for the number `phone_number_id`, in the form
-    read in Meta's documentation on 2026-12-18: each message as `Incoming`, its chat the
-    sender's business-scoped user id, `from_user_id`, where it is a string, else their
-    phone number, `from`, its message the message's id, and its text a text's body, or
-    `None` for any other type; and the code of each status that says a message wasn't
-    delivered. Passed over, silently: a payload of another `object`, a change of another
-    `field`, one for another number, a message of a group, one of a type no person waits
-    to have answered (`PASSED_OVER`), one without a sender's id that is 1 to 200 of
-    `[A-Za-z0-9.+_-]` or without an id of its own, and every other status. Never
-    raises."""
+    read in Meta's documentation on 2026-12-18, and seen on 2026-12-20: each message as
+    `Incoming`, its chat the sender's phone number, `from`, where it is a string, else
+    their business-scoped user id, `from_user_id`, where that is, its message the
+    message's id, and its text a text's body, or `None` for any other type; and the code
+    of each status that says a message wasn't delivered. Passed over, and counted, each
+    message of a change of the `messages` field: of a change for another number, or with
+    no number that can be read (`for_another_number`); and of the number's, one of a
+    group, one of a type no person waits to have answered (`PASSED_OVER`), and one without
+    a sender's id that is 1 to 200 of `[A-Za-z0-9.+_-]` or without an id of its own
+    (`passed_over`). So every message object of such a change is read or counted, once.
+    Passed over, silently: a payload of another `object`, a change of another `field`,
+    and every other status. Never raises."""
     messages: list[Incoming] = []
     undelivered: list[int | None] = []
+    for_another_number = passed_over = 0
     if not isinstance(payload, dict) or payload.get("object") != "whatsapp_business_account":
-        return Delivery((), ())
+        return Delivery((), (), for_another_number=0, passed_over=0)
     for entry in _objects(payload.get("entry")):
         for change in _objects(entry.get("changes")):
             value = change.get("value")
@@ -294,17 +318,25 @@ def read(payload: object, phone_number_id: str) -> Delivery:
             metadata = value.get("metadata")
             # An app may be subscribed for several numbers.
             if not isinstance(metadata, dict) or metadata.get("phone_number_id") != phone_number_id:
+                for_another_number += len(_objects(value.get("messages")))
                 continue
             for message in _objects(value.get("messages")):
                 incoming = _incoming(message)
-                if incoming is not None:
+                if incoming is None:
+                    passed_over += 1
+                else:
                     messages.append(incoming)
             undelivered.extend(
                 _code_of(status)
                 for status in _objects(value.get("statuses"))
                 if status.get("status") == "failed"
             )
-    return Delivery(tuple(messages), tuple(undelivered))
+    return Delivery(
+        tuple(messages),
+        tuple(undelivered),
+        for_another_number=for_another_number,
+        passed_over=passed_over,
+    )
 
 
 def _objects(found: object) -> list[dict[str, Any]]:
@@ -315,12 +347,17 @@ def _objects(found: object) -> list[dict[str, Any]]:
 
 
 def _incoming(message: dict[str, Any]) -> Incoming | None:
-    """A delivered message as `read` takes it: `None` for one passed over."""
+    """A delivered message as `read` takes it: `None` for one passed over. Its chat is the
+    phone number where `from` is a string, the id a text is sent to with `to`, which a test
+    number takes, and else the user id where `from_user_id` is one: a `from` that isn't of
+    a person's id's form passes the message over, and is never taken by the user id
+    instead, so that a message whose number can't be taken isn't kept in a chat apart from
+    the person's others."""
     kind = message.get("type")
     if "group_id" in message or (isinstance(kind, str) and kind in PASSED_OVER):
         return None
-    user_id, phone = message.get("from_user_id"), message.get("from")
-    chat = user_id if isinstance(user_id, str) else phone if isinstance(phone, str) else None
+    phone, user_id = message.get("from"), message.get("from_user_id")
+    chat = phone if isinstance(phone, str) else user_id if isinstance(user_id, str) else None
     if chat is None or _ID.fullmatch(chat) is None:
         return None
     message_id = message.get("id")
@@ -338,7 +375,7 @@ def _incoming(message: dict[str, Any]) -> Incoming | None:
 
 def _code_of(status: dict[str, Any]) -> int | None:
     """Meta's error code of a status that says a message wasn't delivered: its first
-    error's, where it is a whole number."""
+    error's, where it is a whole number, as seen on 2026-12-20."""
     [first, *_] = _objects(status.get("errors")) or [{}]
     code = first.get("code")
     return code if _whole(code) else None
@@ -373,9 +410,13 @@ class WhatsApp:
         """Send `text` to the chat `chat`: to a business-scoped user id, which holds a
         period, as `recipient`, with no `to`, and to a phone number as `to`, with no
         `recipient`, as read in Meta's documentation on 2026-12-18, which says `to` wins
-        where both are given. No preview of a link in it is asked for (`preview_url`), so
-        that no link a model wrote is fetched on anyone's behalf (ADR 0074's reasoning).
-        Accepted is not delivered: Meta may say later that it wasn't (`read`)."""
+        where both are given. As seen on 2026-12-20, a test number took a text to the phone
+        number as `to`, and refused the same text to the user id as `recipient`, code
+        131030 (`Why.REFUSED`): so a chat is the phone number where Meta gives one
+        (`read`). No preview of a link in it is asked for (`preview_url`), so that no link
+        a model wrote is fetched on anyone's behalf (ADR 0074's reasoning). Accepted is not
+        delivered: Meta may say later that it wasn't (`read`), as it did on 2026-12-20 of
+        the texts it took, code 131031, the account locked."""
         to = {"recipient": chat} if "." in chat else {"to": chat}
         await self._call(
             "a text",
@@ -392,7 +433,8 @@ class WhatsApp:
         """Mark the message `message`, by its id on WhatsApp, read, which marks the chat's
         earlier ones read too, and show the person the typing indicator, until the answer
         is sent or 25 seconds have passed, as read in Meta's documentation on
-        2026-12-18."""
+        2026-12-18. The person's ticks turned blue and the indicator showed, as seen on
+        2026-12-20."""
         await self._call(
             "a read receipt",
             {
@@ -654,10 +696,14 @@ class WhatsAppNumber:
         order, in a transaction of its own, and its chat woken, one delivery at a time; a
         new chat past the new guests' limit told so once, nothing of it kept, once the next
         delivery may be taken in, so that no call to Meta holds that up; and a status
-        that says a message wasn't delivered one line, with Meta's code. A body that isn't
-        a JSON object, and a message that breaks on an error of Actio's own, are passed
-        over with a line: Meta would deliver them again, and they would break each time.
-        Raises `NotNowError` while Postgres or Valkey is away."""
+        that says a message wasn't delivered one line, with Meta's code. Its messages for
+        another number are one line at `warning`, their count, which names the number's
+        variable, since with a wrong id there every message is passed over and nothing is
+        ever sent; and the number's that `read` passed over are one line at `info`, their
+        count: each where it isn't zero, and neither says anything of the payload. A body
+        that isn't a JSON object, and a message that breaks on an error of Actio's own, are
+        passed over with a line: Meta would deliver them again, and they would break each
+        time. Raises `NotNowError` while Postgres or Valkey is away."""
         try:
             payload = json.loads(body)
         except (ValueError, RecursionError):
@@ -676,6 +722,19 @@ class WhatsAppNumber:
                 raised(error),
             )
             return
+        if delivery.for_another_number:
+            logger.warning(
+                "whatsapp: %d of a delivery's messages weren't for the number whose id is in"
+                " %s: they were passed over, as every message is while that setting is wrong",
+                delivery.for_another_number,
+                VARIABLES["whatsapp_phone_number_id"],
+            )
+        if delivery.passed_over:
+            logger.info(
+                "whatsapp: %d of a delivery's messages were passed over: a group's, one no"
+                " person waits to have answered, or one without an id that can be taken",
+                delivery.passed_over,
+            )
         for code in delivery.undelivered:
             logger.warning(
                 "whatsapp: a message wasn't delivered (code %s)",
