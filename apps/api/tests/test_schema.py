@@ -18,7 +18,7 @@ from alembic.script import ScriptDirectory
 from apps.api.tests.test_embedding_job import StandInEmbedder, as_kept, the_embedding_job
 from apps.api.tests.test_reading_job import the_reading_job
 from sqlalchemy import text
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from actio.core import jobs, schema
@@ -814,6 +814,57 @@ def test_a_document_of_no_account_comes_with_its_migration_and_goes_with_it(
         connection.execute(KEEP_A_DOCUMENT, (INSTALLATIONS_ID, None))
         connection.execute("DELETE FROM users")
         assert connection.execute(DOCUMENTS_BY_ACCOUNT).fetchall() == [(INSTALLATIONS_ID, None)]
+
+
+KEEP_A_CHAT = (
+    "INSERT INTO channel_chats (id, channel, account, external_id, user_id, created_at)"
+    " VALUES (gen_random_uuid(), %s, '730042118865523', '15550142273', %s, now())"
+)
+
+
+def test_a_whatsapp_chat_comes_with_its_migration_and_going_back_needs_none_left(
+    database_url: str,
+) -> None:
+    """Migration 0029 lets a chat be on WhatsApp (ADR 0083): at 0028 one is refused, a
+    Telegram chat taken; migrated up, a WhatsApp chat is taken. Going back fails while one
+    is left, as the migration says, and once it is deleted puts the old check back, which
+    refuses one again; going forward again takes one again."""
+    schema.upgrade(database_url)
+    schema.downgrade(database_url, "0028")
+    with psycopg.connect(database_url) as connection:
+        connection.execute(
+            "INSERT INTO users (id, is_guest, created_at, expires_at)"
+            " VALUES (%s, true, now(), now())",
+            (DENIZ_ID,),
+        )
+        connection.execute(KEEP_A_CHAT, ("telegram", DENIZ_ID))
+        connection.commit()
+        with pytest.raises(psycopg.errors.CheckViolation, match="channel_is_known"):
+            connection.execute(KEEP_A_CHAT, ("whatsapp", DENIZ_ID))
+        connection.rollback()
+
+    schema.upgrade(database_url)
+    with psycopg.connect(database_url) as connection:
+        connection.execute(KEEP_A_CHAT, ("whatsapp", DENIZ_ID))
+        connection.commit()
+        with pytest.raises(psycopg.errors.CheckViolation, match="channel_is_known"):
+            connection.execute(KEEP_A_CHAT, ("signal", DENIZ_ID))
+        connection.rollback()
+    with pytest.raises(IntegrityError, match="channel_is_known"):
+        schema.downgrade(database_url, "0028")
+    assert revisions_in(database_url) == ["0029"]
+
+    with psycopg.connect(database_url) as connection:
+        connection.execute("DELETE FROM channel_chats WHERE channel = 'whatsapp'")
+    schema.downgrade(database_url, "0028")
+    with psycopg.connect(database_url) as connection:
+        with pytest.raises(psycopg.errors.CheckViolation, match="channel_is_known"):
+            connection.execute(KEEP_A_CHAT, ("whatsapp", DENIZ_ID))
+        connection.rollback()
+        assert connection.execute("SELECT channel FROM channel_chats").fetchall() == [("telegram",)]
+    assert schema.upgrade(database_url) == schema.head()
+    with psycopg.connect(database_url) as connection:
+        connection.execute(KEEP_A_CHAT, ("whatsapp", DENIZ_ID))
 
 
 ALEMBIC_INI = Path(__file__).resolve().parents[1] / "alembic.ini"

@@ -363,12 +363,15 @@ async def test_every_request_with_a_body_takes_one_that_is_looked_through(
     says whether that found every operation that takes a body: how an app holds the
     routers it includes is the framework's own business, and may change.
 
-    One route is the exception, by name: a document's upload, whose body is the file
+    Two routes are the exceptions, by name: a document's upload, whose body is the file
     itself, never JSON, which its route reads as it comes and no text of which is kept
-    as it came (ADR 0008, revision of 2026-12-10; ADR 0055). It is described so, as
-    bytes, and left out of the comparison: any other route without a `Body` still
-    fails."""
+    as it came (ADR 0008, revision of 2026-12-10; ADR 0055); and a delivery to the
+    WhatsApp webhook, whose signature is of its bytes as they came, so that its route
+    reads them as they come too, and whose texts are made storable where they are kept
+    (`inbox.take_in`, ADR 0083). Each is left out of the comparison: any other route
+    without a `Body` still fails."""
     the_file = "POST /api/documents"
+    the_delivery = "POST /api/channels/whatsapp/webhook"
     bodies: dict[str, type] = {}
     for route in routes_of(create_app(settings)):
         if route.body_field is None:
@@ -390,10 +393,10 @@ async def test_every_request_with_a_body_takes_one_that_is_looked_through(
     assert upload["content"] == {
         "application/octet-stream": {"schema": {"type": "string", "format": "binary"}}
     }
-    assert the_file in described
-    assert the_file not in bodies
-    assert len(described) >= 7
-    assert set(bodies) == described - {the_file}
+    assert {the_file, the_delivery} <= described
+    assert not {the_file, the_delivery} & set(bodies)
+    assert len(described) >= 8
+    assert set(bodies) == described - {the_file, the_delivery}
     assert {where: body for where, body in bodies.items() if not issubclass(body, Body)} == {}
 
 

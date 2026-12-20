@@ -14,6 +14,7 @@ import json
 import os
 import re
 import subprocess
+from collections.abc import Iterable, Mapping
 from datetime import timedelta
 from http import HTTPStatus
 from pathlib import Path, PurePosixPath
@@ -342,13 +343,15 @@ def test_a_cloud_providers_key_set_in_env_reaches_the_api_and_the_worker(
     assert environment()[key] is None  # left out
 
 
-def telegram_config(*files: str, token: str | None) -> dict[str, Any]:
-    """`docker compose config` for these files, with `TELEGRAM_BOT_TOKEN` in the shell
-    when `token` is given, and never otherwise: a developer's shell may export it."""
+def shell_config(
+    *files: str, names: Iterable[str], given: Mapping[str, str] | None = None
+) -> dict[str, Any]:
+    """`docker compose config` for these files, with the variables `names` in the shell
+    as `given` gives them, and never otherwise: a developer's shell may export them."""
     env = os.environ | {"POSTGRES_PASSWORD": "placeholder", "VALKEY_PASSWORD": "placeholder"}
-    env.pop("TELEGRAM_BOT_TOKEN", None)
-    if token is not None:
-        env["TELEGRAM_BOT_TOKEN"] = token
+    for name in names:
+        env.pop(name, None)
+    env |= given or {}
     command = ["docker", "compose", "--env-file", ".env.example"]
     for name in files:
         command += ["--file", name]
@@ -371,9 +374,10 @@ def test_the_telegram_bots_token_reaches_the_api_alone_and_never_the_e2e_stacks(
     token would take the real bot's messages. And `make dev` gives the native API the
     same, from `.env`."""
     token = "1234567:a-made-up-token"
-    given = telegram_config("compose.yaml", token=token)
-    none = telegram_config("compose.yaml", token=None)
-    e2e = telegram_config("compose.yaml", "compose.e2e.yaml", token=token)
+    names, shell = ["TELEGRAM_BOT_TOKEN"], {"TELEGRAM_BOT_TOKEN": token}
+    given = shell_config("compose.yaml", names=names, given=shell)
+    none = shell_config("compose.yaml", names=names)
+    e2e = shell_config("compose.yaml", "compose.e2e.yaml", names=names, given=shell)
     script = (ROOT / "scripts" / "with-dev-env.sh").read_text()
 
     assert given["services"]["api"]["environment"]["ACTIO_TELEGRAM_BOT_TOKEN"] == token
@@ -389,6 +393,48 @@ def test_the_telegram_bots_token_reaches_the_api_alone_and_never_the_e2e_stacks(
     assert token not in json.dumps(e2e["services"]["api"])
     assert re.findall(r"^export ACTIO_TELEGRAM_BOT_TOKEN=.*$", script, re.M) == [
         'export ACTIO_TELEGRAM_BOT_TOKEN="${TELEGRAM_BOT_TOKEN:-}"'
+    ]
+
+
+WHATSAPP = {
+    "WHATSAPP_ACCESS_TOKEN": "a-made-up-access-token",
+    "WHATSAPP_PHONE_NUMBER_ID": "123456789012345",
+    "WHATSAPP_APP_SECRET": "a-made-up-app-secret",
+    "WHATSAPP_VERIFY_TOKEN": "a-made-up-verify-token",
+}
+"""The WhatsApp number's four settings, by their names in `.env`, with made-up values."""
+
+
+def test_the_whatsapp_numbers_settings_reach_the_api_alone_and_never_the_e2e_stacks() -> None:
+    """Whoever has the access token writes as the number, and the app's secret signs what
+    Meta delivers: the API's process alone is given the four, and the worker, the web app
+    and the migration job none of them, by any name. The end-to-end stack sets the four
+    empty whatever the shell holds, which turns the channel off: a stack with the real
+    number's token would send it messages. And `make dev` gives the native API the same,
+    from `.env`."""
+    given = shell_config("compose.yaml", names=WHATSAPP, given=WHATSAPP)
+    none = shell_config("compose.yaml", names=WHATSAPP)
+    e2e = shell_config("compose.yaml", "compose.e2e.yaml", names=WHATSAPP, given=WHATSAPP)
+    script = (ROOT / "scripts" / "with-dev-env.sh").read_text()
+
+    def api(config: dict[str, Any]) -> dict[str, str]:
+        found: dict[str, str] = config["services"]["api"]["environment"]
+        return {name: value for name, value in found.items() if "WHATSAPP" in name}
+
+    assert api(given) == {f"ACTIO_{name}": value for name, value in WHATSAPP.items()}
+    assert api(none) == api(e2e) == {f"ACTIO_{name}": "" for name in WHATSAPP}
+    for config in (given, e2e):
+        for name, service in config["services"].items():
+            if name == "api":
+                continue
+            environment = service.get("environment") or {}
+            assert not [key for key in environment if "WHATSAPP" in key], name
+            for value in WHATSAPP.values():
+                assert value not in json.dumps(service), name
+    for value in WHATSAPP.values():
+        assert value not in json.dumps(e2e["services"]["api"])
+    assert re.findall(r"^export ACTIO_WHATSAPP_.*$", script, re.M) == [
+        f'export ACTIO_{name}="${{{name}:-}}"' for name in WHATSAPP
     ]
 
 

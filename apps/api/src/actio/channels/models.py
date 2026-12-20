@@ -20,14 +20,14 @@ from actio.chat.models import Conversation
 from actio.core.database import Base
 from actio.identity.models import User
 
-Channel = Literal["telegram"]
+Channel = Literal["telegram", "whatsapp"]
 Kind = Literal["text", "unreadable"]
 
 
 class ChannelChat(Base):
-    """A chat on a channel, such as a private chat with the installation's Telegram bot:
-    a guest account of its own, the conversation its questions go to, and when it first
-    asked for a person.
+    """A chat on a channel, such as a private chat with the installation's Telegram bot,
+    or with its WhatsApp number: a guest account of its own, the conversation its
+    questions go to, and when it first asked for a person.
 
     It goes with its account, which the guests' sweep deletes once the chat has been
     silent for `inbox.KEPT_FOR`, with its conversations."""
@@ -35,7 +35,7 @@ class ChannelChat(Base):
     __tablename__ = "channel_chats"
     __table_args__ = (
         UniqueConstraint("channel", "account", "external_id"),
-        CheckConstraint("channel IN ('telegram')", name="channel_is_known"),
+        CheckConstraint("channel IN ('telegram', 'whatsapp')", name="channel_is_known"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
@@ -43,9 +43,11 @@ class ChannelChat(Base):
     """The service the chat is on."""
     account: Mapped[str]
     """Which of the installation's accounts on the channel it is held with: on Telegram,
-    the bot's id, the part of its token before the colon, which is no secret."""
+    the bot's id, the part of its token before the colon, which is no secret; on
+    WhatsApp, the number's id at Meta, no secret either."""
     external_id: Mapped[str]
-    """The chat's id there, as text."""
+    """The chat's id there, as text: on WhatsApp, the person's business-scoped user id
+    where Meta gives one, and else their phone number."""
     # Named through their classes: loading this module loads the tables it points at.
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey(User.id, ondelete="CASCADE"), index=True)
     """The guest the chat is."""

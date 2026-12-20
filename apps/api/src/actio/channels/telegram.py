@@ -6,11 +6,10 @@ A method of the Bot API is a `POST` of JSON to `https://api.telegram.org/bot<tok
 **The token is in the address**, and whoever has it is the bot: so an address is never
 written in the log, in an error's text or in a trace. A call is asked through a transport
 alone, never through `httpx2.AsyncClient`, which writes each request's address in the log
-at the `info` level, as `actio.core.searching` asks its server: no redirect followed, no
-cookie kept, no proxy of the environment used. Each call has a connection of its own.
-Whatever ends a call but a cancellation is a `TelegramError` of a kind (`Why`), whose
-text is its kind alone, with nothing chained to it; an error nobody expected is one line
-in the log, its kind and the line that raised it.
+at the `info` level, with a connection of its own (`actio.channels.calls`). Whatever ends
+a call but a cancellation is a `TelegramError` of a kind (`Why`), whose text is its kind
+alone, with nothing chained to it; an error nobody expected is one line in the log, its
+kind and the line that raised it.
 
 The bot's messages are fetched by a long poll (`getUpdates`), which answers as soon as
 there is something, or empty after `POLLED_FOR_S`. Each update is taken in, in its own
@@ -29,26 +28,23 @@ Telegram, the API stays up.
 import asyncio
 import json
 import logging
-import math
 import re
-import ssl
 import uuid
-from collections.abc import Callable, Iterator, Sequence
-from contextlib import suppress
+from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta
 from enum import StrEnum
-from functools import cache
 from typing import Any
 
 import httpx2
 
 from actio.catalog import Catalog
-from actio.channels import drawing, inbox, replies
+from actio.channels import arrivals, calls, drawing, replies
+from actio.channels.arrivals import PAUSES_S, Arrivals
+from actio.channels.calls import Transport, direct
 from actio.channels.inbox import Incoming
 from actio.channels.models import Channel
-from actio.channels.replies import DATABASE_AWAY, NotSentError, Replies, StopAsked, raised
+from actio.channels.replies import NotSentError, Replies, StopAsked, raised
 from actio.chat.running import TurnRunner
-from actio.core.rate_limit import GUESTS_ADDRESS, LimiterUnavailableError, Take
 from actio.core.resources import Resources
 from actio.core.settings import Settings
 from actio.usage.limits import UsageLimits
@@ -79,10 +75,6 @@ under it."""
 UPDATES_AT_MOST = 100
 """How many updates one poll asks for at most: Telegram's own most."""
 
-PAUSES_S = (1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 60.0)
-"""The pauses before Telegram, or the database, is asked again after a failure: growing,
-and the last for as long as it lasts."""
-
 CONFLICT_PAUSE_S = 30.0
 """How long before polling again, after another program's poll took the bot's messages."""
 
@@ -94,13 +86,6 @@ _TOKEN = re.compile(r"([0-9]+):[A-Za-z0-9_-]+")
 """A token's form: the bot's id, a colon, and its secret."""
 
 _HEADERS = {"Accept": "application/json"}
-
-_AWAY = (httpx2.TransportError, ssl.SSLError, httpx2.DecodingError)
-"""What the libraries are known to raise when Telegram can't be reached, its connection
-breaks off, or its answer can't be unpacked."""
-
-_FOR_NOW = (*DATABASE_AWAY, LimiterUnavailableError)
-"""What keeps an update from being taken in for now: Postgres or Valkey away."""
 
 
 class Why(StrEnum):
@@ -134,30 +119,6 @@ class TelegramError(Exception):
         """The HTTP status Telegram answered, where it answered one."""
         self.retry_after = retry_after
         """For `TOO_FAST`: how long to wait, in seconds."""
-
-
-type Transport = Callable[[], httpx2.AsyncBaseTransport]
-"""What makes one call's transport: a test's stand-in for Telegram is one."""
-
-
-@cache
-def trusted() -> ssl.SSLContext:
-    """The TLS context of the authorities this machine trusts, never those an
-    environment's variable names (`SSL_CERT_FILE`, `SSL_CERT_DIR`): made once in a
-    process, at its first call, as `actio.core.searching` makes its own."""
-    return httpx2.create_ssl_context(trust_env=False)
-
-
-def direct() -> httpx2.AsyncBaseTransport:
-    """One call's transport: over HTTP/1.1, through no proxy, with the authorities this
-    machine trusts, connecting once and keeping no connection after its answer."""
-    return httpx2.AsyncHTTPTransport(
-        verify=trusted(),
-        http1=True,
-        http2=False,
-        retries=0,
-        limits=httpx2.Limits(max_connections=1, max_keepalive_connections=0),
-    )
 
 
 class Telegram:
@@ -244,7 +205,7 @@ class Telegram:
                 status, answer = await self._asked(method, asked, within)
         except TimeoutError:
             why = Why.AWAY
-        except _AWAY:
+        except calls.AWAY:
             why = Why.AWAY
         # Every other error too: a call ends in its answer or in a kind. The log is told
         # its kind and where it was raised, never its text, which may hold the address
@@ -300,12 +261,10 @@ def _result_of(status: int, answer: Any) -> Any:
 
 async def _body(response: httpx2.Response) -> bytes:
     """What `response` holds, read and unpacked within `BYTES_AT_MOST`."""
-    body = bytearray()
-    async for piece in response.aiter_bytes():
-        if len(body) + len(piece) > BYTES_AT_MOST:
-            raise TelegramError(Why.AWAY)
-        body += piece
-    return bytes(body)
+    body = await calls.body_within(response, BYTES_AT_MOST)
+    if body is None:
+        raise TelegramError(Why.AWAY)
+    return body
 
 
 def _whole(value: object) -> bool:
@@ -374,7 +333,7 @@ class _Sender:
         except TelegramError as error:
             raise _not_sent(error, drawn=True) from None
 
-    async def typing(self, chat: str) -> None:
+    async def typing(self, chat: str, message: str) -> None:  # noqa: ARG002 - a chat's "typing"
         try:
             await self._client.typing(chat)
         except TelegramError as error:
@@ -426,13 +385,6 @@ def _not_sent(error: TelegramError, *, drawn: bool = False) -> NotSentError:
     return NotSentError("for_now", status=error.status)
 
 
-def _pauses() -> Iterator[float]:
-    """`PAUSES_S`, the last for as long as it is asked for."""
-    yield from PAUSES_S
-    while True:
-        yield PAUSES_S[-1]
-
-
 class TelegramBot:
     """The installation's Telegram bot, run in the API's process, where the gate in front
     of a model's server is and the runner that halts turns at a stop (ADR 0077).
@@ -456,16 +408,17 @@ class TelegramBot:
     ) -> None:
         self._client = client
         self._account = client.account or ""
-        self._database = resources.database
-        self._limiter = resources.limiter
-        self._new_guests = settings.limit_guests_per_address
-        self._clock = clock
-        self._new_id = new_id
+        sender = _Sender(client)
         self._replies = Replies(
-            _Sender(client),
+            sender,
             channel=CHANNEL,
             account=self._account,
             answers_for=settings.channels_answer_for,
+            # A rich message of Actio's HTML, its drafts while it is written, with their
+            # Stop, and "typing", which Telegram shows for 5 seconds or less.
+            draws=True,
+            drafts=True,
+            typing_every_s=replies.TYPING_EVERY_S,
             database=resources.database,
             catalog=catalog,
             usage=usage,
@@ -476,10 +429,18 @@ class TelegramBot:
             clock=clock,
             new_id=new_id,
         )
+        self._arrivals = Arrivals(
+            self._replies,
+            sender,
+            channel=CHANNEL,
+            account=self._account,
+            database=resources.database,
+            limiter=resources.limiter,
+            new_guests=settings.limit_guests_per_address,
+            clock=clock,
+            new_id=new_id,
+        )
         self._polling: asyncio.Task[None] | None = None
-        self._told: dict[str, datetime] = {}
-        """The new chats told of the new guests' limit, each until the wait it was told:
-        told once."""
 
     def start(self) -> None:
         self._polling = asyncio.create_task(self._poll(), name="telegram")
@@ -520,9 +481,9 @@ class TelegramBot:
             await self._client.say_commands(COMMANDS)
         except TelegramError as error:
             logger.warning("telegram: the bot's commands couldn't be set (%s)", error.why)
-        await self._take_up()
+        await self._arrivals.take_up()
         offset: int | None = None
-        pauses = _pauses()
+        pauses = arrivals.pauses()
         away = conflicted = False
         while True:
             try:
@@ -561,8 +522,8 @@ class TelegramBot:
                 logger.info("telegram: the bot's messages are fetched again")
                 # An answer whose sends all failed meanwhile waits: it needn't wait for its
                 # chat's next message.
-                await self._take_up()
-            pauses = _pauses()
+                await self._arrivals.take_up()
+            pauses = arrivals.pauses()
             for update in updates:
                 update_id, brought = read(update)
                 if update_id is None:
@@ -582,33 +543,21 @@ class TelegramBot:
             SETTING,
         )
 
-    async def _take_up(self) -> None:
-        """The chats with waiting messages, taken up once Postgres answers."""
-        pauses = _pauses()
-        while True:
-            try:
-                await self._replies.take_up()
-            except _FOR_NOW as error:
-                logger.warning(
-                    "telegram: the waiting messages can't be read (%s): read again after a pause",
-                    type(error).__name__,
-                )
-                await replies.pause(next(pauses))
-            else:
-                return
-
     async def _take_in(self, incoming: Incoming) -> None:
-        """Keep the message, and wake its chat: tried until Postgres and Valkey answer,
-        after a pause that grows, said when it begins and when it is over. Its update is
-        confirmed only after this returns, so one a stop cuts short comes again. A message
-        that breaks on an error of Actio's own is passed over, with a line that says so:
-        it would break each time, and hold up everyone behind it."""
-        pauses = _pauses()
+        """Keep the message, and wake its chat (`Arrivals.kept`): tried until Postgres and
+        Valkey answer, after a pause that grows, said when it begins and when it is over.
+        Its update is confirmed only after this returns, so one a stop cuts short comes
+        again. A message that breaks on an error of Actio's own is passed over, with a line
+        that says so: it would break each time, and hold up everyone behind it."""
+        pauses = arrivals.pauses()
         away = False
         while True:
             try:
-                await self._kept(incoming)
-            except _FOR_NOW as error:
+                refused = await self._arrivals.kept(incoming)
+                if refused is not None:
+                    # In the poll's order, before the next update: told where it was taken.
+                    await self._arrivals.tell(refused)
+            except arrivals.FOR_NOW as error:
                 if not away:
                     away = True
                     logger.warning(
@@ -627,49 +576,5 @@ class TelegramBot:
                 return
             if away:
                 logger.info("telegram: messages are taken in again")
-                await self._take_up()  # as after Telegram was away
+                await self._arrivals.take_up()  # as after Telegram was away
             return
-
-    async def _kept(self, incoming: Incoming) -> None:
-        """Keep the message in a transaction of its own, and wake its chat; or tell a new
-        chat that the new guests' limit refused it. Raises `_FOR_NOW`'s errors."""
-        now = self._clock()
-        try:
-            async with self._database() as db:
-                chat_id = await inbox.take_in(
-                    db,
-                    incoming,
-                    channel=CHANNEL,
-                    account=self._account,
-                    now=now,
-                    new_id=self._new_id,
-                    admits=self._admits,
-                )
-                await db.commit()
-        except inbox.TooManyNewError as refused:
-            await self._tell_too_many(incoming.chat, refused.wait, now)
-        else:
-            self._replies.wake(chat_id)
-
-    async def _admits(self) -> None:
-        """Count a new chat as a new guest, under the channel's name: raise
-        `TooManyNewError` past the limit."""
-        charged = await self._limiter.charge(
-            Take(GUESTS_ADDRESS, CHANNEL, self._new_guests), now=self._clock()
-        )
-        if charged.wait:
-            raise inbox.TooManyNewError(charged.wait)
-
-    async def _tell_too_many(self, chat: str, wait: timedelta, now: datetime) -> None:
-        """Tell a new chat the new guests' limit refused it, once while that lasts: a
-        failed send of it is let go."""
-        self._told = {told: until for told, until in self._told.items() if until > now}
-        seconds = max(1, math.ceil(wait.total_seconds()))
-        logger.info(
-            "telegram: a new chat was refused for the new guests' limit, for about %d s", seconds
-        )
-        if chat in self._told:
-            return
-        self._told[chat] = now + wait
-        with suppress(TelegramError):
-            await self._client.send(chat, inbox.too_many_new(seconds))

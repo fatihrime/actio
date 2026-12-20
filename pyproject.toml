@@ -277,8 +277,8 @@ ignore_imports = ["actio.channels.drawing -> markdown_it"]
 broken_contract_guidance = "Draw a model's Markdown through actio.channels.drawing, whose writer puts out only the tags Actio chose, every text escaped: a tag or a picture a model wrote never reaches a channel as it stands (ADR 0078)."
 
 [[tool.importlinter.contracts]]
-id = "http-client-only-in-catalog-fetching-searching-and-telegram"
-name = "Inside actio, only actio.catalog, actio.core.fetching, actio.core.searching and actio.channels.telegram import the HTTP client"
+id = "http-client-only-in-catalog-fetching-searching-and-the-channels-clients"
+name = "Inside actio, only actio.catalog, actio.core.fetching, actio.core.searching, and of the channels actio.channels.calls, actio.channels.telegram and actio.channels.whatsapp, import the HTTP client"
 type = "forbidden"
 source_modules = ["actio"]
 forbidden_modules = ["httpx2", "httpx", "httpcore2", "httpcore"]
@@ -286,9 +286,11 @@ ignore_imports = [
     "actio.catalog -> httpx2",
     "actio.core.fetching -> httpx2",
     "actio.core.searching -> httpx2",
+    "actio.channels.calls -> httpx2",
     "actio.channels.telegram -> httpx2",
+    "actio.channels.whatsapp -> httpx2",
 ]
 # The models' clients, `actio_llm`, import the client themselves: what reaches it through
-# them, or through the four modules above, is no import of the rule's.
+# them, or through the six modules above, is no import of the rule's.
 allow_indirect_imports = true
-broken_contract_guidance = "The models' servers are reached through actio.catalog. An address a person, a model or a page named is read through actio.core.fetching, which connects only to public addresses (ADR 0067). The installation's web search, SearXNG, is asked through actio.core.searching (ADR 0070). Telegram's Bot API is asked through actio.channels.telegram, which keeps the token out of the log (ADR 0077). The tests may import the client."
+broken_contract_guidance = "The models' servers are reached through actio.catalog. An address a person, a model or a page named is read through actio.core.fetching, which connects only to public addresses (ADR 0067). The installation's web search, SearXNG, is asked through actio.core.searching (ADR 0070). Telegram's Bot API is asked through actio.channels.telegram, which keeps the token out of the log (ADR 0077), and Meta's WhatsApp Cloud API through actio.channels.whatsapp (ADR 0083), each by the transport of actio.channels.calls. The tests may import the client."

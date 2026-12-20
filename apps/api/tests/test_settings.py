@@ -233,6 +233,76 @@ def test_whom_the_channels_answer_for_is_given_to_the_api_alone_from_env() -> No
     assert '\n# ACTIO_CHANNELS_ANSWER_FOR="Velora Cycles"\n' in example
 
 
+WHATSAPP = {
+    "whatsapp_access_token": "ACTIO_WHATSAPP_ACCESS_TOKEN",
+    "whatsapp_phone_number_id": "ACTIO_WHATSAPP_PHONE_NUMBER_ID",
+    "whatsapp_app_secret": "ACTIO_WHATSAPP_APP_SECRET",
+    "whatsapp_verify_token": "ACTIO_WHATSAPP_VERIFY_TOKEN",
+}
+"""The WhatsApp number's four settings, by the variable each is read from."""
+
+SECRETS = ("whatsapp_access_token", "whatsapp_app_secret", "whatsapp_verify_token")
+
+
+@pytest.mark.usefixtures("stores")
+def test_the_whatsapp_numbers_four_settings_are_read_from_their_variables(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Unset, none is set (ADR 0083); each is read from its own variable, the three
+    secrets as secrets, which never show when settings are printed, and the number's id,
+    which is none, as it is, without the white space around it."""
+    for variable in WHATSAPP.values():
+        monkeypatch.delenv(variable, raising=False)  # a shell may say them
+    assert [getattr(Settings(), name) for name in WHATSAPP] == [None] * 4
+
+    for name in SECRETS:
+        monkeypatch.setenv(WHATSAPP[name], f"s3cret-{name}")
+    monkeypatch.setenv(WHATSAPP["whatsapp_phone_number_id"], " 106540352242922\n")
+    settings = Settings()
+
+    assert [getattr(settings, name).get_secret_value() for name in SECRETS] == [
+        f"s3cret-{name}" for name in SECRETS
+    ]
+    assert settings.whatsapp_phone_number_id == "106540352242922"
+    shown = f"{settings!r} {settings} {settings.model_dump()} {settings.model_dump_json()}"
+    assert "s3cret" not in shown
+
+
+@pytest.mark.usefixtures("stores")
+@pytest.mark.parametrize("blank", ["", "  ", "\t\n"], ids=["empty", "spaces", "a tab and a line"])
+def test_a_whatsapp_setting_that_is_empty_or_blank_is_unset(
+    monkeypatch: pytest.MonkeyPatch, blank: str
+) -> None:
+    """As `compose.yaml` passes each on where `.env` doesn't set it: the channel is then
+    off, and the API starts."""
+    for variable in WHATSAPP.values():
+        monkeypatch.setenv(variable, blank)
+
+    settings = Settings()
+
+    assert [getattr(settings, name) for name in WHATSAPP] == [None] * 4
+    assert Settings(whatsapp_app_secret=SecretStr(blank)).whatsapp_app_secret is None
+
+
+@pytest.mark.usefixtures("stores")
+@pytest.mark.parametrize(
+    "number",
+    ["+15550783881", "1065-4035", "10654035224292a", "١٠٦٥", "1" * 33],
+    ids=["a phone number", "a hyphen", "a letter", "other digits", "33 digits"],
+)
+def test_a_whatsapp_numbers_id_that_isnt_digits_alone_stops_the_process_at_startup(
+    number: str,
+) -> None:
+    """It goes into the address messages are sent to: 1 to 32 digits, and nothing else,
+    refused in one sentence that names the setting."""
+    with pytest.raises(ValidationError, match="whatsapp_phone_number_id") as failure:
+        Settings(whatsapp_phone_number_id=number)
+
+    assert [error["loc"] for error in failure.value.errors()] == [("whatsapp_phone_number_id",)]
+    assert "must be the number's id at Meta: 1 to 32 digits, and nothing else" in str(failure.value)
+    assert Settings(whatsapp_phone_number_id="1" * 32).whatsapp_phone_number_id == "1" * 32
+
+
 @pytest.mark.usefixtures("stores")
 def test_the_worker_touches_no_file_unless_it_is_told_where(
     monkeypatch: pytest.MonkeyPatch,

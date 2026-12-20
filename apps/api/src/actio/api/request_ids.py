@@ -28,6 +28,11 @@ doesn't always start with nothing set: on asyncio's own loop, once a request's b
 over uvicorn's 64 kB, the server pauses reading and resumes it from inside that request's
 task, and every later request on the kept connection starts with what that task had set
 (seen, ADR 0050; not on uvloop). And requests share a task in a test's process.
+
+uvicorn's access line writes a request's path with its query. A second filter on its
+access handler writes the path alone at the WhatsApp webhook's (`QueryLeftOut`), whose
+verification's query holds the installation's verify token and Meta's challenge (ADR
+0083); every other path's line is as uvicorn writes it.
 """
 
 import logging
@@ -109,4 +114,28 @@ class InAccessLine(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         request_id = _IN_THE_LOG.get()
         record.__dict__["request"] = "" if request_id is None else f" request {request_id}"
+        return True
+
+
+QUERY_LEFT_OUT_AT = frozenset({"/api/channels/whatsapp/webhook", "/api/channels/whatsapp/webhook/"})
+"""The paths whose access line is written without its query: the WhatsApp webhook's,
+`actio.api.whatsapp.PATH`, whose verification's query holds the installation's verify
+token and Meta's challenge (ADR 0083), and the same with a last `/`, which the framework
+answers by a redirect, the query in its line too. Written here and not imported, so that
+the access handler's filter loads no channel: a test holds the two the same."""
+
+
+class QueryLeftOut(logging.Filter):
+    """For uvicorn's access handler: the line of a request at one of `QUERY_LEFT_OUT_AT` is
+    written with its path alone, without its query, and every other's as uvicorn writes
+    it. A record's arguments are uvicorn's, `(client_addr, method, full_path,
+    http_version, status_code)`, the path as uvicorn quotes it: one whose arguments aren't
+    of that form is passed as it is. Filters nothing out, and raises nothing."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        written = record.args
+        if isinstance(written, tuple) and len(written) == 5 and isinstance(written[2], str):
+            path, mark, _ = written[2].partition("?")
+            if mark and path in QUERY_LEFT_OUT_AT:
+                record.args = (*written[:2], path, *written[3:])
         return True

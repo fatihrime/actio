@@ -21,15 +21,19 @@ knowledge base's passages are, in a chat's words (`context.Chat`, ADR 0081). Its
 is the answer its chat's conversation ends at. It runs in the app's `TurnRunner`, so that
 a stop halts it and the shutdown waits for it, and nothing of it goes to the stream of
 events the page reads along with: nobody follows it there. While it runs, the channel
-shows that an answer is being written (`Sender.typing`), and what its text holds so far,
-never the reasoning, about once a second, as a draft of the message that follows
-(`Sender.send_draft`, ADR 0079). The draft has a Stop, which the channel hands back by
-the chat and the draft's number (`StopAsked`): it stops that answer alone, as the page's
-Stop does (`Replies.stop_answer`), and the turn is answered with what it wrote.
+shows that an answer is being written (`Sender.typing`), and, where it shows drafts, what
+its text holds so far, never the reasoning, about once a second, as a draft of the
+message that follows (`Sender.send_draft`, ADR 0079). The draft has a Stop, which the
+channel hands back by the chat and the draft's number (`StopAsked`): it stops that answer
+alone, as the page's Stop does (`Replies.stop_answer`), and the turn is answered with
+what it wrote. What a channel can do, draw, show drafts, and how often it is told that an
+answer is being written, it is told where its `Replies` is made: nothing here asks which
+channel it is.
 
 What is sent back is the text of what was recorded, never the reasoning, as the words a
 model wrote (`Words`), drawn from their Markdown a part a message (`actio.channels.drawing`,
-ADR 0078); a refusal's sentence, the very one the page shows (`actio.chat.starting`),
+ADR 0078), or as they are where the channel doesn't draw; a refusal's sentence, the very
+one the page shows (`actio.chat.starting`),
 but for a question that couldn't be looked up in the knowledge base, which has a sentence
 of its own there (`CANT_BE_LOOKED_UP`); a failed turn's explanation, a message of its own
 after what it wrote; and for a turn stopped before it wrote any words, that it was
@@ -87,11 +91,14 @@ logger = logging.getLogger(__name__)
 
 PART_AT_MOST = 4096
 """The longest part of a text sent as one plain message, in UTF-16 code units: Telegram's
-bound, which it counts in characters, as measured, taken on the safe side."""
+bound, which it counts in characters, as measured, and WhatsApp's, 4,096 characters as
+read in Meta's documentation on 2026-12-18, which doesn't say how they are counted: each
+taken on the safe side, since a part of this many code units has this many characters at
+the most."""
 
 TYPING_EVERY_S = 4.0
-"""How often the channel is told that an answer is being written: Telegram shows it for
-5 seconds or less."""
+"""How often Telegram is told that an answer is being written: it shows it for 5 seconds
+or less. Another channel's `Replies` is told its own."""
 
 DRAFT_EVERY_S = 1.0
 """How long after a draft the text is looked at again for the next: Telegram took one
@@ -220,13 +227,15 @@ class Sender(Protocol):
 
     async def send_drawn(self, chat: str, markdown: str) -> None:
         """Send `markdown`, what a model wrote, to the chat `chat`, drawn as the channel
-        draws it, in one message: a part of `drawing.parts`, which isn't too long. A
-        channel that draws nothing may send it as it is. Raises `NotSentError`,
+        draws it, in one message: a part of `drawing.parts`, which isn't too long. Asked
+        only of a channel whose `Replies` is told it draws. Raises `NotSentError`,
         `undrawable` where the channel won't draw it."""
         ...
 
-    async def typing(self, chat: str) -> None:
-        """Show in the chat that an answer is being written. Raises `NotSentError`."""
+    async def typing(self, chat: str, message: str) -> None:
+        """Show in the chat that an answer is being written to its message `message`, by
+        that message's id on the channel, which a channel that needs none passes over.
+        Raises `NotSentError`."""
         ...
 
     async def send_draft(self, chat: str, number: int, markdown: str) -> None:
@@ -234,7 +243,8 @@ class Sender(Protocol):
         of the message that follows, drawn as `send_drawn` draws it, with a Stop the
         channel hands back with the chat and `number` (`StopAsked`): `number` is the
         draft's, one for each question, every draft of one answer shown as one text that
-        grows. Raises `NotSentError`, `undrawable` where the channel won't draw it."""
+        grows. Asked only of a channel whose `Replies` is told it shows drafts. Raises
+        `NotSentError`, `undrawable` where the channel won't draw it."""
         ...
 
 
@@ -313,7 +323,13 @@ _AGAIN: Literal["again"] = "again"
 
 class Replies:
     """Answers the chats of the installation's `account` on `channel`, through
-    `sender`, as the assistant of `answers_for`, or of nobody named. See the module."""
+    `sender`, as the assistant of `answers_for`, or of nobody named. See the module.
+
+    What the channel can do it is told here: whether it `draws` a model's words
+    (`Sender.send_drawn`), else sent as they are, by the plain texts' rule; whether it
+    shows `drafts` of an answer being written (`Sender.send_draft`), else none is asked
+    and a Stop finds nothing to stop; and every how many seconds it is told that an answer
+    is being written (`typing_every_s`, `Sender.typing`)."""
 
     def __init__(
         self,
@@ -322,6 +338,9 @@ class Replies:
         channel: Channel,
         account: str,
         answers_for: str | None,
+        draws: bool,
+        drafts: bool,
+        typing_every_s: float,
         database: async_sessionmaker[AsyncSession],
         catalog: Catalog,
         usage: UsageLimits,
@@ -333,6 +352,9 @@ class Replies:
         new_id: Callable[[], uuid.UUID],
     ) -> None:
         self._sender = sender
+        self._draws = draws
+        self._shows_drafts = drafts
+        self._typing_every_s = typing_every_s
         self._channel = channel
         self._account = account
         self._answers_for = answers_for
@@ -624,9 +646,10 @@ class Replies:
 
     async def _run(self, started: starting.Started, waiting: Waiting) -> Ended:
         """Run the turn in the app's runner, saying all the while that an answer is being
-        written, and showing what it has written as drafts, under the number its message
-        makes (`draft_number`), whose Stop stops it (`stop_answer`); and wait until it is
-        recorded. Both end before anything of the answer is sent."""
+        written, and, where the channel shows drafts, showing what it has written as
+        drafts, under the number its message makes (`draft_number`), whose Stop stops it
+        (`stop_answer`); and wait until it is recorded. Both end before anything of the
+        answer is sent."""
         outcome: asyncio.Future[Ended] = asyncio.get_running_loop().create_future()
         turn_id = started.begun.turn.id
         number = draft_number(waiting.id)
@@ -634,24 +657,26 @@ class Replies:
         self._runner.start(
             turn_id, _answered(started, outcome, writing, self._database, self._clock)
         )
-        typing = asyncio.create_task(self._typing(waiting.chat, outcome))
-        drafts = writing.drafts = asyncio.create_task(self._drafts(waiting.chat, number, writing))
-        self._writing[waiting.chat, number] = writing
+        shown = [asyncio.create_task(self._typing(waiting, outcome))]
+        if self._shows_drafts:
+            writing.drafts = asyncio.create_task(self._drafts(waiting.chat, number, writing))
+            shown.append(writing.drafts)
+            self._writing[waiting.chat, number] = writing
         try:
             return await outcome
         finally:
             self._writing.pop((waiting.chat, number), None)
-            typing.cancel()
-            drafts.cancel()
-            await asyncio.gather(typing, drafts, return_exceptions=True)
+            for task in shown:
+                task.cancel()
+            await asyncio.gather(*shown, return_exceptions=True)
 
-    async def _typing(self, chat: str, outcome: asyncio.Future[Ended]) -> None:
-        """Every `TYPING_EVERY_S`, until the turn is recorded: a failure of it is
-        nothing."""
+    async def _typing(self, waiting: Waiting, outcome: asyncio.Future[Ended]) -> None:
+        """Every `typing_every_s` the channel was given, until the turn is recorded: a
+        failure of it is nothing."""
         while not outcome.done():
             with suppress(NotSentError):
-                await self._sender.typing(chat)
-            await asyncio.wait({outcome}, timeout=TYPING_EVERY_S)
+                await self._sender.typing(waiting.chat, waiting.message)
+            await asyncio.wait({outcome}, timeout=self._typing_every_s)
 
     async def _drafts(self, chat: str, number: int, writing: _Writing) -> None:
         """Until it is cancelled, as the turn is recorded: once the text has changed, its
@@ -702,12 +727,15 @@ class Replies:
 
     async def _reply(self, waiting: Waiting, said: Sequence[Said]) -> bool:
         """Send `said` to the chat, in its order, each a message or more of its own: what
-        a model wrote drawn (`_drawn`), and Actio's own sentences as they are, cut into
-        parts (`_plain`); and settle the message once the last part was sent, or refused:
-        whether to go on with the chat's next message."""
+        a model wrote drawn (`_drawn`), where the channel draws, and Actio's own sentences
+        as they are, cut into parts (`_plain`), as a model's words are where it doesn't;
+        and settle the message once the last part was sent, or refused: whether to go on
+        with the chat's next message."""
         for one in said:
-            if isinstance(one, Words):
+            if isinstance(one, Words) and self._draws:
                 sent = await self._drawn(waiting, one.text)
+            elif isinstance(one, Words):
+                sent = await self._plain(waiting.chat, one.text)
             else:
                 sent = await self._plain(waiting.chat, one)
             if sent == "not_now":

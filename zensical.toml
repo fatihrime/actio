@@ -115,6 +115,7 @@ nav = [
     { "0080. An installation's knowledge base is documents of no account, which a channel's chats are answered from" = "adr/0080-an-installations-knowledge-base-is-documents-of-no-account-which-a-channels-chats-are-answered-from.md" },
     { "0081. A channel's model is told whom it answers for, and of its passages in a chat's words" = "adr/0081-a-channels-model-is-told-whom-it-answers-for-and-of-its-passages-in-a-chats-words.md" },
     { "0082. A chat that asks for a person is recognised by rules, and told that none can take it over" = "adr/0082-a-chat-that-asks-for-a-person-is-recognised-by-rules-and-told-that-none-can-take-it-over.md" },
+    { "0083. A WhatsApp chat is a guest whose messages Meta delivers to a webhook" = "adr/0083-a-whatsapp-chat-is-a-guest-whose-messages-meta-delivers-to-a-webhook.md" },
     { "Template" = "adr/0000-template.md" },
   ] },
 ]

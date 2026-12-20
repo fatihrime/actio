@@ -96,6 +96,11 @@ ACCESS_LINE_NAMED_BY = "actio.api.request_ids.InAccessLine"
 each access line's record the field `request`, ` request <id>` or nothing. Named and not
 imported, so that the roles that serve no HTTP don't load the web framework."""
 
+QUERY_LEFT_OUT_BY = "actio.api.request_ids.QueryLeftOut"
+"""The access handler's second filter, by its dotted path, as the first is named: it
+writes the access line of a request at the WhatsApp webhook without its query, which
+holds the installation's verify token (ADR 0083)."""
+
 
 def main(argv: Sequence[str] | None = None) -> None:
     given = sys.argv[1:] if argv is None else argv
@@ -609,18 +614,23 @@ def _log_config(settings: Settings) -> dict[str, Any]:
     one its answer's header says and Actio's own lines about it say, ` request <id>`: a
     filter on the access handler (`ACCESS_LINE_NAMED_BY`) gives each record that field,
     empty for a request that has no id, and the access formatter's `fmt` is uvicorn's own
-    with the field at its end (ADR 0050). The access line of a request that has no id,
-    and every other line of uvicorn's, are as uvicorn writes them.
+    with the field at its end (ADR 0050). The access line of a request at the WhatsApp
+    webhook is written without its query, which holds the installation's verify token, by
+    a second filter (`QUERY_LEFT_OUT_BY`, ADR 0083). The access line of any other request
+    that has no id, and every other line of uvicorn's, are as uvicorn writes them.
 
     A copy of uvicorn's, which uvicorn writes into, and given to uvicorn rather than set
     up here: with --reload, the server runs in a process of its own, which sets up its
-    log from uvicorn's config alone. So the filter is named by its dotted path, and
+    log from uvicorn's config alone. So the filters are named by their dotted paths, and
     imported there.
     """
     level = logging.getLevelNamesMapping()[settings.log_level.upper()]
     config = copy.deepcopy(LOGGING_CONFIG)
-    config["filters"] = {"request": {"()": ACCESS_LINE_NAMED_BY}}
-    config["handlers"]["access"]["filters"] = ["request"]
+    config["filters"] = {
+        "request": {"()": ACCESS_LINE_NAMED_BY},
+        "query": {"()": QUERY_LEFT_OUT_BY},
+    }
+    config["handlers"]["access"]["filters"] = ["request", "query"]
     config["formatters"]["access"]["fmt"] += "%(request)s"
     config["formatters"]["actio"] = {"format": LOG_FORMAT}
     config["handlers"]["actio"] = {

@@ -2,6 +2,7 @@ import asyncio
 import contextvars
 import copy
 import functools
+import io
 import logging
 import os
 import re
@@ -20,7 +21,8 @@ import uvicorn
 import uvicorn.config
 
 from actio import cli, worker
-from actio.api.request_ids import InAccessLine
+from actio.api import whatsapp as whatsapp_routes
+from actio.api.request_ids import QUERY_LEFT_OUT_AT, InAccessLine, QueryLeftOut
 from actio.core import jobs, schema
 from actio.core.database import create_engine, create_session_factory
 from actio.core.settings import Settings
@@ -223,7 +225,8 @@ def test_the_api_logs_actio_and_the_queue_from_the_settings_level_and_the_rest_f
     The log is set up as uvicorn sets it up, from what it was given, and records are
     sent through it. uvicorn's own lines are written as uvicorn writes them, once; and
     its config is uvicorn's own but for its access line, which ends with a request's id
-    (ADR 0050): the access handler's filter, and the access formatter's one more field."""
+    (ADR 0050), and is written without its query at the WhatsApp webhook (ADR 0083): the
+    access handler's two filters, and the access formatter's one more field."""
     calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
     monkeypatch.setattr(uvicorn, "run", lambda *args, **kwargs: calls.append((args, kwargs)))
     monkeypatch.setenv("ACTIO_LOG_LEVEL", level)
@@ -248,14 +251,18 @@ def test_the_api_logs_actio_and_the_queue_from_the_settings_level_and_the_rest_f
         "ERROR:    a record of uvicorn's",
     ]
     but_for_the_access_line = copy.deepcopy(uvicorns_own)
-    but_for_the_access_line["handlers"]["access"]["filters"] = ["request"]
+    but_for_the_access_line["handlers"]["access"]["filters"] = ["request", "query"]
     but_for_the_access_line["formatters"]["access"]["fmt"] += "%(request)s"
     for part in ("formatters", "handlers", "loggers"):
         assert {name: given[part][name] for name in uvicorns_own[part]} == (
             but_for_the_access_line[part]
         )
-    assert given["filters"] == {"request": {"()": cli.ACCESS_LINE_NAMED_BY}}
+    assert given["filters"] == {
+        "request": {"()": cli.ACCESS_LINE_NAMED_BY},
+        "query": {"()": cli.QUERY_LEFT_OUT_BY},
+    }
     assert f"{InAccessLine.__module__}.{InAccessLine.__qualname__}" == cli.ACCESS_LINE_NAMED_BY
+    assert f"{QueryLeftOut.__module__}.{QueryLeftOut.__qualname__}" == cli.QUERY_LEFT_OUT_BY
     assert uvicorns_own == uvicorn.config.LOGGING_CONFIG  # given a copy, not its own
 
 
@@ -288,6 +295,107 @@ def test_an_access_line_made_outside_any_request_is_written_as_uvicorn_writes_it
     assert capsys.readouterr().out == (
         'INFO:     127.0.0.1:50000 - "GET /api/healthz HTTP/1.1" 200 OK\n'
     )
+
+
+VERIFYING = (
+    "hub.mode=subscribe&hub.challenge=challenge-7351&hub.verify_token=the-verify-token-of-the-test"
+)
+"""The query of Meta's verification of the WhatsApp webhook, with a made-up challenge and
+verify token that can't stand in a line by chance: of words, so that the scan for secrets
+takes it for none."""
+
+
+def access_lines(role: str, monkeypatch: pytest.MonkeyPatch, *paths: str) -> list[str]:
+    """What the API's own log writes, in `role`, set up as uvicorn sets it up from what it
+    was given, for a record of uvicorn's access logger made as uvicorn makes it, with
+    each of `paths` as uvicorn writes it, its query after it; each made where no request
+    was ever named."""
+    calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    monkeypatch.setattr(uvicorn, "run", lambda *args, **kwargs: calls.append((args, kwargs)))
+    cli.main(["--role", role])
+    [(args, kwargs)] = calls
+    stream = io.StringIO()
+    with logging_put_back():
+        uvicorn.Config(*args, **kwargs)  # sets the log up, as `uvicorn.run` does
+        [handler] = logging.getLogger("uvicorn.access").handlers
+        assert isinstance(handler, logging.StreamHandler)
+        handler.setStream(stream)
+        for path in paths:
+            contextvars.Context().run(
+                logging.getLogger("uvicorn.access").info,
+                '%s - "%s %s HTTP/%s" %d',
+                "127.0.0.1:50000",
+                "GET",
+                path,
+                "1.1",
+                200,
+            )
+    return stream.getvalue().splitlines()
+
+
+@pytest.mark.parametrize("role", ["api", "all"])
+def test_the_whatsapp_webhooks_access_line_is_written_without_its_query(
+    role: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In either role that serves HTTP: Meta's verification of the webhook, whose query
+    holds the installation's verify token and Meta's challenge, is written with its path
+    alone, the rest as uvicorn writes it (ADR 0083); and so is the same path with a last
+    `/`, which the framework answers by a redirect. A delivery, which has no query, is as
+    uvicorn writes it."""
+    lines = access_lines(
+        role,
+        monkeypatch,
+        f"/api/channels/whatsapp/webhook?{VERIFYING}",
+        f"/api/channels/whatsapp/webhook/?{VERIFYING}",
+        "/api/channels/whatsapp/webhook",
+    )
+
+    assert lines == [
+        'INFO:     127.0.0.1:50000 - "GET /api/channels/whatsapp/webhook HTTP/1.1" 200 OK',
+        'INFO:     127.0.0.1:50000 - "GET /api/channels/whatsapp/webhook/ HTTP/1.1" 200 OK',
+        'INFO:     127.0.0.1:50000 - "GET /api/channels/whatsapp/webhook HTTP/1.1" 200 OK',
+    ]
+    assert {whatsapp_routes.PATH, f"{whatsapp_routes.PATH}/"} == QUERY_LEFT_OUT_AT
+
+
+@pytest.mark.parametrize("role", ["api", "all"])
+def test_the_same_query_on_another_path_is_written_as_uvicorn_writes_it(
+    role: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every other path's access line is uvicorn's own, to the character, its query in it:
+    near the webhook's too."""
+    paths = [
+        f"/api/healthz?{VERIFYING}",
+        f"/api/channels/whatsapp?{VERIFYING}",
+        f"/api/channels/whatsapp/webhooks?{VERIFYING}",
+        f"/v1/models?{VERIFYING}",
+    ]
+
+    lines = access_lines(role, monkeypatch, *paths)
+
+    assert lines == [f'INFO:     127.0.0.1:50000 - "GET {path} HTTP/1.1" 200 OK' for path in paths]
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        None,
+        (),
+        ("127.0.0.1:50000", "GET", f"/api/channels/whatsapp/webhook?{VERIFYING}"),
+        ("127.0.0.1:50000", "GET", 7, "1.1", 200),
+        {"path": f"/api/channels/whatsapp/webhook?{VERIFYING}"},
+        ("127.0.0.1:50000", "GET", f"/api/channels/whatsapp/webhook?{VERIFYING}", "1.1", 200, 0),
+    ],
+    ids=["none", "empty", "three", "no path", "a mapping", "six"],
+)
+def test_a_record_whose_arguments_arent_uvicorns_is_passed_as_it_is(written: Any) -> None:
+    """Filtered out nothing, changed nothing, raised nothing: only uvicorn's own form of
+    an access line has a path the filter knows."""
+    record = logging.LogRecord("uvicorn.access", logging.INFO, __file__, 1, "%s", None, None)
+    record.args = written
+
+    assert QueryLeftOut().filter(record) is True
+    assert record.args == written
 
 
 def test_the_worker_role_runs_the_worker_without_the_plans_file(

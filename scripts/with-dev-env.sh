@@ -24,4 +24,10 @@ export ACTIO_SEARXNG_URL="http://127.0.0.1:${ACTIO_SEARXNG_PORT:-8088}"
 export ACTIO_PUBLIC_URL="http://localhost:${ACTIO_HTTP_PORT:-8080}"
 # The Telegram bot's token, as compose.yaml gives it to the API: empty, there is no bot.
 export ACTIO_TELEGRAM_BOT_TOKEN="${TELEGRAM_BOT_TOKEN:-}"
+# The WhatsApp number's four settings, as compose.yaml gives them: any of them empty, the
+# channel is off.
+export ACTIO_WHATSAPP_ACCESS_TOKEN="${WHATSAPP_ACCESS_TOKEN:-}"
+export ACTIO_WHATSAPP_PHONE_NUMBER_ID="${WHATSAPP_PHONE_NUMBER_ID:-}"
+export ACTIO_WHATSAPP_APP_SECRET="${WHATSAPP_APP_SECRET:-}"
+export ACTIO_WHATSAPP_VERIFY_TOKEN="${WHATSAPP_VERIFY_TOKEN:-}"
 exec "$@"

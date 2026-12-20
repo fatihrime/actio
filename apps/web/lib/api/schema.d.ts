@@ -882,6 +882,35 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/channels/whatsapp/webhook": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Verify Whatsapp Webhook
+         * @description Meta's servers call this to verify the webhook's address, when it is set or changed
+         *     in the Meta app. It answers the challenge they sent, as it came, where the verify
+         *     token they sent back is the installation's, and 403 otherwise.
+         */
+        get: operations["verify_whatsapp_webhook"];
+        put?: never;
+        /**
+         * Take Whatsapp Delivery
+         * @description Meta's servers call this with what people sent the installation's WhatsApp number,
+         *     signed with the Meta app's secret. Each message is kept before the answer, an empty
+         *     JSON object, and answered later, in its chat; anything else in it, or a body that
+         *     isn't a JSON object, is passed over, and answered the same.
+         */
+        post: operations["take_whatsapp_delivery"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -6687,6 +6716,112 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OpenAIErrorResponse"];
+                };
+            };
+        };
+    };
+    verify_whatsapp_webhook: {
+        parameters: {
+            query?: {
+                /** @description `subscribe`. */
+                "hub.mode"?: string;
+                /** @description A text Meta made up, which the answer gives back. */
+                "hub.challenge"?: string;
+                /** @description The verify token the installation made up. */
+                "hub.verify_token"?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The challenge Meta sent, as it came, as plain text. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
+            };
+            /** @description `hub.mode` isn't `subscribe`, `hub.verify_token` isn't the installation's, or a parameter is missing. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description This installation has no WhatsApp number: the channel is off. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    take_whatsapp_delivery: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description A delivery of Meta's, as its servers send it, JSON signed in `X-Hub-Signature-256`. */
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description The delivery was taken in: an empty JSON object. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            /** @description `X-Hub-Signature-256` is missing, isn't `sha256=` and 64 hexadecimal digits, or isn't the body's signature with the Meta app's secret. Nothing is kept. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description This installation has no WhatsApp number: the channel is off. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body is longer than 2,000,000 bytes, by the length it says or once more than that has come. Nothing is kept. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A message can't be kept right now: deliver it again. What was kept of it before isn't kept twice. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
                 };
             };
         };

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Actio",
-    "description": "Actio's HTTP API, which its web app is built on.\n\n- **Sessions.** A route needs a session, a guest's included: all but the health checks,\n  the routes that start a session, `DELETE /api/session`, and those that take an API\n  key. A session lives in a cookie: start one with `POST /api/session/guest`. Without\n  one the answer is 401.\n- **API keys.** An account makes them in its session, with `POST /api/keys` and its\n  password, which counts as a password attempt as a login does, as many as its plan\n  allows, and that answer is the only one that holds a key whole. A request\n  sends a key as `Authorization: Bearer act_…` or in `x-api-key`. `GET /api/key`, which\n  says what the key is, and the routes under `/v1`, which list the models on offer and\n  answer a chat completion in the form OpenAI's API has, and answer a message and count\n  a request's tokens in the form Anthropic's has, take a key and no session: without a\n  key that is known the answer is 401, and 403 when the plan of the key's account allows\n  none.\n- **Errors.** Every error is an RFC 9457 problem document (`application/problem+json`):\n  see the `Problem` schema. Under `/v1/` it is OpenAI's error instead, which OpenAI's\n  SDKs read: see `OpenAIErrorResponse`; and on `/v1/messages` and every path below it,\n  Anthropic's, which Anthropic's SDKs read: see `AnthropicErrorResponse`. Every answer\n  under `/v1/`, an error or not, names its request by an id, which the server's log\n  names it by too: in `request-id` on `/v1/messages` and every path below it, and in\n  `x-request-id` on the rest of `/v1/`, as each family of SDKs reads it. An error on the\n  messages' paths says it in its body too, as `request_id`. A request that changes\n  something, sent by a page on another site, is answered 403.\n- **Answers from a model** are streamed: see `POST /api/conversations/{id}/turns`. An\n  answer is written whether or not anyone reads along. It can be joined again, and\n  stopped, by the turn's id. A program with an API key is given an answer at\n  `POST /v1/chat/completions`, or at `POST /v1/messages`, whole or as it is written,\n  counted against the usage limits of the key's account as a turn is.\n- **Usage is limited** per session and per week. `GET /api/usage` says how much is\n  left, and a question that no longer fits is answered 429, with when it will. A plan\n  may also limit how many answers are written for one account at once, and an account\n  reads along with only so many at once: past either, the answer is 429 too.\n",
+    "description": "Actio's HTTP API, which its web app is built on.\n\n- **Sessions.** A route needs a session, a guest's included: all but the health checks,\n  the routes that start a session, `DELETE /api/session`, those that take an API key,\n  and the WhatsApp webhook, which Meta's servers call. A session lives in a cookie:\n  start one with `POST /api/session/guest`. Without one the answer is 401.\n- **API keys.** An account makes them in its session, with `POST /api/keys` and its\n  password, which counts as a password attempt as a login does, as many as its plan\n  allows, and that answer is the only one that holds a key whole. A request\n  sends a key as `Authorization: Bearer act_…` or in `x-api-key`. `GET /api/key`, which\n  says what the key is, and the routes under `/v1`, which list the models on offer and\n  answer a chat completion in the form OpenAI's API has, and answer a message and count\n  a request's tokens in the form Anthropic's has, take a key and no session: without a\n  key that is known the answer is 401, and 403 when the plan of the key's account allows\n  none.\n- **Errors.** Every error is an RFC 9457 problem document (`application/problem+json`):\n  see the `Problem` schema. Under `/v1/` it is OpenAI's error instead, which OpenAI's\n  SDKs read: see `OpenAIErrorResponse`; and on `/v1/messages` and every path below it,\n  Anthropic's, which Anthropic's SDKs read: see `AnthropicErrorResponse`. Every answer\n  under `/v1/`, an error or not, names its request by an id, which the server's log\n  names it by too: in `request-id` on `/v1/messages` and every path below it, and in\n  `x-request-id` on the rest of `/v1/`, as each family of SDKs reads it. An error on the\n  messages' paths says it in its body too, as `request_id`. A request that changes\n  something, sent by a page on another site, is answered 403.\n- **Answers from a model** are streamed: see `POST /api/conversations/{id}/turns`. An\n  answer is written whether or not anyone reads along. It can be joined again, and\n  stopped, by the turn's id. A program with an API key is given an answer at\n  `POST /v1/chat/completions`, or at `POST /v1/messages`, whole or as it is written,\n  counted against the usage limits of the key's account as a turn is.\n- **Usage is limited** per session and per week. `GET /api/usage` says how much is\n  left, and a question that no longer fits is answered 429, with when it will. A plan\n  may also limit how many answers are written for one account at once, and an account\n  reads along with only so many at once: past either, the answer is 429 too.\n",
     "version": "0.4.0"
   },
   "paths": {
@@ -2325,6 +2325,148 @@
             "x-api-key": []
           }
         ]
+      }
+    },
+    "/api/channels/whatsapp/webhook": {
+      "get": {
+        "tags": [
+          "channels"
+        ],
+        "summary": "Verify Whatsapp Webhook",
+        "description": "Meta's servers call this to verify the webhook's address, when it is set or changed\nin the Meta app. It answers the challenge they sent, as it came, where the verify\ntoken they sent back is the installation's, and 403 otherwise.",
+        "operationId": "verify_whatsapp_webhook",
+        "responses": {
+          "200": {
+            "description": "The challenge Meta sent, as it came, as plain text.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "This installation has no WhatsApp number: the channel is off.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`hub.mode` isn't `subscribe`, `hub.verify_token` isn't the installation's, or a parameter is missing.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "hub.mode",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "`subscribe`."
+          },
+          {
+            "name": "hub.challenge",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "A text Meta made up, which the answer gives back."
+          },
+          {
+            "name": "hub.verify_token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The verify token the installation made up."
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "channels"
+        ],
+        "summary": "Take Whatsapp Delivery",
+        "description": "Meta's servers call this with what people sent the installation's WhatsApp number,\nsigned with the Meta app's secret. Each message is kept before the answer, an empty\nJSON object, and answered later, in its chat; anything else in it, or a body that\nisn't a JSON object, is passed over, and answered the same.",
+        "operationId": "take_whatsapp_delivery",
+        "responses": {
+          "200": {
+            "description": "The delivery was taken in: an empty JSON object.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "This installation has no WhatsApp number: the channel is off.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`X-Hub-Signature-256` is missing, isn't `sha256=` and 64 hexadecimal digits, or isn't the body's signature with the Meta app's secret. Nothing is kept.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is longer than 2,000,000 bytes, by the length it says or once more than that has come. Nothing is kept.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A message can't be kept right now: deliver it again. What was kept of it before isn't kept twice.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "description": "A delivery of Meta's, as its servers send it, JSON signed in `X-Hub-Signature-256`.",
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
       }
     }
   },

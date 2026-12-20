@@ -1,16 +1,21 @@
 """Channels: conversations held on another service's chat, such as a private chat with
-the installation's Telegram bot (ADR 0077).
+the installation's Telegram bot (ADR 0077), or with its WhatsApp number (ADR 0083).
 
 - `models`: the tables, a chat on a channel and each message it sent;
 - `inbox`: taking a message in, with the guest account its chat is;
+- `arrivals`: a channel's messages as they arrive, each kept and its chat woken, a new
+  chat counted against the new guests' limit, the same for every channel;
 - `replies`: answering a chat's waiting messages, one at a time, as questions put to
   the models, and what is sent back;
 - `drawing`: an answer's Markdown read, and written as the rich HTML Telegram draws, of
   Actio's own tags alone, and cut at its blocks into the parts a message takes;
+- `calls`: how the channels' clients call their services over HTTP;
 - `telegram`: Telegram's own: its Bot API's client, how its updates are fetched and
-  read, and how a text is sent, as it is or drawn.
+  read, and how a text is sent, as it is or drawn;
+- `whatsapp`: WhatsApp's own: a delivery to the webhook checked and read, and the Cloud
+  API's client, how a text and a read receipt are sent.
 
-All but `telegram`, and `drawing`'s HTML, know no channel's own form, so that another
-channel's messages are taken in and answered by the same code. Nothing here knows of the
-API's own HTTP, nor reads the clock: a clock is handed in.
+All but `telegram` and `whatsapp`, and `drawing`'s HTML, know no channel's own form, so
+that every channel's messages are taken in and answered by the same code. Nothing here
+knows of the API's own HTTP, nor reads the clock: a clock is handed in.
 """

@@ -88,6 +88,12 @@ services:
       # No bot, whatever the shell or .env holds: a stack that polled with a real token
       # would take the real bot's messages. deploy/tests/test_compose_policy.py holds it.
       ACTIO_TELEGRAM_BOT_TOKEN: ""
+      # No WhatsApp number either, for the same reason: a stack with the real number's
+      # token would send it messages. The same test holds it.
+      ACTIO_WHATSAPP_ACCESS_TOKEN: ""
+      ACTIO_WHATSAPP_PHONE_NUMBER_ID: ""
+      ACTIO_WHATSAPP_APP_SECRET: ""
+      ACTIO_WHATSAPP_VERIFY_TOKEN: ""
     volumes: *e2e-config
     depends_on:
       fakellm:

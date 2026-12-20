@@ -40,7 +40,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from valkey.asyncio import Valkey
 
 from actio.catalog import Catalog, Embedder
-from actio.channels import drawing, inbox, person, replies, telegram
+from actio.channels import arrivals, drawing, inbox, person, replies, telegram
 from actio.channels.models import ChannelChat, ChannelMessage
 from actio.channels.replies import GREETING, NEW_CONVERSATION, UNREADABLE
 from actio.chat import context, starting, turns
@@ -382,7 +382,7 @@ async def test_an_update_is_confirmed_only_once_it_was_kept(
     await until(lambda: stand_in.offsets[-1] == update["update_id"] + 1)
 
     assert failed == [True]
-    assert telegram.PAUSES_S[0] in waits
+    assert arrivals.PAUSES_S[0] in waits
     assert await rows(db, ChannelMessage) == 1
 
 

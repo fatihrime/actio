@@ -53,6 +53,7 @@ from actio.catalog import (
     budget_of,
 )
 from actio.channels.telegram import Telegram
+from actio.channels.whatsapp import WhatsApp
 from actio.chat import running as turn_runner
 from actio.chat.events import TurnEvents
 from actio.chat.tools import Toolbox
@@ -1037,6 +1038,7 @@ class OpenApp(Protocol):
         with_worker: bool = False,
         toolbox: Toolbox | None = None,
         telegram: Telegram | None = None,
+        whatsapp: WhatsApp | None = None,
     ) -> AbstractAsyncContextManager[httpx.AsyncClient]: ...
 
 
@@ -1052,11 +1054,13 @@ def open_app(clock: Clock, catalog: Catalog, server_ids: ServerIds) -> OpenApp:
     from `server_ids`. `address` is the network address the app sees the requests come
     from. `passwords` replaces the cheap password hasher, to watch it, `catalog` the
     fake models, `plans` the usage limits, which are otherwise out of reach, `toolbox`
-    the chat's tools, which are otherwise the shipped ones, and `telegram` the client of
+    the chat's tools, which are otherwise the shipped ones, `telegram` the client of
     Telegram's Bot API, which settings with a bot's token otherwise build to ask
     Telegram itself: a test's reaches a stand-in (`test_telegram.StandIn`), and none
-    asks Telegram. `with_worker=True` runs the worker inside the app, as
-    `actio --role all` does.
+    asks Telegram; and `whatsapp` the client of Meta's WhatsApp Cloud API, which settings
+    with a WhatsApp number's four otherwise build to ask Meta: a test's reaches a
+    stand-in (`test_whatsapp.StandIn`), and none asks Meta. `with_worker=True` runs the
+    worker inside the app, as `actio --role all` does.
     """
     fake_models = catalog
 
@@ -1071,6 +1075,7 @@ def open_app(clock: Clock, catalog: Catalog, server_ids: ServerIds) -> OpenApp:
         with_worker: bool = False,
         toolbox: Toolbox | None = None,
         telegram: Telegram | None = None,
+        whatsapp: WhatsApp | None = None,
     ) -> AsyncIterator[httpx.AsyncClient]:
         offered = catalog or fake_models
         app = create_app(
@@ -1081,6 +1086,7 @@ def open_app(clock: Clock, catalog: Catalog, server_ids: ServerIds) -> OpenApp:
             with_worker=with_worker,
             toolbox=toolbox,
             telegram=telegram,
+            whatsapp=whatsapp,
         )
         app.dependency_overrides[get_clock] = lambda: lambda: clock.now
         app.dependency_overrides[get_new_id] = lambda: server_ids
@@ -1107,6 +1113,7 @@ class StartApp(Protocol):
         plans: Plans | None = None,
         toolbox: Toolbox | None = None,
         telegram: Telegram | None = None,
+        whatsapp: WhatsApp | None = None,
     ) -> Awaitable[httpx.AsyncClient]: ...
 
 
@@ -1125,6 +1132,7 @@ async def start_app(open_app: OpenApp) -> AsyncIterator[StartApp]:
             plans: Plans | None = None,
             toolbox: Toolbox | None = None,
             telegram: Telegram | None = None,
+            whatsapp: WhatsApp | None = None,
         ) -> httpx.AsyncClient:
             return await stack.enter_async_context(
                 open_app(
@@ -1135,6 +1143,7 @@ async def start_app(open_app: OpenApp) -> AsyncIterator[StartApp]:
                     plans=plans,
                     toolbox=toolbox,
                     telegram=telegram,
+                    whatsapp=whatsapp,
                 )
             )
 

@@ -5,6 +5,7 @@ environment. Tests build their own settings, so local secrets can't leak into a 
 run.
 """
 
+import re
 from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
@@ -126,6 +127,27 @@ class Settings(PlanSettings):
     empty, there is no bot. A secret: whoever has it is the bot. ``compose.yaml`` gives
     it to the API alone, from ``TELEGRAM_BOT_TOKEN`` in ``.env``."""
 
+    whatsapp_access_token: SecretStr | None = None
+    """The access token the installation's WhatsApp number sends messages with, on Meta's
+    WhatsApp Business Platform: one of the four settings of the WhatsApp channel, which is
+    on only where all four are set (ADR 0083). A secret: whoever has it writes as the
+    number. ``compose.yaml`` gives it to the API alone, from ``WHATSAPP_ACCESS_TOKEN`` in
+    ``.env``, as it gives the other three. Unset, empty or blank, it isn't set."""
+
+    whatsapp_phone_number_id: str | None = None
+    """The WhatsApp number's id at Meta, digits alone, which is no secret: where messages
+    are sent from, and the account its chats are held with. White space around it is
+    taken off; unset, empty or blank, it isn't set; anything else but 1 to 32 digits is
+    refused."""
+
+    whatsapp_app_secret: SecretStr | None = None
+    """The secret of the Meta app the number is under, the key Meta signs each delivery to
+    the webhook with: a delivery whose signature doesn't fit is refused. A secret."""
+
+    whatsapp_verify_token: SecretStr | None = None
+    """A secret the installation makes up, which Meta sends back when it verifies the
+    webhook's address: the address is verified only for it."""
+
     channels_answer_for: str | None = None
     """Whom the installation's channels answer for, such as ``Velora Cycles``: a company's
     or a service's name as it stands in a sentence, "the assistant of Velora Cycles". A
@@ -184,6 +206,25 @@ class Settings(PlanSettings):
     def _empty_is_none(cls, value: object) -> object:
         # `compose.yaml` passes the variable on as empty where `.env` has no token.
         return None if value == "" else value
+
+    @field_validator(
+        "whatsapp_access_token", "whatsapp_app_secret", "whatsapp_verify_token", mode="before"
+    )
+    @classmethod
+    def _blank_is_none(cls, value: object) -> object:
+        # `compose.yaml` passes each on as empty where `.env` doesn't set it.
+        text = value.get_secret_value() if isinstance(value, SecretStr) else value
+        return None if isinstance(text, str) and not text.strip() else value
+
+    @field_validator("whatsapp_phone_number_id")
+    @classmethod
+    def _digits_alone(cls, value: str | None) -> str | None:
+        digits = (value or "").strip()
+        if not digits:
+            return None
+        if not re.fullmatch(r"[0-9]{1,32}", digits):
+            raise ValueError("must be the number's id at Meta: 1 to 32 digits, and nothing else")
+        return digits
 
     @field_validator("channels_answer_for")
     @classmethod

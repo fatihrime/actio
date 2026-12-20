@@ -69,6 +69,8 @@ class Waiting:
     chat_id: uuid.UUID
     chat: str
     """The chat's id on the channel, where the answer is sent."""
+    message: str
+    """The message's id on the channel, by which a channel may be told it is answered."""
     user_id: uuid.UUID
     """The guest the chat is."""
     text: str | None
@@ -172,7 +174,8 @@ async def next_waiting(db: AsyncSession, chat_id: uuid.UUID) -> Waiting | None:
             select(
                 ChannelMessage.id,
                 ChannelMessage.text,
-                ChannelChat.external_id,
+                ChannelMessage.external_id.label("message"),
+                ChannelChat.external_id.label("chat"),
                 ChannelChat.user_id,
             )
             .join(ChannelChat, ChannelChat.id == ChannelMessage.chat_id)
@@ -183,7 +186,7 @@ async def next_waiting(db: AsyncSession, chat_id: uuid.UUID) -> Waiting | None:
     ).one_or_none()
     if found is None:
         return None
-    return Waiting(found.id, chat_id, found.external_id, found.user_id, found.text)
+    return Waiting(found.id, chat_id, found.chat, found.message, found.user_id, found.text)
 
 
 async def settle(db: AsyncSession, message_id: uuid.UUID, *, now: datetime) -> None:

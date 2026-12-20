@@ -22,6 +22,7 @@ from actio.api import (
     turns,
     usage,
 )
+from actio.api import whatsapp as whatsapp_routes
 from actio.api.dependencies import get_clock, get_new_id
 from actio.api.metrics import CountedRequests, Counts
 from actio.api.no_store import NoStore
@@ -29,6 +30,7 @@ from actio.api.request_ids import NamedRequests
 from actio.api.same_origin import SameOriginOnly
 from actio.catalog import Catalog, open_catalog
 from actio.channels.telegram import Telegram, TelegramBot
+from actio.channels.whatsapp import WhatsApp, WhatsAppNumber, setup_of
 from actio.chat import tools
 from actio.chat.events import TurnEvents
 from actio.chat.readers import TurnReaders
@@ -49,9 +51,9 @@ DESCRIPTION = """\
 Actio's HTTP API, which its web app is built on.
 
 - **Sessions.** A route needs a session, a guest's included: all but the health checks,
-  the routes that start a session, `DELETE /api/session`, and those that take an API
-  key. A session lives in a cookie: start one with `POST /api/session/guest`. Without
-  one the answer is 401.
+  the routes that start a session, `DELETE /api/session`, those that take an API key,
+  and the WhatsApp webhook, which Meta's servers call. A session lives in a cookie:
+  start one with `POST /api/session/guest`. Without one the answer is 401.
 - **API keys.** An account makes them in its session, with `POST /api/keys` and its
   password, which counts as a password attempt as a login does, as many as its plan
   allows, and that answer is the only one that holds a key whole. A request
@@ -91,17 +93,20 @@ def create_app(
     with_worker: bool = False,
     toolbox: Toolbox | None = None,
     telegram: Telegram | None = None,
+    whatsapp: WhatsApp | None = None,
 ) -> FastAPI:
     """The application. Without `settings`, they are read from the environment.
 
-    Tests replace five parts: `passwords`, with a cheap hasher, `catalog`, with models
+    Tests replace six parts: `passwords`, with a cheap hasher, `catalog`, with models
     served by a fake, `plans`, with limits a test can reach, `toolbox`, with tools
-    of their own, and `telegram`, with a client of Telegram's Bot API that reaches a
-    stand-in of theirs. Without them, the models file and the plans file are read when
-    the app starts, and a mistake in either stops the app from starting, a turn that asks
-    for tools is offered the shipped ones (`tools.shipped`), with the one fetcher the app
-    reads the web through, and the web search where the settings name one
-    (`searxng_url`), and the bot, where the settings have its token, asks Telegram.
+    of their own, and `telegram` and `whatsapp`, with a client of Telegram's Bot API and
+    one of Meta's WhatsApp Cloud API that reach stand-ins of theirs. Without them, the
+    models file and the plans file are read when the app starts, and a mistake in either
+    stops the app from starting, a turn that asks for tools is offered the shipped ones
+    (`tools.shipped`), with the one fetcher the app reads the web through, and the web
+    search where the settings name one (`searxng_url`), the bot, where the settings have
+    its token, asks Telegram, and the WhatsApp number, where they have its four settings,
+    asks Meta.
 
     `with_worker` runs the worker inside the app, on the app's resources and its
     catalog, for as long as the app runs (`actio.worker.run_inside`), and `/api/readyz`
@@ -111,6 +116,14 @@ def create_app(
     messages the bot is sent, for as long as it runs (`actio.channels.telegram`, ADR
     0077): it starts without waiting for Telegram, and stops polling at the stop signal.
     Without one, nothing is polled, whatever `telegram` is.
+
+    With the four settings of a WhatsApp number (`whatsapp_access_token`,
+    `whatsapp_phone_number_id`, `whatsapp_app_secret`, `whatsapp_verify_token`), the app
+    answers the text messages Meta delivers to its webhook (`actio.api.whatsapp`,
+    `actio.channels.whatsapp`, ADR 0083), as the bot's: it starts without waiting for
+    them, and begins no new turn at the stop signal. With some and not all, the channel
+    is off, one line says which are missing, and the app starts all the same; without
+    them, the webhook answers 404, whatever `whatsapp` is.
     """
     settings = settings or Settings()
 
@@ -162,11 +175,18 @@ def create_app(
                 # After the answers being written are recorded, and before the resources
                 # are closed: a chat's last reply is sent from the record, and settled.
                 stack.push_async_callback(bot.ended)
+            # What the webhook's routes ask: `None` where the channel is off.
+            app.state.whatsapp = number = _number(
+                app, settings, resources, offered, runner, whatsapp
+            )
+            if number is not None:
+                stack.push_async_callback(number.ended)  # as the bot's, and for its reason
             # The web server tells the application to shut down only after the
             # requests it was answering have ended. The answers being written have to
             # hear it sooner, so that they end while their readers are still there.
             # So does the worker: the job in hand gets its grace while the web server
-            # waits for its requests, not after. And the bot polls no more.
+            # waits for its requests, not after. And the bot polls no more, nor does
+            # either channel begin a turn.
             loop = asyncio.get_running_loop()
 
             def told_to_stop() -> None:
@@ -176,6 +196,8 @@ def create_app(
                     loop.call_soon_threadsafe(inside.stop)
                 if bot is not None:
                     loop.call_soon_threadsafe(bot.stop)
+                if number is not None:
+                    loop.call_soon_threadsafe(number.stop)
 
             # uvicorn takes a SIGINT that follows another signal for "quit at once", and
             # then never shuts the application down: nothing below would run. A server
@@ -197,6 +219,9 @@ def create_app(
                 # And the bot: no new turn is begun while the running ones end.
                 stack.callback(bot.stop)
                 bot.start()
+            if number is not None:
+                stack.callback(number.stop)  # and the WhatsApp number, for that reason
+                number.start()
             yield
 
     app = FastAPI(
@@ -240,6 +265,7 @@ def create_app(
     app.include_router(usage.router)
     app.include_router(documents.router)
     app.include_router(gateway.router)
+    app.include_router(whatsapp_routes.router)
     app.include_router(metrics.router)
     return app
 
@@ -262,6 +288,37 @@ def _bot(
     new_id = app.dependency_overrides.get(get_new_id, get_new_id)()
     return TelegramBot(
         telegram if telegram is not None else Telegram(token.get_secret_value()),
+        settings=settings,
+        resources=resources,
+        catalog=catalog,
+        usage=app.state.usage,
+        runner=runner,
+        clock=clock,
+        new_id=new_id,
+    )
+
+
+def _number(
+    app: FastAPI,
+    settings: Settings,
+    resources: Resources,
+    catalog: Catalog,
+    runner: TurnRunner,
+    whatsapp: WhatsApp | None,
+) -> WhatsAppNumber | None:
+    """The installation's WhatsApp number, where the settings have its four settings:
+    `None` otherwise, and where they have some and not all, one line says which are
+    missing (`setup_of`). It reads the time and makes ids as the routes do, through the
+    app's own `Clock` and `NewId`, which a test sets."""
+    setup = setup_of(settings)
+    if setup is None:
+        return None
+    clock = app.dependency_overrides.get(get_clock, get_clock)()
+    new_id = app.dependency_overrides.get(get_new_id, get_new_id)()
+    token = setup.access_token.get_secret_value()
+    return WhatsAppNumber(
+        whatsapp if whatsapp is not None else WhatsApp(token, setup.phone_number_id),
+        setup=setup,
         settings=settings,
         resources=resources,
         catalog=catalog,
