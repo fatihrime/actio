@@ -15,8 +15,8 @@ This section is for the main session, which acts as the supervisor. The agents r
 | Role | Model and effort | What it does |
 |---|---|---|
 | supervisor: the main session | The maintainer's choice, session by session. Nothing in the repository sets it | Plans, hands a step's first build to the coder, makes the small changes itself, runs the checks, verifies and makes the final call |
-| `coder` | Opus 5.5, xhigh | Builds a step's first version from one brief, and any larger change that is sent back to it. The only agent that edits the repository's files |
-| `reviewer` | Opus 5.5, xhigh | Reviews the change once, against the step's requirements. Its shell runs read-only git commands and nothing else (`scripts/read_only_git.py`) |
+| `coder` | Opus 5.6, xhigh | Builds a step's first version from one brief, and any larger change that is sent back to it. The only agent that edits the repository's files |
+| `reviewer` | Opus 5.6, xhigh | Reviews the change once, against the step's requirements. Its shell runs read-only git commands and nothing else (`scripts/read_only_git.py`) |
 
 The layout is the one Claude Code's documentation describes for subagents. One writer at a time. A reviewer that hasn't seen how the code was written. And the main session for whatever is small or goes back and forth: an agent starts with nothing and has to gather its context again, which for a small change costs more than the change does. No agent only runs the checks: whoever writes runs the ones that cover its work, and the supervisor runs them all once, at the end.
 
