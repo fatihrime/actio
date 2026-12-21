@@ -1,13 +1,14 @@
 """A channel's parts that need no channel: an answer cut into the parts a channel takes,
-what a turn that ended is answered with, the greeting, the sentence a request for a
-person is answered with, the number of an answer's drafts, and the inbox, against a real
-Postgres, with the guest a chat is, the guests' sweep, and when a chat asked for a person.
-The whole of it, through the app and a stand-in for Telegram, is in
-`test_channels_api.py`."""
+and into those it draws, what a turn that ended is answered with, the greeting, the
+sentence a request for a person is answered with, the number of an answer's drafts, and
+the inbox, against a real Postgres, with the guest a chat is, the guests' sweep, and when
+a chat asked for a person. The whole of it, through the app and a stand-in for Telegram,
+is in `test_channels_api.py`."""
 
 import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 from apps.api.tests.test_keys_api import until_waiting_for_a_lock
@@ -17,7 +18,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from actio.channels import inbox
-from actio.channels.inbox import KEPT_FOR, Incoming, TooManyNewError
+from actio.channels.inbox import KEPT_FOR, Incoming, TooManyNewError, Waiting
 from actio.channels.models import ChannelChat, ChannelMessage
 from actio.channels.replies import (
     BROKE_OFF,
@@ -27,6 +28,7 @@ from actio.channels.replies import (
     NO_WORDS,
     START_ANEW,
     STOPPED,
+    Replies,
     Words,
     cut,
     draft_number,
@@ -95,6 +97,76 @@ def test_a_character_outside_the_basic_plane_counts_as_two() -> None:
     assert units("😀") == 2
     assert cut("😀" * 21, 40) == ["😀" * 20, "😀"]
     assert cut("   \n\t ", 40) == []
+
+
+# --- An answer drawn, a part a message ----------------------------------------------
+
+
+class Noting:
+    """A channel that takes whatever it is sent, and notes it, drawn or as it is."""
+
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, str]] = []
+
+    async def send(self, chat: str, text: str) -> None:
+        assert chat == CHAT
+        self.sent.append(("text", text))
+
+    async def send_drawn(self, chat: str, markdown: str) -> None:
+        assert chat == CHAT
+        self.sent.append(("drawn", markdown))
+
+    async def typing(self, chat: str, message: str) -> None:
+        raise AssertionError((chat, message))
+
+    async def send_draft(self, chat: str, number: int, markdown: str) -> None:
+        raise AssertionError((chat, number, markdown))
+
+
+def replies_to(sender: Noting, *, drawn_at_most: int) -> Replies:
+    """The `Replies` of a channel that draws, told the longest part it is sent drawn: for
+    what it sends, which asks nothing of the database, a model or a limit."""
+    nothing: Any = None
+    return Replies(
+        sender,
+        channel="telegram",
+        account="8751",
+        answers_for=None,
+        draws=True,
+        drawn_at_most=drawn_at_most,
+        drafts=False,
+        typing_every_s=1.0,
+        database=nothing,
+        catalog=nothing,
+        usage=nothing,
+        budgets=nothing,
+        limiter=nothing,
+        pace=nothing,
+        runner=nothing,
+        clock=lambda: NOON,
+        new_id=new_id,
+    )
+
+
+async def test_an_answer_is_drawn_in_parts_as_long_as_its_channel_was_told_it_draws() -> None:
+    """Two blocks of 9 characters each, 20 with the empty line between them: one part for a
+    channel that draws 20, and two, in their order, for one that draws 19; and one that
+    draws 8 is sent each as its text."""
+    waiting = Waiting(new_id(), new_id(), CHAT, "1", new_id(), "Name a bike part.")
+    markdown = "A saddle.\n\n- a wheel"
+
+    sent = {}
+    for drawn_at_most in (20, 19, 8):
+        sender = Noting()
+        replies = replies_to(sender, drawn_at_most=drawn_at_most)
+        assert await replies._drawn(waiting, markdown) == "sent"
+        sent[drawn_at_most] = sender.sent
+
+    assert sent == {
+        20: [("drawn", markdown)],
+        19: [("drawn", "A saddle."), ("drawn", "- a wheel")],
+        8: [("text", "A saddle."), ("text", "- a wheel")],
+    }
 
 
 # --- What a turn that ended is answered with ---------------------------------------

@@ -1,6 +1,7 @@
 """WhatsApp's own: a delivery of Meta's WhatsApp Business Platform, the Cloud API, to the
-installation's webhook, checked and read, and a text sent to a chat, with the read
-receipt that shows that an answer is being written (ADR 0083).
+installation's webhook, checked and read, and a text sent to a chat, a model's in
+WhatsApp's own marks (ADR 0084), with the read receipt that shows that an answer is being
+written (ADR 0083).
 
 Meta delivers the messages people send the installation's number to an address of the
 installation's, the webhook, and is never polled. It verifies the address first, by a
@@ -61,12 +62,12 @@ import httpx2
 from pydantic import SecretStr
 
 from actio.catalog import Catalog
-from actio.channels import arrivals, calls
+from actio.channels import arrivals, calls, drawing
 from actio.channels.arrivals import Arrivals, Refused
 from actio.channels.calls import Transport, direct
 from actio.channels.inbox import Incoming
 from actio.channels.models import Channel
-from actio.channels.replies import NotSentError, Replies, raised
+from actio.channels.replies import PART_AT_MOST, NotSentError, Replies, raised, units
 from actio.chat.running import TurnRunner
 from actio.core.resources import Resources
 from actio.core.settings import Settings
@@ -112,6 +113,14 @@ BODY_AT_MOST = 2_000_000
 """The largest delivery taken, in bytes: the proxy's bound on the API's routes, which it
 refuses past first, though a delivery can be up to 3 MB, as read in Meta's documentation
 on 2026-12-18."""
+
+DRAWN_AT_MOST = 3_500
+"""The longest part of an answer written as one text in WhatsApp's marks, in characters of
+its Markdown: under the 4,096 a text takes (`PART_AT_MOST`), with room for what the writing
+adds, a list's numbers and the spaces before its lines, a quotation's marks, a code
+block's, an address said after its link's text, and a second code unit for each character
+outside the Basic Multilingual Plane, an emoji's. A part written longer than a text all the
+same goes as its Markdown (`_written`)."""
 
 TYPING_EVERY_S = 20.0
 """How often WhatsApp is told that an answer is being written: its typing indicator is
@@ -579,9 +588,9 @@ def _kind_of(status: int, answer: Any) -> tuple[Why | None, int | None]:
 
 
 class _Sender:
-    """How `replies` sends a text through the number, its failures in no channel's form.
-    The number draws nothing and shows no draft: its `Replies` is told so, and asks
-    neither."""
+    """How `replies` sends a text through the number, its failures in no channel's form: a
+    model's words written in WhatsApp's marks by `actio.channels.drawing`, which `replies`
+    never sees. The number shows no draft: its `Replies` is told so, and asks for none."""
 
     def __init__(self, client: WhatsApp) -> None:
         self._client = client
@@ -593,8 +602,9 @@ class _Sender:
             raise _not_sent(error) from None
 
     async def send_drawn(self, chat: str, markdown: str) -> None:
-        """Never asked: sent as it is, were it."""
-        await self.send(chat, markdown)
+        """Send `markdown` as one text, in WhatsApp's marks (`_written`), by `send`: its
+        failures are a plain text's, a refusal among them."""
+        await self.send(chat, await _written(markdown))
 
     async def typing(self, chat: str, message: str) -> None:
         try:
@@ -605,6 +615,32 @@ class _Sender:
     async def send_draft(self, chat: str, number: int, markdown: str) -> None:  # noqa: ARG002 - never asked
         """Never asked: WhatsApp shows no draft, and a refusal ends the drafts, were it."""
         raise NotSentError("refused")
+
+
+async def _written(markdown: str) -> str:
+    """`markdown` written in WhatsApp's marks, by `drawing.whatsapp_text`, as a text Meta
+    takes. Raises `NotSentError`, `undrawable`, with nothing asked of Meta, for words the
+    writer won't write, and for what it wrote of them that is no such text: blank, as of
+    an empty heading alone, or longer than `PART_AT_MOST`. Meta would refuse either, and a
+    refusal settles the message with the rest of its answer unsent."""
+    try:
+        # In a thread: reading a long answer can take a quarter of a second, measured.
+        text = await asyncio.to_thread(drawing.whatsapp_text, markdown)
+    except drawing.NotDrawnError:
+        raise NotSentError("undrawable") from None
+    # A mistake of the reader's or the writer's: the words go as their Markdown, so that an
+    # answer that can't be written doesn't hold up its chat for good. Its kind and its
+    # line, never its text.
+    except Exception as error:  # noqa: BLE001 - the reason is the comment above
+        logger.warning(
+            "whatsapp: an answer couldn't be written in WhatsApp's marks, on an error nobody"
+            " expected: %s",
+            raised(error),
+        )
+        raise NotSentError("undrawable") from None
+    if not text.strip() or units(text) > PART_AT_MOST:
+        raise NotSentError("undrawable")
+    return text
 
 
 def _not_sent(error: WhatsAppError) -> NotSentError:
@@ -655,9 +691,10 @@ class WhatsAppNumber:
             channel=CHANNEL,
             account=client.account,
             answers_for=settings.channels_answer_for,
-            # Its words as the model wrote them, no draft, and the typing indicator,
-            # which WhatsApp shows for 25 seconds or less.
-            draws=False,
+            # Texts in WhatsApp's own marks, no draft, and the typing indicator, which
+            # WhatsApp shows for 25 seconds or less.
+            draws=True,
+            drawn_at_most=DRAWN_AT_MOST,
             drafts=False,
             typing_every_s=TYPING_EVERY_S,
             database=resources.database,

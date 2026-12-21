@@ -26,7 +26,7 @@ An installation can have a number on Meta's WhatsApp Business Platform, the Clou
 
 2. Start the stack again, `make up` or `make dev`. The API's log says at its start that the number's texts and read receipts go to the address in `ACTIO_WHATSAPP_API_URL`, and not to Meta.
 3. Run `make whatsapp-stand-in`. It asks the webhook Meta's verification first, with the verify token, and says whether the channel is on there; then it waits for what you type.
-4. Type a message and press Enter. It is delivered as a text from a made-up person, `15550142273`. A line says that the message was read and an answer is being written, again every 20 seconds while it is, and then the answer is printed as the API sent it, Markdown and all; only a control character in it, such as the one an escape sequence begins with, is written as its code, so that nothing a model wrote steers the terminal.
+4. Type a message and press Enter. It is delivered as a text from a made-up person, `15550142273`. A line says that the message was read and an answer is being written, again every 20 seconds while it is, and then the answer is printed as the API sent it, WhatsApp's marks as they are written, `*bold*` with its asterisks; only a control character in it, such as the one an escape sequence begins with, is written as its code, so that nothing a model wrote steers the terminal.
 
 - `make whatsapp-stand-in args="--from 15550142274"` writes as a second person, who is a second chat, with a conversation of its own.
 - The answers come from the installation's knowledge base where it has one: `make knowledge dir=evals/retrieval/kb/velora` loads Velora Cycles' help pages ([the knowledge base](knowledge-base.md)).
@@ -106,7 +106,8 @@ The access token the dashboard generates is a temporary one, which expires quick
 - **Each chat is a conversation of its own,** and each text in it a question, answered with the earlier ones of the conversation in mind. `/new` starts a new conversation.
 - **A question is answered from the installation's knowledge base,** where it has one, as a Telegram chat's is, its model told whom it answers for where `.env` says it ([say whom the bot answers for](telegram.md#say-whom-the-bot-answers-for)). See [the knowledge base](knowledge-base.md).
 - **Every question answered is marked read,** with the typing indicator, again every 20 seconds while its answer is written. A person can't turn that off.
-- **The answer's Markdown arrives as the model wrote it,** asterisks and all: WhatsApp draws marks of its own, not Markdown. There is no draft and no Stop: the answer comes whole once it is written, in texts of 4,096 characters at the most.
+- **The answer's formatting is written in WhatsApp's own marks,** those its help page documents: `*bold*`, `_italic_`, `~struck~`, a backtick on each side of inline code and three of a code block, `- ` and `1. ` before a list's items, `> ` before a quotation. A heading is a bold line, a table a line a row with its cells between bars, and a link its text with its address after it in parentheses. A part of the answer that can't be written so arrives as the model wrote it, Markdown's asterisks and all, above all a list or another block longer than 3,500 characters ([ADR 0084](../adr/0084-an-answers-markdown-is-written-in-whatsapps-own-marks.md)).
+- **There is no draft and no Stop:** the answer comes whole once it is written, in texts of 4,096 characters at the most.
 - **A request for a person is recognised,** as on Telegram, and answered that nobody can take the chat over ([ADR 0082](../adr/0082-a-chat-that-asks-for-a-person-is-recognised-by-rules-and-told-that-none-can-take-it-over.md)).
 - **A refusal is said in the page's words,** as on Telegram: a usage limit reached, too many messages in a short time, or no model that can answer now.
 - **Only text is read:** a picture or a voice note is answered that only text can be read. A group's message, a reaction and an edit are passed over, answered by nothing, and counted in the API's log.
@@ -126,7 +127,7 @@ The access token the dashboard generates is a temporary one, which expires quick
 
 ## What it doesn't do yet
 
-- **WhatsApp's own marks:** the answer's Markdown arrives as the model wrote it;
+- **what WhatsApp has no form or no escape for:** an asterisk that is to stay an asterisk is written as one, and so may be drawn as bold, emphasis inside a word may keep its asterisks, a code block that holds three backticks ends early, a table's cells aren't aligned, a nested list is lines further in, every heading is alike, and math and a task list's boxes are text. A code block inside a list or a quotation has the list's spaces, or the quotation's mark, before its further lines. In an answer longer than one text, a link written by a definition further down, `[the guide][1]`, stays as the model wrote it where the definition falls into another text, and its address isn't said. How WhatsApp draws any of its marks wasn't seen on a phone;
 - **an answer Meta accepts and fails later is lost,** with a line in the log, and so is one to a number that isn't on a test number's list of recipients;
 - **an answer after 24 hours without a message from the person:** Meta takes none, as its documentation says;
 - **more than one process at the webhook:** one process answers it, and two behind one address could each make a new chat of the same person's first two messages, one of them lost;

@@ -417,6 +417,7 @@ class TelegramBot:
             # A rich message of Actio's HTML, its drafts while it is written, with their
             # Stop, and "typing", which Telegram shows for 5 seconds or less.
             draws=True,
+            drawn_at_most=drawing.DRAWN_AT_MOST,
             drafts=True,
             typing_every_s=replies.TYPING_EVERY_S,
             database=resources.database,

@@ -542,7 +542,8 @@ async def test_a_mistake_of_the_writers_is_undrawable_and_one_line_that_quotes_n
         await DRAWN[drawn](sender, "**A saddle**")
 
     assert (not_written.value.why, not_written.value.status) == ("undrawable", None)
-    assert not_written.value.__cause__ is None
+    # The mistake's own error, whose text quotes the words, isn't printed with it.
+    assert (not_written.value.__cause__, not_written.value.__suppress_context__) == (None, True)
     assert stand_in.asked == []
     [line] = [record.getMessage() for record in caplog.records if record.name == telegram.__name__]
     assert re.fullmatch(

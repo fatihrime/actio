@@ -472,6 +472,26 @@ async def test_a_part_too_long_to_draw_is_sent_as_its_text_cut_into_messages(
     assert line.endswith(": a part of its answer is too long to draw: it is sent as its text")
 
 
+@pytest.mark.parametrize("over", [0, 1], ids=["at the bound", "a character over it"])
+async def test_two_blocks_are_one_rich_message_up_to_telegrams_bound_and_two_past_it(
+    bot: Any, stand_in: StandIn, lineup: Any, db: AsyncSession, over: int
+) -> None:
+    """`drawing.DRAWN_AT_MOST`, which the bot's `Replies` is told, whatever another
+    channel's is."""
+    first = "a" * 15_000
+    second = "b" * (drawing.DRAWN_AT_MOST - len(first) - len("\n\n") + over)
+    lineup.add("standard", TextDelta(f"{first}\n\n{second}"), DONE)
+    await bot()
+    stand_in.message(ADA, "Name a bike part.")
+
+    await until(lambda: len(stand_in.drawn(ADA)) == 1 + over)
+    await settled(db)
+
+    paragraphs = [f"<p>{first}</p>", f"<p>{second}</p>"]
+    assert stand_in.htmls(ADA) == (paragraphs if over else ["".join(paragraphs)])
+    assert stand_in.sent() == []
+
+
 async def test_a_failed_turn_that_wrote_words_sends_them_drawn_then_its_explanation_plain(
     bot: Any, stand_in: StandIn, lineup: Any, db: AsyncSession
 ) -> None:
@@ -1274,8 +1294,8 @@ async def test_an_answer_that_cant_be_cut_goes_as_its_text_and_holds_up_nobody(
     the message is settled, where it would else wait for good with every message behind
     it; the log says the error's kind and its line, never its text."""
 
-    def broken(markdown: str) -> list[drawing.Part]:
-        raise RuntimeError(f"can't read {markdown}")
+    def broken(markdown: str, at_most: int) -> list[drawing.Part]:
+        raise RuntimeError(f"can't read {markdown} within {at_most}")
 
     monkeypatch.setattr(drawing, "parts", broken)
     lineup.add("standard", TextDelta("A **saddle**."), DONE)
@@ -1349,9 +1369,9 @@ async def test_an_answer_is_cut_in_a_thread_of_its_own(
     threads: list[threading.Thread] = []
     cut = drawing.parts
 
-    def parts(markdown: str) -> list[drawing.Part]:
+    def parts(markdown: str, at_most: int) -> list[drawing.Part]:
         threads.append(threading.current_thread())
-        return cut(markdown)
+        return cut(markdown, at_most)
 
     monkeypatch.setattr(drawing, "parts", parts)
     lineup.add("standard", TextDelta("A **saddle**."), DONE)

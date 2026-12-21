@@ -117,6 +117,7 @@ nav = [
     { "0081. A channel's model is told whom it answers for, and of its passages in a chat's words" = "adr/0081-a-channels-model-is-told-whom-it-answers-for-and-of-its-passages-in-a-chats-words.md" },
     { "0082. A chat that asks for a person is recognised by rules, and told that none can take it over" = "adr/0082-a-chat-that-asks-for-a-person-is-recognised-by-rules-and-told-that-none-can-take-it-over.md" },
     { "0083. A WhatsApp chat is a guest whose messages Meta delivers to a webhook" = "adr/0083-a-whatsapp-chat-is-a-guest-whose-messages-meta-delivers-to-a-webhook.md" },
+    { "0084. An answer's Markdown is written in WhatsApp's own marks" = "adr/0084-an-answers-markdown-is-written-in-whatsapps-own-marks.md" },
     { "Template" = "adr/0000-template.md" },
   ] },
 ]

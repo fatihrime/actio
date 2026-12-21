@@ -8,14 +8,15 @@ the installation's Telegram bot (ADR 0077), or with its WhatsApp number (ADR 008
 - `replies`: answering a chat's waiting messages, one at a time, as questions put to
   the models, and what is sent back;
 - `drawing`: an answer's Markdown read, and written as the rich HTML Telegram draws, of
-  Actio's own tags alone, and cut at its blocks into the parts a message takes;
+  Actio's own tags alone, or in the marks WhatsApp draws of a text, and cut at its blocks
+  into the parts a message takes;
 - `calls`: how the channels' clients call their services over HTTP;
 - `telegram`: Telegram's own: its Bot API's client, how its updates are fetched and
   read, and how a text is sent, as it is or drawn;
 - `whatsapp`: WhatsApp's own: a delivery to the webhook checked and read, and the Cloud
   API's client, how a text and a read receipt are sent.
 
-All but `telegram` and `whatsapp`, and `drawing`'s HTML, know no channel's own form, so
-that every channel's messages are taken in and answered by the same code. Nothing here
+All but `telegram` and `whatsapp`, and `drawing`'s two forms, know no channel's own form,
+so that every channel's messages are taken in and answered by the same code. Nothing here
 knows of the API's own HTTP, nor reads the clock: a clock is handed in.
 """

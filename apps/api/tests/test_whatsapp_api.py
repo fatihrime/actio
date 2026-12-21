@@ -70,7 +70,7 @@ from actio.channels import drawing, inbox, replies, whatsapp
 from actio.channels.arrivals import Arrivals
 from actio.channels.inbox import Incoming
 from actio.channels.models import ChannelChat, ChannelMessage
-from actio.channels.replies import NEW_CONVERSATION, NO_PERSON, UNREADABLE
+from actio.channels.replies import NEW_CONVERSATION, NO_PERSON, UNREADABLE, Replies
 from actio.channels.whatsapp import (
     BODY_AT_MOST,
     PAUSED_FOR_S,
@@ -79,12 +79,13 @@ from actio.channels.whatsapp import (
     WhatsApp,
     WhatsAppNumber,
 )
+from actio.chat.answering import EXPLANATIONS
 from actio.chat.models import Conversation, Turn
 from actio.core.ids import new_id
 from actio.core.rate_limit import Rate
 from actio.core.settings import Settings
 from actio.identity.models import User
-from actio_llm import TextDelta
+from actio_llm import ProviderUnavailableError, TextDelta
 from actio_llm import User as Asked
 
 # Each test's app works on a migrated database of its own.
@@ -613,27 +614,21 @@ async def test_a_signed_body_that_isnt_a_json_object_is_answered_200_with_a_line
 # --- A text answered ----------------------------------------------------------------
 
 
-async def test_a_text_from_a_person_with_both_ids_is_answered_to_the_phone_number_as_written(
+async def test_a_text_from_a_person_with_both_ids_is_answered_to_the_phone_number_in_marks(
     number: Any, meta: StandIn, lineup: Any, db: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Kept before the answer, an empty JSON object; asked as a question in the page is,
     of a guest of its own; marked read with the typing indicator by its id while the
-    model writes; and answered with one text, the model's Markdown as it wrote it, with no
-    preview of its link, to the phone number as `to` and no `recipient`, which a test
-    number takes, where it refused the user id as `recipient` (ADR 0083, revision of
-    2026-12-20): nothing drawn, its Markdown not even read, and no draft asked for. The
-    chat is keyed by the phone number, and the user id the delivery held too is in no
-    row."""
-    asked: list[str] = []
+    model writes; and answered with one text, the model's Markdown written in WhatsApp's
+    own marks (ADR 0084), with no preview of its link, to the phone number as `to` and no
+    `recipient`, which a test number takes, where it refused the user id as `recipient`
+    (ADR 0083, revision of 2026-12-20), and no draft asked for. The chat is keyed by the
+    phone number, and the user id the delivery held too is in no row."""
+    drafts: list[Any] = []
 
-    def drawn(*args: Any) -> Any:
-        asked.append("drawn")
-        raise AssertionError(args)
+    async def draft(*asked: Any) -> None:
+        drafts.append(asked)
 
-    async def draft(*_: Any) -> None:
-        asked.append("draft")
-
-    monkeypatch.setattr(drawing, "parts", drawn)
     monkeypatch.setattr(whatsapp._Sender, "send_draft", draft)
     hold = asyncio.Event()
     model = lineup.add(
@@ -662,7 +657,7 @@ async def test_a_text_from_a_person_with_both_ids_is_answered_to_the_phone_numbe
             "recipient_type": "individual",
             "to": PHONE,
             "type": "text",
-            "text": {"preview_url": False, "body": "A **saddle**, see https://example.org"},
+            "text": {"preview_url": False, "body": "A *saddle*, see https://example.org"},
         },
     ]
     [request] = model.requests
@@ -674,7 +669,7 @@ async def test_a_text_from_a_person_with_both_ids_is_answered_to_the_phone_numbe
     assert guest is not None
     assert guest.is_guest
     assert await statuses(db) == ["completed"]
-    assert asked == []
+    assert drafts == []
     assert await held_anywhere(db, USER) == []
     assert await held_anywhere(db, PHONE) == ["channel_chats"]
 
@@ -774,12 +769,200 @@ async def test_two_deliveries_of_one_person_are_one_chat(
     assert history(model.requests[-1])[0] == Asked("Name a bike part.")
 
 
-async def test_an_answer_longer_than_a_message_takes_is_sent_as_its_texts_cut(
-    number: Any, meta: StandIn, lineup: Any, db: AsyncSession
+# --- An answer in WhatsApp's marks ------------------------------------------------------
+
+
+@pytest.mark.parametrize("over", [0, 1], ids=["at the bound", "a character over it"])
+async def test_an_answer_longer_than_a_part_arrives_as_two_texts_cut_between_its_blocks(
+    number: Any, meta: StandIn, lineup: Any, db: AsyncSession, over: int
 ) -> None:
-    """By the plain texts' rule, as Actio's own sentences are: at its empty line, each
-    part of 4,096 UTF-16 code units at the most."""
-    first, second = "a" * 3_000, "b" * 3_000
+    """Each in WhatsApp's marks, in their order, and within a text's 4,096 code units; one
+    of `whatsapp.DRAWN_AT_MOST` characters, which the number's `Replies` is told, is one
+    text still."""
+    listed = f"**Parts.** {'a' * 2_000}:\n\n- a saddle"
+    closing = "**Closing.** "
+    closing += "b" * (whatsapp.DRAWN_AT_MOST - len(f"{listed}\n\n{closing}") + over)
+    lineup.add("standard", TextDelta(f"{listed}\n\n{closing}"), DONE)
+    browser = await number()
+
+    await deliver(browser, delivery(text_message("Name a bike part.", message_id="wamid.one")))
+    await until(lambda: len(meta.texts()) == 1 + over)
+    await settled(db)
+
+    written = [each.replace("**", "*") for each in (listed, closing)]
+    assert meta.texts(PHONE) == (written if over else ["\n\n".join(written)])
+    assert all(replies.units(body) <= replies.PART_AT_MOST for body in meta.texts())
+
+
+def not_drawn(caplog: pytest.LogCaptureFixture) -> list[str]:
+    """`replies`' lines of what wasn't drawn, each without its message's id."""
+    return [
+        re.sub(r"^message [0-9a-f-]{36}: ", "", line) for line in said_by(caplog, replies.__name__)
+    ]
+
+
+NOT_WRITTEN = "the channel won't draw a part of its answer (not written): it is sent as its text"
+"""`replies`' line of a part whose sender made no text of it."""
+
+
+async def test_a_block_longer_than_a_part_arrives_as_its_markdown_cut_into_texts(
+    number: Any, meta: StandIn, lineup: Any, db: AsyncSession, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A long list is one block, never cut inside to be drawn: it goes as the model wrote
+    it, by the plain texts' rule, at its lines' ends, with one line in the log, and the
+    blocks around it in WhatsApp's marks."""
+    listed = "\n".join(f"* **part {n}** of the bike" for n in range(1, 201))
+    assert len(listed) > replies.PART_AT_MOST
+    lineup.add("standard", TextDelta(f"**Before.**\n\n{listed}\n\n**After.**"), DONE)
+    browser = await number()
+
+    await deliver(browser, delivery(text_message("Name the parts.", message_id="wamid.one")))
+    await until(lambda: "*After.*" in meta.texts())
+    await settled(db)
+
+    [before, *texts, after] = meta.texts(PHONE)
+    assert (before, after) == ("*Before.*", "*After.*")
+    assert texts == replies.cut(listed)
+    assert "\n".join(texts) == listed
+    assert not_drawn(caplog) == ["a part of its answer is too long to draw: it is sent as its text"]
+
+
+@pytest.mark.parametrize(
+    "markdown",
+    [
+        pytest.param(f"**Saddles:** {'😀' * 3_000}", id="longer in code units than a text"),
+        pytest.param("# a\n" * 870, id="written longer than its Markdown"),
+        pytest.param("#", id="an empty heading, written blank"),
+        pytest.param("```\n```", id="an empty code block, written blank"),
+        pytest.param(
+            "\n".join("  " * level + f"- saddle{level}" for level in range(10)),
+            id="a list ten deep, which isn't written",
+        ),
+    ],
+)
+async def test_a_part_that_makes_no_text_arrives_as_its_markdown_and_meta_is_asked_nothing_for_it(
+    number: Any,
+    meta: StandIn,
+    lineup: Any,
+    db: AsyncSession,
+    caplog: pytest.LogCaptureFixture,
+    markdown: str,
+) -> None:
+    """Meta would refuse a blank text, or one past its bound, and the message would be
+    settled with nothing sent: none is asked of it, and the part goes as the model wrote it,
+    cut by the plain texts' rule, with one line in the log, which says nothing of it."""
+    assert len(markdown) <= whatsapp.DRAWN_AT_MOST
+    lineup.add("standard", TextDelta(markdown), DONE)
+    browser = await number()
+
+    await deliver(browser, delivery(text_message("Name a bike part.", message_id="wamid.one")))
+    await until(lambda: len(meta.texts()) == len(replies.cut(markdown)))
+    await settled(db)
+
+    assert meta.texts(PHONE) == replies.cut(markdown)
+    assert all(body.strip() for body in meta.texts())
+    assert all(replies.units(body) <= 4_096 for body in meta.texts())
+    assert not_drawn(caplog) == [NOT_WRITTEN]
+    assert lines_of(caplog, logging.WARNING) == []
+    assert "addle" not in records_of_the_app(caplog)
+
+
+async def test_a_mistake_of_the_writers_is_one_warning_and_the_answer_arrives_as_its_markdown(
+    number: Any,
+    meta: StandIn,
+    lineup: Any,
+    db: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An error nobody expected: its kind and its line, never its text, at the log's every
+    level, and the chat's next message is answered, where it would else wait for good."""
+
+    def broken(markdown: str) -> str:
+        raise RuntimeError(f"can't write {markdown}")
+
+    monkeypatch.setattr(drawing, "whatsapp_text", broken)
+    markdown = "A **saddle**, see [the shop](https://example.com/shop)."
+    lineup.add("standard", TextDelta(markdown), DONE)
+    browser = await number()
+
+    await deliver(browser, delivery(text_message("Name a bike part.", message_id="wamid.1")))
+    await deliver(browser, delivery(text_message("/new", message_id="wamid.2")))
+    await until(lambda: len(meta.texts()) == 2)
+    await settled(db)
+
+    assert meta.texts(PHONE) == [markdown, NEW_CONVERSATION]
+    [line] = lines_of(caplog, logging.WARNING)
+    assert re.fullmatch(
+        r"whatsapp: an answer couldn't be written in WhatsApp's marks, on an error nobody"
+        r" expected: RuntimeError at test_whatsapp_api\.py:\d+",
+        line,
+    )
+    assert not_drawn(caplog) == [NOT_WRITTEN]
+    for words in ("saddle", "the shop", "example.com"):
+        assert words not in records_of_the_app(caplog)
+
+
+async def test_actios_own_sentences_arrive_as_they_are_and_never_through_the_writer(
+    number: Any,
+    meta: StandIn,
+    lineup: Any,
+    db: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The greeting, `/new`'s answer, a request for a person's, and a failed turn's
+    explanation, a text of its own after the model's words, which alone are written."""
+    written: list[str] = []
+    write = drawing.whatsapp_text
+
+    def noting(markdown: str) -> str:
+        written.append(markdown)
+        return write(markdown)
+
+    monkeypatch.setattr(drawing, "whatsapp_text", noting)
+    lineup.add("standard", TextDelta("A **sad**"), ProviderUnavailableError("busy"))
+    browser = await number()
+
+    asked = ["/start", "/new", "Can I talk to a human?", "Name a bike part."]
+    messages = [text_message(said, message_id=f"wamid.{n}") for n, said in enumerate(asked)]
+    await deliver(browser, delivery(*messages))
+    await until(lambda: len(meta.texts()) == 5)
+    await settled(db)
+
+    assert meta.texts(PHONE) == [
+        replies.GREETING,
+        NEW_CONVERSATION,
+        NO_PERSON["en"],
+        "A *sad*",
+        EXPLANATIONS["model_unavailable"],
+    ]
+    assert written == ["A **sad**"]
+
+
+async def test_a_number_told_that_it_doesnt_draw_sends_the_words_as_the_model_wrote_them(
+    number: Any,
+    meta: StandIn,
+    lineup: Any,
+    db: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """As it did before ADR 0084, and would again: where its `Replies` is told so, `draws`,
+    the words go by the plain texts' rule, their Markdown not even read, and no line in the
+    log says so."""
+    read: list[Any] = []
+
+    def plain(*given: Any, **told: Any) -> Replies:
+        return Replies(*given, **(told | {"draws": False}))
+
+    def drawn(*asked: Any) -> Any:
+        read.append(asked)
+        raise AssertionError(asked)
+
+    monkeypatch.setattr(whatsapp, "Replies", plain)
+    monkeypatch.setattr(drawing, "parts", drawn)
+    monkeypatch.setattr(drawing, "whatsapp_text", drawn)
+    first, second = f"**{'a' * 3_000}**", "b" * 3_000
     lineup.add("standard", TextDelta(f"{first}\n\n{second}"), DONE)
     browser = await number()
 
@@ -788,6 +971,11 @@ async def test_an_answer_longer_than_a_message_takes_is_sent_as_its_texts_cut(
     await settled(db)
 
     assert meta.texts(PHONE) == [first, second]
+    assert read == []
+    assert said_by(caplog, replies.__name__) == []
+
+
+# --- What is shown and kept of it ----------------------------------------------------
 
 
 async def test_the_typing_indicator_is_asked_again_every_twenty_seconds_while_it_writes(

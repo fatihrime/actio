@@ -18,6 +18,7 @@ import hmac
 import json
 import logging
 import re
+import threading
 from collections import defaultdict
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
@@ -30,10 +31,10 @@ from hypothesis import strategies as st
 from pydantic import SecretStr
 from sqlalchemy import CheckConstraint
 
-from actio.channels import whatsapp
+from actio.channels import drawing, whatsapp
 from actio.channels.inbox import Incoming
 from actio.channels.models import Channel, ChannelChat
-from actio.channels.replies import NotSentError
+from actio.channels.replies import PART_AT_MOST, NotSentError, units
 from actio.channels.whatsapp import (
     BODY_AT_MOST,
     MESSAGE_ID_AT_MOST,
@@ -1193,32 +1194,130 @@ async def test_the_numbers_sender_takes_each_kind_as_replies_does(
     failure: tuple[int, Any], why: str, after: timedelta | None
 ) -> None:
     """Too fast waits `PAUSED_FOR_S`, 6 s, since Meta names no wait; refused settles the
-    message; not allowed and away leave it waiting. With the status, for the log."""
+    message; not allowed and away leave it waiting. With the status, for the log. A text in
+    WhatsApp's marks fails as a plain one does."""
     stand_in = StandIn()
     sender = whatsapp._Sender(client_of(stand_in))
-    stand_in.fail("text", failure)
+    stand_in.fail("text", failure, failure)
     stand_in.fail("read", failure)
 
     with pytest.raises(NotSentError) as text:
         await sender.send(USER, "An answer.")
+    with pytest.raises(NotSentError) as drawn:
+        await sender.send_drawn(USER, "An **answer**.")
     with pytest.raises(NotSentError) as receipt:
         await sender.typing(USER, "wamid.one")
 
     assert PAUSED_FOR_S == 6.0
-    for not_sent in (text.value, receipt.value):
+    for not_sent in (text.value, drawn.value, receipt.value):
         assert (not_sent.why, not_sent.after, not_sent.status) == (why, after, failure[0])
 
 
-async def test_the_numbers_sender_sends_a_models_words_as_they_are_and_shows_no_draft() -> None:
-    """Neither is asked of it, its `Replies` being told so: were they, the words would go
-    as a text, as written, and a draft would be refused, which ends an answer's drafts."""
+async def test_the_numbers_sender_writes_a_models_words_in_whatsapps_marks_and_shows_no_draft(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The text is the writer's (`drawing.whatsapp_text`), written in a thread of its own,
+    which `replies` never sees; a text of Actio's own is sent as it is. No draft is asked of
+    it, its `Replies` being told so: were one, it would be refused, which ends an answer's
+    drafts."""
+    threads: list[threading.Thread] = []
+    write = drawing.whatsapp_text
+
+    def written(markdown: str) -> str:
+        threads.append(threading.current_thread())
+        return write(markdown)
+
+    monkeypatch.setattr(drawing, "whatsapp_text", written)
     stand_in = StandIn()
     sender = whatsapp._Sender(client_of(stand_in))
 
-    await sender.send_drawn(PHONE, "A **saddle**")
+    await sender.send_drawn(PHONE, "# Parts\n\nA **saddle**")
+    await sender.send(PHONE, "A **saddle**")
     with pytest.raises(NotSentError) as draft:
         await sender.send_draft(PHONE, 8751, "A **sad")
 
-    assert stand_in.texts(PHONE) == ["A **saddle**"]
+    assert stand_in.texts(PHONE) == ["*Parts*\n\nA *saddle*", "A **saddle**"]
+    assert len(threads) == 1
+    assert threads[0] is not threading.current_thread()
     assert draft.value.why == "refused"
     assert BODY_AT_MOST == 2_000_000
+
+
+@pytest.mark.parametrize(
+    "markdown",
+    [
+        pytest.param("#", id="an empty heading, written blank"),
+        pytest.param("```\n\n```", id="an empty code block, written blank"),
+        pytest.param("a" * (PART_AT_MOST + 1), id="longer than a text takes"),
+        pytest.param("😀" * (PART_AT_MOST // 2 + 1), id="longer in code units alone"),
+        pytest.param("# a\n" * 820, id="longer than a text, of a shorter Markdown"),
+        pytest.param(
+            "\n".join("  " * level + f"- item{level}" for level in range(10)),
+            id="a list ten deep, which isn't written",
+        ),
+    ],
+)
+async def test_what_the_writer_makes_no_text_of_is_undrawable_and_nothing_is_asked_of_meta(
+    caplog: pytest.LogCaptureFixture, markdown: str
+) -> None:
+    """Meta would refuse a blank body, and one over its bound, and the refusal would settle
+    the message with the rest of its answer unsent: the words go as their Markdown instead.
+    No mistake, so no line of the sender's."""
+    stand_in = StandIn()
+
+    with pytest.raises(NotSentError) as not_written:
+        await whatsapp._Sender(client_of(stand_in)).send_drawn(PHONE, markdown)
+
+    assert (not_written.value.why, not_written.value.status) == ("undrawable", None)
+    # Nothing is chained to it: raised past the handlers, or with the writer's own error
+    # kept out of what is printed of it.
+    assert not_written.value.__cause__ is None
+    assert not_written.value.__context__ is None or not_written.value.__suppress_context__
+    assert stand_in.asked == []
+    assert said_by_the_channel(caplog) == []
+
+
+@pytest.mark.parametrize("character", ["a", "😀"], ids=["a letter", "an emoji"])
+async def test_a_text_as_long_as_whatsapp_takes_is_sent(character: str) -> None:
+    """4,096 UTF-16 code units, an emoji two of them: the plain texts' bound."""
+    stand_in = StandIn()
+    text = character * (PART_AT_MOST // units(character))
+
+    await whatsapp._Sender(client_of(stand_in)).send_drawn(PHONE, text)
+
+    assert units(text) == PART_AT_MOST == 4_096
+    assert stand_in.texts(PHONE) == [text]
+
+
+async def test_a_mistake_of_the_writers_is_undrawable_and_one_line_that_quotes_nothing(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """An error nobody expected while the text is written: the words go as their Markdown,
+    so that their chat isn't held up for good, and the log says the error's kind and its
+    line, never its text."""
+
+    def broken(markdown: str) -> str:
+        raise RuntimeError(f"can't write {markdown}")
+
+    monkeypatch.setattr(drawing, "whatsapp_text", broken)
+    stand_in = StandIn()
+
+    with pytest.raises(NotSentError) as not_written:
+        await whatsapp._Sender(client_of(stand_in)).send_drawn(PHONE, "**A saddle**")
+
+    assert (not_written.value.why, not_written.value.status) == ("undrawable", None)
+    # The mistake's own error, whose text quotes the words, isn't printed with it.
+    assert (not_written.value.__cause__, not_written.value.__suppress_context__) == (None, True)
+    assert stand_in.asked == []
+    [record] = said_by_the_channel(caplog)
+    assert record.levelno == logging.WARNING
+    assert re.fullmatch(
+        r"whatsapp: an answer couldn't be written in WhatsApp's marks, on an error nobody"
+        r" expected: RuntimeError at test_whatsapp\.py:\d+",
+        record.getMessage(),
+    )
+    assert "saddle" not in caplog.text
+
+
+def test_a_part_is_under_a_texts_bound_with_room_for_what_the_writing_adds() -> None:
+    assert whatsapp.DRAWN_AT_MOST == 3_500 < PART_AT_MOST

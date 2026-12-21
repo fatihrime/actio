@@ -26,9 +26,9 @@ its text holds so far, never the reasoning, about once a second, as a draft of t
 message that follows (`Sender.send_draft`, ADR 0079). The draft has a Stop, which the
 channel hands back by the chat and the draft's number (`StopAsked`): it stops that answer
 alone, as the page's Stop does (`Replies.stop_answer`), and the turn is answered with
-what it wrote. What a channel can do, draw, show drafts, and how often it is told that an
-answer is being written, it is told where its `Replies` is made: nothing here asks which
-channel it is.
+what it wrote. What a channel can do, draw, and how long a part at the most, show drafts,
+and how often it is told that an answer is being written, it is told where its `Replies`
+is made: nothing here asks which channel it is.
 
 What is sent back is the text of what was recorded, never the reasoning, as the words a
 model wrote (`Words`), drawn from their Markdown a part a message (`actio.channels.drawing`,
@@ -326,10 +326,12 @@ class Replies:
     `sender`, as the assistant of `answers_for`, or of nobody named. See the module.
 
     What the channel can do it is told here: whether it `draws` a model's words
-    (`Sender.send_drawn`), else sent as they are, by the plain texts' rule; whether it
-    shows `drafts` of an answer being written (`Sender.send_draft`), else none is asked
-    and a Stop finds nothing to stop; and every how many seconds it is told that an answer
-    is being written (`typing_every_s`, `Sender.typing`)."""
+    (`Sender.send_drawn`), else sent as they are, by the plain texts' rule; the longest
+    part of them it is sent drawn as one message (`drawn_at_most`, in characters of their
+    Markdown, `drawing.parts`); whether it shows `drafts` of an answer being written
+    (`Sender.send_draft`), else none is asked and a Stop finds nothing to stop; and every
+    how many seconds it is told that an answer is being written (`typing_every_s`,
+    `Sender.typing`)."""
 
     def __init__(
         self,
@@ -339,6 +341,7 @@ class Replies:
         account: str,
         answers_for: str | None,
         draws: bool,
+        drawn_at_most: int,
         drafts: bool,
         typing_every_s: float,
         database: async_sessionmaker[AsyncSession],
@@ -353,6 +356,7 @@ class Replies:
     ) -> None:
         self._sender = sender
         self._draws = draws
+        self._drawn_at_most = drawn_at_most
         self._shows_drafts = drafts
         self._typing_every_s = typing_every_s
         self._channel = channel
@@ -758,13 +762,14 @@ class Replies:
         return True
 
     async def _drawn(self, waiting: Waiting, markdown: str) -> Sent:
-        """Send what a model wrote, drawn, a part a message (`drawing.parts`): a part too
-        long to draw, or one the channel won't draw, is sent as its text instead, with a
-        line in the log, and so are the words whole when they can't be cut. How the first
-        part that wasn't sent ended, or `sent`."""
+        """Send what a model wrote, drawn, a part a message (`drawing.parts`), each as long
+        as the channel draws at the most (`drawn_at_most`): a part too long to draw, or one
+        the channel won't draw, is sent as its text instead, with a line in the log, and so
+        are the words whole when they can't be cut. How the first part that wasn't sent
+        ended, or `sent`."""
         try:
             # In a thread: reading a long answer can take a quarter of a second, measured.
-            found = await asyncio.to_thread(drawing.parts, markdown)
+            found = await asyncio.to_thread(drawing.parts, markdown, self._drawn_at_most)
         except drawing.NotDrawnError as not_drawn:
             # `long`, its tables too large to read; `unread`, a mistake of the parser's.
             logger.info(

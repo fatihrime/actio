@@ -274,7 +274,7 @@ type = "forbidden"
 source_modules = ["actio", "actio_fakellm", "actio_llm", "actio_quota"]
 forbidden_modules = ["markdown_it"]
 ignore_imports = ["actio.channels.drawing -> markdown_it"]
-broken_contract_guidance = "Draw a model's Markdown through actio.channels.drawing, whose writer puts out only the tags Actio chose, every text escaped: a tag or a picture a model wrote never reaches a channel as it stands (ADR 0078)."
+broken_contract_guidance = "Draw a model's Markdown through actio.channels.drawing, whose writers put out only what Actio chose: for Telegram its own tags, every text escaped, so that a tag or a picture a model wrote never reaches it as one (ADR 0078), and for WhatsApp its own marks, a link's address always said beside its text (ADR 0084)."
 
 [[tool.importlinter.contracts]]
 id = "http-client-only-in-catalog-fetching-searching-and-the-channels-clients"
