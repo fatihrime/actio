@@ -106,7 +106,7 @@ def create_app(
     (`tools.shipped`), with the one fetcher the app reads the web through, and the web
     search where the settings name one (`searxng_url`), the bot, where the settings have
     its token, asks Telegram, and the WhatsApp number, where they have its four settings,
-    asks Meta.
+    asks Meta, or the stand-in at the address they name in its place (`whatsapp_api_url`).
 
     `with_worker` runs the worker inside the app, on the app's resources and its
     catalog, for as long as the app runs (`actio.worker.run_inside`), and `/api/readyz`
@@ -308,8 +308,9 @@ def _number(
 ) -> WhatsAppNumber | None:
     """The installation's WhatsApp number, where the settings have its four settings:
     `None` otherwise, and where they have some and not all, one line says which are
-    missing (`setup_of`). It reads the time and makes ids as the routes do, through the
-    app's own `Clock` and `NewId`, which a test sets."""
+    missing (`setup_of`). Its client asks Meta, or the address the settings name in
+    Meta's place, which a line says. It reads the time and makes ids as the routes do,
+    through the app's own `Clock` and `NewId`, which a test sets."""
     setup = setup_of(settings)
     if setup is None:
         return None
@@ -317,7 +318,7 @@ def _number(
     new_id = app.dependency_overrides.get(get_new_id, get_new_id)()
     token = setup.access_token.get_secret_value()
     return WhatsAppNumber(
-        whatsapp if whatsapp is not None else WhatsApp(token, setup.phone_number_id),
+        whatsapp if whatsapp is not None else WhatsApp(token, setup.phone_number_id, api=setup.api),
         setup=setup,
         settings=settings,
         resources=resources,

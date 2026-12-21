@@ -19,6 +19,7 @@ nav = [
     { "The retrieval eval" = "guides/retrieval-eval.md" },
     { "The red-team" = "guides/red-team.md" },
     { "A Telegram bot" = "guides/telegram.md" },
+    { "A WhatsApp number" = "guides/whatsapp.md" },
     { "The knowledge base" = "guides/knowledge-base.md" },
   ] },
   { "Architecture" = "architecture.md" },

@@ -1,6 +1,7 @@
 """WhatsApp's own, below the app: a delivery's signature, Meta's verification of the
-webhook's address, what a delivery holds, the four settings, and the Cloud API's client,
-against a stand-in for Meta at the transport's level (`StandIn`): no test asks Meta.
+webhook's address, what a delivery holds, the four settings and the address in Meta's
+place, and the Cloud API's client, against a stand-in for Meta at the transport's level
+(`StandIn`): no test asks Meta.
 
 How a text and a read receipt are sent, and what each of Meta's failures is taken for;
 and that the token, the app's secret and the verify token are in no error's text and no
@@ -162,8 +163,9 @@ class StandIn(httpx2.AsyncBaseTransport):
     """Meta's Cloud API for one number, `number`, with the token `token`, as the tests
     need it: `POST /{VERSION}/{number}/messages`, a text or a read receipt.
 
-    It records what it was asked, in order (`asked`), the texts by their chat (`texts`)
-    and the read receipts (`receipts`). A test tells it what to answer the next texts, or
+    It records what it was asked, in order (`asked`), at which address each request was
+    asked (`addresses`), the texts by their chat (`texts`) and the read receipts
+    (`receipts`). A test tells it what to answer the next texts, or
     the next read receipts, instead (`fail`), or to hold every answer, or every text to
     one chat, until it sets their event (`hold`). Another address, or another token, is a
     401 with the code of a token refused, as Meta answered a made-up one on 2026-12-18."""
@@ -173,6 +175,8 @@ class StandIn(httpx2.AsyncBaseTransport):
         self.number = number
         self.asked: list[dict[str, Any]] = []
         """Every call, by what it was asked with."""
+        self.addresses: list[str] = []
+        """Every request's address, whole, in order, another's included."""
         self.failing: defaultdict[str, list[Failure]] = defaultdict(list)
         self.held: asyncio.Event | None = None
         self.held_for: str | None = None
@@ -202,6 +206,7 @@ class StandIn(httpx2.AsyncBaseTransport):
         return [payload["message_id"] for payload in self.asked if payload.get("status") == "read"]
 
     async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+        self.addresses.append(str(request.url))
         if request.url.path != f"/{VERSION}/{self.number}/messages" or request.headers.get(
             "authorization"
         ) != (f"Bearer {self.token}"):
@@ -801,14 +806,19 @@ FOUR = {
 
 
 def with_settings(**given: Any) -> Settings:
+    """Settings with `given`, and no address in Meta's place unless `given` names one,
+    whatever the shell says."""
     return Settings(
         database_url=SecretStr("postgresql://actio:unused@127.0.0.1:1/actio"),
         valkey_url=SecretStr("valkey://127.0.0.1:1/0"),
-        **given,
+        **{"whatsapp_api_url": None, **given},
     )
 
 
-def test_the_channel_is_set_up_with_all_four_of_its_settings() -> None:
+def test_the_channel_is_set_up_with_all_four_of_its_settings(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Its client asking Meta, which says nothing."""
     setup = setup_of(with_settings(**FOUR))
 
     assert setup is not None
@@ -818,7 +828,40 @@ def test_the_channel_is_set_up_with_all_four_of_its_settings() -> None:
         SecretStr(SECRET),
         SecretStr(VERIFY),
     )
+    assert setup.api == whatsapp.API == "https://graph.facebook.com"
     assert TOKEN not in repr(setup)
+    assert said_by_the_channel(caplog) == []
+
+
+STAND_IN = "http://host.docker.internal:8098"
+"""An address a stand-in for Meta listens at, as the guide's `make up` gives it."""
+
+
+def test_with_an_address_in_metas_place_the_channel_asks_there_and_says_so_once(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """At `warning`, by the variable alone, never the address: a real number leaves it
+    unset (ADR 0083, revision "the Graph API's address is a setting")."""
+    setup = setup_of(with_settings(**FOUR, whatsapp_api_url=STAND_IN))
+
+    assert setup is not None
+    assert setup.api == STAND_IN
+    [record] = said_by_the_channel(caplog)
+    assert (record.levelno, record.getMessage()) == (
+        logging.WARNING,
+        "whatsapp: ACTIO_WHATSAPP_API_URL is set: the number's texts and read receipts go to"
+        " the address there, and not to Meta",
+    )
+    assert whatsapp.API_VARIABLE == "ACTIO_WHATSAPP_API_URL"
+    assert "host.docker.internal" not in caplog.text
+
+
+def test_an_address_in_metas_place_alone_turns_nothing_on_and_says_nothing(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """It is no setting of the four: never named among those missing."""
+    assert setup_of(with_settings(whatsapp_api_url=STAND_IN)) is None
+    assert said_by_the_channel(caplog) == []
 
 
 def test_without_any_of_its_settings_the_channel_is_off_and_says_nothing(
@@ -849,9 +892,10 @@ def test_with_three_of_its_settings_the_channel_is_off_with_a_line_that_names_th
 def test_with_two_of_its_settings_the_line_names_both_that_are_missing(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
+    """And never the address in Meta's place, which is none of the four."""
     given = {"whatsapp_phone_number_id": NUMBER, "whatsapp_verify_token": SecretStr(VERIFY)}
 
-    assert setup_of(with_settings(**given)) is None
+    assert setup_of(with_settings(**given, whatsapp_api_url=STAND_IN)) is None
 
     [line] = [record.getMessage() for record in said_by_the_channel(caplog)]
     assert line.endswith(": ACTIO_WHATSAPP_ACCESS_TOKEN, ACTIO_WHATSAPP_APP_SECRET")
@@ -916,6 +960,21 @@ async def test_a_call_is_asked_at_the_numbers_address_with_the_token_as_a_bearer
         190,
     )
     assert elsewhere.value.why is Why.NOT_ALLOWED
+
+
+async def test_a_call_is_asked_at_metas_address_or_at_the_one_the_client_is_given() -> None:
+    """Meta's Graph API without one, to the character; and a stand-in's in its place, the
+    path the same (ADR 0083, revision "the Graph API's address is a setting")."""
+    at_meta, elsewhere = StandIn(), StandIn()
+
+    await client_of(at_meta).send(PHONE, "A saddle.")
+    await client_of(at_meta).typing(PHONE, "wamid.one")
+    given = WhatsApp(TOKEN, NUMBER, api=STAND_IN, transport=lambda: elsewhere)
+    await given.send(PHONE, "A saddle.")
+    await given.typing(PHONE, "wamid.one")
+
+    assert at_meta.addresses == [f"https://graph.facebook.com/v27.0/{NUMBER}/messages"] * 2
+    assert elsewhere.addresses == [f"http://host.docker.internal:8098/v27.0/{NUMBER}/messages"] * 2
 
 
 # --- What a failure is taken for ----------------------------------------------------

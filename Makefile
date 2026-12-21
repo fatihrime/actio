@@ -6,7 +6,7 @@ export NEXT_TELEMETRY_DISABLED := 1
 # `make dev` layers the development overlay on top of compose.yaml.
 DEV_COMPOSE := docker compose --file compose.yaml --file compose.dev.yaml
 
-.PHONY: help doctor bootstrap install up dev down smoke migration plan knowledge openapi docs check lint fmt test test-live test-cloud e2e build demo-record preflight eval-agents eval-retrieval eval-redteam
+.PHONY: help doctor bootstrap install up dev down smoke migration plan knowledge openapi docs check lint fmt test test-live test-cloud e2e build demo-record preflight whatsapp-stand-in eval-agents eval-retrieval eval-redteam
 
 help: ## List available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | \
@@ -172,6 +172,19 @@ demo-record: ## Record the README's hero GIF from the running stack, into docs/a
 # args="groq=openai/gpt-oss-20b": args=--help lists them. See docs/development.md.
 preflight: ## Check the cloud providers' keys and models, and hold the models file against the limits they state
 	@if [ -f .env ]; then mine="$$(export -p)"; set -a; . ./.env; set +a; eval "$$mine"; fi; uv run python scripts/preflight.py $(args)
+
+# Not part of `make check`, whose tests run it against a webhook of their own: it stands
+# in for Meta on this machine, to try the WhatsApp channel of the running stack (`make
+# up` or `make dev`) without Meta. A line typed is delivered to the stack's webhook as a
+# made-up person's text, signed as Meta signs one, and the texts and read receipts the
+# API sends are printed. It asks nothing of Meta, and starts only where WHATSAPP_API_URL
+# names its port, 8098: without that, the stack would answer through Meta, with the
+# access token .env holds. Its settings come from the shell, and from .env when there is
+# one, for what the shell doesn't export, as `make preflight` takes them. Arguments go in
+# `args`, such as args="--from 15550142274": args=--help lists them. See
+# docs/guides/whatsapp.md.
+whatsapp-stand-in: ## Try the WhatsApp channel without Meta: type a person's texts, and read what the stack sends back
+	@if [ -f .env ]; then mine="$$(export -p)"; set -a; . ./.env; set +a; eval "$$mine"; fi; uv run python scripts/whatsapp_stand_in.py $(args)
 
 # Not part of `make check`: it needs the stack running (`make up` or `make dev`), an API
 # key of an account on the plan dev in ACTIO_API_KEY, from the shell, and the coding

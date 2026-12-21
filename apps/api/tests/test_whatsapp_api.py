@@ -47,6 +47,7 @@ from apps.api.tests.test_whatsapp import (
     PASSED_OVER,
     PHONE,
     SECRET,
+    STAND_IN,
     TOKEN,
     USER,
     VERIFY,
@@ -63,6 +64,7 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+import actio.app
 from actio.api.whatsapp import NOT_NOW, NOT_SIGNED, OFF, PATH, TOO_LARGE
 from actio.channels import drawing, inbox, replies, whatsapp
 from actio.channels.arrivals import Arrivals
@@ -74,6 +76,7 @@ from actio.channels.whatsapp import (
     PAUSED_FOR_S,
     SIGNATURE,
     VARIABLES,
+    WhatsApp,
     WhatsAppNumber,
 )
 from actio.chat.models import Conversation, Turn
@@ -134,9 +137,14 @@ def quiet(lineup: Any) -> Any:
 @pytest.fixture
 def with_number(settings: Settings) -> Settings:
     """The test's settings, with a WhatsApp number's four, made up, answering for nobody
-    named, and no Telegram bot, whatever the shell says."""
+    named, no address in Meta's place and no Telegram bot, whatever the shell says."""
     return settings.model_copy(
-        update={**FOUR, "channels_answer_for": None, "telegram_bot_token": None}
+        update={
+            **FOUR,
+            "channels_answer_for": None,
+            "telegram_bot_token": None,
+            "whatsapp_api_url": None,
+        }
     )
 
 
@@ -344,6 +352,92 @@ async def test_without_all_four_settings_the_webhook_is_404_and_nothing_is_taken
     missing = [VARIABLES[name] for name in FOUR if name in unset]
     expected = [] if len(unset) == len(FOUR) else [f"these are unset: {', '.join(missing)}"]
     assert [line.rpartition(", and ")[2] for line in lines_of(caplog, logging.ERROR)] == expected
+
+
+# --- The address in Meta's place --------------------------------------------------------
+
+IN_METAS_PLACE = (
+    "whatsapp: ACTIO_WHATSAPP_API_URL is set: the number's texts and read receipts go to the"
+    " address there, and not to Meta"
+)
+"""The line an app with the channel on says at its start where the settings name an
+address in Meta's place."""
+
+
+@pytest.mark.parametrize("api", [None, STAND_IN], ids=["meta's", "a stand-in's"])
+@pytest.mark.usefixtures("quiet")
+async def test_an_address_in_metas_place_is_said_once_at_the_start_by_its_variable_alone(
+    number: Any, with_number: Settings, caplog: pytest.LogCaptureFixture, api: str | None
+) -> None:
+    """With the channel on: one warning, which names the variable and never the address,
+    a real number leaving it unset (ADR 0083, revision "the Graph API's address is a
+    setting"); and none where the client asks Meta."""
+    browser = await number(settings=with_number.model_copy(update={"whatsapp_api_url": api}))
+
+    verified = await browser.get(PATH, params=VERIFIED)
+
+    assert verified.status_code == 200
+    assert lines_of(caplog, logging.WARNING) == ([] if api is None else [IN_METAS_PLACE])
+    assert "host.docker.internal" not in records_of_the_app(caplog)
+
+
+async def test_an_address_in_metas_place_alone_turns_nothing_on_and_says_nothing(
+    start_app: Any,
+    settings: Settings,
+    meta: StandIn,
+    lineup: Any,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """It is none of the four: the webhook answers 404, as with none of them, no line
+    names a setting missing, and none says where texts would go."""
+    lineup.add("standard", TextDelta("Never."), DONE)
+    alone = settings.model_copy(update={"whatsapp_api_url": STAND_IN})
+    browser = await start_app(alone, catalog=lineup.catalog(), whatsapp=client_of(meta))
+
+    verified = await browser.get(PATH, params=VERIFIED)
+    delivered = await deliver(browser, delivery(text_message("Hi", message_id="wamid.one")))
+
+    assert (verified.status_code, delivered.status_code) == (404, 404)
+    assert lines_of(caplog, logging.ERROR) == []
+    assert lines_of(caplog, logging.WARNING) == []
+    assert meta.asked == []
+
+
+@pytest.mark.parametrize(
+    ("api", "asked_at"),
+    [(None, "https://graph.facebook.com"), (STAND_IN, STAND_IN)],
+    ids=["meta's", "a stand-in's"],
+)
+async def test_the_apps_own_client_asks_at_the_address_the_settings_name_or_at_metas(
+    start_app: Any,
+    with_number: Settings,
+    meta: StandIn,
+    lineup: Any,
+    db: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    api: str | None,
+    asked_at: str,
+) -> None:
+    """The client the app makes when no test hands it one, as it is made but for its
+    transport, which reaches the stand-in, so that no network is asked: its text and its
+    read receipts go to the settings' address, or to Meta's without one."""
+    lineup.add("standard", TextDelta("A saddle."), DONE)
+
+    def reaching_the_stand_in(token: str, phone_number_id: str, **given: Any) -> WhatsApp:
+        return WhatsApp(token, phone_number_id, transport=lambda: meta, **given)
+
+    monkeypatch.setattr(actio.app, "WhatsApp", reaching_the_stand_in)
+    browser = await start_app(
+        with_number.model_copy(update={"whatsapp_api_url": api}), catalog=lineup.catalog()
+    )
+
+    await deliver(browser, delivery(text_message("Name a bike part.", message_id="wamid.1")))
+    await until(lambda: len(meta.texts()) == 1)
+    await settled(db)
+
+    assert meta.texts(PHONE) == ["A saddle."]
+    assert meta.receipts()
+    assert set(meta.addresses) == {f"{asked_at}/v27.0/{NUMBER}/messages"}
 
 
 # --- A delivery's signature, and its bound ----------------------------------------------

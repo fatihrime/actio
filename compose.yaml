@@ -171,6 +171,11 @@ services:
       ACTIO_WHATSAPP_PHONE_NUMBER_ID: ${WHATSAPP_PHONE_NUMBER_ID:-}
       ACTIO_WHATSAPP_APP_SECRET: ${WHATSAPP_APP_SECRET:-}
       ACTIO_WHATSAPP_VERIFY_TOKEN: ${WHATSAPP_VERIFY_TOKEN:-}
+      # Where the number's texts and read receipts are sent in the place of Meta's Graph
+      # API, from .env: a stand-in for Meta on this machine, make whatsapp-stand-in. Empty
+      # there, Meta's own, as a real number leaves it. Alone it turns nothing on. See
+      # docs/guides/whatsapp.md.
+      ACTIO_WHATSAPP_API_URL: ${WHATSAPP_API_URL:-}
       # Whom the bot answers for, such as "Velora Cycles": its model is told that it is
       # their AI assistant, and its greeting names them. Passed on from .env when it is
       # set there; left out, nobody is named. See docs/guides/telegram.md.

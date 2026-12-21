@@ -24,7 +24,9 @@ is counted in the log, in counts alone.
 
 A text, and a read receipt, are a `POST` of JSON to the number's messages,
 `{API}/{VERSION}/{phone_number_id}/messages`, the token in `Authorization: Bearer`,
-through a transport alone, a connection of its own each (`actio.channels.calls`). Whatever ends a call but a cancellation is a
+through a transport alone, a connection of its own each (`actio.channels.calls`): at
+Meta's Graph API, `API`, unless the settings name another address in its place, a
+stand-in for Meta (`whatsapp_api_url`, said at the start). Whatever ends a call but a cancellation is a
 `WhatsAppError` of a kind (`Why`), told by Meta's error code first and by the status where
 no code can be read, whose text is the kind alone, with nothing chained to it; an error
 nobody expected is one line, its kind and the line that raised it.
@@ -75,7 +77,8 @@ logger = logging.getLogger(__name__)
 CHANNEL: Channel = "whatsapp"
 
 API = "https://graph.facebook.com"
-"""Where Meta's Graph API is, the Cloud API's among it."""
+"""Where Meta's Graph API is, the Cloud API's among it: where a text and a read receipt
+are asked, unless the settings name another address in its place (`Setup.api`)."""
 
 VERSION = "v27.0"
 """The Graph API's version asked: its newest, of 2026-11-04, which Meta's examples for
@@ -93,6 +96,11 @@ only where all four are set."""
 
 SETTING = VARIABLES["whatsapp_access_token"]
 """The variable the access token is in, which the log names when Meta refuses it."""
+
+API_VARIABLE = "ACTIO_WHATSAPP_API_URL"
+"""The variable of the address a text and a read receipt are asked at in the place of
+Meta's (`whatsapp_api_url`): no setting of the four, which alone turns nothing on, and is
+never named among those missing."""
 
 SIGNATURE = "X-Hub-Signature-256"
 """The header a delivery's signature is in: `sha256=` and the HMAC-SHA256 of the body,
@@ -205,22 +213,35 @@ class NotNowError(Exception):
 
 @dataclass(frozen=True, slots=True)
 class Setup:
-    """The channel's four settings, all set."""
+    """The channel's four settings, all set, and where its client asks."""
 
     access_token: SecretStr
     phone_number_id: str
     app_secret: SecretStr
     verify_token: SecretStr
+    api: str
+    """Where a text and a read receipt are asked: the address the settings name in the
+    place of Meta's, or else Meta's, `API`."""
 
 
 def setup_of(settings: Settings) -> Setup | None:
     """The channel's four settings, where `settings` has all four: `None` otherwise, and
     where it has some and not all, one line at `error` that names the variables missing,
-    and never a value. The API starts either way."""
+    and never a value. The API starts either way. Where it has all four and an address
+    in the place of Meta's (`whatsapp_api_url`), one line at `warning` says that the
+    number's texts and read receipts go there, by its variable, never the address: a real
+    number leaves it unset. The address alone turns nothing on, and says nothing."""
     token, number = settings.whatsapp_access_token, settings.whatsapp_phone_number_id
     secret, verify = settings.whatsapp_app_secret, settings.whatsapp_verify_token
     if token is not None and number is not None and secret is not None and verify is not None:
-        return Setup(token, number, secret, verify)
+        api = settings.whatsapp_api_url
+        if api is not None:
+            logger.warning(
+                "whatsapp: %s is set: the number's texts and read receipts go to the address"
+                " there, and not to Meta",
+                API_VARIABLE,
+            )
+        return Setup(token, number, secret, verify, api=API if api is None else api)
     missing = [variable for name, variable in VARIABLES.items() if getattr(settings, name) is None]
     if len(missing) < len(VARIABLES):
         logger.error(
@@ -389,7 +410,8 @@ def _whole(value: object) -> bool:
 
 
 class WhatsApp:
-    """The Cloud API, for the number `phone_number_id`, with the access token `token`.
+    """The Cloud API, for the number `phone_number_id`, with the access token `token`,
+    asked at `api`, Meta's Graph API unless the settings name a stand-in in its place.
     `transport` is where a test reaches a stand-in of its own.
 
     A refusal of the token, the account or the number (`NOT_ALLOWED`) is said once, at
@@ -398,8 +420,16 @@ class WhatsApp:
     tries and its read receipts every 20 s among them. Any other refusal is one line a
     call."""
 
-    def __init__(self, token: str, phone_number_id: str, *, transport: Transport = direct) -> None:
+    def __init__(
+        self,
+        token: str,
+        phone_number_id: str,
+        *,
+        api: str = API,
+        transport: Transport = direct,
+    ) -> None:
         self._token = token
+        self._api = api
         self._transport = transport
         self.account = phone_number_id
         """The number's id at Meta, which is no secret, and is the chats' `account`."""
@@ -498,7 +528,7 @@ class WhatsApp:
     async def _asked(self, asked: dict[str, Any]) -> tuple[int, Any]:
         request = httpx2.Request(
             "POST",
-            f"{API}/{VERSION}/{self.account}/messages",
+            f"{self._api}/{VERSION}/{self.account}/messages",
             json=asked,
             headers={"Accept": "application/json", "Authorization": f"Bearer {self._token}"},
             extensions={

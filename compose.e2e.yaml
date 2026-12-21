@@ -94,6 +94,8 @@ services:
       ACTIO_WHATSAPP_PHONE_NUMBER_ID: ""
       ACTIO_WHATSAPP_APP_SECRET: ""
       ACTIO_WHATSAPP_VERIFY_TOKEN: ""
+      # And where its texts would be sent, Meta's own, whatever the shell holds.
+      ACTIO_WHATSAPP_API_URL: ""
     volumes: *e2e-config
     depends_on:
       fakellm:

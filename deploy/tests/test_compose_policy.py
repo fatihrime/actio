@@ -401,17 +401,20 @@ WHATSAPP = {
     "WHATSAPP_PHONE_NUMBER_ID": "123456789012345",
     "WHATSAPP_APP_SECRET": "a-made-up-app-secret",
     "WHATSAPP_VERIFY_TOKEN": "a-made-up-verify-token",
+    "WHATSAPP_API_URL": "http://host.docker.internal:8098",
 }
-"""The WhatsApp number's four settings, by their names in `.env`, with made-up values."""
+"""The WhatsApp number's four settings, and the address its texts are sent to in the place
+of Meta's, by their names in `.env`, with made-up values."""
 
 
 def test_the_whatsapp_numbers_settings_reach_the_api_alone_and_never_the_e2e_stacks() -> None:
     """Whoever has the access token writes as the number, and the app's secret signs what
     Meta delivers: the API's process alone is given the four, and the worker, the web app
-    and the migration job none of them, by any name. The end-to-end stack sets the four
-    empty whatever the shell holds, which turns the channel off: a stack with the real
-    number's token would send it messages. And `make dev` gives the native API the same,
-    from `.env`."""
+    and the migration job none of them, by any name; and so is the fifth, the address the
+    number's texts and the token go to in the place of Meta's. The end-to-end stack sets
+    the five empty whatever the shell holds, which turns the channel off: a stack with the
+    real number's token would send it messages. And `make dev` gives the native API the
+    same, from `.env`."""
     given = shell_config("compose.yaml", names=WHATSAPP, given=WHATSAPP)
     none = shell_config("compose.yaml", names=WHATSAPP)
     e2e = shell_config("compose.yaml", "compose.e2e.yaml", names=WHATSAPP, given=WHATSAPP)

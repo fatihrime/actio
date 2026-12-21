@@ -1,0 +1,135 @@
+# A WhatsApp number
+
+An installation can have a number on Meta's WhatsApp Business Platform, the Cloud API: each text a person sends the number is a question, answered by the default model of `config/models.toml` as a question in the page is, under the same limits, and the answer goes back as a text. Meta delivers the messages to a webhook of the API's, `/api/channels/whatsapp/webhook`, so the installation has to be reachable from the internet at that path. See [ADR 0083](../adr/0083-a-whatsapp-chat-is-a-guest-whose-messages-meta-delivers-to-a-webhook.md).
+
+**What was seen, and what wasn't.** Against Meta, on 2026-12-20, with a test number: the webhook's address was verified, messages were delivered and taken in, and each was marked read, with the typing indicator. No reply ever reached a phone: the maintainer's test account may not send until Meta has verified a business, and there is none to verify. The replies were seen at the stand-in for Meta below.
+
+## Try it without Meta
+
+`make whatsapp-stand-in` stands in for Meta on this machine. A line typed there is delivered to the stack's webhook as a made-up person's text, signed as Meta signs a delivery, and the texts and read receipts the API sends the number come to it in Meta's place, and are printed.
+
+1. Put these five lines in `.env`, the file `make bootstrap` made. The first four are made up: the number's id is digits, and the other three anything.
+
+    ```sh
+    WHATSAPP_ACCESS_TOKEN=made-up-access-token
+    WHATSAPP_PHONE_NUMBER_ID=123456789012345
+    WHATSAPP_APP_SECRET=made-up-app-secret
+    WHATSAPP_VERIFY_TOKEN=made-up-verify-token
+    WHATSAPP_API_URL=http://host.docker.internal:8098
+    ```
+
+    The last line is for `make up`, whose API runs in a container. For `make dev`, whose API runs on this machine, it is:
+
+    ```sh
+    WHATSAPP_API_URL=http://127.0.0.1:8098
+    ```
+
+2. Start the stack again, `make up` or `make dev`. The API's log says at its start that the number's texts and read receipts go to the address in `ACTIO_WHATSAPP_API_URL`, and not to Meta.
+3. Run `make whatsapp-stand-in`. It asks the webhook Meta's verification first, with the verify token, and says whether the channel is on there; then it waits for what you type.
+4. Type a message and press Enter. It is delivered as a text from a made-up person, `15550142273`. A line says that the message was read and an answer is being written, again every 20 seconds while it is, and then the answer is printed as the API sent it, Markdown and all; only a control character in it, such as the one an escape sequence begins with, is written as its code, so that nothing a model wrote steers the terminal.
+
+- `make whatsapp-stand-in args="--from 15550142274"` writes as a second person, who is a second chat, with a conversation of its own.
+- The answers come from the installation's knowledge base where it has one: `make knowledge dir=evals/retrieval/kb/velora` loads Velora Cycles' help pages ([the knowledge base](knowledge-base.md)).
+- Ctrl-D ends the typing, and leaves the stand-in printing what arrives; Ctrl-C ends it. `args=--help` says the rest.
+
+**What the stand-in is not:** it sends no status, so no message is ever said to have failed, and no picture, voice note or group's message; and it takes any access token that isn't empty, without checking it. Its answers to the API are written from Meta's documentation and from the one answer of a send that was seen.
+
+**With `WHATSAPP_API_URL` set, nothing is asked of Meta,** and the access token goes to whatever listens at that address: a real token has no place in that `.env`. So the stand-in starts only where `WHATSAPP_API_URL` names its own port, 8098: without it, the stack would answer the made-up person through Meta, with whatever access token `.env` holds. **It reads `.env`, not the running stack:** a stack that wasn't started again since the line was put there still answers through Meta, and nothing the stand-in sees tells it so. The API's log says at each start when the address is set, `whatsapp: ACTIO_WHATSAPP_API_URL is set`: look for that line before the first message when `.env` holds a real number's settings. **A real number leaves `WHATSAPP_API_URL` unset.**
+
+**The verify token goes to the address `--webhook` names,** in its query, as Meta's verification sends it: at the webhook's own path the API's access line leaves the query out, and at any other path of the stack it is written into the log.
+
+On Docker Engine on Linux nothing of this was tried. There the API's container reaches the host at the address Docker gives `host.docker.internal`, where a server that listens on `127.0.0.1` alone may not be reached: under `make up` the stand-in would then need `args="--host 0.0.0.0"`, and whoever reaches its port reads the replies.
+
+## A number at Meta
+
+As it was walked on 2026-12-20, times in UTC, with a test number, up to the reply that never arrived:
+
+1. Put the four settings in `.env`, the verify token made up and `WHATSAPP_API_URL` left unset, and start the stack, `make up`. `.env.example` says what each of the four is.
+2. Give Meta an address with a valid TLS certificate that leads to the webhook alone: Meta's documentation says that a self-signed certificate isn't taken. A quick tunnel of Cloudflare's has one:
+
+    ```sh
+    cloudflared tunnel --no-autoupdate --url http://127.0.0.1:8097
+    ```
+
+    In front of the stack, a filter on port 8097 passes the webhook's path alone to it: Caddy, in the version the repository pins for its proxy, with this config in a file named `Caddyfile`.
+
+    ```caddyfile
+    {
+    	auto_https off
+    	admin off
+    }
+    :8097 {
+    	@hook path /api/channels/whatsapp/webhook
+    	handle @hook {
+    		rewrite * /api/channels/whatsapp/webhook?{query}
+    		reverse_proxy host.docker.internal:8080
+    	}
+    	handle {
+    		respond 404
+    	}
+    }
+    ```
+
+    ```sh
+    docker run --rm --publish 127.0.0.1:8097:8097 \
+        --add-host host.docker.internal:host-gateway \
+        --volume "$PWD/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2.11.9-alpine
+    ```
+
+    From outside, the page and `/api/models` were 404 through it. A quick tunnel's address is new at each start. The `rewrite` line was added after that day: Caddy matches a path with its dots resolved, its slashes merged and its case ignored, so that without the line four other spellings of the path, of a dozen tried, reached the API, which answered each 404; with it, whatever is passed on is asked at the webhook's path to the character, its query and its body as they came.
+
+3. In the Meta app's dashboard, under WhatsApp, Configuration (for an app made by the use case "Connect with customers through WhatsApp": Use cases, Customize, Configuration, as read in Meta's documentation), give the callback address, `https://<the tunnel's host>/api/channels/whatsapp/webhook`, and the verify token, press "Verify and save", then subscribe the field `messages`. Meta's verification was answered at 12:08, and the API's log said `whatsapp: the webhook's address was verified`.
+4. **That delivered nothing:** the WhatsApp Business account was subscribed to Meta's own dashboard app alone. Its id is in what Meta answers of the number, the entity of type `WABA`, and the same answer says of the account and the business whether they can send (`can_send_message`), and why not:
+
+    ```sh
+    curl -H "Authorization: Bearer <the access token>" \
+        "https://graph.facebook.com/v27.0/<the number's id>?fields=health_status"
+    ```
+
+    One call subscribed the account to the installation's app, answered `{"success": true}` at 12:39; a `GET` of the same address lists the apps subscribed:
+
+    ```sh
+    curl -X POST -H "Authorization: Bearer <the access token>" \
+        "https://graph.facebook.com/v27.0/<the WhatsApp Business account's id>/subscribed_apps"
+    ```
+
+5. Put your own phone number on the test number's list of recipients, on the dashboard's API Setup page, and open a chat with the test number.
+6. Write to it. The first three messages, written at 12:41:00, 12:46:17 and 12:46:51, arrived together at 12:48:00 to 12:48:03, nine minutes after the subscription. The ticks turned blue, and the typing indicator showed.
+7. **No reply reached the phone.** Meta took the text sent to the phone number, 200, and failed it seconds later by a status, code 131031, the account locked: Meta's screen said that a test messaging account may neither start conversations nor respond to customers until its business is verified. The API's log said `whatsapp: a message wasn't delivered (code 131031)`.
+
+The access token the dashboard generates is a temporary one, which expires quickly, as Meta's "get started" page says: a system user's token is the one that lasts. That wasn't walked.
+
+**Whatever stands in front of the installation,** a tunnel or another proxy, must pass the webhook's path alone: otherwise the page, the API and the gateway are reachable from the internet with it. **The verify token travels in the address's query,** where a tunnel or a proxy may write it down: it proves the address to Meta, and opens nothing.
+
+## What it does
+
+- **Each chat is a conversation of its own,** and each text in it a question, answered with the earlier ones of the conversation in mind. `/new` starts a new conversation.
+- **A question is answered from the installation's knowledge base,** where it has one, as a Telegram chat's is, its model told whom it answers for where `.env` says it ([say whom the bot answers for](telegram.md#say-whom-the-bot-answers-for)). See [the knowledge base](knowledge-base.md).
+- **Every question answered is marked read,** with the typing indicator, again every 20 seconds while its answer is written. A person can't turn that off.
+- **The answer's Markdown arrives as the model wrote it,** asterisks and all: WhatsApp draws marks of its own, not Markdown. There is no draft and no Stop: the answer comes whole once it is written, in texts of 4,096 characters at the most.
+- **A request for a person is recognised,** as on Telegram, and answered that nobody can take the chat over ([ADR 0082](../adr/0082-a-chat-that-asks-for-a-person-is-recognised-by-rules-and-told-that-none-can-take-it-over.md)).
+- **A refusal is said in the page's words,** as on Telegram: a usage limit reached, too many messages in a short time, or no model that can answer now.
+- **Only text is read:** a picture or a voice note is answered that only text can be read. A group's message, a reaction and an edit are passed over, answered by nothing, and counted in the API's log.
+
+## Who can write, and what it costs
+
+**Each chat is a guest of its own,** as someone who opens the page without an account is, on the guests' plan of `config/plans.toml`, with its usage limits. New chats count against the limit of new guests, `ACTIO_LIMIT_GUESTS_PER_ADDRESS`, apart from the Telegram bot's: past it, a new person is told to try again later, and nothing of their message is kept. What the number can cost grows with its chats: lower the limit, or the guests' plan, to spend less, and unset one of the four settings to end it.
+
+**The installation is reachable from the internet** at the webhook's path, for as long as the channel is on, and Meta's servers carry every message and every answer. A delivery is taken only once its signature fits, made with the Meta app's secret.
+
+## What is kept, and for how long
+
+- **The conversations,** as a guest's are: a chat's questions and their answers, until 30 days after its last message, when the chat, its guest and its conversations are deleted together.
+- **The person's phone number, as the chat's id,** until 30 days after the chat's last message, to send the answers to; it is in no line of the log. Where Meta gives no phone number, the person's business-scoped user id is kept in its place.
+- **A message until it is answered:** its text is kept while it waits, and then only as its question. A message is kept before the webhook answers Meta, so a restart loses none; while the database is away the webhook answers 503, and Meta delivers it again.
+- **When a person was first asked for,** on the chat's row, for as long as the chat is kept.
+
+## What it doesn't do yet
+
+- **WhatsApp's own marks:** the answer's Markdown arrives as the model wrote it;
+- **an answer Meta accepts and fails later is lost,** with a line in the log, and so is one to a number that isn't on a test number's list of recipients;
+- **an answer after 24 hours without a message from the person:** Meta takes none, as its documentation says;
+- **more than one process at the webhook:** one process answers it, and two behind one address could each make a new chat of the same person's first two messages, one of them lost;
+- pictures, voice notes, groups, reactions, buttons, lists and templates, and several messages taken as one question;
+- a chat linked to an account of the page, and a person who takes a chat over;
+- after a crash between an answer's sending and its settling, the answer may come twice.

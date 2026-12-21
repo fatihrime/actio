@@ -1,6 +1,6 @@
 # The knowledge base
 
-An installation can have a knowledge base: documents of its own, which belong to no account, and which the channels' chats are answered from, today the [Telegram bot](telegram.md)'s. Each question a chat sends is searched among them, as a question in the page is searched among the documents its conversation brought, and its model is shown the passages found and told to answer from them. A support desk's help pages are what it is for. See [ADR 0080](../adr/0080-an-installations-knowledge-base-is-documents-of-no-account-which-a-channels-chats-are-answered-from.md).
+An installation can have a knowledge base: documents of its own, which belong to no account, and which the channels' chats are answered from, today the [Telegram bot](telegram.md)'s and the [WhatsApp number](whatsapp.md)'s. Each question a chat sends is searched among them, as a question in the page is searched among the documents its conversation brought, and its model is shown the passages found and told to answer from them. A support desk's help pages are what it is for. See [ADR 0080](../adr/0080-an-installations-knowledge-base-is-documents-of-no-account-which-a-channels-chats-are-answered-from.md).
 
 ## Load it, see it, empty it
 

@@ -304,6 +304,78 @@ def test_a_whatsapp_numbers_id_that_isnt_digits_alone_stops_the_process_at_start
 
 
 @pytest.mark.usefixtures("stores")
+def test_the_whatsapp_numbers_texts_go_to_meta_unless_the_settings_name_another_address(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Unset, empty or blank, as `compose.yaml` passes it on where `.env` doesn't set it,
+    there is none, and the client asks Meta (ADR 0083, revision "the Graph API's address is
+    a setting"). Set, an address alone, with or without a port, without its last `/`."""
+    monkeypatch.delenv("ACTIO_WHATSAPP_API_URL", raising=False)  # a shell may say it
+    assert Settings().whatsapp_api_url is None
+
+    for blank in ("", "  ", "\t\n"):
+        monkeypatch.setenv("ACTIO_WHATSAPP_API_URL", blank)
+        assert Settings().whatsapp_api_url is None
+    for given, kept in [
+        ("https://stand-in.example", "https://stand-in.example"),
+        ("http://host.docker.internal:8098", "http://host.docker.internal:8098"),
+        ("http://127.0.0.1:8098/", "http://127.0.0.1:8098"),
+        ("http://[::1]:8098", "http://[::1]:8098"),
+    ]:
+        monkeypatch.setenv("ACTIO_WHATSAPP_API_URL", given)
+        assert Settings().whatsapp_api_url == kept
+
+
+@pytest.mark.usefixtures("stores")
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://127.0.0.1:8098/v27.0",
+        "http://127.0.0.1:8098?to=meta",
+        "http://127.0.0.1:8098/?to=meta",
+        "http://127.0.0.1:8098#top",
+        "http://127.0.0.1 :8098",
+        " http://127.0.0.1:8098",
+        "ftp://127.0.0.1:8098",
+        "127.0.0.1:8098",
+        "http://",
+        "http://:8098",
+        "http://127.0.0.1:8o98",
+        "http://127.0.0.1:80980",
+        "http://127.0.0.1:0",
+        "http://name:password@127.0.0.1:8098",
+        "http://name@127.0.0.1:8098",
+        "http://[::1:8098",
+    ],
+    ids=[
+        "a path",
+        "a query",
+        "a query after a slash",
+        "a fragment",
+        "a space",
+        "a space before",
+        "another scheme",
+        "no scheme",
+        "no host",
+        "a port and no host",
+        "a port that is no number",
+        "a port past the last",
+        "the port 0",
+        "a name and a password",
+        "a name",
+        "a bracket that never closes",
+    ],
+)
+def test_an_address_in_metas_place_that_isnt_one_alone_stops_the_process_at_startup(
+    url: str,
+) -> None:
+    with pytest.raises(ValidationError, match="whatsapp_api_url") as failure:
+        Settings(whatsapp_api_url=url)
+
+    assert [error["loc"] for error in failure.value.errors()] == [("whatsapp_api_url",)]
+
+
+@pytest.mark.usefixtures("stores")
 def test_the_worker_touches_no_file_unless_it_is_told_where(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

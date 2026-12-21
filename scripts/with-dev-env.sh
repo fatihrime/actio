@@ -30,4 +30,7 @@ export ACTIO_WHATSAPP_ACCESS_TOKEN="${WHATSAPP_ACCESS_TOKEN:-}"
 export ACTIO_WHATSAPP_PHONE_NUMBER_ID="${WHATSAPP_PHONE_NUMBER_ID:-}"
 export ACTIO_WHATSAPP_APP_SECRET="${WHATSAPP_APP_SECRET:-}"
 export ACTIO_WHATSAPP_VERIFY_TOKEN="${WHATSAPP_VERIFY_TOKEN:-}"
+# And where its texts and read receipts are sent in the place of Meta's, as compose.yaml
+# gives it: empty, Meta's own.
+export ACTIO_WHATSAPP_API_URL="${WHATSAPP_API_URL:-}"
 exec "$@"

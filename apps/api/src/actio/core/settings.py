@@ -148,6 +148,16 @@ class Settings(PlanSettings):
     """A secret the installation makes up, which Meta sends back when it verifies the
     webhook's address: the address is verified only for it."""
 
+    whatsapp_api_url: str | None = Field(default=None, pattern=r"^https?://[^\s/?#]+/?$")
+    """Where the WhatsApp number's texts and read receipts are asked, in the place of
+    Meta's Graph API: a stand-in for Meta, such as ``make whatsapp-stand-in``'s (ADR 0083,
+    revision "the Graph API's address is a setting"). Unset, empty or blank, Meta's own,
+    which a real number leaves it. An address alone, ``http://`` or ``https://``, a host
+    with or without a port, and no path, query, user's name or password; a last ``/`` is
+    taken off, and anything else is refused, a port that is none among it. No setting of
+    the four: alone it turns nothing on. ``compose.yaml``
+    gives it to the API alone, from ``WHATSAPP_API_URL`` in ``.env``."""
+
     channels_answer_for: str | None = None
     """Whom the installation's channels answer for, such as ``Velora Cycles``: a company's
     or a service's name as it stands in a sentence, "the assistant of Velora Cycles". A
@@ -208,13 +218,42 @@ class Settings(PlanSettings):
         return None if value == "" else value
 
     @field_validator(
-        "whatsapp_access_token", "whatsapp_app_secret", "whatsapp_verify_token", mode="before"
+        "whatsapp_access_token",
+        "whatsapp_app_secret",
+        "whatsapp_verify_token",
+        "whatsapp_api_url",
+        mode="before",
     )
     @classmethod
     def _blank_is_none(cls, value: object) -> object:
         # `compose.yaml` passes each on as empty where `.env` doesn't set it.
         text = value.get_secret_value() if isinstance(value, SecretStr) else value
         return None if isinstance(text, str) and not text.strip() else value
+
+    @field_validator("whatsapp_api_url")
+    @classmethod
+    def _a_host_alone(cls, value: str | None) -> str | None:
+        # What the pattern lets through and no call could be asked at, or that would put
+        # a name and a password into an address: refused here, at the start.
+        if value is None:
+            return None
+        try:
+            parts = urlsplit(value)
+            port = parts.port
+        except ValueError:
+            parts, port = None, None
+        if (
+            parts is None
+            or not parts.hostname
+            or port == 0
+            or parts.username is not None
+            or parts.password is not None
+        ):
+            raise ValueError(
+                "must be an address alone, such as http://127.0.0.1:8098: a host, with or"
+                " without a port, and no user's name or password"
+            )
+        return value.removesuffix("/")
 
     @field_validator("whatsapp_phone_number_id")
     @classmethod
