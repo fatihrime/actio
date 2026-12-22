@@ -117,3 +117,19 @@ Since [ADR 0085](0085-several-messages-a-chat-sends-in-a-burst-are-answered-as-o
 ### 2026-12-22: a third table, what a chat wrote to ask for a person
 
 Since [ADR 0086](0086-the-inbox-reads-the-chats-that-asked-for-a-person-for-an-account-whose-plan-allows-it.md), a request for a person is kept whole, as a line of its chat, in a table beside the two of "The tables" above, `channel_lines` (migration 0030), which goes with the chat as they do. An account whose plan includes the inbox reads the chats that asked, and what was said in them. The rest of this record stands.
+
+### 2026-12-22: the checks of the log read every phase of a test
+
+"The log says ids of Actio's, kinds and numbers alone", and the same of the WhatsApp number's log in ADR 0083, were each held by a fixture that looks at a test's log once the test is over, for the token, the secrets, a chat's id on its channel and a phone number. Those fixtures saw nothing of the test.
+
+**Why only now.** The review of the inbox's reading ([ADR 0086](0086-the-inbox-reads-the-chats-that-asked-for-a-person-for-an-account-whose-plan-allows-it.md)) read such a fixture in the step's new test file against pytest's own source: pytest keeps a test's log by phase, its set-up, its call and its teardown, and `caplog.text` and `caplog.records` give the phase that is running. After a fixture's `yield` that is the teardown. Four files of tests had had the same fixture since the Telegram bot and the WhatsApp number were built, and no planted line had ever been asked of them at a level no test compares.
+
+**Decided.** One fixture, `logged`, in the API tests' `conftest.py`, gives a test's lines of all three phases, as one text; the five fixtures ask it, in `test_telegram.py`, `test_whatsapp.py`, `test_channels_api.py`, `test_whatsapp_api.py` and `test_inbox_api.py`. `conventions/api/tests.md` has the rule.
+
+**Measured** on 2026-12-22:
+
+- **What a fixture sees after its `yield`,** by a test of three lines, one logged in each phase: `caplog.text` and `caplog.records` held the teardown's line alone, and `caplog.get_records` each phase's own.
+- **No line held a secret.** With the five fixtures mended, the 444 tests of those five files pass.
+- **The mended checks see a line of the test itself.** In a scratch copy, one line at a time, each at `debug`: the Telegram client saying the address it asks, which holds the token; the WhatsApp client saying its `Authorization` header; a chat's task saying the chat's id on its channel; and the inbox's reading saying it. Each failed a test, at its teardown.
+
+**What it leaves:** no test holds the fixture `logged` itself. A check written with `caplog.text` after a `yield` again would pass as these did, and reading alone keeps the rule.

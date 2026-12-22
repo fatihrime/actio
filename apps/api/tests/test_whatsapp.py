@@ -263,13 +263,14 @@ def client_of(stand_in: StandIn) -> WhatsApp:
 
 
 @pytest.fixture(autouse=True)
-def _no_secret_in_the_log(caplog: pytest.LogCaptureFixture) -> Any:
+def _no_secret_in_the_log(caplog: pytest.LogCaptureFixture, logged: Any) -> Any:
     """Whatever a test of this file does, no line of the log holds the token, the app's
     secret, the verify token, a person's id or their phone number, at any level."""
     caplog.set_level(logging.DEBUG)
     yield
+    said = logged()
     for secret in (TOKEN, SECRET, VERIFY, USER, PHONE):
-        assert secret not in caplog.text
+        assert secret not in said
 
 
 def said_by_the_channel(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:

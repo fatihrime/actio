@@ -116,21 +116,23 @@ VERIFIED = {"hub.mode": "subscribe", "hub.challenge": CHALLENGE, "hub.verify_tok
 
 
 def records_of_the_app(caplog: pytest.LogCaptureFixture) -> str:
-    """Every line the app wrote, at every level, with its trace where it has one: all
-    but the test's own client's, which writes the addresses it asks, a verification's
-    query among them."""
+    """Every line the app wrote while the test ran, at every level, with its trace where
+    it has one: all but the test's own client's, which writes the addresses it asks, a
+    verification's query among them."""
     return "\n".join(
         caplog.handler.format(record) for record in caplog.records if record.name != "httpx"
     )
 
 
 @pytest.fixture(autouse=True)
-def _nothing_of_whatsapp_in_the_log(caplog: pytest.LogCaptureFixture) -> Any:
+def _nothing_of_whatsapp_in_the_log(caplog: pytest.LogCaptureFixture, logged: Any) -> Any:
+    """In no line of the test's set-up, its call or its teardown, but the lines of the
+    test's own client, as `records_of_the_app` leaves them out."""
     caplog.set_level(logging.DEBUG)
     yield
-    logged = records_of_the_app(caplog)
+    said = logged(but=["httpx"])
     for secret in (TOKEN, SECRET, VERIFY, CHALLENGE, USER, BOB, PHONE, "wamid."):
-        assert secret not in logged
+        assert secret not in said
 
 
 @pytest.fixture

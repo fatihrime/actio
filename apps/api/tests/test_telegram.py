@@ -235,12 +235,12 @@ def stand_in(monkeypatch: pytest.MonkeyPatch) -> StandIn:
 
 
 @pytest.fixture(autouse=True)
-def _no_token_in_the_log(caplog: pytest.LogCaptureFixture) -> Any:
+def _no_token_in_the_log(caplog: pytest.LogCaptureFixture, logged: Any) -> Any:
     """Whatever a test of this file does, no line of the log holds the token, or its
     secret, at any level."""
     caplog.set_level(logging.DEBUG)
     yield
-    assert SECRET not in caplog.text
+    assert SECRET not in logged()
 
 
 # --- A poll -------------------------------------------------------------------------

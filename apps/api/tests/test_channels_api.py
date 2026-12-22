@@ -183,11 +183,12 @@ def chat_passages(name: str) -> str:
 
 
 @pytest.fixture(autouse=True)
-def _nothing_of_telegram_in_the_log(caplog: pytest.LogCaptureFixture) -> Any:
+def _nothing_of_telegram_in_the_log(caplog: pytest.LogCaptureFixture, logged: Any) -> Any:
     caplog.set_level(logging.DEBUG)
     yield
+    said = logged()
     for secret in (SECRET, str(ADA), str(BOB)):
-        assert secret not in caplog.text
+        assert secret not in said
 
 
 @pytest.fixture
