@@ -2,12 +2,18 @@
 runs them itself. Last, the databases the other tests are given."""
 
 import asyncio
+import gc
 import importlib.resources
 import json
 import os
+import socket
+import struct
 import subprocess
 import sys
+import time
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -15,8 +21,10 @@ import psycopg
 import pytest
 from alembic.config import Config
 from alembic.script import ScriptDirectory
+from apps.api.tests.conftest import HELD_UP_AFTER_S, _database
 from apps.api.tests.test_embedding_job import StandInEmbedder, as_kept, the_embedding_job
 from apps.api.tests.test_reading_job import the_reading_job
+from psycopg.conninfo import conninfo_to_dict
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -1160,3 +1168,98 @@ def test_no_database_of_an_earlier_test_is_left(
         names = {name for (name,) in of_tests}
 
     assert names == {database_url.rsplit("/", 1)[1], migrated_once}
+
+
+class LeftSigningIn:
+    """A connection to the server left in the middle of signing in, as a task leaves one
+    that was cancelled while it made it: its startup packet sent, the server's request for
+    the password's proof read, and nothing answered. It holds itself, so nothing closes it
+    but the garbage collector."""
+
+    def __init__(self, postgres_url: str) -> None:
+        server = conninfo_to_dict(postgres_url)
+        # An address may leave out its port, as one a developer brings may.
+        at = (str(server.get("host", "localhost")), int(str(server.get("port", 5432))))
+        self._socket = socket.create_connection(at)
+        self._socket.settimeout(10)
+        named = b"".join(
+            key + b"\0" + str(server[name]).encode() + b"\0"
+            for key, name in ((b"user", "user"), (b"database", "dbname"))
+        )
+        packet = struct.pack("!I", 3 << 16) + named + b"\0"  # the protocol's version 3.0
+        self._socket.sendall(struct.pack("!I", len(packet) + 4) + packet)
+        answered = b""
+        while len(answered) < 9 and (more := self._socket.recv(9 - len(answered))):
+            answered += more
+        # An authentication request, 'R', its length, and what it asks for: 0 is nothing.
+        self.asked_for_a_proof = answered[:1] == b"R" and answered[5:] != bytes(4)
+        """Whether the server asked for one: a server that trusts its clients has taken
+        the connection by now, and nobody is left signing in."""
+        self._itself = self
+
+    def __del__(self) -> None:
+        self._socket.close()
+
+
+def one_left_signing_in(postgres_url: str) -> None:
+    """Leave a connection to the server in the middle of signing in, held by nothing but
+    itself: the test is skipped where the server asks its clients for no proof."""
+    if not LeftSigningIn(postgres_url).asked_for_a_proof:
+        pytest.skip("this server asks its clients for no proof: none is left signing in")
+
+
+@contextmanager
+def nothing_else_collects() -> Iterator[None]:
+    """The collector's own runs off for a while, so that a connection left signing in is
+    closed by the fixture's collection, and by no other."""
+    collects_by_itself = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if collects_by_itself:
+            gc.enable()
+
+
+DROPPED_WITHIN_S = 10
+"""Far more than a held-up drop takes once the garbage is collected, a third of a second,
+and far less than the server's minute for signing in."""
+
+
+def test_a_database_is_dropped_though_a_connection_was_left_in_the_middle_of_signing_in(
+    postgres_url: str,
+) -> None:
+    """Postgres holds a drop until every backend has accepted a barrier, and one whose
+    client is in the middle of signing in accepts none for a minute. Once a drop is held
+    up, the fixture collects the garbage, which closes such a connection of this process
+    (`_drop` in conftest.py). Nothing else collects here meanwhile, so that it is the
+    fixture's doing."""
+    with nothing_else_collects():
+        began = time.monotonic()
+        with _database(postgres_url):
+            one_left_signing_in(postgres_url)
+        took = time.monotonic() - began
+
+    assert took < DROPPED_WITHIN_S
+
+
+def test_a_drop_held_up_past_its_bound_fails_its_test_and_says_what_to_look_for(
+    postgres_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The bound is half a minute, which only a drop held up for the server's whole
+    minute passes. Made shorter here than the fixture waits before it collects: the
+    database is dropped all the same, and then its test fails, in the fixture's words."""
+    monkeypatch.setattr(sys.modules[_database.__module__], "STALLED_AFTER_S", HELD_UP_AFTER_S / 2)
+
+    with (
+        nothing_else_collects(),
+        pytest.raises(pytest.fail.Exception, match=r"took \d+ s to drop.*signing"),
+        _database(postgres_url) as url,
+    ):
+        one_left_signing_in(postgres_url)
+
+    with psycopg.connect(postgres_url) as server:
+        left = server.execute(
+            "SELECT count(*) FROM pg_database WHERE datname = %s", [url.rsplit("/", 1)[1]]
+        ).fetchone()
+    assert left == (0,)

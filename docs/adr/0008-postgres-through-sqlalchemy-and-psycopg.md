@@ -230,3 +230,39 @@ A turn whose model fails leaves one warning in the log. It now reads `turn …: 
 
 - **The test that asks each route for the class its body is** (`test_every_request_with_a_body_takes_one_that_is_looked_through`) names that route as its one exception: it holds that the route's body is described as `application/octet-stream`, binary, and leaves it out of the comparison of the routes with the description, so that any other route without a `Body` still fails it.
 - **Why only now:** the upload is the first route whose body isn't JSON.
+
+### 2026-12-22: a drop that a connection left in the middle of signing in holds up collects the garbage
+
+"A database's connections are ended before it is dropped", in the revision of 2026-11-30, ends the connections Postgres lists. One it doesn't list held a test's drop up for a minute.
+
+**Why only now.** On 2026-12-22 CI's main job was cancelled at its 25 minutes, and took 24 at the next push. Since 2026-12-20, when the tests of the WhatsApp webhook came, a few of them took whole minutes on GitHub's runners, 2 to 8 minutes of a run, and the same tests 6 s in all in a Linux container on this machine. For one run the job wrote every thread's stack once a test had taken 45 s, and the slowest tests at its end: five tests had each spent 60.00 s being taken down, in `DROP DATABASE … WITH (FORCE)`.
+
+**What it was:**
+
+- **Postgres holds a drop until every backend of the server has accepted a barrier,** whichever database the backend is on ("still waiting for backend with PID … to accept ProcSignalBarrier", in its log). A backend whose client is in the middle of signing in, its startup packet read and the request for the password's proof sent, accepts none until the client answers, or its minute to sign in is over (`authentication_timeout`). `pg_stat_activity` doesn't list such a backend, so the fixture can't end it, and `FORCE` ends the connections to the dropped database alone.
+- **A task that is cancelled while it makes a connection leaves one.** psycopg closes a connection whose making was cut off only when the garbage collector frees it. The task that takes up the WhatsApp number's waiting messages at an app's start is the first to ask the database in a test whose own request doesn't, such as Meta's verification of the address, and such a test is over within milliseconds: the app's shutdown cancels the task in the middle of signing in, and the database is dropped next.
+- **Whether a test met it was a matter of milliseconds.** Here such a test is over 3 ms after the connection is begun, before its startup packet is sent, and a connection that far holds nothing up. With the test's request made 50 ms late, and the server's request for the proof held back 0.3 s by a proxy, the same test took 60.49 s to take down on this machine, at the same line.
+
+**Decided:**
+
+- **A drop that hasn't returned after a quarter of a second has the garbage collected** (`_drop` in `apps/api/tests/conftest.py`, `HELD_UP_AFTER_S`), in the tests' own thread, while the drop runs in a thread beside it. The collection closes the connection, its backend ends, and the drop returns.
+- **A drop that took half a minute all the same fails its test** (`STALLED_AFTER_S`), with what to look for: a connection that a task which still runs is making is no garbage. The suite would otherwise take minutes longer and say nothing, as it did in the runs that passed.
+- **CI's main job has 30 minutes,** and writes no stacks and no slowest tests any more. Without the five minutes held up, the run of 2026-12-22 took 19 minutes, which is 27 on a runner as slow as the two of 2026-11-29: the 25 it had would cancel such a run with every test passed.
+
+**Measured** on 2026-12-22, on an Apple M1 Pro, against Postgres 17.11 from the image pinned in `compose.yaml`, started as the tests' own server is:
+
+- **A drop beside one connection left signing in,** a socket that sent a startup packet, read the server's request and answered nothing: 59.992 s, over 60.009 s after the socket was opened. With nobody signing in it took 0.010 s, and 0.003 s once the socket was closed. `pg_stat_activity` listed one client backend meanwhile, the one that asked.
+- **The test reproduced** as above took 60.49 s to take down before, and 1.18 s after, through the proxy, which holds each of the fixture's own connections 0.3 s too: 0.97 s where nothing was held up. The proxy saw the app's connection closed by its client 0.34 s after the drop's own connection had signed in.
+- **Two other ways were tried on it.** A collection before every drop ended the wait too, and took 71 and 95 ms in a run of one test, which adds up to minutes over the suite's databases. Awaiting the cancelled task, so that it no longer keeps its `CancelledError` and the frames under it, didn't: 60.62 s.
+
+**Not taken:**
+
+- **A shorter `authentication_timeout` on the tests' server.** It bounds a drop held up and ends none; a sign-in that a busy runner makes slow would then fail a test that is right; and it doesn't reach a server a developer brings (`ACTIO_TEST_POSTGRES_URL`).
+- **Closing the connection where the app's task is cancelled.** psycopg hands a connection out only once it is made. The product is unchanged: at a shutdown its process ends, which closes what was cut off.
+
+**What it leaves:**
+
+- **A connection that a task which still runs is making when its database is dropped** holds the drop up its minute, in a test whose app outlives its database. No such drop was seen: the five were of tests whose app is shut down first. It fails its test now, by the second decision.
+- **What the runners do with it is seen at the next push:** the job's time, and no teardown of a minute.
+
+**Tested,** in `test_schema.py`: a database is dropped within seconds though a connection of the test's process was left in the middle of signing in, one that holds itself so that only a collection closes it, with the collector's own runs off meanwhile. It takes 0.41 s. With the collection taken out, in a scratch copy, it fails after 60 s, by the message of the second decision. A second test holds that message: with the bound made shorter than the fixture waits before it collects, the database is dropped and the test then fails in those words.

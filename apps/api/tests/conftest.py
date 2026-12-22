@@ -4,6 +4,7 @@ The Postgres and Valkey servers come from the conftest.py at the repository's ro
 """
 
 import asyncio
+import gc
 import json
 import os
 import time
@@ -19,6 +20,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import (
     AbstractAsyncContextManager,
     AsyncExitStack,
@@ -187,6 +189,61 @@ def _end_connections(server: psycopg.Connection[Any], name: str) -> None:
         time.sleep(0.001)
 
 
+HELD_UP_AFTER_S = 0.25
+"""How long a database's drop is waited for before the garbage is collected, which closes
+a connection of this process that was left in the middle of signing in (`_drop`). A drop
+that nothing holds up took 10 ms."""
+
+STALLED_AFTER_S = 30.0
+"""A drop that took this long was held up until the server's own minute for signing in
+was over: its test fails, with what to look for (`_drop`)."""
+
+_beside = ThreadPoolExecutor(max_workers=1, thread_name_prefix="drop")
+"""The thread a database is dropped in, so that the tests' own can collect meanwhile."""
+
+
+def _drop(server: psycopg.Connection[Any], name: str) -> None:
+    """Drop the database `name`, with FORCE: for a connection made since its connections
+    were ended, or one not gone yet.
+
+    Postgres holds a drop until every backend of the server has accepted a barrier it
+    signals them ("still waiting for backend with PID … to accept ProcSignalBarrier", in
+    its log), and a backend whose client is in the middle of signing in accepts none
+    until the client answers, or its minute to sign in is over (`authentication_timeout`):
+    such a drop took 59.99 s. No view lists that backend, so nothing here can end it, and
+    FORCE doesn't.
+
+    A task of a test's app that is cancelled while it makes a connection leaves one:
+    psycopg closes a connection whose making was cut off only when the garbage collector
+    frees it. The task that takes up a channel's waiting messages at an app's start is
+    cancelled so where its test is over within milliseconds, and on CI's runners that
+    held up a few teardowns of a run a minute each, two to eight minutes of it (ADR 0008,
+    revision of 2026-12-22). So a drop that hasn't returned after `HELD_UP_AFTER_S` has
+    the garbage collected, in the tests' own thread, and returns then. A collection before
+    every drop would cost each test 70 to 95 ms.
+
+    A connection that a task which still runs is making is no garbage, and holds a drop
+    up its minute all the same: the test then fails here, by `STALLED_AFTER_S`, where the
+    suite would otherwise take minutes longer and say nothing."""
+    began = time.monotonic()
+    dropping = _beside.submit(
+        server.execute, sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(name))
+    )
+    held_up = not wait([dropping], timeout=HELD_UP_AFTER_S).done
+    if held_up:
+        gc.collect()
+    dropping.result()
+    took = time.monotonic() - began
+    if took > STALLED_AFTER_S:
+        pytest.fail(
+            f"A test's database took {took:.0f} s to drop. Postgres holds a drop until every"
+            " backend has accepted a barrier, and one whose client is in the middle of signing"
+            " in accepts none for a minute. A connection of this process was left so, and"
+            " collecting the garbage didn't close it: look for a task that was making a"
+            " connection when the database was dropped (`_drop` in apps/api/tests/conftest.py)."
+        )
+
+
 @contextmanager
 def _database(postgres_url: str, *, copy_of: str | None = None) -> Iterator[str]:
     """A new database on the server, there until the block is left: empty, or a copy of
@@ -203,8 +260,7 @@ def _database(postgres_url: str, *, copy_of: str | None = None) -> Iterator[str]
     finally:
         with psycopg.connect(postgres_url, autocommit=True) as server:
             _end_connections(server, name)
-            # With FORCE all the same: for a connection made since, or one not gone yet.
-            server.execute(sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(name)))
+            _drop(server, name)
 
 
 @pytest.fixture(scope="session")
