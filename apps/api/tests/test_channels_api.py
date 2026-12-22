@@ -3,9 +3,11 @@ the transport's level (`test_telegram.StandIn`), takes each private message in, 
 it with the models file's default model as a question in the page is, under the same
 limits, shows the answer while it is written, as drafts whose Stop stops it, and sends it
 back, drawn from its Markdown as a rich message, and Actio's own sentences as plain texts;
-and answers a request for a person with a sentence of Actio's own, asking no model. No
-test asks Telegram, and none sleeps through a wait: the channels' pauses are noted, and
-waited out at once.
+answers a request for a person with a sentence of Actio's own, asking no model; and
+answers several messages sent in a burst as one, once the chat has fallen quiet. No test
+asks Telegram, and none sleeps through a wait: the channels' pauses are noted, and waited
+out at once, and so are the waits for a chat to fall quiet, but where a test holds them
+itself (`HeldQuiet`).
 
 Whatever a test here does, no line of the log holds the token or a chat's id on Telegram,
 at any level."""
@@ -19,6 +21,7 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
+from apps.api.tests.test_channels import admitted
 from apps.api.tests.test_documents import NOON
 from apps.api.tests.test_search import a_document
 from apps.api.tests.test_telegram import SECRET, TOKEN, StandIn, client_of, refusal
@@ -93,19 +96,66 @@ async def until(done: Callable[[], bool], *, within: float = PATIENCE_S) -> None
             await asyncio.sleep(0.01)
 
 
+@pytest.fixture
+def quiets() -> list[float]:
+    """What each wait for a chat to fall quiet was asked for, in seconds, in order, where
+    the test doesn't hold them itself (`HeldQuiet`): a list of their own, apart from the
+    channels' pauses (`waits`)."""
+    return []
+
+
 @pytest.fixture(autouse=True)
-def waits(monkeypatch: pytest.MonkeyPatch) -> list[float]:
-    """Every pause the channels make, in seconds, noted and waited out at once; and a
-    poll that waits a second for an update at the most: in every test here."""
+def waits(monkeypatch: pytest.MonkeyPatch, quiets: list[float]) -> list[float]:
+    """Every pause the channels make, in seconds, noted and waited out at once; every
+    wait for a chat to fall quiet over at once, with nothing said to have arrived, noted
+    in `quiets`; and a poll that waits a second for an update at the most: in every test
+    here."""
     noted: list[float] = []
 
     async def noting(seconds: float) -> None:
         noted.append(seconds)
         await asyncio.sleep(0)
 
+    async def over_at_once(arrived: asyncio.Event, seconds: float) -> bool:  # noqa: ARG001
+        quiets.append(seconds)
+        await asyncio.sleep(0)
+        return False
+
     monkeypatch.setattr(replies, "pause", noting)
+    monkeypatch.setattr(replies, "quiet", over_at_once)
     monkeypatch.setattr(telegram, "POLLED_FOR_S", 1)
     return noted
+
+
+class HeldQuiet:
+    """The wait for a chat to fall quiet, held by the test: it is over once the test says
+    that its time ran out (`over`), and then every later one at once; and, as the real
+    one is, as soon as a message arrives. A test whose messages are to be answered as one
+    holds it until each was kept: with a wait that is over at once, whether two messages
+    kept a moment apart are one burst is which coroutine runs first."""
+
+    def __init__(self) -> None:
+        self.asked: list[float] = []
+        """What each wait was asked for, in seconds, in order."""
+        self.over = asyncio.Event()
+
+    async def __call__(self, arrived: asyncio.Event, seconds: float) -> bool:
+        self.asked.append(seconds)
+        ending = [asyncio.create_task(event.wait()) for event in (arrived, self.over)]
+        try:
+            await asyncio.wait(ending, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for each in ending:
+                each.cancel()
+        return arrived.is_set()
+
+
+@pytest.fixture
+def held_quiet(monkeypatch: pytest.MonkeyPatch, waits: list[float]) -> HeldQuiet:  # noqa: ARG001 - first, so that this one stands
+    """The channels' waits for a chat to fall quiet, held by the test."""
+    held = HeldQuiet()
+    monkeypatch.setattr(replies, "quiet", held)
+    return held
 
 
 @pytest.fixture
@@ -210,6 +260,22 @@ async def statuses(db: AsyncSession) -> list[str]:
     found: list[str] = [*await db.scalars(select(Turn.status).order_by(Turn.created_at, Turn.id))]
     await db.commit()
     return found
+
+
+async def texts_kept(db: AsyncSession) -> list[str | None]:
+    """The text each message is kept with, in the order they came in: `None` for one that
+    is settled."""
+    found = list(await db.scalars(select(ChannelMessage.text).order_by(ChannelMessage.arrival)))
+    await db.commit()
+    return found
+
+
+async def sent_in_a_burst(stand_in: StandIn, *said: str | None, chat: int = ADA) -> None:
+    """Send the chat's messages a moment apart, `None` a photo, and wait until each was
+    kept: the poll that confirms the last one has come."""
+    for each in said:
+        last = stand_in.message(chat, each)
+    await until(lambda: last["update_id"] + 1 in stand_in.offsets)
 
 
 def htmls_of(drafts: list[dict[str, Any]]) -> list[str]:
@@ -790,18 +856,24 @@ async def test_a_question_past_the_usage_limit_is_answered_in_the_pages_words(
 
 
 async def test_a_question_past_the_pace_is_answered_in_the_pages_words(
-    bot: Any, stand_in: StandIn, lineup: Any, with_bot: Settings
+    bot: Any, stand_in: StandIn, lineup: Any, with_bot: Settings, held_quiet: HeldQuiet
 ) -> None:
-    lineup.add("standard", TextDelta("A saddle."), DONE)
+    """One question an hour. Three messages sent a moment apart are one question, counted
+    once (ADR 0085), and answered; the message after them is the second."""
+    model = lineup.add("standard", TextDelta("A saddle."), DONE)
     await bot(settings=with_bot.model_copy(update={"limit_turns_per_user": Rate.parse("1/hour")}))
-    stand_in.message(ADA, "Name a bike part.")
-    stand_in.message(ADA, "And another?")
+    await sent_in_a_burst(stand_in, "Name a bike part.", "And another?", "And a third?")
+    held_quiet.over.set()
+    await until(lambda: len(stand_in.messages(ADA)) == 1)
+    stand_in.message(ADA, "And one more?")
 
     await until(lambda: len(stand_in.messages(ADA)) == 2)
     assert stand_in.messages(ADA) == [
         ("html", "<p>A saddle.</p>"),
         ("text", starting.too_fast(3600)),
     ]
+    [request] = model.requests
+    assert history(request) == [Asked("Name a bike part.\nAnd another?\nAnd a third?")]
     assert starting.too_fast(3600) == "Too many messages in a short time. Try again in 60 minutes."
 
 
@@ -2261,3 +2333,788 @@ async def test_an_update_delivered_again_after_a_restart_is_not_asked_again(
     assert await rows(db, ChannelMessage) == 2
     # Nor is it passed over as one that breaks, which would hide a message not kept once.
     assert said_by(caplog, telegram.__name__) == []
+
+
+# --- A burst answered as one ------------------------------------------------------------
+
+BURST = ("My brakes squeak", "since it rained", "what do I do?")
+"""One thought as a person may write it, in three messages."""
+
+AS_ONE = "My brakes squeak\nsince it rained\nwhat do I do?"
+"""The one question they make."""
+
+
+async def kept_before(db: AsyncSession, now: Any, *said: str | None) -> None:
+    """Ada's messages, kept and waiting, as ones taken in before the app started leave
+    them."""
+    for n, each in enumerate(said, 1):
+        await inbox.take_in(
+            db,
+            inbox.Incoming(chat=str(ADA), message=f"before-{n}", text=each),
+            channel="telegram",
+            account=TOKEN.partition(":")[0],
+            now=now,
+            new_id=new_id,
+            admits=admitted,
+        )
+    await db.commit()
+
+
+def said_as_one(caplog: pytest.LogCaptureFixture) -> list[tuple[int, str]]:
+    """The lines that say how many messages were answered as one, each with its level."""
+    return [
+        (record.levelno, record.getMessage())
+        for record in caplog.records
+        if record.name == replies.__name__ and "as one" in record.getMessage()
+    ]
+
+
+def as_one(first: Any, count: int) -> tuple[int, str]:
+    """The line of `count` messages answered as one, the first of them `first`, whole."""
+    return (
+        logging.INFO,
+        f"message {first}: the first of {count} messages of its chat that are answered as one",
+    )
+
+
+async def test_three_messages_of_one_poll_are_one_question_with_one_turn_and_one_answer(
+    bot: Any,
+    stand_in: StandIn,
+    lineup: Any,
+    db: AsyncSession,
+    held_quiet: HeldQuiet,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The model is asked their texts, a line's end between, in one message under the
+    first one's id (ADR 0085); one answer is sent; all three are settled, and keep no
+    text. One line says so, at `info`, by the first one's id and a count: no line holds a
+    text of theirs."""
+    model = lineup.add("standard", TextDelta("Clean the discs."), DONE)
+    updates = [stand_in.message(ADA, said) for said in BURST]
+    await bot()
+    await until(lambda: updates[-1]["update_id"] + 1 in stand_in.offsets)
+    held_quiet.over.set()
+
+    await until(lambda: len(stand_in.drawn(ADA)) == 1)
+    await settled(db)
+
+    [request] = model.requests
+    assert history(request) == [Asked(AS_ONE)]
+    assert stand_in.messages(ADA) == [("html", "<p>Clean the discs.</p>")]
+    first, *_ = await message_ids(db)
+    questions = await db.execute(select(Message.id, Message.parts).where(Message.role == "user"))
+    assert [tuple(question) for question in questions] == [
+        (first, [{"type": "text", "text": AS_ONE}])
+    ]
+    assert [await rows(db, table) for table in (Turn, ChannelMessage)] == [1, 3]
+    assert await texts_kept(db) == [None, None, None]
+    assert said_as_one(caplog) == [as_one(first, 3)]
+    for said in BURST:
+        assert said not in caplog.text
+
+
+async def test_each_message_moves_the_wait_on_and_the_oldest_is_held_8_seconds_at_the_most(
+    bot: Any, stand_in: StandIn, lineup: Any, clock: Any, held_quiet: HeldQuiet
+) -> None:
+    """2.5 s after the first; again after one that comes a second later; and after one that
+    comes 7 s after the first, the one second that is left of the 8. Meanwhile nothing is
+    asked of a model, and nothing is shown in the chat."""
+    model = lineup.add("standard", TextDelta("Clean the discs."), DONE)
+    await bot()
+    stand_in.message(ADA, BURST[0])
+    await until(lambda: len(held_quiet.asked) == 1)
+    clock.advance(seconds=1)
+    stand_in.message(ADA, BURST[1])
+    await until(lambda: len(held_quiet.asked) == 2)
+    clock.advance(seconds=6)
+    stand_in.message(ADA, BURST[2])
+    await until(lambda: len(held_quiet.asked) == 3)
+
+    assert held_quiet.asked == [2.5, 2.5, 1.0]
+    assert model.requests == []
+    assert stand_in.calls("sendChatAction") == 0
+    assert stand_in.messages(ADA, drafts=True) == []
+    held_quiet.over.set()
+    await until(lambda: len(stand_in.drawn(ADA)) == 1)
+    assert [history(request) for request in model.requests] == [[Asked(AS_ONE)]]
+
+
+async def test_a_message_kept_between_the_read_and_the_wait_ends_that_wait_at_once(
+    bot: Any,
+    stand_in: StandIn,
+    lineup: Any,
+    held_quiet: HeldQuiet,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The chat's task has read one message, and a second is kept before it begins to
+    wait: the wait, whose time doesn't run out here, is over all the same, and the chat is
+    read again. Missed, the second would wait out the first one's time, and be asked
+    without it."""
+    model = lineup.add("standard", TextDelta("Clean the discs."), DONE)
+    reading = inbox.waiting_messages
+    read: list[int] = []
+
+    async def then_another_is_kept(*args: Any, **kwargs: Any) -> Any:
+        found = await reading(*args, **kwargs)
+        read.append(len(found))
+        if len(read) == 1:
+            await sent_in_a_burst(stand_in, "what do I do?")
+        return found
+
+    monkeypatch.setattr(inbox, "waiting_messages", then_another_is_kept)
+    await bot()
+    stand_in.message(ADA, "My brakes squeak")
+    await until(lambda: len(held_quiet.asked) == 2)
+
+    assert read == [1, 2]
+    held_quiet.over.set()
+    await until(lambda: len(stand_in.drawn(ADA)) == 1)
+    assert [history(request) for request in model.requests] == [
+        [Asked("My brakes squeak\nwhat do I do?")]
+    ]
+
+
+async def test_a_message_kept_while_its_chat_was_read_and_found_empty_is_answered_all_the_same(
+    bot: Any, stand_in: StandIn, lineup: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Once its answer was sent, the chat's task reads the chat again and finds nothing;
+    a message is kept before that read returns, whose wake starts no task, since the chat
+    has one. The task reads once more: ended there, it would leave the message waiting
+    until the chat's next one, or the next start."""
+    lineup.offer("standard", ByQuestion())
+    reading = inbox.waiting_messages
+    found_nothing: list[bool] = []
+
+    async def then_another_is_kept(*args: Any, **kwargs: Any) -> Any:
+        found = await reading(*args, **kwargs)
+        if not found and not found_nothing:
+            found_nothing.append(True)
+            await sent_in_a_burst(stand_in, "And another?")
+        return found
+
+    monkeypatch.setattr(inbox, "waiting_messages", then_another_is_kept)
+    await bot()
+    stand_in.message(ADA, "Name a bike part.")
+
+    await until(lambda: len(stand_in.drawn(ADA)) == 2)
+    assert found_nothing == [True]
+    assert stand_in.htmls(ADA) == ["<p>Echo: Name a bike part.</p>", "<p>Echo: And another?</p>"]
+
+
+@pytest.mark.parametrize(
+    ("waited_s", "asked"), [(0, [2.5]), (1, [1.5]), (2.5, []), (3_600, [])], ids=str
+)
+async def test_messages_that_waited_through_a_restart_are_held_back_for_what_is_left_alone(
+    bot: Any,
+    stand_in: StandIn,
+    lineup: Any,
+    db: AsyncSession,
+    clock: Any,
+    quiets: list[float],
+    waited_s: float,
+    asked: list[float],
+) -> None:
+    """By when each was taken in: once the newest has waited 2.5 s, they are asked as one
+    with no wait at all."""
+    await kept_before(db, clock.now, *BURST)
+    clock.advance(seconds=waited_s)
+    model = lineup.add("standard", TextDelta("Clean the discs."), DONE)
+    await bot()
+
+    await until(lambda: len(stand_in.drawn(ADA)) == 1)
+    await settled(db)
+
+    assert quiets == asked
+    assert [history(request) for request in model.requests] == [[Asked(AS_ONE)]]
+
+
+async def test_messages_that_come_while_an_answer_is_written_are_the_next_question_at_once(
+    bot: Any, stand_in: StandIn, lineup: Any, clock: Any, quiets: list[float]
+) -> None:
+    """They join nothing of the question being answered: once it is, they are one question
+    of their own, with it in its history, and waited long enough meanwhile."""
+    model = ByQuestion()
+    lineup.offer("standard", model)
+    await bot()
+    stand_in.message(ADA, "hold on to this")
+    await until(lambda: len(model.requests) == 1)
+    await sent_in_a_burst(stand_in, "And then?", "what do I do?")
+    clock.advance(seconds=3)
+    model.go.set()
+
+    await until(lambda: len(stand_in.drawn(ADA)) == 2)
+
+    assert [history(request) for request in model.requests] == [
+        [Asked("hold on to this")],
+        [
+            Asked("hold on to this"),
+            Assistant("Echo: hold on to this"),
+            Asked("And then?\nwhat do I do?"),
+        ],
+    ]
+    # The first one's own wait, and none for the two.
+    assert quiets == [2.5]
+
+
+async def test_ten_questions_that_wait_are_asked_as_one_at_once_and_the_eleventh_is_the_next(
+    bot: Any,
+    stand_in: StandIn,
+    lineup: Any,
+    db: AsyncSession,
+    clock: Any,
+    quiets: list[float],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """As many as are answered as one: no other is waited for, though all came just now.
+    The one behind them is a question of its own, with a wait of its own."""
+    said = ["hold on to 1", *(f"And {n}?" for n in range(2, 12))]
+    await kept_before(db, clock.now, *said)
+    model = ByQuestion()
+    lineup.offer("standard", model)
+    await bot()
+
+    await until(lambda: len(model.requests) == 1)
+    assert quiets == []
+    model.go.set()
+    await until(lambda: len(stand_in.drawn(ADA)) == 2)
+    await settled(db)
+
+    assert [history(request)[-1] for request in model.requests] == [
+        Asked("\n".join(said[:10])),
+        Asked("And 11?"),
+    ]
+    assert quiets == [2.5]
+    assert said_as_one(caplog) == [as_one((await message_ids(db))[0], 10)]
+
+
+async def test_nine_questions_that_wait_are_held_back_for_a_tenth(
+    bot: Any, stand_in: StandIn, lineup: Any, db: AsyncSession, clock: Any, quiets: list[float]
+) -> None:
+    await kept_before(db, clock.now, *BURST, *BURST, *BURST)
+    model = lineup.add("standard", TextDelta("Clean the discs."), DONE)
+    await bot()
+
+    await until(lambda: len(stand_in.drawn(ADA)) == 1)
+
+    assert quiets == [2.5]
+    assert history(model.requests[0]) == [Asked("\n".join([AS_ONE] * 3))]
+
+
+async def test_a_start_that_waits_alone_is_greeted_with_no_wait(
+    bot: Any, stand_in: StandIn, lineup: Any, quiets: list[float]
+) -> None:
+    """A command is answered alone: no message is waited for."""
+    lineup.add("standard", TextDelta("Never."), DONE)
+    await bot()
+    stand_in.message(ADA, "/start")
+
+    await until(lambda: stand_in.texts(ADA) == [GREETING])
+    assert quiets == []
+
+
+async def test_a_question_new_and_a_question_that_wait_together_are_three_answers_in_order(
+    bot: Any, stand_in: StandIn, lineup: Any, db: AsyncSession, clock: Any
+) -> None:
+    """A command joins nothing, and nothing is joined over it: the second question is in
+    a new conversation."""
+    await kept_before(db, clock.now, "Name a bike part.", "/new", "And another?")
+    model = lineup.add("standard", TextDelta("A saddle."), DONE)
+    await bot()
+
+    await until(lambda: len(stand_in.messages(ADA)) == 3)
+    await settled(db)
+
+    assert stand_in.messages(ADA) == [
+        ("html", "<p>A saddle.</p>"),
+        ("text", NEW_CONVERSATION),
+        ("html", "<p>A saddle.</p>"),
+    ]
+    assert [history(request) for request in model.requests] == [
+        [Asked("Name a bike part.")],
+        [Asked("And another?")],
+    ]
+    assert await rows(db, Conversation) == 2
+
+
+async def test_a_question_and_a_request_for_a_person_that_wait_together_are_two_answers(
+    bot: Any, stand_in: StandIn, lineup: Any, db: AsyncSession, clock: Any
+) -> None:
+    """Each message is read by the rules for a person by itself: the question is asked
+    without the request."""
+    await kept_before(db, clock.now, *BURST, "Can I speak to somebody?")
+    model = lineup.add("standard", TextDelta("Clean the discs."), DONE)
+    await bot()
+
+    await until(lambda: len(stand_in.messages(ADA)) == 2)
+    await settled(db)
+
+    assert stand_in.messages(ADA) == [
+        ("html", "<p>Clean the discs.</p>"),
+        ("text", replies.NO_PERSON["en"]),
+    ]
+    assert [history(request) for request in model.requests] == [[Asked(AS_ONE)]]
+
+
+async def test_two_requests_for_a_person_are_answered_once_and_the_mark_is_the_firsts_time(
+    bot: Any,
+    stand_in: StandIn,
+    lineup: Any,
+    db: AsyncSession,
+    clock: Any,
+    held_quiet: HeldQuiet,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """In the first one's language; the chat keeps when the first came, not when it was
+    answered; and the request is said in the log once."""
+    model = lineup.add("standard", TextDelta("Never."), DONE)
+    await bot()
+    first = clock.now
+    stand_in.message(ADA, "I need a real person")
+    await until(lambda: len(held_quiet.asked) == 1)
+    clock.advance(seconds=1)
+    stand_in.message(ADA, "temsilci lütfen")
+    await until(lambda: len(held_quiet.asked) == 2)
+    clock.advance(seconds=2)
+    held_quiet.over.set()
+
+    await until(lambda: len(stand_in.sent(ADA)) == 1)
+    await settled(db)
+
+    assert stand_in.texts(ADA) == [replies.NO_PERSON["en"]]
+    assert await persons_asked_at(db) == [first]
+    assert model.requests == []
+    asked_for = [line for line in said_by(caplog, replies.__name__) if "a person was" in line]
+    assert len(asked_for) == 1
+
+
+@pytest.mark.parametrize(
+    ("said", "answered"),
+    [
+        pytest.param((None, None, None), UNREADABLE, id="photos"),
+        pytest.param(
+            ("I need a real person", "Get me a human", "temsilci lütfen"),
+            replies.NO_PERSON["en"],
+            id="requests for a person",
+        ),
+        pytest.param(
+            BURST,
+            "This message alone needs more than your plan allows in a session.",
+            id="questions past the usage limit",
+        ),
+    ],
+)
+async def test_a_burst_no_turn_is_begun_for_is_answered_once_and_settled_together_after_it(
+    bot: Any,
+    stand_in: StandIn,
+    lineup: Any,
+    db: AsyncSession,
+    clock: Any,
+    plans_with: Any,
+    caplog: pytest.LogCaptureFixture,
+    said: tuple[str | None, ...],
+    answered: str,
+) -> None:
+    """One sentence for all three, which wait with their texts until it was sent; then
+    none waits, and one line says that they were answered as one."""
+    await kept_before(db, clock.now, *said)
+    model = lineup.add("standard", TextDelta("Never."), DONE)
+    sending = stand_in.hold("sendMessage")
+    await bot(plans=plans_with(guest=(1, 10)))
+
+    await until(lambda: stand_in.calls("sendMessage") == 1)
+    assert await waiting(db) == 3
+    assert await texts_kept(db) == list(said)
+    assert said_as_one(caplog) == []
+    sending.set()
+    await settled(db)
+    await until(lambda: bool(said_as_one(caplog)))
+
+    assert stand_in.texts(ADA) == [answered]
+    assert model.requests == []
+    assert await rows(db, Turn) == 0
+    assert said_as_one(caplog) == [as_one((await message_ids(db))[0], 3)]
+    for each in said:
+        assert each is None or each not in caplog.text
+
+
+async def test_a_burst_past_the_pace_is_told_so_once_and_all_of_it_is_settled(
+    bot: Any,
+    stand_in: StandIn,
+    lineup: Any,
+    db: AsyncSession,
+    with_bot: Settings,
+    held_quiet: HeldQuiet,
+) -> None:
+    """One question an hour, and it was asked: the three after it are refused with one
+    sentence, and no model is asked them."""
+    model = lineup.add("standard", TextDelta("A saddle."), DONE)
+    await bot(settings=with_bot.model_copy(update={"limit_turns_per_user": Rate.parse("1/hour")}))
+    held_quiet.over.set()
+    stand_in.message(ADA, "Name a bike part.")
+    await until(lambda: len(stand_in.drawn(ADA)) == 1)
+    await settled(db)
+    held_quiet.over.clear()
+    await sent_in_a_burst(stand_in, *BURST)
+    held_quiet.over.set()
+
+    await until(lambda: len(stand_in.sent(ADA)) == 1)
+    await settled(db)
+
+    assert stand_in.texts(ADA) == [starting.too_fast(3600)]
+    assert [history(request) for request in model.requests] == [[Asked("Name a bike part.")]]
+
+
+async def test_a_burst_whose_one_sentence_cant_be_sent_for_now_waits_whole_with_its_texts(
+    bot: Any,
+    stand_in: StandIn,
+    lineup: Any,
+    db: AsyncSession,
+    clock: Any,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Every send of the sentence fails, through every pause: no turn was begun, so none
+    of the three is settled, each keeps its text, and no line says that they were answered
+    as one. The chat's next message has them answered, once, and is a question of its
+    own."""
+    requests = ("I need a real person", "Get me a human", "temsilci lütfen")
+    model = lineup.add("standard", TextDelta("A saddle."), DONE)
+    tries = len(replies.AGAIN_AFTER_S) + 1
+    stand_in.fail("sendMessage", *[refusal(500)] * tries)
+    await kept_before(db, clock.now, *requests)
+    await bot()
+
+    await until(lambda: any("it waits" in line for line in said_by(caplog, replies.__name__)))
+    assert stand_in.calls("sendMessage") == tries
+    assert await texts_kept(db) == list(requests)
+    assert await waiting(db) == 3
+    assert said_as_one(caplog) == []
+    stand_in.message(ADA, "Name a bike part.")
+
+    await until(lambda: len(stand_in.drawn(ADA)) == 1)
+    await settled(db)
+    assert stand_in.texts(ADA) == [replies.NO_PERSON["en"]] * (tries + 1)
+    assert stand_in.htmls(ADA) == ["<p>A saddle.</p>"]
+    assert [history(request) for request in model.requests] == [[Asked("Name a bike part.")]]
+    assert said_as_one(caplog) == [as_one((await message_ids(db))[0], 3)]
+
+
+async def test_a_request_past_the_characters_the_rules_are_given_is_a_part_of_its_question(
+    bot: Any, stand_in: StandIn, lineup: Any, db: AsyncSession, clock: Any
+) -> None:
+    """A message is told to be a question, and answered as one, by one reading of its first
+    4,096 characters: with the question that waits behind it, it is one question. Read
+    whole where it is answered, it would be a request for a person there, and the question
+    behind it would be settled with that sentence, unasked."""
+    late = "My brakes squeak. " * 228 + "Can I talk to a human?"
+    await kept_before(db, clock.now, late, "what do I do?")
+    model = lineup.add("standard", TextDelta("Clean the discs."), DONE)
+    await bot()
+
+    await until(lambda: len(stand_in.messages(ADA)) == 1)
+    await settled(db)
+
+    assert stand_in.messages(ADA) == [("html", "<p>Clean the discs.</p>")]
+    assert [history(request) for request in model.requests] == [[Asked(f"{late}\nwhat do I do?")]]
+
+
+async def test_a_begin_told_to_stop_settles_none_of_a_burst_and_the_next_start_asks_it_whole(
+    open_app: Any,
+    with_bot: Settings,
+    stand_in: StandIn,
+    lineup: Any,
+    db: AsyncSession,
+    clock: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The process is told to stop once the turn of a burst was begun and before it is
+    committed: nothing of it is kept, each message waits with its text, and the next start
+    asks them as one."""
+    model = lineup.add("standard", TextDelta("Clean the discs."), DONE)
+    beginning, stopping = starting.begin, replies.Replies.stop
+    begun, stopped = asyncio.Event(), asyncio.Event()
+
+    async def held_until_the_stop(*args: Any, **kwargs: Any) -> Any:
+        started = await beginning(*args, **kwargs)
+        begun.set()
+        await stopped.wait()
+        return started
+
+    def noted(self: replies.Replies) -> None:
+        stopping(self)
+        stopped.set()
+
+    monkeypatch.setattr(starting, "begin", held_until_the_stop)
+    monkeypatch.setattr(replies.Replies, "stop", noted)
+    await kept_before(db, clock.now, *BURST)
+    async with open_app(with_bot, catalog=lineup.catalog(), telegram=client_of(stand_in)):
+        await asyncio.wait_for(begun.wait(), PATIENCE_S)
+
+    assert await texts_kept(db) == list(BURST)
+    assert await waiting(db) == 3
+    assert [await rows(db, table) for table in (Turn, Message)] == [0, 0]
+    assert model.requests == []
+    assert stand_in.messages(ADA) == []
+
+    async with open_app(with_bot, catalog=lineup.catalog(), telegram=client_of(stand_in)):
+        await until(lambda: len(stand_in.drawn(ADA)) == 1)
+        await settled(db)
+    assert [history(request) for request in model.requests] == [[Asked(AS_ONE)]]
+
+
+async def test_a_burst_whose_begin_fails_on_postgres_is_asked_whole_after_a_pause(
+    bot: Any,
+    stand_in: StandIn,
+    lineup: Any,
+    db: AsyncSession,
+    clock: Any,
+    waits: list[float],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Postgres goes away in the transaction that begins its turn, as the messages after
+    the first are settled in it: none is, and all are one question at the next try."""
+    model = lineup.add("standard", TextDelta("Clean the discs."), DONE)
+    settling = inbox.settle
+    kept: list[list[str | None]] = []
+
+    async def failing_once(session: AsyncSession, ids: Any, **kwargs: Any) -> None:
+        await settling(session, ids, **kwargs)
+        if not kept:
+            kept.append(await texts_kept(db))
+            raise OperationalError("UPDATE", {}, ConnectionError())
+
+    monkeypatch.setattr(inbox, "settle", failing_once)
+    await kept_before(db, clock.now, *BURST)
+    await bot()
+
+    await until(lambda: len(stand_in.drawn(ADA)) == 1)
+    await settled(db)
+
+    # What another connection sees while the begin isn't committed.
+    assert kept == [list(BURST)]
+    assert replies.AGAIN_AFTER_S[0] in waits
+    assert [history(request) for request in model.requests] == [[Asked(AS_ONE)]]
+
+
+async def test_the_others_are_settled_with_the_begin_and_the_record_answers_the_first_once(
+    open_app: Any,
+    with_bot: Settings,
+    stand_in: StandIn,
+    lineup: Any,
+    db: AsyncSession,
+    clock: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """While its answer is written, only the first message waits, the question holding the
+    others' text. The process ends before the answer was sent: the next start sends it
+    from the record, once, and asks no model again."""
+    monkeypatch.setattr(replies, "LAST_SENDS_S", 0.05)
+    hold = asyncio.Event()
+    model = lineup.add("standard", TextDelta("Clean the discs"), hold, TextDelta("."), DONE)
+    sending = stand_in.hold("sendRichMessage")
+    await kept_before(db, clock.now, *BURST)
+    async with open_app(with_bot, catalog=lineup.catalog(), telegram=client_of(stand_in)):
+        await asyncio.wait_for(model.waiting.wait(), PATIENCE_S)
+        assert await texts_kept(db) == [BURST[0], None, None]
+        assert await waiting(db) == 1
+        hold.set()
+        await until(lambda: stand_in.calls("sendRichMessage") == 1)
+    assert await waiting(db) == 1
+    del stand_in.holding["sendRichMessage"]
+    sending.set()
+
+    async with open_app(with_bot, catalog=lineup.catalog(), telegram=client_of(stand_in)):
+        await until(lambda: stand_in.calls("sendRichMessage") == 2)
+        await settled(db)
+
+    assert stand_in.htmls(ADA) == ["<p>Clean the discs.</p>"] * 2
+    assert stand_in.sent() == []
+    assert [history(request) for request in model.requests] == [[Asked(AS_ONE)]]
+
+
+async def test_a_first_message_asked_alone_is_answered_from_its_record_and_the_others_are_next(
+    open_app: Any,
+    with_bot: Settings,
+    stand_in: StandIn,
+    lineup: Any,
+    db: AsyncSession,
+    clock: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The process ended before it sent the first one's answer, and two more came: they
+    were no part of its question. The record's answer settles the first alone, the two keep
+    their texts, and they are asked next, as one."""
+    monkeypatch.setattr(replies, "LAST_SENDS_S", 0.05)
+    model = ByQuestion()
+    lineup.offer("standard", model)
+    sending = stand_in.hold("sendRichMessage")
+    async with open_app(with_bot, catalog=lineup.catalog(), telegram=client_of(stand_in)):
+        stand_in.message(ADA, "One")
+        await until(lambda: stand_in.calls("sendRichMessage") == 1)
+    await kept_before(db, clock.now, "Two", "Three")
+
+    async with open_app(with_bot, catalog=lineup.catalog(), telegram=client_of(stand_in)):
+        await until(lambda: stand_in.calls("sendRichMessage") == 2)
+        assert await texts_kept(db) == ["One", "Two", "Three"]
+        assert len(model.requests) == 1
+        del stand_in.holding["sendRichMessage"]
+        sending.set()
+        await until(lambda: stand_in.calls("sendRichMessage") == 3)
+        await settled(db)
+
+    assert stand_in.htmls(ADA) == [
+        "<p>Echo: One</p>",
+        "<p>Echo: One</p>",
+        "<p>Echo: Two\nThree</p>",
+    ]
+    assert history(model.requests[1]) == [
+        Asked("One"),
+        Assistant("Echo: One"),
+        Asked("Two\nThree"),
+    ]
+    assert len(model.requests) == 2
+
+
+async def test_a_burst_whose_answer_cant_be_sent_for_now_is_sent_from_its_record_at_the_next(
+    bot: Any,
+    stand_in: StandIn,
+    lineup: Any,
+    db: AsyncSession,
+    clock: Any,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Every send fails, through every pause: the first message waits alone. The chat's
+    next message has the answer sent from its record, the others not asked again, and is
+    asked as a question of its own."""
+    model = ByQuestion()
+    lineup.offer("standard", model)
+    tries = len(replies.AGAIN_AFTER_S) + 1
+    stand_in.fail("sendRichMessage", *[refusal(500)] * tries)
+    await kept_before(db, clock.now, "One", "Two")
+    await bot()
+    await until(lambda: any("it waits" in line for line in said_by(caplog, replies.__name__)))
+    assert await texts_kept(db) == ["One", None]
+    stand_in.message(ADA, "Three")
+
+    await until(lambda: stand_in.calls("sendRichMessage") == tries + 2)
+    await settled(db)
+
+    assert stand_in.htmls(ADA)[-2:] == ["<p>Echo: One\nTwo</p>", "<p>Echo: Three</p>"]
+    assert [history(request)[-1] for request in model.requests] == [
+        Asked("One\nTwo"),
+        Asked("Three"),
+    ]
+
+
+async def test_postgres_away_as_a_burst_is_read_is_tried_again_after_a_pause(
+    bot: Any,
+    stand_in: StandIn,
+    lineup: Any,
+    db: AsyncSession,
+    clock: Any,
+    waits: list[float],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model = lineup.add("standard", TextDelta("Clean the discs."), DONE)
+    reading = inbox.waiting_messages
+    failed: list[bool] = []
+
+    async def failing_once(*args: Any, **kwargs: Any) -> Any:
+        if not failed:
+            failed.append(True)
+            raise OperationalError("SELECT", {}, ConnectionError())
+        return await reading(*args, **kwargs)
+
+    monkeypatch.setattr(inbox, "waiting_messages", failing_once)
+    await kept_before(db, clock.now, *BURST)
+    await bot()
+
+    await until(lambda: len(stand_in.drawn(ADA)) == 1)
+    assert failed == [True]
+    assert replies.AGAIN_AFTER_S[0] in waits
+    assert [history(request) for request in model.requests] == [[Asked(AS_ONE)]]
+
+
+async def test_a_bursts_drafts_are_under_its_first_messages_number_whose_stop_stops_its_turn(
+    bot: Any, stand_in: StandIn, lineup: Any, db: AsyncSession, clock: Any
+) -> None:
+    """One answer, one number, the question's; stopped, what it wrote is the one message,
+    and nothing of the burst is left waiting or is asked again."""
+    hold = asyncio.Event()
+    model = lineup.add("standard", TextDelta("Clean the **discs**"), hold, TextDelta("."), DONE)
+    await kept_before(db, clock.now, *BURST)
+    await bot()
+    await asyncio.wait_for(model.waiting.wait(), PATIENCE_S)
+    await until(lambda: len(stand_in.drafts(ADA)) == 1)
+    first, *_ = await message_ids(db)
+    assert stand_in.drafts(ADA)[0]["draft_id"] == replies.draft_number(first)
+    stand_in.stop(ADA, replies.draft_number(first))
+
+    await until(lambda: len(stand_in.drawn(ADA)) == 1)
+    await settled(db)
+
+    assert stand_in.messages(ADA) == [("html", "<p>Clean the <b>discs</b></p>")]
+    assert await statuses(db) == ["stopped"]
+    assert len(model.requests) == 1
+
+
+async def test_told_to_stop_while_a_chat_is_waited_for_its_task_ends_and_begins_nothing(
+    open_app: Any,
+    with_bot: Settings,
+    stand_in: StandIn,
+    lineup: Any,
+    db: AsyncSession,
+    held_quiet: HeldQuiet,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The stop ends the wait: here the chats' tasks are given an hour to end, and the
+    shutdown takes none of it. Nothing is asked or sent, and the message waits for the next
+    start, which answers it."""
+    monkeypatch.setattr(replies, "LAST_SENDS_S", 3_600.0)
+    model = lineup.add("standard", TextDelta("Clean the discs."), DONE)
+
+    def chats() -> list[str]:
+        return [
+            task.get_name() for task in asyncio.all_tasks() if task.get_name().startswith("chat-")
+        ]
+
+    async with asyncio.timeout(PATIENCE_S):
+        async with open_app(with_bot, catalog=lineup.catalog(), telegram=client_of(stand_in)):
+            stand_in.message(ADA, "My brakes squeak")
+            await until(lambda: len(held_quiet.asked) == 1)
+            assert len(chats()) == 1
+
+    assert chats() == []
+    assert model.requests == []
+    assert stand_in.messages(ADA, drafts=True) == []
+    assert await texts_kept(db) == ["My brakes squeak"]
+    held_quiet.over.set()
+
+    async with open_app(with_bot, catalog=lineup.catalog(), telegram=client_of(stand_in)):
+        await until(lambda: len(stand_in.drawn(ADA)) == 1)
+        await settled(db)
+    assert [history(request) for request in model.requests] == [[Asked("My brakes squeak")]]
+
+
+async def test_a_chat_that_is_waited_for_holds_up_no_other(
+    bot: Any,
+    stand_in: StandIn,
+    lineup: Any,
+    held_quiet: HeldQuiet,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ada's wait is held; Bob's question, sent after hers, is answered meanwhile."""
+    lineup.offer("standard", ByQuestion())
+
+    async def the_first_alone(arrived: asyncio.Event, seconds: float) -> bool:
+        return not held_quiet.asked and await held_quiet(arrived, seconds)
+
+    monkeypatch.setattr(replies, "quiet", the_first_alone)
+    await bot()
+    stand_in.message(ADA, "My brakes squeak")
+    await until(lambda: len(held_quiet.asked) == 1)
+    stand_in.message(BOB, "Hi")
+
+    await until(lambda: stand_in.htmls(BOB) == ["<p>Echo: Hi</p>"])
+    assert stand_in.messages(ADA) == []
+    held_quiet.over.set()
+    await until(lambda: stand_in.htmls(ADA) == ["<p>Echo: My brakes squeak</p>"])

@@ -1,10 +1,20 @@
-"""Answering a channel's chats: each waiting message a question put to the models, and
-what is sent back (ADR 0077).
+"""Answering a channel's chats: a chat's waiting messages put to the models as its
+questions, and what is sent back (ADR 0077).
 
-A chat's messages are answered one at a time, in the order they came in; different chats
-beside each other, each in a task of its own that ends when its chat has nothing waiting
-(`Replies.wake`). At the start, every chat with a waiting message is taken up
+A chat's messages are answered in the order they came in, a burst at a time; different
+chats beside each other, each in a task of its own that ends when its chat has nothing
+waiting (`Replies.wake`). At the start, every chat with a waiting message is taken up
 (`Replies.take_up`).
+
+A person often writes one thought as several messages, so a chat's task first waits until
+its chat has fallen quiet (`quiet_left`, `quiet`): until the newest waiting message has
+waited `QUIET_S`, and the oldest `HELD_AT_MOST_S` at the most. A message kept meanwhile
+ends that wait, and what is left of it is worked out anew. Then the first waiting message
+and those straight after it of its kind, `BURST_AT_MOST` at the most and a command always
+alone (`burst_of`), are answered as one, once (ADR 0085). Questions make one question:
+their texts, in their order, a line's end between, under the first one's id. The others
+are settled in the transaction that begins its turn, since the question holds their text
+from then on.
 
 A text is a question, but for two commands, `/start`, which is greeted, and `/new`, which
 lets go of the chat's conversation, and but for a request for a person in the assistant's
@@ -40,13 +50,15 @@ after what it wrote; and for a turn stopped before it wrote any words, that it w
 (`STOPPED`). Actio's own sentences
 are sent as they are, cut into parts the channel takes (`cut`), and so is a part of the
 words too long to draw, or one the channel can't draw. Only once the last part was sent is
-the message settled: a crash between the two sends the answer again, which is the price
-of losing none, since a channel such as Telegram has no key against a message sent twice.
+the message settled, and with it the rest of its burst where no turn was begun for it: a
+crash between the two sends the answer again, which is the price of losing none, since a
+channel such as Telegram has no key against a message sent twice.
 
 A waiting message that was asked already, by a process that stopped or died, is answered
 from its record (`_asked`): a turn that ended is sent as it was recorded; one interrupted
 is asked again once, and sent as it is when that was interrupted too; one still running,
-its process gone, is waited for until it is given up on.
+its process gone, is waited for until it is given up on. That answer is the message's
+alone: those that wait behind it were no part of its question, and are answered next.
 
 Valkey or Postgres away: the message waits, and is tried again after a pause, a few
 times, then at the chat's next message, one that came meanwhile included, or when its
@@ -65,6 +77,7 @@ from collections.abc import Callable, Coroutine, Iterable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from itertools import takewhile
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
@@ -109,6 +122,30 @@ DRAFT_PACED_FROM = 4_000
 in proportion to it (`DRAFT_EVERY_S` for each `DRAFT_PACED_FROM`): each draft draws the
 whole text again, which took 25 ms of 30,000 ordinary characters, and 243 ms of 30,000
 open brackets, measured."""
+
+QUIET_S = 2.5
+"""How long a chat's newest waiting message must have waited before its messages are
+answered: a person who writes one thought as several messages is given that long for the
+next. A choice, measured on nobody's chats (ADR 0085)."""
+
+HELD_AT_MOST_S = 8.0
+"""The longest a chat's oldest waiting message is held back for the others, however many
+come. A choice, as `QUIET_S` is."""
+
+BURST_AT_MOST = 10
+"""How many waiting messages are answered as one, at the most: those behind them are
+answered next."""
+
+JOINED_BY = "\n"
+"""What stands between the texts of the messages that make one question."""
+
+PERSON_READ_AT_MOST = 4_096
+"""How much of a message the rules for a person are given, in characters from its start:
+as much as Telegram's longest message, of which the costliest took them 12 to 13 ms. They
+run in the API's process, once for each message of a burst and once more for the first,
+and their time grows with the text: 2,000,000 characters, as much as a WhatsApp delivery
+may hold, took them 6.3 s, measured (ADR 0085). A request for a person that begins after
+that many characters is a question's part."""
 
 AGAIN_AFTER_S = (1.0, 2.0, 5.0, 15.0, 30.0, 60.0)
 """The pauses before a message is tried again, when a send failed for now or Valkey or
@@ -190,9 +227,19 @@ _FOR_NOW = (*DATABASE_AWAY, LimiterUnavailableError, UsageUnavailableError)
 
 
 async def pause(seconds: float) -> None:
-    """How the channels wait, whatever they wait for: a test hands in its own, and no
-    test sleeps through a wait."""
+    """How the channels wait, whatever they wait for but a chat to fall quiet (`quiet`):
+    a test hands in its own, and no test sleeps through a wait."""
     await asyncio.sleep(seconds)
+
+
+async def quiet(arrived: asyncio.Event, seconds: float) -> bool:
+    """Wait `seconds`, or until `arrived` is set: whether it was. How a chat's task waits
+    for its chat to fall quiet, and the one wait a message ends: a test hands in its own,
+    as for `pause`."""
+    with suppress(TimeoutError):
+        async with asyncio.timeout(seconds):
+            await arrived.wait()
+    return arrived.is_set()
 
 
 class NotSentError(Exception):
@@ -233,9 +280,10 @@ class Sender(Protocol):
         ...
 
     async def typing(self, chat: str, message: str) -> None:
-        """Show in the chat that an answer is being written to its message `message`, by
-        that message's id on the channel, which a channel that needs none passes over.
-        Raises `NotSentError`."""
+        """Show in the chat that an answer is being written to its message `message`, the
+        newest of those answered as one, or the first where their question is asked once
+        more, by that message's id on the channel, which a channel that needs none passes
+        over. Raises `NotSentError`."""
         ...
 
     async def send_draft(self, chat: str, number: int, markdown: str) -> None:
@@ -372,7 +420,10 @@ class Replies:
         self._clock = clock
         self._new_id = new_id
         self._chats: dict[uuid.UUID, asyncio.Task[None]] = {}
-        self._woken: set[uuid.UUID] = set()
+        self._arrived: dict[uuid.UUID, asyncio.Event] = {}
+        """For each chat that has a task, whether a message of it was kept since its task
+        last began to read it: set by `wake`, and by `stop`, so that a task that waits
+        for its chat to fall quiet goes on at once."""
         self._stopping = False
         self._writing: dict[tuple[str, int], _Writing] = {}
         """The answers being written, by their chat's id on the channel and their draft's
@@ -381,12 +432,14 @@ class Replies:
         """The Stops whose turns are being stopped: kept until each is done."""
 
     def wake(self, chat_id: uuid.UUID) -> None:
-        """A message of the chat waits: answer it, after those before it."""
+        """A message of the chat waits: answer it, after those before it, or with them. A
+        task of the chat that waits for it to fall quiet reads it again."""
         if self._stopping:
             return
-        self._woken.add(chat_id)
         if chat_id not in self._chats:
+            self._arrived[chat_id] = asyncio.Event()
             self._chats[chat_id] = asyncio.create_task(self._chat(chat_id), name=f"chat-{chat_id}")
+        self._arrived[chat_id].set()
 
     async def take_up(self) -> None:
         """Wake every chat that has a message waiting. Raises what Postgres raises."""
@@ -397,8 +450,11 @@ class Replies:
             self.wake(chat_id)
 
     def stop(self) -> None:
-        """No new turn is begun: the process is stopping."""
+        """No new turn is begun: the process is stopping. A task that waits for its chat
+        to fall quiet ends at once, its messages left waiting for the next start."""
         self._stopping = True
+        for arrived in self._arrived.values():
+            arrived.set()
 
     def _told_to_stop(self) -> bool:
         """Asked anew each time: the process may be told while a turn is begun, or runs."""
@@ -437,24 +493,30 @@ class Replies:
         await asyncio.gather(*left, return_exceptions=True)
 
     async def _chat(self, chat_id: uuid.UUID) -> None:
-        """Answer the chat's waiting messages, in their order, until none is left."""
+        """Answer the chat's waiting messages, in their order, a burst at a time
+        (`burst_of`), each once the chat has fallen quiet, until none is left."""
         pauses = iter(AGAIN_AFTER_S)
+        arrived = self._arrived[chat_id]
         try:
             while not self._stopping:
-                self._woken.discard(chat_id)
+                # Before the read, never between it and the wait: a message kept from here
+                # on ends the wait at once, however early it came.
+                arrived.clear()
                 try:
                     async with self._database() as db:
-                        waiting = await inbox.next_waiting(db, chat_id)
+                        waiting = await inbox.waiting_messages(db, chat_id, at_most=BURST_AT_MOST)
                         await db.commit()
-                    if waiting is None:
+                    if not waiting:
                         # Woken while it looked: a message came in meanwhile.
-                        if chat_id in self._woken:
+                        if arrived.is_set():
                             continue
                         return
-                    if not await self._answer(waiting):
+                    if await self._more_came(waiting, arrived):
+                        continue
+                    if not await self._answer(burst_of(waiting)):
                         # A message that came while this one was tried is its chat's next,
                         # whose wake started no task: both are taken up now.
-                        if chat_id in self._woken:
+                        if arrived.is_set():
                             continue
                         return
                 except _FOR_NOW as error:
@@ -467,7 +529,7 @@ class Replies:
                     )
                     if wait is not None:
                         await pause(wait)
-                    elif chat_id in self._woken:  # as above: a message came meanwhile
+                    elif arrived.is_set():  # as above: a message came meanwhile
                         pauses = iter(AGAIN_AFTER_S)
                     else:
                         return
@@ -484,61 +546,84 @@ class Replies:
             )
         finally:
             self._chats.pop(chat_id, None)
+            self._arrived.pop(chat_id, None)
 
-    async def _answer(self, waiting: Waiting) -> bool:
-        """Answer one message, and settle it once its answer was sent: whether to go on
-        with the chat's next one. Raises the errors of a Postgres or a Valkey away."""
+    async def _more_came(self, waiting: Sequence[Waiting], arrived: asyncio.Event) -> bool:
+        """Wait until the chat, of which `waiting` wait, has fallen quiet: whether `arrived`
+        was set meanwhile, by a message of the chat or by the process's stop, and the chat
+        is to be read again. A wait nothing ended is over: the clock isn't read again for
+        it. There is none where nothing is left of it (`quiet_left`), nor for a command,
+        which is answered alone, nor for as many messages as are answered as one."""
+        if len(waiting) >= BURST_AT_MOST or _is_command(waiting[0]):
+            return False
+        left = quiet_left(waiting[0].received_at, waiting[-1].received_at, self._clock())
+        return left > 0 and await quiet(arrived, left)
+
+    async def _answer(self, burst: list[Waiting]) -> bool:
+        """Answer the messages of `burst` as one, and settle them once the answer was
+        sent: whether to go on with the chat's next ones. `burst` is left holding what the
+        answer settles: `_turn` takes the messages after the first out of it once they are
+        settled with its turn, and `_asked` where the first was asked without them. Raises
+        the errors of a Postgres or a Valkey away."""
         try:
-            said = await self._said_to(waiting)
+            said = await self._said_to(burst)
         except _FOR_NOW:
             raise
-        # Actio's own: the message is settled with its error, so that one that keeps
-        # failing doesn't hold up the chat. Its kind and its line, never its text.
+        # Actio's own: the messages are settled with its error, so that ones that keep
+        # failing don't hold up the chat. Its kind and its line, never its text.
         except Exception as error:  # noqa: BLE001 - the reason is the comment above
             logger.warning(
-                "message %s: it failed on an error nobody expected: %s", waiting.id, raised(error)
+                "message %s: it failed on an error nobody expected: %s", burst[0].id, raised(error)
             )
             said = [EXPLANATIONS["internal_error"]]
         if said is None:
             return False
-        return await self._reply(waiting, said)
+        return await self._reply(burst, said)
 
-    async def _said_to(self, waiting: Waiting) -> list[Said] | None:
-        """What the message is answered with: `None` while it waits, the process
-        stopping. A command first, then a request for a person, then a question."""
-        if waiting.text is None:
+    async def _said_to(self, burst: list[Waiting]) -> list[Said] | None:
+        """What the messages of `burst`, all of the first one's kind, are answered with:
+        `None` while they wait, the process stopping. A command first, then a request for
+        a person, then a question, as `_kind_of` tells them."""
+        first = burst[0]
+        if first.text is None:
             return [UNREADABLE]
-        command = _COMMAND.match(waiting.text)
+        command = _COMMAND.match(first.text)
         if command is not None and command[1] == "start":
             return [greeting(self._answers_for)]
         if command is not None:
             async with self._database() as db:
-                await inbox.let_go(db, waiting.chat_id)
+                await inbox.let_go(db, first.chat_id)
                 await db.commit()
             return [NEW_CONVERSATION]
-        language = person.asked_for(waiting.text)
+        language = _asks_for_a_person(first.text)
         if language is not None:
-            # No model, no turn and no pace: the chat keeps when it first asked, and its
-            # conversation is left as it was (ADR 0082).
+            # No model, no turn and no pace: the chat keeps when it first asked, which is
+            # when the message came, not when it is answered, and its conversation is left
+            # as it was (ADR 0082).
             async with self._database() as db:
-                await inbox.person_asked(db, waiting.chat_id, now=self._clock())
+                await inbox.person_asked(db, first.chat_id, now=first.received_at)
                 await db.commit()
-            logger.info("chat %s: a person was asked for", waiting.chat_id)
+            logger.info("chat %s: a person was asked for", first.chat_id)
             return [NO_PERSON[language]]
-        return await self._asked(waiting)
+        return await self._asked(burst)
 
-    async def _asked(self, waiting: Waiting) -> list[Said] | None:
-        """The answer to the question of `waiting`, asked now, or from its record when it
-        was asked already: `None` when the process is stopping, or its turn was
-        interrupted by it, and the message waits."""
+    async def _asked(self, burst: list[Waiting]) -> list[Said] | None:
+        """The answer to the one question the messages of `burst` make, asked now, or from
+        its record when the first was asked already: `None` when the process is stopping,
+        or its turn was interrupted by it, and the first message waits."""
         for look in range(LOOKS_AT_MOST):
             if self._stopping:
                 return None
             async with self._database() as db:
-                before = await _asked_before(db, waiting.id)
+                before = await _asked_before(db, burst[0].id)
                 await db.commit()
+            if before is not None:
+                # What was asked with the first was settled with its turn: those that wait
+                # behind it still were no part of its question. Its answer settles it
+                # alone, and they are the chat's next burst.
+                del burst[1:]
             if before is None:
-                said = await self._turn(waiting, None, counted=look > 0)
+                said = await self._turn(burst, None, counted=look > 0)
             elif before.status == "running":
                 # Its process is gone, or the turn would be this process's: it is given
                 # up on once it has been silent for long enough.
@@ -548,7 +633,7 @@ class Replies:
                     await db.commit()
                 continue
             elif before.status == "interrupted" and before.turns == 1:
-                said = await self._turn(waiting, before, counted=True)
+                said = await self._turn(burst, before, counted=True)
             else:
                 return said_of(before.status, before.error, before.credits, before.parts)
             if said != _AGAIN:
@@ -556,32 +641,34 @@ class Replies:
         return [EXPLANATIONS["internal_error"]]
 
     async def _turn(
-        self, waiting: Waiting, before: _Asked | None, *, counted: bool
+        self, burst: list[Waiting], before: _Asked | None, *, counted: bool
     ) -> list[Said] | Literal["again"] | None:
-        """Ask the question of `waiting` now: a new one, or, `before`, once more. Its pace
-        is counted first, unless it was `counted` already: a person sent it once, however
-        often it is looked at. What it is answered with, `_AGAIN` when the conversation
-        changed under the turn's start, or `None` when the process is stopping, before the
-        turn began or while it ran."""
-        assert waiting.text is not None  # noqa: S101 - a question is a text
+        """Ask the one question the messages of `burst` make now, under the first one's
+        id: a new one, or, `before`, once more. Its pace is counted first, once however
+        many messages it is made of, unless it was `counted` already: however often it is
+        looked at. The messages after the first are settled in the transaction that begins
+        its turn, and taken out of `burst`. What it is answered with, `_AGAIN` when the
+        conversation changed under the turn's start, or `None` when the process is
+        stopping, before the turn began or while it ran."""
+        first, newest = burst[0], burst[-1]
         now = self._clock()
         if not counted:
             charged = await self._limiter.charge(
-                Take(TURNS_USER, str(waiting.user_id), self._pace), now=now
+                Take(TURNS_USER, str(first.user_id), self._pace), now=now
             )
             if charged.wait:
                 return [starting.too_fast(math.ceil(charged.wait.total_seconds()))]
-        account = Account(waiting.user_id, is_guest=True, own_plan=None)
+        account = Account(first.user_id, is_guest=True, own_plan=None)
         async with self._database() as db:
             question: starting.NewQuestion | starting.AnswerAgain
             if before is None:
-                held = await inbox.conversation_of(db, waiting.chat_id)
+                held = await inbox.conversation_of(db, first.chat_id)
                 parent = None if held is None else await inbox.follows(db, held)
                 conversation_id = held if held is not None else self._new_id()
-                question = starting.NewQuestion(waiting.id, [TextPart(text=waiting.text)], parent)
+                question = starting.NewQuestion(first.id, [_question_of(burst)], parent)
             else:
                 conversation_id = before.conversation_id
-                question = starting.AnswerAgain(waiting.id)
+                question = starting.AnswerAgain(first.id)
             try:
                 started = await starting.begin(
                     db,
@@ -635,41 +722,49 @@ class Replies:
                 return None
             try:
                 if before is None:
-                    await inbox.hold_on_to(db, waiting.chat_id, started.begun.conversation.id)
+                    await inbox.hold_on_to(db, first.chat_id, started.begun.conversation.id)
+                if len(burst) > 1:
+                    # The question holds their text from now on, and the first message, which
+                    # waits until the answer was sent, leads to it by its id.
+                    await inbox.settle(db, [message.id for message in burst[1:]], now=now)
                 await db.commit()
             except BaseException:
                 await self._usage.release(started.reserved, now=now)  # it never started
                 raise
+        _say_answered_as_one(burst)
+        del burst[1:]
         started.say_how_asked()
-        ended = await self._run(started, waiting)
+        ended = await self._run(started, first, newest)
         if ended.recorded != "recorded" or ended.ending.status == "interrupted":
             # Interrupted by the process's stop, the message waits for the next start.
             # Given up on meanwhile, or gone with its conversation, it is looked at again.
             return None if self._told_to_stop() else _AGAIN
         return said_of(ended.ending.status, ended.ending.error, ended.credits, ended.ending.parts)
 
-    async def _run(self, started: starting.Started, waiting: Waiting) -> Ended:
+    async def _run(self, started: starting.Started, first: Waiting, newest: Waiting) -> Ended:
         """Run the turn in the app's runner, saying all the while that an answer is being
-        written, and, where the channel shows drafts, showing what it has written as
-        drafts, under the number its message makes (`draft_number`), whose Stop stops it
+        written to `newest`, the last of the messages its question is made of, or, of a
+        question asked once more, the first, the only one of them that still waits, and,
+        where the channel shows drafts, showing what it has written as drafts, under the number
+        the `first` makes, whose id is the question's (`draft_number`), whose Stop stops it
         (`stop_answer`); and wait until it is recorded. Both end before anything of the
         answer is sent."""
         outcome: asyncio.Future[Ended] = asyncio.get_running_loop().create_future()
         turn_id = started.begun.turn.id
-        number = draft_number(waiting.id)
-        writing = _Writing(waiting.id, turn_id)
+        number = draft_number(first.id)
+        writing = _Writing(first.id, turn_id)
         self._runner.start(
             turn_id, _answered(started, outcome, writing, self._database, self._clock)
         )
-        shown = [asyncio.create_task(self._typing(waiting, outcome))]
+        shown = [asyncio.create_task(self._typing(newest, outcome))]
         if self._shows_drafts:
-            writing.drafts = asyncio.create_task(self._drafts(waiting.chat, number, writing))
+            writing.drafts = asyncio.create_task(self._drafts(first.chat, number, writing))
             shown.append(writing.drafts)
-            self._writing[waiting.chat, number] = writing
+            self._writing[first.chat, number] = writing
         try:
             return await outcome
         finally:
-            self._writing.pop((waiting.chat, number), None)
+            self._writing.pop((first.chat, number), None)
             for task in shown:
                 task.cancel()
             await asyncio.gather(*shown, return_exceptions=True)
@@ -729,12 +824,13 @@ class Replies:
                 raised(error),
             )
 
-    async def _reply(self, waiting: Waiting, said: Sequence[Said]) -> bool:
+    async def _reply(self, burst: Sequence[Waiting], said: Sequence[Said]) -> bool:
         """Send `said` to the chat, in its order, each a message or more of its own: what
         a model wrote drawn (`_drawn`), where the channel draws, and Actio's own sentences
         as they are, cut into parts (`_plain`), as a model's words are where it doesn't;
-        and settle the message once the last part was sent, or refused: whether to go on
-        with the chat's next message."""
+        and settle the messages of `burst`, which it answers, together, once the last part
+        was sent, or refused: whether to go on with the chat's next message."""
+        waiting = burst[0]
         for one in said:
             if isinstance(one, Words) and self._draws:
                 sent = await self._drawn(waiting, one.text)
@@ -757,8 +853,9 @@ class Replies:
                 )
                 break
         async with self._database() as db:
-            await inbox.settle(db, waiting.id, now=self._clock())
+            await inbox.settle(db, [message.id for message in burst], now=self._clock())
             await db.commit()
+        _say_answered_as_one(burst)
         return True
 
     async def _drawn(self, waiting: Waiting, markdown: str) -> Sent:
@@ -841,6 +938,78 @@ class Replies:
                 await pause(wait)
             else:
                 return "sent"
+
+
+def quiet_left(oldest: datetime, newest: datetime, now: datetime) -> float:
+    """How many seconds more a chat's messages are held back at `now`, the first of them
+    taken in at `oldest` and the last at `newest`, for another to be answered with them:
+    until `newest` has waited `QUIET_S`, or `oldest` `HELD_AT_MOST_S`, whichever is first.
+    Never negative, and never longer than `QUIET_S`, also for a clock that was set back
+    since."""
+    until = min(
+        newest + timedelta(seconds=QUIET_S),
+        oldest + timedelta(seconds=HELD_AT_MOST_S),
+    )
+    return max(0.0, min(QUIET_S, (until - now).total_seconds()))
+
+
+type _Kind = Literal["unreadable", "command", "person", "question"]
+
+
+def _is_command(message: Waiting) -> bool:
+    return message.text is not None and _COMMAND.match(message.text) is not None
+
+
+def _asks_for_a_person(text: str) -> person.Language | None:
+    """The language `text` asks for a person in, by the rules (`person.asked_for`), which
+    are given its first `PERSON_READ_AT_MOST` characters alone: `None` where they find no
+    request there. The one place the rules are asked, so that what a message is told to be
+    and what it is answered by never differ."""
+    return person.asked_for(text[:PERSON_READ_AT_MOST])
+
+
+def _kind_of(message: Waiting) -> _Kind:
+    """What kind of message it is, told by itself alone, which is what it is answered by
+    (`Replies._said_to`)."""
+    if message.text is None:
+        return "unreadable"
+    if _is_command(message):
+        return "command"
+    return "question" if _asks_for_a_person(message.text) is None else "person"
+
+
+def burst_of(waiting: Sequence[Waiting]) -> list[Waiting]:
+    """Which of a chat's waiting messages, `waiting` in the order they came in, are
+    answered as one: the first and those straight after it of its kind, `BURST_AT_MOST`
+    at the most, and a command always alone. None where none waits."""
+    if not waiting:
+        return []
+    kind = _kind_of(waiting[0])
+    at_most = 1 if kind == "command" else BURST_AT_MOST
+    return [
+        waiting[0],
+        *takewhile(lambda message: _kind_of(message) == kind, waiting[1:at_most]),
+    ]
+
+
+def _question_of(burst: Sequence[Waiting]) -> TextPart:
+    """The one question the messages of `burst`, each a text, make: their texts as they
+    were kept, in their order, a line's end between (`JOINED_BY`). One part, since a model
+    is shown a message's parts with nothing between them."""
+    return TextPart(
+        text=JOINED_BY.join(message.text for message in burst if message.text is not None)
+    )
+
+
+def _say_answered_as_one(burst: Sequence[Waiting]) -> None:
+    """One line for a burst of more than one message, once it is settled but for the
+    message that carries its question: the first one's id and how many, never a text."""
+    if len(burst) > 1:
+        logger.info(
+            "message %s: the first of %d messages of its chat that are answered as one",
+            burst[0].id,
+            len(burst),
+        )
 
 
 def _answered(

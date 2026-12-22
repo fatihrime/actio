@@ -8,9 +8,11 @@ conversations and its rows, and nothing else has to delete it.
 
 A message is taken in, in one transaction, before its channel is told it was had: the
 chat found or made, its guest kept, and the message inserted once, whatever number of
-times the channel delivers it (`take_in`). Its id is its question's message's id too.
-It then waits, in the order it came in, until it is answered and settled
-(`next_waiting`, `settle`).
+times the channel delivers it (`take_in`). Its id is its question's message's id too,
+where it is the first of a burst answered as one (ADR 0085), or alone. It then waits, in
+the order it came in, until it is settled (`waiting_messages`, `settle`): once its answer
+was sent, or, where the question of a message before it holds its text, with that
+question's turn.
 
 A chat that asks for a person keeps when it first did (`person_asked`, ADR 0082), which
 a later request leaves as it was; nothing reads it yet.
@@ -25,7 +27,7 @@ These functions change rows but never commit, and take the time as `now`.
 """
 
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -65,7 +67,7 @@ class Waiting:
     """A message that waits to be answered, with what answering it needs."""
 
     id: uuid.UUID
-    """The message's id, and its question's."""
+    """The message's id, and its question's, where it is the first of its burst."""
     chat_id: uuid.UUID
     chat: str
     """The chat's id on the channel, where the answer is sent."""
@@ -75,6 +77,9 @@ class Waiting:
     """The guest the chat is."""
     text: str | None
     """What was written: `None` for a message that can't be read."""
+    received_at: datetime
+    """When it was taken in, by the clock its chat's task is given too: how long its chat
+    has been quiet goes by it."""
 
 
 class TooManyNewError(Exception):
@@ -166,34 +171,37 @@ async def waiting_chats(db: AsyncSession, *, channel: Channel, account: str) -> 
     return list(found)
 
 
-async def next_waiting(db: AsyncSession, chat_id: uuid.UUID) -> Waiting | None:
-    """The chat's first message that waits, by the order they came in: `None` when none
-    does."""
-    found = (
-        await db.execute(
-            select(
-                ChannelMessage.id,
-                ChannelMessage.text,
-                ChannelMessage.external_id.label("message"),
-                ChannelChat.external_id.label("chat"),
-                ChannelChat.user_id,
-            )
-            .join(ChannelChat, ChannelChat.id == ChannelMessage.chat_id)
-            .where(ChannelMessage.chat_id == chat_id, ChannelMessage.settled_at.is_(None))
-            .order_by(ChannelMessage.arrival)
-            .limit(1)
+async def waiting_messages(db: AsyncSession, chat_id: uuid.UUID, *, at_most: int) -> list[Waiting]:
+    """The chat's messages that wait, in the order they came in, the first `at_most` of
+    them: none when none does."""
+    found = await db.execute(
+        select(
+            ChannelMessage.id,
+            ChannelMessage.text,
+            ChannelMessage.received_at,
+            ChannelMessage.external_id.label("message"),
+            ChannelChat.external_id.label("chat"),
+            ChannelChat.user_id,
         )
-    ).one_or_none()
-    if found is None:
-        return None
-    return Waiting(found.id, chat_id, found.chat, found.message, found.user_id, found.text)
+        .join(ChannelChat, ChannelChat.id == ChannelMessage.chat_id)
+        .where(ChannelMessage.chat_id == chat_id, ChannelMessage.settled_at.is_(None))
+        .order_by(ChannelMessage.arrival)
+        .limit(at_most)
+    )
+    return [
+        Waiting(
+            each.id, chat_id, each.chat, each.message, each.user_id, each.text, each.received_at
+        )
+        for each in found
+    ]
 
 
-async def settle(db: AsyncSession, message_id: uuid.UUID, *, now: datetime) -> None:
-    """The message is answered, or let go of: it waits no longer, and keeps no text."""
+async def settle(db: AsyncSession, message_ids: Sequence[uuid.UUID], *, now: datetime) -> None:
+    """The messages are answered, let go of, or part of a question that holds their text:
+    they wait no longer, and keep no text. All in one statement."""
     await db.execute(
         update(ChannelMessage)
-        .where(ChannelMessage.id == message_id, ChannelMessage.settled_at.is_(None))
+        .where(ChannelMessage.id.in_(message_ids), ChannelMessage.settled_at.is_(None))
         .values(settled_at=now, text=None)
     )
 
@@ -222,8 +230,9 @@ async def let_go(db: AsyncSession, chat_id: uuid.UUID) -> None:
 
 
 async def person_asked(db: AsyncSession, chat_id: uuid.UUID, *, now: datetime) -> None:
-    """The chat asked for a person, at `now`: kept as the time it first did, so that a
-    later request keeps the first's."""
+    """The chat asked for a person, in a message taken in at `now`, which may be a while
+    before it is answered (ADR 0085): kept as the time it first did, so that a later
+    request keeps the first's."""
     await db.execute(
         update(ChannelChat)
         .where(ChannelChat.id == chat_id, ChannelChat.person_asked_at.is_(None))

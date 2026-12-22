@@ -4,7 +4,8 @@ kept before it is answered 200, and answered with the models file's default mode
 question in the page is, under the same limits, by a text sent to a stand-in for Meta at
 the transport's level (`test_whatsapp.StandIn`), with a read receipt and the typing
 indicator while it is written. No test asks Meta, and none sleeps through a wait: the
-channels' pauses are noted, and waited out at once (`test_channels_api.waits`).
+channels' pauses, and their waits for a chat to fall quiet, are noted, and waited out at
+once (`test_channels_api.waits`), but where a test holds the latter (`held_quiet`).
 
 Whatever a test here does, no line of the app's log holds the token, the app's secret,
 the verify token, a challenge, a person's id or phone number, or a message's id on
@@ -23,17 +24,26 @@ import httpx
 import pytest
 from apps.api.tests.test_channels import admitted
 from apps.api.tests.test_channels_api import (
+    AS_ONE,
+    BURST,
     DONE,
     PATIENCE_S,
     ByQuestion,
+    HeldQuiet,
+    as_one,
+    held_quiet,  # noqa: F401 - a fixture, which pytest finds by its name here
     history,
+    message_ids,
+    quiets,  # noqa: F401 - as `held_quiet`: `waits` asks for it
     rows,
+    said_as_one,
     said_by,
     settled,
     statuses,
+    texts_kept,
     until,
     waiting,
-    waits,  # noqa: F401 - a fixture, which pytest finds by its name here
+    waits,  # noqa: F401 - as `held_quiet`
 )
 from apps.api.tests.test_documents_api import Sent
 from apps.api.tests.test_telegram import TOKEN as TELEGRAM_TOKEN
@@ -80,7 +90,7 @@ from actio.channels.whatsapp import (
     WhatsAppNumber,
 )
 from actio.chat.answering import EXPLANATIONS
-from actio.chat.models import Conversation, Turn
+from actio.chat.models import Conversation, Message, Turn
 from actio.core.ids import new_id
 from actio.core.rate_limit import Rate
 from actio.core.settings import Settings
@@ -1037,14 +1047,17 @@ async def test_two_messages_of_a_new_chat_delivered_at_once_are_both_kept_in_one
     db: AsyncSession,
     caplog: pytest.LogCaptureFixture,
     monkeypatch: pytest.MonkeyPatch,
+    held_quiet: HeldQuiet,  # noqa: F811 - the fixture imported above
 ) -> None:
     """A new person's first two messages, each a delivery of its own, at once: the first
     is held where its chat is about to be made, once it has looked for the chat and found
     none, and the second comes, its signature checked, and goes as far as it can. Taken in
     one delivery at a time, the second waits for the first: one chat, both messages kept
-    in their order, both answered, both 200. Were they taken in together, the second
-    would make the chat first, and the first break on the chat's key, its message lost."""
-    lineup.offer("standard", ByQuestion())
+    in their order, both 200, and answered as one (ADR 0085). Were they taken in together,
+    the second would make the chat first, and the first break on the chat's key, its
+    message lost."""
+    model = ByQuestion()
+    lineup.offer("standard", model)
     held, reached = asyncio.Event(), asyncio.Event()
     admitting = Arrivals._admits
 
@@ -1077,7 +1090,8 @@ async def test_two_messages_of_a_new_chat_delivered_at_once_are_both_kept_in_one
     await asyncio.wait({second}, timeout=0.5)
     held.set()
     answered = await asyncio.wait_for(asyncio.gather(first, second), PATIENCE_S)
-    await until(lambda: len(meta.texts(PHONE)) == 2)
+    held_quiet.over.set()
+    await until(lambda: len(meta.texts(PHONE)) == 1)
     await settled(db)
 
     assert [response.status_code for response in answered] == [200, 200]
@@ -1087,7 +1101,9 @@ async def test_two_messages_of_a_new_chat_delivered_at_once_are_both_kept_in_one
         await db.scalars(select(ChannelMessage.external_id).order_by(ChannelMessage.arrival))
     )
     assert kept == ["wamid.1", "wamid.2"]
-    assert meta.texts(PHONE) == ["Echo: One", "Echo: Two"]
+    assert [history(request) for request in model.requests] == [[Asked("One\nTwo")]]
+    # A line's end in a paragraph is a space, as it is in the page (ADR 0084).
+    assert meta.texts(PHONE) == ["Echo: One Two"]
     assert lines_of(caplog, logging.ERROR) == []
 
 
@@ -1128,10 +1144,14 @@ async def test_a_refused_new_chats_notice_holds_up_no_other_delivery(
 
 
 async def test_a_deliverys_messages_of_two_chats_are_each_kept_in_order_and_answered_beside(
-    number: Any, meta: StandIn, lineup: Any, db: AsyncSession
+    number: Any,
+    meta: StandIn,
+    lineup: Any,
+    db: AsyncSession,
+    held_quiet: HeldQuiet,  # noqa: F811 - the fixture imported above
 ) -> None:
-    """Ada's first question is held; Bob's, the last of the delivery, is answered
-    meanwhile; Ada's second waits for her first, and is asked with it in its history."""
+    """Ada's two messages are one question, in their order (ADR 0085), whose answer is
+    held; Bob's, the last of the delivery, is no part of it, and is answered meanwhile."""
     model = ByQuestion()
     lineup.offer("standard", model)
     browser = await number()
@@ -1144,13 +1164,17 @@ async def test_a_deliverys_messages_of_two_chats_are_each_kept_in_order_and_answ
             text_message("Hi", message_id="wamid.3", **FROM_BOB),
         ),
     )
+    held_quiet.over.set()
     await until(lambda: meta.texts(BOB) == ["Echo: Hi"])
     assert meta.texts(PHONE) == []
     model.go.set()
-    await until(lambda: len(meta.texts(PHONE)) == 2)
+    await until(lambda: len(meta.texts(PHONE)) == 1)
 
-    assert meta.texts(PHONE) == ["Echo: hold on to this", "Echo: And then?"]
-    assert history(model.requests[-1])[0] == Asked("hold on to this")
+    assert meta.texts(PHONE) == ["Echo: hold on to this And then?"]
+    assert sorted(history(request)[0].content for request in model.requests) == [
+        "Hi",
+        "hold on to this\nAnd then?",
+    ]
     kept = list(
         await db.scalars(select(ChannelMessage.external_id).order_by(ChannelMessage.arrival))
     )
@@ -1371,6 +1395,82 @@ async def test_new_starts_a_new_conversation_in_a_whatsapp_chat(
         [Asked("And another?")],
     ]
     assert await rows(db, Conversation) == 2
+
+
+async def test_three_messages_of_one_delivery_are_one_question_answered_once(
+    number: Any,
+    meta: StandIn,
+    lineup: Any,
+    db: AsyncSession,
+    caplog: pytest.LogCaptureFixture,
+    held_quiet: HeldQuiet,  # noqa: F811 - the fixture imported above
+) -> None:
+    """As on Telegram, by the same code (ADR 0085): the model asked their texts, a line's
+    end between, one text sent, all three settled, and one line that says so. While the
+    model writes, the newest is marked read, with the typing indicator: Meta marks those
+    before it read with it, as its documentation says. Before that, while the chat is
+    waited for, nothing is asked of Meta."""
+    hold = asyncio.Event()
+    model = lineup.add("standard", TextDelta("Clean the discs"), hold, TextDelta("."), DONE)
+    browser = await number()
+
+    await deliver(
+        browser,
+        delivery(*(text_message(said, message_id=f"wamid.{n}") for n, said in enumerate(BURST, 1))),
+    )
+    await until(lambda: bool(held_quiet.asked))
+    assert meta.asked == []
+    held_quiet.over.set()
+    await until(lambda: meta.receipts() == ["wamid.3"])
+    assert await texts_kept(db) == [BURST[0], None, None]
+    hold.set()
+    await until(lambda: len(meta.texts()) == 1)
+    await settled(db)
+
+    assert [history(request) for request in model.requests] == [[Asked(AS_ONE)]]
+    assert meta.texts(PHONE) == ["Clean the discs."]
+    assert meta.receipts() == ["wamid.3"]
+    first, *_ = await message_ids(db)
+    questions = await db.execute(select(Message.id, Message.parts).where(Message.role == "user"))
+    assert [tuple(question) for question in questions] == [
+        (first, [{"type": "text", "text": AS_ONE}])
+    ]
+    assert [await rows(db, table) for table in (Turn, ChannelMessage)] == [1, 3]
+    assert await texts_kept(db) == [None, None, None]
+    assert said_as_one(caplog) == [as_one(first, 3)]
+    for said in BURST:
+        assert said not in records_of_the_app(caplog)
+
+
+async def test_a_burst_whose_answer_a_stop_cut_short_is_asked_again_whole_at_the_next_start(
+    open_app: Any,
+    with_number: Settings,
+    meta: StandIn,
+    lineup: Any,
+    db: AsyncSession,
+    held_quiet: HeldQuiet,  # noqa: F811 - the fixture imported above
+) -> None:
+    """The app shuts down while its model writes. Only the first of the three messages
+    waits, and the question it leads to holds the text of all: the next start asks it
+    whole, once more, and settles the first with its answer."""
+    hold = asyncio.Event()
+    model = lineup.add("standard", TextDelta("Clean the"), hold, TextDelta(" discs."), DONE)
+    async with open_app(with_number, catalog=lineup.catalog(), whatsapp=client_of(meta)) as browser:
+        messages = [text_message(said, message_id=f"wamid.{n}") for n, said in enumerate(BURST)]
+        await deliver(browser, delivery(*messages))
+        held_quiet.over.set()
+        await asyncio.wait_for(model.waiting.wait(), PATIENCE_S)
+    assert meta.texts() == []
+    assert await texts_kept(db) == [BURST[0], None, None]
+    hold.set()
+
+    async with open_app(with_number, catalog=lineup.catalog(), whatsapp=client_of(meta)):
+        await until(lambda: len(meta.texts()) == 1)
+        await settled(db)
+
+    assert meta.texts(PHONE) == ["Clean the discs."]
+    assert [history(request) for request in model.requests] == [[Asked(AS_ONE)]] * 2
+    assert await statuses(db) == ["interrupted", "completed"]
 
 
 # --- What can't be kept, and what can't be sent -----------------------------------------

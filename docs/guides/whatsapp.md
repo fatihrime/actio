@@ -1,6 +1,6 @@
 # A WhatsApp number
 
-An installation can have a number on Meta's WhatsApp Business Platform, the Cloud API: each text a person sends the number is a question, answered by the default model of `config/models.toml` as a question in the page is, under the same limits, and the answer goes back as a text. Meta delivers the messages to a webhook of the API's, `/api/channels/whatsapp/webhook`, so the installation has to be reachable from the internet at that path. See [ADR 0083](../adr/0083-a-whatsapp-chat-is-a-guest-whose-messages-meta-delivers-to-a-webhook.md).
+An installation can have a number on Meta's WhatsApp Business Platform, the Cloud API: each text a person sends the number is a question, and several sent in a burst are one, answered by the default model of `config/models.toml` as a question in the page is, under the same limits, and the answer goes back as a text. Meta delivers the messages to a webhook of the API's, `/api/channels/whatsapp/webhook`, so the installation has to be reachable from the internet at that path. See [ADR 0083](../adr/0083-a-whatsapp-chat-is-a-guest-whose-messages-meta-delivers-to-a-webhook.md).
 
 **What was seen, and what wasn't.** Against Meta, on 2026-12-20, with a test number: the webhook's address was verified, messages were delivered and taken in, and each was marked read, with the typing indicator. No reply ever reached a phone: the maintainer's test account may not send until Meta has verified a business, and there is none to verify. The replies were seen at the stand-in for Meta below.
 
@@ -26,7 +26,7 @@ An installation can have a number on Meta's WhatsApp Business Platform, the Clou
 
 2. Start the stack again, `make up` or `make dev`. The API's log says at its start that the number's texts and read receipts go to the address in `ACTIO_WHATSAPP_API_URL`, and not to Meta.
 3. Run `make whatsapp-stand-in`. It asks the webhook Meta's verification first, with the verify token, and says whether the channel is on there; then it waits for what you type.
-4. Type a message and press Enter. It is delivered as a text from a made-up person, `15550142273`. A line says that the message was read and an answer is being written, again every 20 seconds while it is, and then the answer is printed as the API sent it, WhatsApp's marks as they are written, `*bold*` with its asterisks; only a control character in it, such as the one an escape sequence begins with, is written as its code, so that nothing a model wrote steers the terminal.
+4. Type a message and press Enter. It is delivered as a text from a made-up person, `15550142273`. The API waits 2.5 seconds for another before it answers, so lines typed closer together than that are one question ([below](#what-it-does)). Then a line says that the message was read, the last of them, and that an answer is being written, again every 20 seconds while it is, and then the answer is printed as the API sent it, WhatsApp's marks as they are written, `*bold*` with its asterisks; only a control character in it, such as the one an escape sequence begins with, is written as its code, so that nothing a model wrote steers the terminal.
 
 - `make whatsapp-stand-in args="--from 15550142274"` writes as a second person, who is a second chat, with a conversation of its own.
 - The answers come from the installation's knowledge base where it has one: `make knowledge dir=evals/retrieval/kb/velora` loads Velora Cycles' help pages ([the knowledge base](knowledge-base.md)).
@@ -104,8 +104,9 @@ The access token the dashboard generates is a temporary one, which expires quick
 ## What it does
 
 - **Each chat is a conversation of its own,** and each text in it a question, answered with the earlier ones of the conversation in mind. `/new` starts a new conversation.
+- **Several messages sent in a burst get one answer,** as on Telegram: once the chat has been quiet for 2.5 seconds, 8 seconds after the first message at the most, what was written by then, ten messages at the most, is one question, counted once. So the answer to a message sent alone begins 2.5 seconds after it too, and nothing is shown or marked read during the wait ([ADR 0085](../adr/0085-several-messages-a-chat-sends-in-a-burst-are-answered-as-one.md)).
 - **A question is answered from the installation's knowledge base,** where it has one, as a Telegram chat's is, its model told whom it answers for where `.env` says it ([say whom the bot answers for](telegram.md#say-whom-the-bot-answers-for)). See [the knowledge base](knowledge-base.md).
-- **Every question answered is marked read,** with the typing indicator, again every 20 seconds while its answer is written. A person can't turn that off.
+- **Every question answered is marked read,** by its last message, with the typing indicator, again every 20 seconds while its answer is written; Meta's documentation says that the messages before it are marked read with it. A question whose answer a restart cut short is marked by its first message when it is asked again. A person can't turn that off.
 - **The answer's formatting is written in WhatsApp's own marks,** those its help page documents: `*bold*`, `_italic_`, `~struck~`, a backtick on each side of inline code and three of a code block, `- ` and `1. ` before a list's items, `> ` before a quotation. A heading is a bold line, a table a line a row with its cells between bars, and a link its text with its address after it in parentheses. A part of the answer that can't be written so arrives as the model wrote it, Markdown's asterisks and all, above all a list or another block longer than 3,500 characters ([ADR 0084](../adr/0084-an-answers-markdown-is-written-in-whatsapps-own-marks.md)).
 - **There is no draft and no Stop:** the answer comes whole once it is written, in texts of 4,096 characters at the most.
 - **A request for a person is recognised,** as on Telegram, and answered that nobody can take the chat over ([ADR 0082](../adr/0082-a-chat-that-asks-for-a-person-is-recognised-by-rules-and-told-that-none-can-take-it-over.md)).
@@ -131,6 +132,7 @@ The access token the dashboard generates is a temporary one, which expires quick
 - **an answer Meta accepts and fails later is lost,** with a line in the log, and so is one to a number that isn't on a test number's list of recipients;
 - **an answer after 24 hours without a message from the person:** Meta takes none, as its documentation says;
 - **more than one process at the webhook:** one process answers it, and two behind one address could each make a new chat of the same person's first two messages, one of them lost;
-- pictures, voice notes, groups, reactions, buttons, lists and templates, and several messages taken as one question;
+- pictures, voice notes, groups, reactions, buttons, lists and templates;
+- a message sent while an answer is being written taken as part of that answer's question: it is the next one;
 - a chat linked to an account of the page, and a person who takes a chat over;
 - after a crash between an answer's sending and its settling, the answer may come twice.

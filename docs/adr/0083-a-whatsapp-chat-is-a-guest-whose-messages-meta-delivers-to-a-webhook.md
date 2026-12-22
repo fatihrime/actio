@@ -231,3 +231,12 @@ Unset `WHATSAPP_API_URL`: the client asks Meta, as before. In the code: `whatsap
 
 - Under "Decision", of **Answering**, "the number draws nothing, so a model's words are sent as it wrote them, by the plain texts' rule": its `Replies` is told that it draws, and the longest part it draws, and only a part that can't be written in the marks goes so. That it shows no draft holds.
 - Under "What it leaves", the first item, "the answer's Markdown goes as the model wrote it", and the second revision's last, that it still does: done by ADR 0084, which lists what is left. That no reply was seen on a phone holds still.
+
+### 2026-12-22: several messages sent in a burst are answered as one
+
+**A person's messages sent in a burst are one question, answered once, after the chat has fallen quiet** ([ADR 0085](0085-several-messages-a-chat-sends-in-a-burst-are-answered-as-one.md)), by the code that answers a Telegram chat. The webhook, the client and what is sent back are what this record says.
+
+#### What no longer holds
+
+- Under "What it leaves", of what isn't taken, "a burst of messages answered as one": done by ADR 0085.
+- Under "Decision", of **Answering**, "a read receipt of the message being answered": of the newest of the messages answered as one, with which Meta's documentation says the earlier ones are marked read too, as read on 2026-12-18, not seen.

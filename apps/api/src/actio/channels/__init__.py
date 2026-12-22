@@ -5,8 +5,8 @@ the installation's Telegram bot (ADR 0077), or with its WhatsApp number (ADR 008
 - `inbox`: taking a message in, with the guest account its chat is;
 - `arrivals`: a channel's messages as they arrive, each kept and its chat woken, a new
   chat counted against the new guests' limit, the same for every channel;
-- `replies`: answering a chat's waiting messages, one at a time, as questions put to
-  the models, and what is sent back;
+- `replies`: answering a chat's waiting messages, those sent in a burst as one question
+  put to the models, once the chat has fallen quiet, and what is sent back;
 - `drawing`: an answer's Markdown read, and written as the rich HTML Telegram draws, of
   Actio's own tags alone, or in the marks WhatsApp draws of a text, and cut at its blocks
   into the parts a message takes;

@@ -60,16 +60,17 @@ class ChannelChat(Base):
     created_at: Mapped[datetime]
     person_asked_at: Mapped[datetime | None]
     """When the chat first asked for a person in the assistant's place, as
-    `actio.channels.person` recognises a request: empty until it does, and kept as it was
-    at the next. Nothing reads it yet: the inbox, where a person takes a chat over, will
-    (ADR 0082)."""
+    `actio.channels.person` recognises a request, by when that message was taken in
+    (ADR 0085): empty until it does, and kept as it was at the next. Nothing reads it
+    yet: the inbox, where a person takes a chat over, will (ADR 0082)."""
 
 
 class ChannelMessage(Base):
     """A message a chat sent, kept from when it is taken in until it is answered.
 
-    Its id is also the id of the question's message: a message taken in twice is one
-    row, and one asked already is never asked again (`turns.AlreadyAskedError`)."""
+    Its id is also the id of the question's message, where it is the first of a burst
+    asked as one question (ADR 0085), or alone: a message taken in twice is one row, and
+    one asked already is never asked again (`turns.AlreadyAskedError`)."""
 
     __tablename__ = "channel_messages"
     __table_args__ = (
@@ -94,5 +95,7 @@ class ChannelMessage(Base):
     """What was written, made storable, while the message waits; emptied once it is
     settled."""
     received_at: Mapped[datetime]
+    """When it was taken in: how long its chat has been quiet goes by it."""
     settled_at: Mapped[datetime | None]
-    """When it was answered, or let go of. Empty while it waits."""
+    """When it was answered, or let go of, or became part of the question of a message
+    before it, which holds its text (ADR 0085). Empty while it waits."""

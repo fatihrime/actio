@@ -1,5 +1,6 @@
 """A channel's parts that need no channel: an answer cut into the parts a channel takes,
-and into those it draws, what a turn that ended is answered with, the greeting, the
+and into those it draws, how long a chat is waited for to fall quiet and which of its
+messages are answered as one, what a turn that ended is answered with, the greeting, the
 sentence a request for a person is answered with, the number of an answer's drafts, and
 the inbox, against a real Postgres, with the guest a chat is, the guests' sweep, and when
 a chat asked for a person. The whole of it, through the app and a stand-in for Telegram,
@@ -22,17 +23,24 @@ from actio.channels.inbox import KEPT_FOR, Incoming, TooManyNewError, Waiting
 from actio.channels.models import ChannelChat, ChannelMessage
 from actio.channels.replies import (
     BROKE_OFF,
+    BURST_AT_MOST,
     GREETING,
     GREETING_FOR,
+    HELD_AT_MOST_S,
     NO_PERSON,
     NO_WORDS,
+    PERSON_READ_AT_MOST,
+    QUIET_S,
     START_ANEW,
     STOPPED,
     Replies,
     Words,
+    burst_of,
     cut,
     draft_number,
     greeting,
+    quiet,
+    quiet_left,
     said_of,
     units,
 )
@@ -99,6 +107,122 @@ def test_a_character_outside_the_basic_plane_counts_as_two() -> None:
     assert cut("   \n\t ", 40) == []
 
 
+# --- A burst of messages -----------------------------------------------------------
+
+
+def a_message(text: str | None) -> Waiting:
+    """A message of a chat that waits, taken in at `NOON`."""
+    return Waiting(new_id(), new_id(), CHAT, "1", new_id(), text, NOON)
+
+
+SINCE_NOON = st.timedeltas(min_value=timedelta(minutes=-1), max_value=timedelta(minutes=1))
+
+
+@given(oldest=SINCE_NOON, newest=SINCE_NOON, now=SINCE_NOON)
+@example(oldest=timedelta(0), newest=timedelta(0), now=timedelta(0))
+@example(oldest=timedelta(0), newest=timedelta(seconds=7), now=timedelta(seconds=7))
+@example(oldest=timedelta(0), newest=timedelta(0), now=timedelta(seconds=2.5))
+@example(oldest=timedelta(0), newest=timedelta(seconds=7), now=timedelta(seconds=8))
+@example(oldest=timedelta(0), newest=timedelta(0), now=timedelta(hours=-1))
+def test_a_chat_is_held_back_until_its_newest_message_is_quiet_or_its_oldest_waited_enough(
+    oldest: timedelta, newest: timedelta, now: timedelta
+) -> None:
+    """Never for a negative time, nor for longer than `QUIET_S`, also by a clock that was
+    set back since; never past `HELD_AT_MOST_S` from the oldest message; and for no time
+    exactly where the newest has waited `QUIET_S` or the oldest `HELD_AT_MOST_S`."""
+    left = quiet_left(NOON + oldest, NOON + newest, NOON + now)
+
+    assert 0 <= left <= QUIET_S
+    held_until = oldest + timedelta(seconds=HELD_AT_MOST_S)
+    assert left == 0 or now + timedelta(seconds=left) <= held_until
+    waited_enough = now - newest >= timedelta(seconds=QUIET_S) or now >= held_until
+    assert (left == 0) == waited_enough
+
+
+def test_what_is_left_of_a_chats_wait_by_the_second() -> None:
+    """2.5 s after the newest message, and 8 s after the oldest at the most."""
+
+    def left(newest_s: float, now_s: float) -> float:
+        """With an oldest message of `NOON`."""
+        return quiet_left(NOON, NOON + timedelta(seconds=newest_s), NOON + timedelta(seconds=now_s))
+
+    assert (QUIET_S, HELD_AT_MOST_S, BURST_AT_MOST) == (2.5, 8.0, 10)
+    assert [left(0, 0), left(0, 1), left(1, 1), left(5, 5)] == [2.5, 1.5, 2.5, 2.5]
+    assert [left(6, 6), left(7, 7), left(7, 7.75), left(7, 8)] == [2.0, 1.0, 0.25, 0]
+
+
+async def test_the_wait_for_quiet_ends_when_a_message_arrives_or_its_time_is_over() -> None:
+    """At once where one arrived before it began, and as one does; and, whether none did,
+    once its time is over. Each says which."""
+    arrived = asyncio.Event()
+    assert not await quiet(arrived, 0.01)
+
+    waiting = asyncio.create_task(quiet(arrived, 3_600))
+    await asyncio.sleep(0)
+    assert not waiting.done()
+    arrived.set()
+
+    assert await asyncio.wait_for(waiting, 5)
+    assert await asyncio.wait_for(quiet(arrived, 3_600), 5)
+
+
+MESSAGES: dict[str, list[str | None]] = {
+    "unreadable": [None],
+    "command": ["/start", " /new@velora_bot", "/new give me a human"],
+    "person": ["Can I talk to a human?", "temsilci lütfen"],
+    "question": ["My brakes squeak", "what do I do?", "Can a person of 120 kg ride it?"],
+}
+"""Messages of each of the four kinds one is answered as, a command with a request for a
+person behind it among them."""
+
+KIND_OF = {text: kind for kind, texts in MESSAGES.items() for text in texts}
+
+
+@given(texts=st.lists(st.sampled_from(list(KIND_OF)), max_size=35))
+@example(texts=["what do I do?"] * 21)
+@example(texts=["/start", "/start"])
+def test_the_bursts_of_any_messages_are_each_of_one_kind_and_lose_none(
+    texts: list[str | None],
+) -> None:
+    """Taken one after the other, as a chat's task takes them, they give back every
+    message once, in its order. None mixes two kinds, none is longer than
+    `BURST_AT_MOST`, a command is alone, and none stops where the next message would have
+    been one of it."""
+    waiting = [a_message(text) for text in texts]
+    left, bursts = waiting, []
+    while left:
+        bursts.append(burst_of(left))
+        assert bursts[-1]
+        left = left[len(bursts[-1]) :]
+
+    assert [message for burst in bursts for message in burst] == waiting
+    kinds = [{KIND_OF[message.text] for message in burst} for burst in bursts]
+    for burst, kind in zip(bursts, kinds, strict=True):
+        assert len(kind) == 1
+        assert len(burst) <= (1 if kind == {"command"} else BURST_AT_MOST)
+    for at in range(1, len(bursts)):
+        assert (
+            kinds[at - 1] != kinds[at]
+            or kinds[at] == {"command"}
+            or len(bursts[at - 1]) == BURST_AT_MOST
+        )
+    assert burst_of([]) == []
+
+
+def test_the_rules_for_a_person_are_given_a_messages_first_4096_characters_alone() -> None:
+    """Their time grows with a text's length, and they run in the API's process: a
+    request that begins after that many characters is a question's part, and one before
+    them a request, however long the text after it."""
+    request = "Can I talk to a human?"
+    padding = "My brakes squeak. " * 228
+    early, late = a_message(f"{request} {padding}"), a_message(padding + request)
+    question, asking = a_message("what do I do?"), a_message(request)
+
+    assert PERSON_READ_AT_MOST == 4_096 < len(padding)
+    assert burst_of([early, asking, question]) == [early, asking]
+    assert burst_of([late, question, asking]) == [late, question]
+
+
 # --- An answer drawn, a part a message ----------------------------------------------
 
 
@@ -152,7 +276,7 @@ async def test_an_answer_is_drawn_in_parts_as_long_as_its_channel_was_told_it_dr
     """Two blocks of 9 characters each, 20 with the empty line between them: one part for a
     channel that draws 20, and two, in their order, for one that draws 19; and one that
     draws 8 is sent each as its text."""
-    waiting = Waiting(new_id(), new_id(), CHAT, "1", new_id(), "Name a bike part.")
+    waiting = a_message("Name a bike part.")
     markdown = "A saddle.\n\n- a wheel"
 
     sent = {}
@@ -318,8 +442,7 @@ async def test_a_chats_first_message_makes_a_guest_kept_thirty_days_and_each_mov
     assert first_until == NOON + KEPT_FOR
     assert kept.expires_at == NOON + timedelta(days=40)
     assert await count(db, ChannelChat) == 1
-    waiting = await inbox.next_waiting(db, chat_id)
-    assert waiting is not None
+    waiting, _ = await inbox.waiting_messages(db, chat_id, at_most=10)
     assert (waiting.chat, waiting.user_id, waiting.text) == (CHAT, first.id, "Name a bike part.")
 
 
@@ -330,8 +453,7 @@ async def test_a_message_delivered_twice_is_kept_once_and_its_text_made_storable
     await taken_in(db, incoming("1", "A\x00B"))
 
     assert await count(db, ChannelMessage) == 1
-    waiting = await inbox.next_waiting(db, chat_id)
-    assert waiting is not None
+    [waiting] = await inbox.waiting_messages(db, chat_id, at_most=10)
     assert waiting.text == "A\ufffdB"
 
 
@@ -341,8 +463,7 @@ async def test_a_message_without_text_waits_as_one_that_cant_be_read(
 ) -> None:
     chat_id = await taken_in(db, incoming("1", text))
 
-    waiting = await inbox.next_waiting(db, chat_id)
-    assert waiting is not None
+    [waiting] = await inbox.waiting_messages(db, chat_id, at_most=10)
     assert waiting.text is None
     kind = await db.scalar(select(ChannelMessage.kind))
     assert kind == "unreadable"
@@ -351,18 +472,34 @@ async def test_a_message_without_text_waits_as_one_that_cant_be_read(
 async def test_a_chats_messages_wait_in_the_order_they_came_and_a_settled_one_keeps_no_text(
     db: AsyncSession,
 ) -> None:
+    """As many as are asked for, each with its id on the channel and when it was taken in,
+    and none of another chat's; several settled at once, and no other with them."""
     chat_id = await taken_in(db, incoming("2", "First"))
-    await taken_in(db, incoming("1", "Second"))
-    first = await inbox.next_waiting(db, chat_id)
-    assert first is not None
-    await inbox.settle(db, first.id, now=NOON)
+    await taken_in(db, incoming("1", "Second"), now=NOON + timedelta(seconds=1))
+    other = await taken_in(db, incoming("2", "Another's", chat="5310948227"))
+    await taken_in(db, incoming("3", "Third"), now=NOON + timedelta(seconds=2))
+    first, second = await inbox.waiting_messages(db, chat_id, at_most=2)
+    await inbox.settle(db, [first.id, second.id], now=NOON)
     await db.commit()
-    second = await inbox.next_waiting(db, chat_id)
+    left = await inbox.waiting_messages(db, chat_id, at_most=2)
 
-    assert (first.text, second.text if second else None) == ("First", "Second")
-    settled = await db.scalar(select(ChannelMessage.text).where(ChannelMessage.id == first.id))
-    assert settled is None
-    assert await inbox.waiting_chats(db, channel="telegram", account="7421936508") == [chat_id]
+    assert [(each.message, each.text, each.received_at) for each in (first, second, *left)] == [
+        ("2", "First", NOON),
+        ("1", "Second", NOON + timedelta(seconds=1)),
+        ("3", "Third", NOON + timedelta(seconds=2)),
+    ]
+    settled = await db.execute(
+        select(ChannelMessage.external_id, ChannelMessage.text, ChannelMessage.settled_at)
+        .where(ChannelMessage.chat_id == chat_id)
+        .order_by(ChannelMessage.arrival)
+    )
+    assert [tuple(row) for row in settled] == [
+        ("2", None, NOON),
+        ("1", None, NOON),
+        ("3", "Third", None),
+    ]
+    waiting = await inbox.waiting_chats(db, channel="telegram", account="7421936508")
+    assert waiting == sorted([chat_id, other])
 
 
 async def test_a_new_chat_past_the_new_guests_limit_keeps_nothing(db: AsyncSession) -> None:
