@@ -139,7 +139,7 @@ test("an answer the limit leaves little room for is cut short, and says why", as
     page.getByText(/You’ve used over 75% of your usage limit for this session/),
   ).toBeVisible();
   await expect(page.getByText(/You’ve used over 50%/)).toHaveCount(0);
-  expect(await used(chat, "Session")).toBeGreaterThanOrEqual(75);
+  await expect.poll(() => used(chat, "Session")).toBeGreaterThanOrEqual(75);
 
   await page.reload();
   await expect(
