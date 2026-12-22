@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from actio.api.problems import Problem, request_id_of
 from actio.catalog import Catalog
+from actio.channels.replies import Connected
 from actio.chat.events import TurnEvents
 from actio.chat.readers import TurnReaders
 from actio.chat.running import TurnRunner
@@ -97,6 +98,11 @@ def get_usage_limits(request: Request) -> UsageLimits:
     return usage
 
 
+def get_channels(request: Request) -> Connected:
+    channels: Connected = request.app.state.channels
+    return channels
+
+
 def get_turn_events(request: Request) -> TurnEvents:
     events: TurnEvents = request.app.state.turn_events
     return events
@@ -115,6 +121,9 @@ def get_turn_readers(request: Request) -> TurnReaders:
 Models = Annotated[Catalog, Depends(get_catalog)]
 Tools = Annotated[Toolbox, Depends(get_toolbox)]
 """The chat's tools, which a turn that asks for them offers its model (ADR 0068)."""
+Channels = Annotated[Connected, Depends(get_channels)]
+"""The installation's channels that run in this process, for a route of the inbox to send
+to a chat by hand (ADR 0087)."""
 Events = Annotated[TurnEvents, Depends(get_turn_events)]
 """What running turns stream, to append to and to follow."""
 Runner = Annotated[TurnRunner, Depends(get_turn_runner)]

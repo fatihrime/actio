@@ -1,5 +1,6 @@
-"""The tables behind the channels: a chat on a channel, each message it sent, and what it
-wrote that no conversation of its holds."""
+"""The tables behind the channels: a chat on a channel, with who has taken it over; each
+message it sent; and what was written in it that no conversation of its holds, by the
+person or by whoever answered them."""
 
 import uuid
 from datetime import datetime
@@ -23,12 +24,16 @@ from actio.identity.models import User
 
 Channel = Literal["telegram", "whatsapp"]
 Kind = Literal["text", "unreadable"]
+Writer = Literal["person", "staff"]
 
 
 class ChannelChat(Base):
     """A chat on a channel, such as a private chat with the installation's Telegram bot,
     or with its WhatsApp number: a guest account of its own, the conversation its
-    questions go to, and when it first asked for a person.
+    questions go to, when it asked for a person, and since when one has it, and who.
+
+    A chat is taken over while `taken_at` is set, whatever `taken_by` holds: the bot
+    answers nothing in it then (ADR 0087).
 
     It goes with its account, which the guests' sweep deletes once the chat has been
     silent for `inbox.KEPT_FOR`, with its conversations."""
@@ -37,6 +42,9 @@ class ChannelChat(Base):
     __table_args__ = (
         UniqueConstraint("channel", "account", "external_id"),
         CheckConstraint("channel IN ('telegram', 'whatsapp')", name="channel_is_known"),
+        CheckConstraint("taken_by IS NULL OR taken_at IS NOT NULL", name="taken_by_when_taken"),
+        # An account that is deleted is looked for here: the guests' sweep deletes many.
+        Index(None, "taken_by", postgresql_where=text("taken_by IS NOT NULL")),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
@@ -56,14 +64,21 @@ class ChannelChat(Base):
     conversation_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey(Conversation.id, ondelete="SET NULL"), index=True
     )
-    """The conversation its next question goes to. Empty until its first question, and
-    after `/new`."""
+    """The conversation its next question goes to. Empty until its first question, after
+    `/new`, and once whoever took the chat over has handed it back."""
     created_at: Mapped[datetime]
     person_asked_at: Mapped[datetime | None]
     """When the chat first asked for a person in the assistant's place, as
     `actio.channels.person` recognises a request, by when that message was taken in
-    (ADR 0085): empty until it does, and kept as it was at the next (ADR 0082). The inbox
-    lists the chats that have one, the oldest first (`actio.channels.handover`)."""
+    (ADR 0085): empty until it does, kept as it was at the next (ADR 0082), and emptied
+    when the chat is handed back (ADR 0087). The inbox lists the chats that have one, the
+    oldest first (`actio.channels.handover`)."""
+    taken_at: Mapped[datetime | None]
+    """When a person of the installation took the chat over: empty until one does, and
+    again once it is handed back."""
+    taken_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey(User.id, ondelete="SET NULL"))
+    """The account that took it over. Empty where nobody has, and where the account was
+    deleted since: the chat stays taken then, for another to hand back."""
 
 
 class ChannelMessage(Base):
@@ -104,19 +119,35 @@ class ChannelMessage(Base):
 
 class ChannelLine(Base):
     """A line of a chat that is no message of its conversations, kept for whoever reads
-    the chat in the inbox (ADR 0086): what a person wrote to ask for a person in the
-    assistant's place, which no question holds and no model is shown.
+    the chat in the inbox (ADR 0086, ADR 0087), which no question holds and no model is
+    shown: what the person wrote to ask for a person in the assistant's place, what they
+    wrote while the chat was taken over, and what the installation's own people answered
+    them then.
 
     It goes with its chat."""
 
     __tablename__ = "channel_lines"
-    # A chat's lines by when they were written: its first one, and its newest.
-    __table_args__ = (Index(None, "chat_id", "written_at"),)
+    __table_args__ = (
+        CheckConstraint("by IN ('person', 'staff')", name="by_is_known"),
+        CheckConstraint("written_by IS NULL OR by = 'staff'", name="written_by_of_the_staff"),
+        # A chat's lines by when they were written: its first one, and its newest.
+        Index(None, "chat_id", "written_at"),
+        # As `ChannelChat.taken_by`'s, and for its reason.
+        Index(None, "written_by", postgresql_where=text("written_by IS NOT NULL")),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
-    """The id of the message it was, `ChannelMessage.id`: a line kept twice is one row."""
+    """Of a line of the person's, the id of the message it was, `ChannelMessage.id`: a
+    line kept twice is one row. Of one of the staff's, an id of its own."""
     chat_id: Mapped[uuid.UUID] = mapped_column(ForeignKey(ChannelChat.id, ondelete="CASCADE"))
+    by: Mapped[Writer] = mapped_column(String)
+    """Who wrote it: the `person` who writes to the installation, or one of its own
+    people, its `staff`."""
+    written_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey(User.id, ondelete="SET NULL"))
+    """Of a line of the staff's, the account that wrote it: empty once that is deleted,
+    and always of a line of the person's."""
     text: Mapped[str]
-    """What was written, whole, made storable when its message was taken in."""
+    """What was written, whole, made storable where it came in."""
     written_at: Mapped[datetime]
-    """When its message was taken in, `ChannelMessage.received_at`."""
+    """When its message was taken in, `ChannelMessage.received_at`; of a line of the
+    staff's, when it had been sent."""

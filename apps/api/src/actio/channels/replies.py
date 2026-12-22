@@ -23,7 +23,16 @@ it is answered with a sentence of Actio's own, in its language, that nobody can 
 chat over (`NO_PERSON`), and the chat keeps when it first asked, and each request whole,
 as a line of the chat for the inbox to show (`inbox.person_asked`, ADR 0082, ADR 0086).
 None of the three asks a model or is counted against the pace, and the chat's
-next messages are answered as before. A question is counted against
+next messages are answered as before, until a person of the installation takes the chat
+over (`actio.channels.handover`, ADR 0087). While one has it, every text that waits, a
+command and a request for a person among them, is kept as a line of the chat for them,
+and settled, with no answer and no wait for the chat to fall quiet
+(`inbox.keep_if_taken`), which is asked at each read of the chat, and before a question
+that is looked at again is asked (`_asked`): a turn that was begun before ends as it
+would have, and its answer is sent. A message that can't be read is
+answered so, whoever has the chat. What the person answers, and the two sentences that
+tell the chat who does (`TAKEN_OVER`, `HANDED_BACK`), are sent once each, as they are
+(`Replies.say`), by the inbox's routes. A question is counted against
 its guest's pace, as the page's are (`TURNS_USER`), and begun as the page's are, through
 `actio.chat.starting`: the default model, no thinking, no tools, and no title, and
 answered from the installation's knowledge base, where it has one (ADR 0080). Its model
@@ -74,7 +83,7 @@ import logging
 import math
 import re
 import uuid
-from collections.abc import Callable, Coroutine, Iterable, Sequence
+from collections.abc import Callable, Coroutine, Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -198,6 +207,34 @@ NO_PERSON: dict[person.Language, str] = {
 """What a message that asks for a person in the assistant's place is answered with, in
 the language it asked in (`person.asked_for`, ADR 0082): that nobody can take the chat
 over, and that the bot goes on answering. It promises nothing more."""
+
+TAKEN_OVER: dict[person.Language, str] = {
+    "en": (
+        "A person has taken over this chat and answers you from here on. The AI"
+        " assistant doesn't answer until they hand the chat back."
+    ),
+    "tr": (
+        "Bu sohbeti bir kişi devraldı; bundan sonra size o yanıt verecek. Sohbeti geri"
+        " verene kadar yapay zekâ asistanı yanıt vermeyecek."
+    ),
+}
+"""What a chat is told when a person of the installation takes it over, in the language
+it asked for one in (ADR 0087): who answers from here on, and who doesn't."""
+
+HANDED_BACK: dict[person.Language, str] = {
+    "en": (
+        "The person has handed this chat back: the AI assistant answers again from here"
+        " on. It wasn't shown what you and the person wrote, so your next message starts"
+        " a new conversation."
+    ),
+    "tr": (
+        "Kişi bu sohbeti geri verdi: bundan sonra yine yapay zekâ asistanı yanıt verecek."
+        " Asistan, o kişiyle yazdıklarınızı görmedi; bu yüzden bir sonraki mesajınız yeni"
+        " bir konuşma başlatır."
+    ),
+}
+"""What a chat is told when it is handed back, in the language it had asked for a person
+in (ADR 0087): that the AI answers again, and what it doesn't know."""
 
 UNREADABLE = "Only text can be read for now: write your question as a message."
 """What a photo, a voice note, or anything but text is answered with."""
@@ -408,8 +445,9 @@ class Replies:
         self._drawn_at_most = drawn_at_most
         self._shows_drafts = drafts
         self._typing_every_s = typing_every_s
-        self._channel = channel
-        self._account = account
+        self.channel = channel
+        self.account = account
+        """The installation's account on the channel, whose chats these are (`Connected`)."""
         self._answers_for = answers_for
         self._database = database
         self._catalog = catalog
@@ -422,9 +460,9 @@ class Replies:
         self._new_id = new_id
         self._chats: dict[uuid.UUID, asyncio.Task[None]] = {}
         self._arrived: dict[uuid.UUID, asyncio.Event] = {}
-        """For each chat that has a task, whether a message of it was kept since its task
-        last began to read it: set by `wake`, and by `stop`, so that a task that waits
-        for its chat to fall quiet goes on at once."""
+        """For each chat that has a task, whether a message of it was kept, or a person
+        took it over, since its task last began to read it: set by `wake`, and by `stop`,
+        so that a task that waits for its chat to fall quiet goes on at once."""
         self._stopping = False
         self._writing: dict[tuple[str, int], _Writing] = {}
         """The answers being written, by their chat's id on the channel and their draft's
@@ -433,7 +471,8 @@ class Replies:
         """The Stops whose turns are being stopped: kept until each is done."""
 
     def wake(self, chat_id: uuid.UUID) -> None:
-        """A message of the chat waits: answer it, after those before it, or with them. A
+        """A message of the chat waits: answer it, after those before it, or with them;
+        or a person of the installation took the chat over, and what waits is theirs. A
         task of the chat that waits for it to fall quiet reads it again."""
         if self._stopping:
             return
@@ -445,10 +484,18 @@ class Replies:
     async def take_up(self) -> None:
         """Wake every chat that has a message waiting. Raises what Postgres raises."""
         async with self._database() as db:
-            chats = await inbox.waiting_chats(db, channel=self._channel, account=self._account)
+            chats = await inbox.waiting_chats(db, channel=self.channel, account=self.account)
             await db.commit()
         for chat_id in chats:
             self.wake(chat_id)
+
+    async def say(self, chat: str, text: str) -> None:
+        """Send `text` to the chat `chat`, by its id on the channel, as it is and once,
+        for a person of the installation who answers in it, or to tell it who does:
+        neither waited for nor tried again, so that whoever sends it hears at once what
+        became of it, and never cut, so that `PART_AT_MOST` is its caller's to hold.
+        Raises `NotSentError`, as the channel's sender does."""
+        await self._sender.send(chat, text)
 
     def stop(self) -> None:
         """No new turn is begun: the process is stopping. A task that waits for its chat
@@ -495,7 +542,8 @@ class Replies:
 
     async def _chat(self, chat_id: uuid.UUID) -> None:
         """Answer the chat's waiting messages, in their order, a burst at a time
-        (`burst_of`), each once the chat has fallen quiet, until none is left."""
+        (`burst_of`), each once the chat has fallen quiet, until none is left; or, while a
+        person of the installation has the chat, keep its texts for them."""
         pauses = iter(AGAIN_AFTER_S)
         arrived = self._arrived[chat_id]
         try:
@@ -512,6 +560,8 @@ class Replies:
                         if arrived.is_set():
                             continue
                         return
+                    if await self._kept_if_taken(waiting):
+                        continue
                     if await self._more_came(waiting, arrived):
                         continue
                     if not await self._answer(burst_of(waiting)):
@@ -549,12 +599,34 @@ class Replies:
             self._chats.pop(chat_id, None)
             self._arrived.pop(chat_id, None)
 
+    async def _kept_if_taken(self, waiting: Sequence[Waiting]) -> bool:
+        """Whether a person of the installation has the chat, of which `waiting` wait, and
+        the texts that wait first were kept for them as lines of the chat, and settled,
+        with nothing answered (`inbox.keep_if_taken`): the chat is to be read again then.
+        A command and a request for a person are texts as any other. Where a message that
+        can't be read waits first, nothing is asked: it is answered so, whoever has the
+        chat."""
+        texts = list(takewhile(lambda message: message.text is not None, waiting))
+        if not texts:
+            return False
+        async with self._database() as db:
+            kept = await inbox.keep_if_taken(db, texts, now=self._clock())
+            await db.commit()
+        if kept:
+            logger.info(
+                "chat %s: a person has taken it over: %d of its messages kept for them",
+                texts[0].chat_id,
+                len(texts),
+            )
+        return kept
+
     async def _more_came(self, waiting: Sequence[Waiting], arrived: asyncio.Event) -> bool:
         """Wait until the chat, of which `waiting` wait, has fallen quiet: whether `arrived`
-        was set meanwhile, by a message of the chat or by the process's stop, and the chat
-        is to be read again. A wait nothing ended is over: the clock isn't read again for
-        it. There is none where nothing is left of it (`quiet_left`), nor for a command,
-        which is answered alone, nor for as many messages as are answered as one."""
+        was set meanwhile, by a message of the chat, by a take-over of it or by the
+        process's stop, and the chat is to be read again. A wait nothing ended is over: the
+        clock isn't read again for it. There is none where nothing is left of it
+        (`quiet_left`), nor for a command, which is answered alone, nor for as many
+        messages as are answered as one."""
         if len(waiting) >= BURST_AT_MOST or _is_command(waiting[0]):
             return False
         left = quiet_left(waiting[0].received_at, waiting[-1].received_at, self._clock())
@@ -596,7 +668,7 @@ class Replies:
                 await inbox.let_go(db, first.chat_id)
                 await db.commit()
             return [NEW_CONVERSATION]
-        language = _asks_for_a_person(first.text)
+        language = asks_for_a_person(first.text)
         if language is not None:
             # No model, no turn and no pace: the chat keeps when it first asked, which is
             # when the message came, not when it is answered, and what was written, all of
@@ -612,9 +684,16 @@ class Replies:
     async def _asked(self, burst: list[Waiting]) -> list[Said] | None:
         """The answer to the one question the messages of `burst` make, asked now, or from
         its record when the first was asked already: `None` when the process is stopping,
-        or its turn was interrupted by it, and the first message waits."""
+        or its turn was interrupted by it, and the first message waits; and when a person
+        of the installation took the chat over while it was looked at again, and the
+        messages were kept for them, unanswered (`_kept_if_taken`)."""
         for look in range(LOOKS_AT_MOST):
             if self._stopping:
+                return None
+            if look and await self._kept_if_taken(burst):
+                # Taken over since the chat was read, as in the minute a turn of a process
+                # that is gone is waited for: no turn is begun for it now, and what waited
+                # is whoever took the chat's (ADR 0087).
                 return None
             async with self._database() as db:
                 before = await _asked_before(db, burst[0].id)
@@ -663,6 +742,7 @@ class Replies:
         account = Account(first.user_id, is_guest=True, own_plan=None)
         async with self._database() as db:
             question: starting.NewQuestion | starting.AnswerAgain
+            held: uuid.UUID | None = None
             if before is None:
                 held = await inbox.conversation_of(db, first.chat_id)
                 parent = None if held is None else await inbox.follows(db, held)
@@ -724,7 +804,11 @@ class Replies:
                 return None
             try:
                 if before is None:
-                    await inbox.hold_on_to(db, first.chat_id, started.begun.conversation.id)
+                    # Only where the chat still holds what was read above: handed back
+                    # while its question was begun, it keeps none (ADR 0087).
+                    await inbox.hold_on_to(
+                        db, first.chat_id, started.begun.conversation.id, held=held
+                    )
                 if len(burst) > 1:
                     # The question holds their text from now on, and the first message, which
                     # waits until the answer was sent, leads to it by its id.
@@ -942,6 +1026,13 @@ class Replies:
                 return "sent"
 
 
+type Connected = Mapping[tuple[Channel, str], Replies]
+"""The channels that run in this process, each by its name and the installation's account
+on it, as a chat's row names the two: how whoever answers in a chat by hand sends to it
+(`Replies.say`) and has it read again (`Replies.wake`). A chat of a channel that is off,
+or of another account of it, as another bot's, has none."""
+
+
 def quiet_left(oldest: datetime, newest: datetime, now: datetime) -> float:
     """How many seconds more a chat's messages are held back at `now`, the first of them
     taken in at `oldest` and the last at `newest`, for another to be answered with them:
@@ -962,11 +1053,12 @@ def _is_command(message: Waiting) -> bool:
     return message.text is not None and _COMMAND.match(message.text) is not None
 
 
-def _asks_for_a_person(text: str) -> person.Language | None:
+def asks_for_a_person(text: str) -> person.Language | None:
     """The language `text` asks for a person in, by the rules (`person.asked_for`), which
     are given its first `PERSON_READ_AT_MOST` characters alone: `None` where they find no
-    request there. The one place the rules are asked, so that what a message is told to be
-    and what it is answered by never differ."""
+    request there. The one place the rules are asked, so that what a message is told to
+    be, what it is answered by, and the language its chat is told in who answers from
+    then on (`actio.channels.handover`) never differ."""
     return person.asked_for(text[:PERSON_READ_AT_MOST])
 
 
@@ -977,7 +1069,7 @@ def _kind_of(message: Waiting) -> _Kind:
         return "unreadable"
     if _is_command(message):
         return "command"
-    return "question" if _asks_for_a_person(message.text) is None else "person"
+    return "question" if asks_for_a_person(message.text) is None else "person"
 
 
 def burst_of(waiting: Sequence[Waiting]) -> list[Waiting]:

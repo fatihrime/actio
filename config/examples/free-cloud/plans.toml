@@ -126,7 +126,8 @@ cached_input = 25_000
 #                  10 MB, the same on every plan.
 # inbox            whether an account on the plan may open the inbox, true or false: it
 #                  reads every chat of the installation's channels, Telegram and WhatsApp,
-#                  that asked for a person, whoever's it is, and what was said in it. So
+#                  that asked for a person, whoever's it is, and what was said in it, and
+#                  may take one over from the bot, answer in it and hand it back. So
 #                  give it to the people who answer those chats, and on a plan of their
 #                  own where they need nothing else of dev, below. A guest never may,
 #                  whatever its plan says.

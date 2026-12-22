@@ -182,6 +182,10 @@ def create_app(
             )
             if number is not None:
                 stack.push_async_callback(number.ended)  # as the bot's, and for its reason
+            # What the inbox's routes send to a chat through, by the chat's channel and the
+            # installation's account on it: the channels that run here, and no other.
+            answering = [each.replies for each in (bot, number) if each is not None]
+            app.state.channels = {(each.channel, each.account): each for each in answering}
             # The web server tells the application to shut down only after the
             # requests it was answering have ended. The answers being written have to
             # hear it sooner, so that they end while their readers are still there.

@@ -140,8 +140,8 @@ class PlanEntry(BaseModel):
     Left out, or 0: none. Like `api_keys`, leaving it out gives nothing."""
     inbox: bool = Field(default=False, strict=True)
     """Whether an account on the plan may open the inbox, the chats of the installation's
-    channels that asked for a person (ADR 0086). Left out: no. A guest never may, whatever
-    its plan says."""
+    channels that asked for a person, to read them (ADR 0086) and to take one over from
+    the bot (ADR 0087). Left out: no. A guest never may, whatever its plan says."""
 
     @model_validator(mode="after")
     def _lets_a_session_reach_its_limit(self) -> Self:

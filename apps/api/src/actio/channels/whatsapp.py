@@ -725,6 +725,12 @@ class WhatsAppNumber:
         lost. A delivery is taken in one at a time in the process, as Telegram's poll takes
         its updates; no call to Meta is made while it is held."""
 
+    @property
+    def replies(self) -> Replies:
+        """What answers the number's chats, through which whoever takes one over sends to
+        it too (`replies.Connected`)."""
+        return self._replies
+
     def start(self) -> None:
         self._taking_up = asyncio.create_task(self._arrivals.take_up(), name="whatsapp")
 

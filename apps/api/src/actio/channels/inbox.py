@@ -16,8 +16,10 @@ question's turn.
 
 A chat that asks for a person keeps when it first did (`person_asked`, ADR 0082), which
 a later request leaves as it was, and each request whole, as a line of the chat, since no
-question holds its text once it is settled. The inbox reads both
-(`actio.channels.handover`, ADR 0086).
+question holds its text once it is settled. While a person of the installation has taken
+the chat over, every text it writes is kept so, and settled, unanswered
+(`keep_if_taken`, ADR 0087). The inbox reads the mark and the lines, and is where a chat
+is taken over and handed back (`actio.channels.handover`, ADR 0086).
 
 Of the guests' sweep: `take_in` holds the guest's row while it keeps it
 (`sessions.keep_guest`), and the sweep takes its batch `FOR UPDATE SKIP LOCKED` and
@@ -217,10 +219,19 @@ async def conversation_of(db: AsyncSession, chat_id: uuid.UUID) -> uuid.UUID | N
     return found
 
 
-async def hold_on_to(db: AsyncSession, chat_id: uuid.UUID, conversation_id: uuid.UUID) -> None:
-    """The chat's next questions go to `conversation_id`."""
+async def hold_on_to(
+    db: AsyncSession, chat_id: uuid.UUID, conversation_id: uuid.UUID, *, held: uuid.UUID | None
+) -> None:
+    """The chat's next questions go to `conversation_id`, where the chat still holds
+    `held`, the conversation, or none, that was read for the question now begun
+    (`conversation_of`). Where it holds another, the chat was handed back while that
+    question was begun, which let go of its conversation (`handover.hand_back`): it is
+    left with none, so that its next question starts a new one, as the chat was told
+    (ADR 0087)."""
     await db.execute(
-        update(ChannelChat).where(ChannelChat.id == chat_id).values(conversation_id=conversation_id)
+        update(ChannelChat)
+        .where(ChannelChat.id == chat_id, ChannelChat.conversation_id.is_not_distinct_from(held))
+        .values(conversation_id=conversation_id)
     )
 
 
@@ -244,17 +255,52 @@ async def person_asked(db: AsyncSession, requests: Sequence[Waiting]) -> None:
         .where(ChannelChat.id == first.chat_id, ChannelChat.person_asked_at.is_(None))
         .values(person_asked_at=first.received_at)
     )
+    await _keep_as_lines(db, requests)
+
+
+async def keep_if_taken(db: AsyncSession, texts: Sequence[Waiting], *, now: datetime) -> bool:
+    """Where the chat of `texts`, waiting messages of one chat that each hold a text, is
+    taken over by a person of the installation: each kept as a line of the chat, its text
+    whole, for whoever took it, and settled, so that nothing answers it (ADR 0087).
+    Whether it was: `False` where nobody has the chat, or it is gone, and nothing is
+    changed.
+
+    One that was asked already, whose answer never reached the chat, a stop of the process
+    or a channel that was away between, is its question's message, under its own id, in a
+    conversation the chat's lines are read with: it is settled, and kept as no line, where
+    it would stand twice.
+
+    The chat's row is held until the unit of work ends, so that a take-over and a
+    hand-back, each a change of that row, come wholly before this or wholly after it."""
+    taken_at = await db.scalar(
+        select(ChannelChat.taken_at).where(ChannelChat.id == texts[0].chat_id).with_for_update()
+    )
+    if taken_at is None:
+        return False
+    ids = [message.id for message in texts]
+    asked = set(await db.scalars(select(Message.id).where(Message.id.in_(ids))))
+    lines = [message for message in texts if message.id not in asked]
+    if lines:
+        await _keep_as_lines(db, lines)
+    await settle(db, ids, now=now)
+    return True
+
+
+async def _keep_as_lines(db: AsyncSession, texts: Sequence[Waiting]) -> None:
+    """Each of `texts`, messages that hold a text, as a line of its chat, the person's,
+    by when it was taken in: once, however often it is kept."""
     await db.execute(
         insert(ChannelLine)
         .values(
             [
                 {
-                    "id": request.id,
-                    "chat_id": request.chat_id,
-                    "text": request.text,
-                    "written_at": request.received_at,
+                    "id": message.id,
+                    "chat_id": message.chat_id,
+                    "by": "person",
+                    "text": message.text,
+                    "written_at": message.received_at,
                 }
-                for request in requests
+                for message in texts
             ]
         )
         # Answered again, after a crash before it was settled, or a send that failed.

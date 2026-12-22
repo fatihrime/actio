@@ -954,6 +954,80 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/inbox/{chat_id}/take-over": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Take Chat Over
+         * @description Take over a chat that asked for a person, one that nobody has. From now on the AI
+         *     assistant answers nothing in it: what the person writes is kept for the inbox, and you
+         *     answer it with `POST /api/inbox/{chat_id}/lines`, until somebody hands the chat back.
+         *     An answer the assistant was writing just then is still sent.
+         *
+         *     The chat is told, once, in the language it asked in, that a person answers from here
+         *     on. Where that can't be sent the chat is yours all the same, and `told` is false.
+         */
+        post: operations["take_chat_over"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/inbox/{chat_id}/lines": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Answer In Chat
+         * @description Answer in a chat you have taken over: the text is sent to the person, as one
+         *     message, once, and kept as a line of the chat only once its channel has taken it. The
+         *     line is the answer. Asked twice, it is sent twice.
+         */
+        post: operations["answer_in_chat"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/inbox/{chat_id}/hand-back": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Hand Chat Back
+         * @description Hand a chat that was taken over back to the AI assistant, whoever took it over. It
+         *     answers the chat's next messages, in a new conversation: it isn't shown what the
+         *     person and whoever answered them wrote meanwhile. The chat leaves the inbox, and is
+         *     there again once it asks for a person again.
+         *
+         *     The chat is told, once, in the language it had asked in. Where that can't be sent the
+         *     chat is handed back all the same, and `told` is false.
+         */
+        post: operations["hand_chat_back"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -2320,6 +2394,18 @@ export interface components {
              */
             failed_for: ("locked" | "unreadable" | "no_text" | "too_long" | "too_slow" | "error") | null;
         };
+        /**
+         * HandedBack
+         * @description A chat that was handed back to the AI assistant.
+         */
+        HandedBack: {
+            /**
+             * Told
+             * @description Whether the chat could be told that the assistant answers in it again. It is handed
+             *     back either way.
+             */
+            told: boolean;
+        };
         /** Health */
         Health: {
             /**
@@ -2334,8 +2420,9 @@ export interface components {
         Inbox: {
             /**
              * Chats
-             * @description The chats that asked for a person, the one that asked first before the others, 100
-             *     at the most.
+             * @description The chats that asked for a person, taken over or not, the one that asked first
+             *     before the others, 100 at the most. One that was handed back is among them again once
+             *     it asks again.
              */
             chats: components["schemas"]["InboxChat"][];
             /**
@@ -2343,6 +2430,19 @@ export interface components {
              * @description Whether more chats asked than `chats` lists: they asked later than those.
              */
             more: boolean;
+        };
+        /**
+         * InboxAnswer
+         * @description What to answer in a chat you have taken over.
+         */
+        InboxAnswer: {
+            /**
+             * Text
+             * @description What to send, as one message of the chat's channel, as it is written: plain text,
+             *     without the white space at its ends, of 4,096 UTF-16 code units at the most, in which
+             *     an emoji is two or more.
+             */
+            text: string;
         };
         /**
          * InboxChat
@@ -2365,16 +2465,28 @@ export interface components {
             /**
              * Asked At
              * Format: date-time
-             * @description When it first asked for a person. It keeps this time when it asks again.
+             * @description When it first asked for a person, since it was last handed back where it ever was.
+             *     It keeps this time when it asks again.
              */
             asked_at: string;
             /**
              * Request
-             * @description The beginning of what it wrote to ask, 200 characters at the most: of the first
-             *     request that was kept. Empty for a chat that asked before requests were kept, and not
-             *     since.
+             * @description The beginning of what it wrote to ask then, 200 characters at the most. Empty for a
+             *     chat that asked before requests were kept, and not since.
              */
             request: string | null;
+            /**
+             * Taken At
+             * @description When somebody took the chat over, since when the AI assistant answers nothing in
+             *     it. Empty while nobody has it.
+             */
+            taken_at: string | null;
+            /**
+             * Taken By You
+             * @description Whether it was you who took it over: only then can you answer in it. Anyone who may
+             *     open the inbox can hand it back.
+             */
+            taken_by_you: boolean;
         };
         /**
          * InboxChatLines
@@ -2396,14 +2508,15 @@ export interface components {
             /**
              * Asked At
              * Format: date-time
-             * @description When it first asked for a person.
+             * @description When it first asked for a person, as `GET /api/inbox` says it.
              */
             asked_at: string;
             /**
              * Lines
              * @description What was said, the chat's newest 200 lines at the most: its questions, their
-             *     answers and its requests for a person. What the installation itself says in a chat,
-             *     such as the answer to a request for a person, isn't among them.
+             *     answers, its requests for a person, and what it and whoever took it over wrote
+             *     meanwhile. What the installation itself says in a chat, such as the answer to a
+             *     request for a person, isn't among them.
              */
             lines: components["schemas"]["InboxLine"][];
             /**
@@ -2411,6 +2524,16 @@ export interface components {
              * @description Whether the chat has lines before those.
              */
             earlier: boolean;
+            /**
+             * Taken At
+             * @description When somebody took the chat over. Empty while nobody has it.
+             */
+            taken_at: string | null;
+            /**
+             * Taken By You
+             * @description Whether it was you who took it over.
+             */
+            taken_by_you: boolean;
         };
         /**
          * InboxLine
@@ -2420,22 +2543,24 @@ export interface components {
             /**
              * At
              * Format: date-time
-             * @description When it was written, as this installation knows it: a question, and a request for
-             *     a person, when it came in, a question of several messages when the first of them did;
-             *     and an answer when it ended. The lines are in the order of these times.
+             * @description When it was written, as this installation knows it: what the person wrote, when it
+             *     came in, a question of several messages when the first of them did; the assistant's
+             *     answer when it ended; and an answer of the installation's own people when it had been
+             *     sent. The lines are in the order of these times.
              */
             at: string;
             /**
              * By
              * @description `person` for whoever writes to the installation, `assistant` for the model that
-             *     answers.
+             *     answers, and `staff` for one of the installation's own people, who had taken the chat
+             *     over: which of them isn't said.
              * @enum {string}
              */
-            by: "person" | "assistant";
+            by: "person" | "assistant" | "staff";
             /**
              * Text
-             * @description What was written, whole. An answer is in the Markdown its model wrote, without its
-             *     reasoning.
+             * @description What was written, whole. The assistant's answer is in the Markdown its model wrote,
+             *     without its reasoning.
              */
             text: string;
         };
@@ -3893,6 +4018,24 @@ export interface components {
             email: string;
             /** Password */
             password: string;
+        };
+        /**
+         * TakenOver
+         * @description A chat you have taken over.
+         */
+        TakenOver: {
+            /**
+             * Taken At
+             * Format: date-time
+             * @description When you took it over.
+             */
+            taken_at: string;
+            /**
+             * Told
+             * @description Whether the chat could be told that a person answers in it from now on. It is
+             *     yours either way.
+             */
+            told: boolean;
         };
         /**
          * TextPart
@@ -7054,8 +7197,222 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description No chat has this id, or it never asked for a person. */
+            /** @description No chat has this id, or it never asked for a person, or hasn't since it was handed back. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request doesn't have the expected form. `errors` lists what is wrong, and where. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    take_chat_over: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                chat_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TakenOver"];
+                };
+            };
+            /** @description No session, or it has ended. Start one with `POST /api/session/guest`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A guest can't open the inbox, nor an account whose plan doesn't include it. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No chat has this id, or it never asked for a person, or hasn't since it was handed back. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description You have taken this chat over already, or another account has; or its channel isn't connected to this installation now. Nothing is changed. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request doesn't have the expected form. `errors` lists what is wrong, and where. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    answer_in_chat: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                chat_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InboxAnswer"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InboxLine"];
+                };
+            };
+            /** @description No session, or it has ended. Start one with `POST /api/session/guest`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A guest can't open the inbox, nor an account whose plan doesn't include it. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No chat has this id, or it never asked for a person, or hasn't since it was handed back. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Nobody has taken this chat over, or another account has; or its channel isn't connected to this installation now; or the channel refused the message, as Telegram does where the person blocked the bot, and WhatsApp once 24 hours have passed since the person's last message. Nothing is sent or kept. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request doesn't have the expected form. `errors` lists what is wrong, and where. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The message couldn't be sent for now, or the channel said to wait. Nothing is kept: send it again in a moment. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    hand_chat_back: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                chat_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HandedBack"];
+                };
+            };
+            /** @description No session, or it has ended. Start one with `POST /api/session/guest`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A guest can't open the inbox, nor an account whose plan doesn't include it. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No chat has this id, or it never asked for a person, or hasn't since it was handed back. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Nobody has taken this chat over. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -877,9 +877,10 @@ def test_a_whatsapp_chat_comes_with_its_migration_and_going_back_needs_none_left
 
 
 KEEP_A_LINE = (
-    "INSERT INTO channel_lines (id, chat_id, text, written_at)"
-    " SELECT gen_random_uuid(), id, 'Get me a human', now() FROM channel_chats"
+    "INSERT INTO channel_lines (id, chat_id, by, text, written_at)"
+    " SELECT gen_random_uuid(), id, 'person', 'Get me a human', now() FROM channel_chats"
 )
+"""A line of the person's of each chat, as the code keeps one."""
 
 
 def test_the_lines_of_a_chat_come_with_their_migration_and_going_back_keeps_the_chats(
@@ -926,6 +927,137 @@ def test_the_lines_of_a_chat_come_with_their_migration_and_going_back_keeps_the_
         connection.execute(KEEP_A_LINE)
         connection.execute("DELETE FROM channel_chats")
         assert connection.execute(lines).fetchone() == (0,)
+
+
+KEEP_A_LINE_AT_0030 = (
+    "INSERT INTO channel_lines (id, chat_id, text, written_at)"
+    " SELECT gen_random_uuid(), id, 'Get me a human', now() FROM channel_chats"
+)
+"""A line of each chat, which doesn't say who wrote it."""
+
+TAKE_THE_CHATS = "UPDATE channel_chats SET taken_at = now(), taken_by = %s"
+
+ANSWER_THE_CHATS = (
+    "INSERT INTO channel_lines (id, chat_id, by, written_by, text, written_at)"
+    " SELECT gen_random_uuid(), id, %s, %s, 'Good morning', now() FROM channel_chats"
+)
+
+ACCOUNT_ID = "01900000-0000-7000-8000-000000000036"
+
+HAS_THE_CHATS = "SELECT taken_at IS NOT NULL, taken_by::text FROM channel_chats"
+
+WHO_WROTE = "SELECT by, written_by::text FROM channel_lines ORDER BY by"
+
+KEYS_INDEXES = (
+    "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = current_schema()"
+    " AND indexname IN ('ix_channel_chats_taken_by', 'ix_channel_lines_written_by')"
+    " ORDER BY indexname"
+)
+
+
+def test_who_has_a_chat_and_wrote_a_line_come_with_their_migration_and_go_with_it(
+    database_url: str,
+) -> None:
+    """Migration 0031 says who has taken a chat over, and who wrote a line (ADR 0087): the
+    chats there were are nobody's, and the lines there were the person's, which a new line
+    has to say itself. Each check refuses what it is there for, each key names an account
+    that is there and has an index of its own, and an account that is deleted leaves the
+    chat taken, by nobody, and its line the staff's. Going back deletes the staff's line,
+    and keeps the person's, the chat and when it asked; going forward again starts with
+    nobody."""
+    asked = "SELECT count(*) FROM channel_chats WHERE person_asked_at IS NOT NULL"
+    schema.upgrade(database_url)
+    schema.downgrade(database_url, "0030")
+    with psycopg.connect(database_url) as connection:
+        connection.execute(
+            "INSERT INTO users (id, is_guest, created_at, expires_at)"
+            " VALUES (%s, true, now(), now())",
+            (DENIZ_ID,),
+        )
+        connection.execute(
+            "INSERT INTO users (id, is_guest, created_at, email, password_hash)"
+            " VALUES (%s, false, now(), 'emre@example.com', 'a hash')",
+            (ACCOUNT_ID,),
+        )
+        connection.execute(KEEP_A_CHAT, ("telegram", DENIZ_ID))
+        connection.execute("UPDATE channel_chats SET person_asked_at = now()")
+        connection.execute(KEEP_A_LINE_AT_0030)
+        connection.commit()
+        with pytest.raises(psycopg.errors.UndefinedColumn, match="taken_at"):
+            connection.execute(TAKE_THE_CHATS, (ACCOUNT_ID,))
+        connection.rollback()
+
+    schema.upgrade(database_url)
+    with psycopg.connect(database_url) as connection:
+        assert connection.execute(HAS_THE_CHATS).fetchall() == [(False, None)]
+        assert connection.execute(WHO_WROTE).fetchall() == [("person", None)]
+        refused: list[tuple[type[psycopg.Error], str, str, tuple[object, ...]]] = [
+            (
+                psycopg.errors.CheckViolation,
+                "taken_by_when_taken",
+                "UPDATE channel_chats SET taken_by = %s",
+                (ACCOUNT_ID,),
+            ),
+            (psycopg.errors.CheckViolation, "by_is_known", ANSWER_THE_CHATS, ("assistant", None)),
+            (
+                psycopg.errors.CheckViolation,
+                "written_by_of_the_staff",
+                ANSWER_THE_CHATS,
+                ("person", ACCOUNT_ID),
+            ),
+            (psycopg.errors.NotNullViolation, '"by"', KEEP_A_LINE_AT_0030, ()),
+            (psycopg.errors.ForeignKeyViolation, "taken_by", TAKE_THE_CHATS, (TURN_ID,)),
+            (
+                psycopg.errors.ForeignKeyViolation,
+                "written_by",
+                ANSWER_THE_CHATS,
+                ("staff", TURN_ID),
+            ),
+        ]
+        for error, match, statement, given in refused:
+            with pytest.raises(error, match=match):
+                connection.execute(statement, given)
+            connection.rollback()
+        assert connection.execute(KEYS_INDEXES).fetchall() == [
+            (
+                "ix_channel_chats_taken_by",
+                "CREATE INDEX ix_channel_chats_taken_by ON public.channel_chats"
+                " USING btree (taken_by) WHERE (taken_by IS NOT NULL)",
+            ),
+            (
+                "ix_channel_lines_written_by",
+                "CREATE INDEX ix_channel_lines_written_by ON public.channel_lines"
+                " USING btree (written_by) WHERE (written_by IS NOT NULL)",
+            ),
+        ]
+        connection.execute(TAKE_THE_CHATS, (ACCOUNT_ID,))
+        connection.execute(ANSWER_THE_CHATS, ("staff", ACCOUNT_ID))
+        assert connection.execute(HAS_THE_CHATS).fetchall() == [(True, ACCOUNT_ID)]
+        assert connection.execute(WHO_WROTE).fetchall() == [
+            ("person", None),
+            ("staff", ACCOUNT_ID),
+        ]
+        connection.execute("DELETE FROM users WHERE id = %s", (ACCOUNT_ID,))
+        assert connection.execute(HAS_THE_CHATS).fetchall() == [(True, None)]
+        assert connection.execute(WHO_WROTE).fetchall() == [("person", None), ("staff", None)]
+
+    schema.downgrade(database_url, "0030")
+    with psycopg.connect(database_url) as connection:
+        assert connection.execute(asked).fetchone() == (1,)
+        assert connection.execute("SELECT text FROM channel_lines").fetchall() == [
+            ("Get me a human",)
+        ]
+        assert connection.execute(
+            "SELECT count(*) FROM information_schema.columns WHERE table_schema = current_schema()"
+            " AND table_name IN ('channel_chats', 'channel_lines')"
+            " AND column_name IN ('taken_at', 'taken_by', 'by', 'written_by')"
+        ).fetchone() == (0,)
+
+    assert schema.upgrade(database_url) == schema.head()
+    with psycopg.connect(database_url) as connection:
+        assert connection.execute(asked).fetchone() == (1,)
+        assert connection.execute(HAS_THE_CHATS).fetchall() == [(False, None)]
+        assert connection.execute(WHO_WROTE).fetchall() == [("person", None)]
 
 
 ALEMBIC_INI = Path(__file__).resolve().parents[1] / "alembic.ini"

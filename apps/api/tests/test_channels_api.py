@@ -3,7 +3,8 @@ the transport's level (`test_telegram.StandIn`), takes each private message in, 
 it with the models file's default model as a question in the page is, under the same
 limits, shows the answer while it is written, as drafts whose Stop stops it, and sends it
 back, drawn from its Markdown as a rich message, and Actio's own sentences as plain texts;
-answers a request for a person with a sentence of Actio's own, asking no model; and
+answers a request for a person with a sentence of Actio's own, asking no model; answers
+nothing in a chat a person has taken over, and keeps what it writes for them; and
 answers several messages sent in a burst as one, once the chat has fallen quiet. No test
 asks Telegram, and none sleeps through a wait: the channels' pauses are noted, and waited
 out at once, and so are the waits for a chat to fall quiet, but where a test holds them
@@ -21,7 +22,7 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
-from apps.api.tests.test_channels import admitted, lines_kept
+from apps.api.tests.test_channels import admitted, an_account, lines_kept
 from apps.api.tests.test_documents import NOON
 from apps.api.tests.test_search import a_document
 from apps.api.tests.test_telegram import SECRET, TOKEN, StandIn, client_of, refusal
@@ -43,10 +44,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from valkey.asyncio import Valkey
 
 from actio.catalog import Catalog, Embedder
-from actio.channels import arrivals, drawing, inbox, person, replies, telegram
+from actio.channels import arrivals, drawing, handover, inbox, person, replies, telegram
 from actio.channels.models import ChannelChat, ChannelMessage
 from actio.channels.replies import GREETING, NEW_CONVERSATION, UNREADABLE
-from actio.chat import context, starting, turns
+from actio.chat import context, conversations, starting, turns
 from actio.chat.answering import EXPLANATIONS
 from actio.chat.models import Conversation, Message, Turn
 from actio.chat.running import TurnRunner
@@ -759,7 +760,7 @@ async def test_a_second_request_for_a_person_is_answered_again_and_keeps_the_fir
 async def test_after_a_request_for_a_person_the_bot_goes_on_answering_in_the_same_conversation(
     bot: Any, stand_in: StandIn, lineup: Any, db: AsyncSession, clock: Any
 ) -> None:
-    """Nobody can take the chat over yet: the question after the request is asked of the
+    """Nobody has taken the chat over: the question after the request is asked of the
     model, in the conversation of the question before it, with nothing of the request in
     its history; and the mark stays."""
     model = lineup.add("standard", TextDelta("A saddle."), DONE)
@@ -885,6 +886,336 @@ async def test_a_request_for_a_person_is_one_line_with_the_chats_id_of_actios_al
     )
     for said in ("Please connect me with a staff member.", "staff member"):
         assert said not in caplog.text
+
+
+# --- A chat a person has taken over ----------------------------------------------------
+
+
+async def taken_over(db: AsyncSession, now: Any) -> Any:
+    """Ada's chat, which asked for a person, taken over at `now` by an account of the
+    installation's, as the inbox's route leaves it but for its wake. Its id."""
+    chat_id = await db.scalar(select(ChannelChat.id))
+    assert chat_id is not None
+    await handover.take_over(db, chat_id, await an_account(db), now=now)
+    await db.commit()
+    return chat_id
+
+
+async def taken_before(db: AsyncSession, now: Any) -> Any:
+    """Ada's chat as a process that stopped left it: with a conversation, in which it
+    asked for a person at `now` and was told that none could take it over, and taken over
+    since. Its id."""
+    chat_id = await inbox.take_in(
+        db,
+        inbox.Incoming(chat=str(ADA), message="a request", text="Get me a human"),
+        channel="telegram",
+        account=TOKEN.partition(":")[0],
+        now=now,
+        new_id=new_id,
+        admits=admitted,
+    )
+    requests = await inbox.waiting_messages(db, chat_id, at_most=1)
+    await inbox.person_asked(db, requests)
+    await inbox.settle(db, [requests[0].id], now=now)
+    conversation = await conversations.create(db, new_id(), user_id=requests[0].user_id, now=now)
+    await inbox.hold_on_to(db, chat_id, conversation.id, held=None)
+    await db.commit()
+    return await taken_over(db, now)
+
+
+def kept_for_a_person(caplog: pytest.LogCaptureFixture) -> list[tuple[int, str]]:
+    """The lines that say how many messages of a taken chat were kept, each with its
+    level."""
+    return [
+        (record.levelno, record.getMessage())
+        for record in caplog.records
+        if record.name == replies.__name__ and "taken it over" in record.getMessage()
+    ]
+
+
+@pytest.mark.parametrize(
+    ("said", "counts"),
+    [
+        (("My brakes squeak",), [1]),
+        (("/start",), [1]),
+        (("/new",), [1]),
+        (("temsilci lütfen",), [1]),
+        (("Are you there?", "/new", "Can I speak to somebody?", "My brakes squeak"), [4]),
+        (tuple(f"Question {n}" for n in range(12)), [10, 2]),
+    ],
+    ids=["a question", "a start", "a new", "a request for a person", "several", "twelve"],
+)
+async def test_what_a_taken_chat_writes_is_kept_for_whoever_took_it_and_never_answered(
+    bot: Any,
+    stand_in: StandIn,
+    lineup: Any,
+    db: AsyncSession,
+    clock: Any,
+    quiets: list[float],
+    caplog: pytest.LogCaptureFixture,
+    said: tuple[str, ...],
+    counts: list[int],
+) -> None:
+    """A question, a command and a request for a person alike (ADR 0087): each a line of
+    the chat, by when it came in, and settled, its text emptied. No model is asked, no
+    turn begun, nothing sent or shown, and the chat isn't waited for to fall quiet; when
+    it asked, and the conversation it is in, stay as they were. One line at `info` for
+    each read of the chat, with a count, and no text in any."""
+    model = lineup.add("standard", TextDelta("Never."), DONE)
+    chat_id = await taken_before(db, clock.now)
+    asked = select(ChannelChat.person_asked_at, ChannelChat.conversation_id)
+    before = (await db.execute(asked)).one()
+    [request] = await lines_kept(db)
+    clock.advance(minutes=1)
+    await kept_before(db, clock.now, *said)
+    await bot()
+
+    await settled(db)
+    await until(lambda: len(kept_for_a_person(caplog)) == len(counts))
+
+    _, *ids = await message_ids(db)
+    written = [(message, chat_id, each, clock.now) for message, each in zip(ids, said, strict=True)]
+    assert await lines_kept(db) == [request, *sorted(written)]
+    assert await texts_kept(db) == [None] * (len(said) + 1)
+    assert model.requests == []
+    assert [await rows(db, table) for table in (Turn, Message, UsageEntry)] == [0, 0, 0]
+    assert stand_in.messages(ADA, drafts=True) == []
+    assert stand_in.calls("sendChatAction") == 0
+    assert quiets == []
+    assert (await db.execute(asked)).one() == before
+    assert kept_for_a_person(caplog) == [
+        (
+            logging.INFO,
+            f"chat {chat_id}: a person has taken it over: {count} of its messages kept for them",
+        )
+        for count in counts
+    ]
+    for each in said:
+        assert each not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "said",
+    [("This is it", None, "Can you see it?"), (None, "This is it", "Can you see it?")],
+    ids=["between two texts", "before them"],
+)
+async def test_a_photo_in_a_taken_chat_is_answered_so_and_the_texts_around_it_are_kept(
+    bot: Any,
+    stand_in: StandIn,
+    lineup: Any,
+    db: AsyncSession,
+    clock: Any,
+    said: tuple[str | None, ...],
+) -> None:
+    """Whoever has the chat, only text can be read, and nobody in the inbox could see the
+    photo: it is answered as ever, and is no line."""
+    model = lineup.add("standard", TextDelta("Never."), DONE)
+    await taken_before(db, clock.now)
+    clock.advance(minutes=1)
+    await kept_before(db, clock.now, *said)
+    await bot()
+
+    await settled(db)
+
+    assert stand_in.messages(ADA, drafts=True) == [("text", UNREADABLE)]
+    assert {line for _, _, line, _ in await lines_kept(db)} == {
+        "Get me a human",
+        "This is it",
+        "Can you see it?",
+    }
+    assert model.requests == []
+
+
+async def test_what_a_taken_chat_writes_is_counted_against_no_pace(
+    bot: Any, stand_in: StandIn, lineup: Any, db: AsyncSession, clock: Any, with_bot: Settings
+) -> None:
+    """One question an hour, and the chat wrote two while a person had it: the one after
+    the hand-back is the first that counts, and is answered."""
+    lineup.add("standard", TextDelta("A saddle."), DONE)
+    await bot(settings=with_bot.model_copy(update={"limit_turns_per_user": Rate.parse("1/hour")}))
+    await sent_in_a_burst(stand_in, "Get me a human")
+    await settled(db)
+    chat_id = await taken_over(db, clock.now)
+    for said in ("My brakes squeak", "And the chain?"):
+        await sent_in_a_burst(stand_in, said)
+        await settled(db)
+    await handover.hand_back(db, chat_id)
+    await db.commit()
+
+    stand_in.message(ADA, "Name a bike part.")
+    await until(lambda: len(stand_in.messages(ADA)) == 2)
+
+    assert stand_in.messages(ADA) == [
+        ("text", replies.NO_PERSON["en"]),
+        ("html", "<p>A saddle.</p>"),
+    ]
+
+
+async def test_an_answer_being_written_as_its_chat_is_taken_over_is_sent_and_no_other_is_begun(
+    bot: Any, stand_in: StandIn, lineup: Any, db: AsyncSession, clock: Any
+) -> None:
+    """The turn ends as it would have. What the chat wrote meanwhile is read once it has,
+    and is whoever took the chat's."""
+    model = ByQuestion()
+    lineup.offer("standard", model)
+    await bot()
+    await sent_in_a_burst(stand_in, "Get me a human")
+    await settled(db)
+    stand_in.message(ADA, "hold on to this")
+    await until(lambda: len(model.requests) == 1)
+    await taken_over(db, clock.now)
+    clock.advance(seconds=1)
+    await sent_in_a_burst(stand_in, "And then?")
+    model.go.set()
+
+    await until(lambda: len(stand_in.drawn(ADA)) == 1)
+    await settled(db)
+
+    assert stand_in.messages(ADA) == [
+        ("text", replies.NO_PERSON["en"]),
+        ("html", "<p>Echo: hold on to this</p>"),
+    ]
+    assert len(model.requests) == 1
+    assert await statuses(db) == ["completed"]
+    assert [line for _, _, line, _ in await lines_kept(db)] == ["Get me a human", "And then?"]
+
+
+async def test_a_chat_taken_over_while_a_turn_its_process_left_is_waited_for_is_asked_no_more(
+    open_app: Any,
+    with_bot: Settings,
+    stand_in: StandIn,
+    lineup: Any,
+    db: AsyncSession,
+    clock: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A turn its process left `running` is waited for until it may be given up on, a
+    minute in which the chat is taken over, after it was read as nobody's: the question is
+    asked no second time, and nothing is sent. It is settled, and kept as no line, since
+    its conversation holds it."""
+    hold = asyncio.Event()
+    model = lineup.add("standard", TextDelta("A sad"), hold, TextDelta("dle."), DONE)
+    async with open_app(with_bot, catalog=lineup.catalog(), telegram=client_of(stand_in)):
+        await sent_in_a_burst(stand_in, "Get me a human")
+        await settled(db)
+        stand_in.message(ADA, "Name a bike part.")
+        await asyncio.wait_for(model.waiting.wait(), PATIENCE_S)
+    # As a process that was killed leaves it: still running, and silent since.
+    await db.execute(
+        update(Turn).values(
+            status="running",
+            finished_at=None,
+            answer_id=None,
+            alive_at=clock.now - turns.STALE_AFTER,
+        )
+    )
+    await db.commit()
+    hold.set()
+    waited_for, taken = asyncio.Event(), asyncio.Event()
+
+    async def held_while_taken(seconds: float) -> None:
+        if seconds == turns.STALE_AFTER.total_seconds():
+            waited_for.set()
+            await taken.wait()
+        await asyncio.sleep(0)
+
+    monkeypatch.setattr(replies, "pause", held_while_taken)
+
+    async with open_app(with_bot, catalog=lineup.catalog(), telegram=client_of(stand_in)):
+        await asyncio.wait_for(waited_for.wait(), PATIENCE_S)
+        await taken_over(db, clock.now)
+        taken.set()
+        await settled(db)
+
+    assert len(model.requests) == 1
+    assert stand_in.messages(ADA) == [("text", replies.NO_PERSON["en"])]
+    assert await statuses(db) == ["interrupted"]
+    assert [line for _, _, line, _ in await lines_kept(db)] == ["Get me a human"]
+
+
+async def test_a_chat_handed_back_while_its_question_is_begun_holds_on_to_no_conversation(
+    bot: Any,
+    stand_in: StandIn,
+    lineup: Any,
+    db: AsyncSession,
+    clock: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A question is begun in the conversation its chat held when it was read. Taken over
+    and handed back before that question is kept, the chat was told that its next message
+    starts a new conversation: the question is answered where it was begun, and the chat
+    doesn't hold on to that conversation again."""
+    model = lineup.add("standard", TextDelta("A saddle."), DONE)
+    await bot()
+    stand_in.message(ADA, "Name a bike part.")
+    await until(lambda: len(stand_in.drawn(ADA)) == 1)
+    await sent_in_a_burst(stand_in, "Get me a human")
+    await settled(db)
+    holding_on = inbox.hold_on_to
+    handed_back: list[Any] = []
+
+    async def handed_back_first(*args: Any, **kwargs: Any) -> None:
+        if not handed_back:
+            handed_back.append(await taken_over(db, clock.now))
+            await handover.hand_back(db, handed_back[0])
+            await db.commit()
+        await holding_on(*args, **kwargs)
+
+    monkeypatch.setattr(inbox, "hold_on_to", handed_back_first)
+
+    stand_in.message(ADA, "And another?")
+    await until(lambda: len(stand_in.drawn(ADA)) == 2)
+    await settled(db)
+    stand_in.message(ADA, "And a third?")
+    await until(lambda: len(stand_in.drawn(ADA)) == 3)
+    await settled(db)
+
+    assert len(handed_back) == 1
+    assert [history(request)[-1] for request in model.requests[:2]] == [
+        Asked("Name a bike part."),
+        Asked("And another?"),
+    ]
+    assert len(history(model.requests[1])) == 3
+    assert history(model.requests[2]) == [Asked("And a third?")]
+    assert await rows(db, Conversation) == 2
+
+
+async def test_once_handed_back_the_bot_answers_in_a_new_conversation_and_a_request_marks_anew(
+    bot: Any, stand_in: StandIn, lineup: Any, db: AsyncSession, clock: Any
+) -> None:
+    """The next question's model is shown nothing of the conversation before, nor of what
+    was written while a person had the chat; and the chat, which has asked for nobody since,
+    asks again, is told in that request's language that none can take it over, and is
+    marked with that request's time."""
+    model = lineup.add("standard", TextDelta("A saddle."), DONE)
+    await bot()
+    stand_in.message(ADA, "Name a bike part.")
+    await until(lambda: len(stand_in.drawn(ADA)) == 1)
+    await sent_in_a_burst(stand_in, "Get me a human")
+    await settled(db)
+    chat_id = await taken_over(db, clock.now)
+    await sent_in_a_burst(stand_in, "Are you there?")
+    await settled(db)
+    await handover.hand_back(db, chat_id)
+    await db.commit()
+
+    clock.advance(hours=1)
+    stand_in.message(ADA, "And another?")
+    await until(lambda: len(stand_in.drawn(ADA)) == 2)
+    await settled(db)
+
+    assert [history(request) for request in model.requests] == [
+        [Asked("Name a bike part.")],
+        [Asked("And another?")],
+    ]
+    assert await rows(db, Conversation) == 2
+    assert await persons_asked_at(db) == [None]
+    clock.advance(hours=1)
+    stand_in.message(ADA, "temsilci lütfen")
+    await until(lambda: len(stand_in.sent(ADA)) == 2)
+    await settled(db)
+    assert stand_in.texts(ADA) == [replies.NO_PERSON["en"], replies.NO_PERSON["tr"]]
+    assert await persons_asked_at(db) == [clock.now]
 
 
 # --- Refusals and failures --------------------------------------------------------

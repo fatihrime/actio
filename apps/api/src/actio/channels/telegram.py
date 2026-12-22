@@ -443,6 +443,12 @@ class TelegramBot:
         )
         self._polling: asyncio.Task[None] | None = None
 
+    @property
+    def replies(self) -> Replies:
+        """What answers the bot's chats, through which whoever takes one over sends to it
+        too (`replies.Connected`)."""
+        return self._replies
+
     def start(self) -> None:
         self._polling = asyncio.create_task(self._poll(), name="telegram")
 

@@ -3,7 +3,7 @@ and into those it draws, how long a chat is waited for to fall quiet and which o
 messages are answered as one, what a turn that ended is answered with, the greeting, the
 sentence a request for a person is answered with, the number of an answer's drafts, and
 the inbox, against a real Postgres, with the guest a chat is, the guests' sweep, and what
-is kept of a chat that asked for a person. The whole of it, through the app and a stand-in
+is kept of a chat that asked for a person, and of one that a person has taken over. The whole of it, through the app and a stand-in
 for Telegram, is in `test_channels_api.py`, and what the inbox's routes read of it in
 `test_handover.py`."""
 
@@ -19,7 +19,7 @@ from hypothesis import strategies as st
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from actio.channels import inbox
+from actio.channels import handover, inbox
 from actio.channels.inbox import KEPT_FOR, Incoming, TooManyNewError, Waiting
 from actio.channels.models import ChannelChat, ChannelLine, ChannelMessage
 from actio.channels.replies import (
@@ -27,6 +27,7 @@ from actio.channels.replies import (
     BURST_AT_MOST,
     GREETING,
     GREETING_FOR,
+    HANDED_BACK,
     HELD_AT_MOST_S,
     NO_PERSON,
     NO_WORDS,
@@ -34,6 +35,7 @@ from actio.channels.replies import (
     QUIET_S,
     START_ANEW,
     STOPPED,
+    TAKEN_OVER,
     Replies,
     Words,
     burst_of,
@@ -369,6 +371,34 @@ def test_a_request_for_a_person_is_answered_that_none_can_take_the_chat_over() -
     }
 
 
+def test_a_chat_taken_over_or_handed_back_is_told_who_answers_it_and_who_doesnt() -> None:
+    """In the language it asked for a person in, to the character (ADR 0087): at the
+    take-over that a person answers from here on, and not the AI; and at the hand-back that
+    the AI does again, and what it wasn't shown."""
+    assert TAKEN_OVER == {
+        "en": (
+            "A person has taken over this chat and answers you from here on. The AI"
+            " assistant doesn't answer until they hand the chat back."
+        ),
+        "tr": (
+            "Bu sohbeti bir kişi devraldı; bundan sonra size o yanıt verecek. Sohbeti geri"
+            " verene kadar yapay zekâ asistanı yanıt vermeyecek."
+        ),
+    }
+    assert HANDED_BACK == {
+        "en": (
+            "The person has handed this chat back: the AI assistant answers again from here"
+            " on. It wasn't shown what you and the person wrote, so your next message starts"
+            " a new conversation."
+        ),
+        "tr": (
+            "Kişi bu sohbeti geri verdi: bundan sonra yine yapay zekâ asistanı yanıt verecek."
+            " Asistan, o kişiyle yazdıklarınızı görmedi; bu yüzden bir sonraki mesajınız yeni"
+            " bir konuşma başlatır."
+        ),
+    }
+
+
 @given(message_id=st.uuids())
 @example(message_id=uuid.UUID(int=0))
 @example(message_id=uuid.UUID(int=2**53 - 1))
@@ -610,6 +640,187 @@ async def test_a_request_for_a_person_answered_again_is_one_line_still(db: Async
     assert await person_asked_at(db, chat_id) == NOON
 
 
+# --- What a chat writes while a person has it -----------------------------------------
+
+
+async def an_account(db: AsyncSession, email: str = "emre@example.com") -> uuid.UUID:
+    """A lasting account, as one of the people who answer the chats has. Committed. Its
+    id."""
+    account = User(
+        id=new_id(), is_guest=False, created_at=NOON, email=email, password_hash="a hash"
+    )
+    db.add(account)
+    await db.commit()
+    return account.id
+
+
+async def a_chat_that_asked(db: AsyncSession) -> uuid.UUID:
+    """A chat whose one message, "1", asked for a person, and was answered so. Its id."""
+    chat_id = await taken_in(db, incoming("1", "Get me a human"))
+    await asked_for_a_person(db, chat_id)
+    return chat_id
+
+
+async def test_a_taken_chats_texts_are_kept_as_lines_and_settled_and_anothers_are_not(
+    db: AsyncSession,
+) -> None:
+    """Whole, past what the rules for a person are given of one, under their messages' ids
+    and by when each came in; settled, they hold no text. A chat nobody has, and one that
+    was handed back, is left as it was."""
+    long = "My brakes squeak. " * 300
+    assert len(long) > PERSON_READ_AT_MOST
+    chat_id = await a_chat_that_asked(db)
+    await handover.take_over(db, chat_id, await an_account(db), now=NOON)
+    await taken_in(db, incoming("2", long), now=NOON + timedelta(minutes=1))
+    await taken_in(db, incoming("3", "/new"), now=NOON + timedelta(minutes=2))
+    other = await taken_in(db, incoming("1", "Another's", chat="5310948227"))
+    texts = await inbox.waiting_messages(db, chat_id, at_most=10)
+    others = await inbox.waiting_messages(db, other, at_most=10)
+    [request] = await lines_kept(db)
+
+    kept = await inbox.keep_if_taken(db, texts, now=NOON + timedelta(minutes=3))
+    kept_of_the_other = await inbox.keep_if_taken(db, others, now=NOON)
+    await db.commit()
+
+    assert (kept, kept_of_the_other) == (True, False)
+    assert await lines_kept(db) == [
+        request,
+        (texts[0].id, chat_id, long, NOON + timedelta(minutes=1)),
+        (texts[1].id, chat_id, "/new", NOON + timedelta(minutes=2)),
+    ]
+    assert await inbox.waiting_messages(db, chat_id, at_most=10) == []
+    held = await db.scalars(select(ChannelMessage.text).where(ChannelMessage.chat_id == chat_id))
+    assert held.all() == [None, None, None]
+    assert await inbox.waiting_messages(db, other, at_most=10) == others
+
+    await handover.hand_back(db, chat_id)
+    await taken_in(db, incoming("4", "And the chain?"))
+    texts = await inbox.waiting_messages(db, chat_id, at_most=10)
+    assert not await inbox.keep_if_taken(db, texts, now=NOON)
+    assert await inbox.waiting_messages(db, chat_id, at_most=10) == texts
+    assert len(await lines_kept(db)) == 3
+
+
+async def test_a_message_kept_as_a_line_already_is_settled_and_is_one_line_still(
+    db: AsyncSession,
+) -> None:
+    """A request whose process died between keeping it and settling it, in a chat that was
+    taken over since."""
+    chat_id = await taken_in(db, incoming("1", "I need a real person"))
+    [request] = await inbox.waiting_messages(db, chat_id, at_most=10)
+    await inbox.person_asked(db, [request])
+    await handover.take_over(db, chat_id, await an_account(db), now=NOON)
+    await db.commit()
+
+    assert await inbox.keep_if_taken(db, [request], now=NOON)
+    await db.commit()
+
+    assert await lines_kept(db) == [(request.id, chat_id, "I need a real person", NOON)]
+    assert await inbox.waiting_messages(db, chat_id, at_most=10) == []
+
+
+@pytest.mark.parametrize("behind", [True, False], ids=["with one behind it", "alone"])
+async def test_a_taken_chats_message_that_was_asked_already_is_settled_and_kept_as_no_line(
+    db: AsyncSession, behind: bool
+) -> None:
+    """A question whose answer never reached the chat, its process stopped or its channel
+    away, in a chat that was taken over since: a conversation holds it, under the
+    message's own id, and the chat's lines are read with that. Kept as a line too, it
+    would stand there twice. What waits behind it is kept."""
+    chat_id = await a_chat_that_asked(db)
+    await taken_in(db, incoming("2", "Name a bike part."), now=NOON + timedelta(minutes=1))
+    if behind:
+        await taken_in(db, incoming("3", "And another?"), now=NOON + timedelta(minutes=2))
+    asked, *waiting = await inbox.waiting_messages(db, chat_id, at_most=10)
+    await turns.ask(
+        db,
+        user_id=asked.user_id,
+        conversation_id=new_id(),
+        message_id=asked.id,
+        parent_id=None,
+        parts=[TextPart(text="Name a bike part.")],
+        model="standard",
+        thinking=False,
+        turn_id=new_id(),
+        now=NOON + timedelta(minutes=1),
+    )
+    await handover.take_over(db, chat_id, await an_account(db), now=NOON + timedelta(minutes=3))
+    await db.commit()
+    [request] = await lines_kept(db)
+
+    kept = await inbox.keep_if_taken(db, [asked, *waiting], now=NOON + timedelta(minutes=4))
+    await db.commit()
+
+    assert kept
+    assert await lines_kept(db) == [
+        request,
+        *((each.id, chat_id, "And another?", NOON + timedelta(minutes=2)) for each in waiting),
+    ]
+    assert await inbox.waiting_messages(db, chat_id, at_most=10) == []
+
+
+async def test_a_chat_holds_on_to_a_conversation_only_where_it_still_holds_the_one_read(
+    db: AsyncSession,
+) -> None:
+    """A question is begun on the conversation its chat held when it was read, or on a new
+    one where it held none, and the chat holds on to that once the question is kept. Handed
+    back in between, the chat let go of its conversation and was told that its next message
+    starts a new one: it is left with none."""
+    chat_id = await taken_in(db, incoming("1"))
+    guest = await guest_of(db, chat_id)
+    assert guest is not None
+    first, second = [
+        (await conversations.create(db, new_id(), user_id=guest.id, now=NOON)).id for _ in range(2)
+    ]
+
+    await inbox.hold_on_to(db, chat_id, first, held=None)
+    held_from_none = await inbox.conversation_of(db, chat_id)
+    await inbox.hold_on_to(db, chat_id, second, held=first)
+    held_from_the_first = await inbox.conversation_of(db, chat_id)
+    await inbox.let_go(db, chat_id)  # as a hand-back does, while a question is begun
+    await inbox.hold_on_to(db, chat_id, second, held=second)
+    held_once_let_go = await inbox.conversation_of(db, chat_id)
+
+    assert (held_from_none, held_from_the_first, held_once_let_go) == (first, second, None)
+
+
+@pytest.mark.parametrize("taken", [True, False], ids=["a take-over", "a hand-back"])
+async def test_a_chats_texts_wait_for_a_take_over_or_a_hand_back_under_way_and_go_by_it(
+    migrated: str, taken: bool
+) -> None:
+    """The chat's row is held from the read of who has it to the end of the unit of work:
+    one that is changing hands meanwhile has done so first, and the texts are kept for
+    whoever took the chat, or left to the bot. Read past it, a text that waits as its chat
+    is handed back would be kept for nobody, and one as it is taken over answered."""
+    engine = create_engine(migrated)
+    database = create_session_factory(engine)
+    try:
+        async with database() as db:
+            chat_id = await a_chat_that_asked(db)
+            emre = await an_account(db)
+            if not taken:
+                await handover.take_over(db, chat_id, emre, now=NOON)
+            await taken_in(db, incoming("2", "Are you there?"))
+            texts = await inbox.waiting_messages(db, chat_id, at_most=10)
+            await db.commit()
+        async with database() as changing, database() as keeping, database() as watching:
+            if taken:
+                await handover.take_over(changing, chat_id, emre, now=NOON)
+            else:
+                await handover.hand_back(changing, chat_id)
+            asked = asyncio.create_task(inbox.keep_if_taken(keeping, texts, now=NOON))
+            await until_waiting_for_a_lock(watching, 1)
+            await changing.commit()
+            kept = await asyncio.wait_for(asked, 5)
+            await keeping.commit()
+
+        async with database() as db:
+            waiting = await inbox.waiting_messages(db, chat_id, at_most=10)
+        assert (kept, waiting) == ((True, []) if taken else (False, texts))
+    finally:
+        await engine.dispose()
+
+
 # --- The guest and the guests' sweep ------------------------------------------------
 
 
@@ -626,7 +837,7 @@ async def test_a_silent_chat_is_swept_with_everything_after_thirty_days_and_made
     guest = await guest_of(db, chat_id)
     assert guest is not None
     conversation = await conversations.create(db, new_id(), user_id=guest.id, now=NOON)
-    await inbox.hold_on_to(db, chat_id, conversation.id)
+    await inbox.hold_on_to(db, chat_id, conversation.id, held=None)
     await db.commit()
 
     later = NOON + KEPT_FOR + timedelta(minutes=1)

@@ -93,3 +93,9 @@ On 2026-12-22, on an M1 Pro with 16 GB.
 - **Whether a test goes by which coroutine runs first:** the three files, 238 tests, ran ten times in a row, four of them beside six busy processes, and none failed.
 - **The way back:** with `QUIET_S = 0` and `BURST_AT_MOST = 1`, the two files of app tests as they stood before this record pass, 182 tests, in a copy of the tree.
 - **The checks' own worth:** of 51 mistakes planted in a copy of the tree, one at a time, in the wait and what is left of it, the chat's task, the burst and its kinds, what is settled and when, what is counted, the typing line and the drafts' number, a request for a person, the log's line and what the rules for a person are given, the tests caught 50 at first. The one they let through left a message without a task where it was kept while its chat was read and found empty: a guard that stood before this record, with no test, and has one since.
+
+## Revisions
+
+### 2026-12-22: a chat a person has taken over is not waited for
+
+Since [ADR 0087](0087-a-chat-that-asked-for-a-person-is-taken-over-by-an-account-of-the-inbox-which-answers-in-it-and-hands-it-back.md), a chat's task asks, at each read of the chat's waiting messages and before any wait, whether a person of the installation has taken the chat over. While one has, the texts that wait are no burst: each is kept as a line of the chat and settled at once, whatever its kind, and nothing is answered. A take-over ends the wait as a message does, so that what a chat was waited for is kept for whoever took it. A picture is waited for and answered as before. The rest of this record stands, for a chat nobody has.

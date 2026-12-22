@@ -133,3 +133,7 @@ Since [ADR 0086](0086-the-inbox-reads-the-chats-that-asked-for-a-person-for-an-a
 - **The mended checks see a line of the test itself.** In a scratch copy, one line at a time, each at `debug`: the Telegram client saying the address it asks, which holds the token; the WhatsApp client saying its `Authorization` header; a chat's task saying the chat's id on its channel; and the inbox's reading saying it. Each failed a test, at its teardown.
 
 **What it leaves:** no test holds the fixture `logged` itself. A check written with `caplog.text` after a `yield` again would pass as these did, and reading alone keeps the rule.
+
+### 2026-12-22: a chat may be taken over by a person
+
+Since [ADR 0087](0087-a-chat-that-asked-for-a-person-is-taken-over-by-an-account-of-the-inbox-which-answers-in-it-and-hands-it-back.md), a chat that asked for a person may be taken over by an account of the inbox: until it is handed back, "Answering" above doesn't hold for its texts, which are kept for whoever has it, asked of no model and counted against nothing, and what that person answers is sent through the same client, once. The rest of this record stands.

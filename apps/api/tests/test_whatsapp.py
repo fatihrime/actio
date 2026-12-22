@@ -769,6 +769,7 @@ def test_the_tables_check_names_the_channels_there_are_and_no_other() -> None:
         constraint
         for constraint in ChannelChat.metadata.tables[ChannelChat.__tablename__].constraints
         if isinstance(constraint, CheckConstraint)
+        and constraint.name == "ck_channel_chats_channel_is_known"
     ]
     channels = ", ".join(f"'{channel}'" for channel in get_args(Channel))
 

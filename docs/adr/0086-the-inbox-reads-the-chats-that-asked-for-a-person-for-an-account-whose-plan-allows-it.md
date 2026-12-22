@@ -88,3 +88,16 @@ On 2026-12-22, on an M1 Pro with 16 GB, on a throwaway Postgres 17 as the tests 
 
 - **the list:** 100 chats of the 2,000 that had asked, among 20,000, about one text in a hundred of 2,000,000 characters: 5.1 and 6.9 ms in the middle of the 20, 37 ms the slowest. No index was added for it;
 - **one chat:** its newest 200 lines of 4,000 messages, each answer some 2,000 characters with as many of reasoning, and each question with its row of the chat's messages, which dates it: 27 and 24 ms in the middle, 41 ms the slowest.
+
+## Revisions
+
+### 2026-12-22: a chat is taken over, and a line says who wrote it
+
+Since [ADR 0087](0087-a-chat-that-asked-for-a-person-is-taken-over-by-an-account-of-the-inbox-which-answers-in-it-and-hands-it-back.md), the inbox's second step, the inbox no longer only reads: an account that may open it takes a chat over, answers in it, and any such account hands it back, by three routes more. The plan's one key, `inbox`, gives that too. What no longer holds here:
+
+- **"Every line is a person's today, so no column says who wrote it":** a line says so, `channel_lines.by`, the `person` or the installation's `staff` (migration 0031). Beside the requests, the lines hold what a chat wrote while it was taken over, a question and a command among it, and what it was answered then. Of one moment, a line of the staff's stands after an answer;
+- **"the first 200 characters of its earliest line":** the list shows the chat's first request since it was last handed back, the earliest of the person's lines since the chat's mark, which a hand-back empties and the next request sets anew. An earlier line would be of a request that was dealt with;
+- **"nothing clears it"** and "Nothing takes a chat off the list yet but its end": a hand-back does both;
+- **"nothing is taken over yet" and "two routes",** under "What it leaves": a chat is, and there are five.
+
+Both reads say since when a chat is taken, and whether it is by the account that asks, and never by which other. The rest of this record stands, the bot's sentence that nobody can take a chat over among it, until a later step changes it.

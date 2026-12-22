@@ -46,6 +46,7 @@ from apps.api.tests.test_channels_api import (
     waits,  # noqa: F401 - as `held_quiet`
 )
 from apps.api.tests.test_documents_api import Sent
+from apps.api.tests.test_inbox_api import DESK, sign_up
 from apps.api.tests.test_telegram import TOKEN as TELEGRAM_TOKEN
 from apps.api.tests.test_telegram import StandIn as TelegramStandIn
 from apps.api.tests.test_telegram import client_of as telegram_client_of
@@ -80,7 +81,14 @@ from actio.channels import drawing, inbox, replies, whatsapp
 from actio.channels.arrivals import Arrivals
 from actio.channels.inbox import Incoming
 from actio.channels.models import ChannelChat, ChannelMessage
-from actio.channels.replies import NEW_CONVERSATION, NO_PERSON, UNREADABLE, Replies
+from actio.channels.replies import (
+    HANDED_BACK,
+    NEW_CONVERSATION,
+    NO_PERSON,
+    TAKEN_OVER,
+    UNREADABLE,
+    Replies,
+)
 from actio.channels.whatsapp import (
     BODY_AT_MOST,
     PAUSED_FOR_S,
@@ -1381,6 +1389,49 @@ async def test_a_request_for_a_person_is_answered_that_none_can_take_the_chat_ov
     assert await lines_kept(db) == [
         (message, chat_id, "I want to talk to a human, please.", clock.now)
     ]
+
+
+async def test_a_chat_taken_over_is_told_answered_and_handed_back_by_texts_to_the_phone_number(
+    number: Any, meta: StandIn, quiet: Any, plans_with: Any, db: AsyncSession
+) -> None:
+    """Through the inbox's routes, as a Telegram chat is (ADR 0087), the number's id at Meta
+    being the installation's account there: each sentence and the answer a text, no read
+    receipt for what the chat writes meanwhile, which no model is asked; and a text Meta
+    refuses, the 24 hours since the person's last message over, is said so and kept
+    nowhere."""
+    browser = await number(plans=plans_with(plans=DESK))
+    await sign_up(browser, db, plan="desk")
+    await deliver(browser, delivery(text_message("temsilci lütfen", message_id="wamid.1")))
+    await until(lambda: len(meta.texts(PHONE)) == 1)
+    await settled(db)
+    chat = f"/api/inbox/{await db.scalar(select(ChannelChat.id))}"
+
+    taken = await browser.post(f"{chat}/take-over")
+    await deliver(browser, delivery(text_message("Orada mısınız?", message_id="wamid.2")))
+    await settled(db)
+    answered = await browser.post(f"{chat}/lines", json={"text": "Günaydın, *buradayım*."})
+    meta.fail("text", meta_error(400, 131047))
+    late = await browser.post(f"{chat}/lines", json={"text": "Hâlâ orada mısınız?"})
+    lines = (await browser.get(chat)).json()["lines"]
+    handed = await browser.post(f"{chat}/hand-back")
+
+    assert [each.status_code for each in (taken, answered, late, handed)] == [200, 201, 409, 200]
+    assert (taken.json()["told"], handed.json()["told"]) == (True, True)
+    assert meta.texts() == [
+        NO_PERSON["tr"],
+        TAKEN_OVER["tr"],
+        "Günaydın, *buradayım*.",
+        "Hâlâ orada mısınız?",
+        HANDED_BACK["tr"],
+    ]
+    assert meta.texts(PHONE) == meta.texts()
+    assert {(line["by"], line["text"]) for line in lines} == {
+        ("person", "temsilci lütfen"),
+        ("person", "Orada mısınız?"),
+        ("staff", "Günaydın, *buradayım*."),
+    }
+    assert meta.receipts() == []
+    assert quiet.requests == []
 
 
 async def test_new_starts_a_new_conversation_in_a_whatsapp_chat(
