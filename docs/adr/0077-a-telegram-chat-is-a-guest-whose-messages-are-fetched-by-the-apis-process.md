@@ -113,3 +113,7 @@ Since [ADR 0083](0083-a-whatsapp-chat-is-a-guest-whose-messages-meta-delivers-to
 ### 2026-12-22: several messages sent in a burst are one question
 
 Since [ADR 0085](0085-several-messages-a-chat-sends-in-a-burst-are-answered-as-one.md), a chat's messages are answered a burst at a time, once the chat has fallen quiet, 2.5 seconds after its newest message and 8 after its oldest at the most: questions sent so are one question, with one turn and one answer, counted once against the pace, under the first message's id, and the others are settled in the transaction that begins its turn. So under "Decision" and "Answering" above "one at a time" no longer holds, and "several messages are answered one by one", under "What it leaves", is done there. A command is still answered alone, and at once. The rest of this record stands.
+
+### 2026-12-22: a third table, what a chat wrote to ask for a person
+
+Since [ADR 0086](0086-the-inbox-reads-the-chats-that-asked-for-a-person-for-an-account-whose-plan-allows-it.md), a request for a person is kept whole, as a line of its chat, in a table beside the two of "The tables" above, `channel_lines` (migration 0030), which goes with the chat as they do. An account whose plan includes the inbox reads the chats that asked, and what was said in them. The rest of this record stands.

@@ -1,5 +1,5 @@
 """What routes ask for: a database session, the time, and who is asking, by a session's
-cookie or by an API key."""
+cookie or by an API key, and whether their plan lets them open the inbox."""
 
 import uuid
 from collections.abc import AsyncIterator, Callable
@@ -219,6 +219,52 @@ NO_SESSION: dict[int | str, dict[str, Any]] = {
 }
 """For the description of a route that takes `CurrentPrincipal`: pass it as the route's
 `responses`, or its router's. A test fails when such a route doesn't say so."""
+
+
+# --- Who may open the inbox -----------------------------------------------------------
+
+
+def inbox_allowed(plans: Plans, *, is_guest: bool, own_plan: str | None) -> tuple[Plan, bool]:
+    """The plan of a guest, or of an account on `own_plan` of its own or on none, and
+    whether it may open the inbox on that plan: never a guest, whatever its plan says.
+    Asked at every request, so that a change of plan holds from the next one."""
+    plan = plans.plan_for(is_guest=is_guest, own_plan=own_plan)
+    return plan, plan.inbox and not is_guest
+
+
+NO_INBOX_FOR_A_GUEST = "A guest can't open the inbox. Sign up first, with POST /api/account."
+"""Why a guest can't open the inbox."""
+
+
+async def get_inbox_reader(principal: CurrentPrincipal, usage: Usage) -> Principal:
+    """Who is asking, where their plan lets them open the inbox. Answers 401 when the
+    request has no live session, and 403 for a guest, and for an account whose plan
+    doesn't include the inbox, before anything is read for them."""
+    plan, allowed = inbox_allowed(
+        usage.plans, is_guest=principal.is_guest, own_plan=principal.own_plan
+    )
+    if principal.is_guest:
+        raise Problem(403, NO_INBOX_FOR_A_GUEST)
+    if not allowed:
+        raise Problem(403, no_inbox_on(plan))
+    return principal
+
+
+def no_inbox_on(plan: Plan) -> str:
+    """Why a plan's account can't open the inbox."""
+    return f'Your plan, "{plan.title}", doesn\'t include the inbox.'
+
+
+InboxReader = Annotated[Principal, Depends(get_inbox_reader)]
+"""For a route of the inbox: the session of an account whose plan includes it (ADR 0086)."""
+
+NO_INBOX: dict[int | str, dict[str, Any]] = {
+    403: {
+        "description": "A guest can't open the inbox, nor an account whose plan doesn't include it."
+    }
+}
+"""For the description of a route that takes `InboxReader`: pass it as the route's
+`responses`, or its router's, beside `NO_SESSION`."""
 
 
 # --- Who is asking, by an API key -----------------------------------------------------

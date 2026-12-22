@@ -21,7 +21,7 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
-from apps.api.tests.test_channels import admitted
+from apps.api.tests.test_channels import admitted, lines_kept
 from apps.api.tests.test_documents import NOON
 from apps.api.tests.test_search import a_document
 from apps.api.tests.test_telegram import SECRET, TOKEN, StandIn, client_of, refusal
@@ -685,7 +685,8 @@ async def test_a_request_for_a_person_is_answered_in_its_language_and_asks_no_mo
     plain and with no preview, no draft before it, and the message settled. No model is
     asked, no turn begun, nothing kept of a conversation or in the usage ledger, nothing
     held, and nothing counted against the pace: the one question an hour it allows is the
-    next message's, answered by the model. The chat keeps when it asked."""
+    next message's, answered by the model. The chat keeps when it asked, and what it wrote
+    to ask as a line of its own (ADR 0086), which the message, settled, holds no more."""
     reserved: list[Any] = []
     reserving = UsageLimits.reserve
 
@@ -719,12 +720,18 @@ async def test_a_request_for_a_person_is_answered_in_its_language_and_asks_no_mo
         0,
     ]
     assert await persons_asked_at(db) == [clock.now]
+    [message] = await message_ids(db)
+    line = (message, await db.scalar(select(ChannelChat.id)), asked, clock.now)
+    assert await lines_kept(db) == [line]
+    assert await texts_kept(db) == [None]
 
     stand_in.message(ADA, "Name a bike part.")
     await until(lambda: len(stand_in.drawn(ADA)) == 1)
+    await settled(db)
 
     assert stand_in.htmls(ADA) == ["<p>A saddle.</p>"]
     assert history(model.requests[0]) == [Asked("Name a bike part.")]
+    assert await lines_kept(db) == [line]
 
 
 async def test_a_second_request_for_a_person_is_answered_again_and_keeps_the_first_time(
@@ -806,6 +813,55 @@ async def test_a_message_that_only_mentions_a_person_is_a_question_and_leaves_th
     assert history(model.requests[0]) == [Asked("Can a person of 120 kg ride this bike?")]
     assert stand_in.sent(ADA) == []
     assert await persons_asked_at(db) == [None]
+
+
+async def test_a_question_a_command_and_a_photo_keep_no_line(
+    bot: Any, stand_in: StandIn, lineup: Any, db: AsyncSession
+) -> None:
+    """A question is its conversation's, and the others are nobody's request: also a
+    command that a request follows, and a question that mentions a person."""
+    lineup.add("standard", TextDelta("A saddle."), DONE)
+    await bot()
+    said = (
+        "/start",
+        "Can a person of 120 kg ride this bike?",
+        None,
+        "/new",
+        "Name a bike part.",
+        "/new give me a human",
+    )
+    for each in said:
+        stand_in.message(ADA, each)
+
+    await until(lambda: len(stand_in.messages(ADA)) == len(said))
+    await settled(db)
+
+    assert await rows(db, ChannelMessage) == len(said)
+    assert await lines_kept(db) == []
+
+
+async def test_a_request_kept_by_a_process_that_died_is_answered_and_is_one_line_still(
+    bot: Any, stand_in: StandIn, lineup: Any, db: AsyncSession, clock: Any
+) -> None:
+    """The process kept the request as a line, and died before the message was settled:
+    it waits, and the next start answers it, and keeps it again."""
+    lineup.add("standard", TextDelta("Never."), DONE)
+    asked_at = clock.now
+    await kept_before(db, asked_at, "Get me a human")
+    chat_id = await db.scalar(select(ChannelChat.id))
+    assert chat_id is not None
+    [request] = await inbox.waiting_messages(db, chat_id, at_most=10)
+    await inbox.person_asked(db, [request])
+    await db.commit()
+    clock.advance(minutes=10)
+    await bot()
+
+    await until(lambda: len(stand_in.sent(ADA)) == 1)
+    await settled(db)
+
+    assert stand_in.texts(ADA) == [replies.NO_PERSON["en"]]
+    assert await lines_kept(db) == [(request.id, chat_id, "Get me a human", asked_at)]
+    assert await persons_asked_at(db) == [asked_at]
 
 
 async def test_a_request_for_a_person_is_one_line_with_the_chats_id_of_actios_alone(
@@ -2665,13 +2721,15 @@ async def test_two_requests_for_a_person_are_answered_once_and_the_mark_is_the_f
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """In the first one's language; the chat keeps when the first came, not when it was
-    answered; and the request is said in the log once."""
+    answered, and each of the two as a line, by when it came; and the request is said in
+    the log once."""
     model = lineup.add("standard", TextDelta("Never."), DONE)
     await bot()
     first = clock.now
     stand_in.message(ADA, "I need a real person")
     await until(lambda: len(held_quiet.asked) == 1)
     clock.advance(seconds=1)
+    second = clock.now
     stand_in.message(ADA, "temsilci lütfen")
     await until(lambda: len(held_quiet.asked) == 2)
     clock.advance(seconds=2)
@@ -2682,6 +2740,12 @@ async def test_two_requests_for_a_person_are_answered_once_and_the_mark_is_the_f
 
     assert stand_in.texts(ADA) == [replies.NO_PERSON["en"]]
     assert await persons_asked_at(db) == [first]
+    chat_id = await db.scalar(select(ChannelChat.id))
+    one, other = await message_ids(db)
+    assert await lines_kept(db) == [
+        (one, chat_id, "I need a real person", first),
+        (other, chat_id, "temsilci lütfen", second),
+    ]
     assert model.requests == []
     asked_for = [line for line in said_by(caplog, replies.__name__) if "a person was" in line]
     assert len(asked_for) == 1
@@ -2775,7 +2839,7 @@ async def test_a_burst_whose_one_sentence_cant_be_sent_for_now_waits_whole_with_
     """Every send of the sentence fails, through every pause: no turn was begun, so none
     of the three is settled, each keeps its text, and no line says that they were answered
     as one. The chat's next message has them answered, once, and is a question of its
-    own."""
+    own; and each of the three, looked at twice, is one line of the chat's."""
     requests = ("I need a real person", "Get me a human", "temsilci lütfen")
     model = lineup.add("standard", TextDelta("A saddle."), DONE)
     tries = len(replies.AGAIN_AFTER_S) + 1
@@ -2796,6 +2860,7 @@ async def test_a_burst_whose_one_sentence_cant_be_sent_for_now_waits_whole_with_
     assert stand_in.htmls(ADA) == ["<p>A saddle.</p>"]
     assert [history(request) for request in model.requests] == [[Asked("Name a bike part.")]]
     assert said_as_one(caplog) == [as_one((await message_ids(db))[0], 3)]
+    assert sorted(line[2] for line in await lines_kept(db)) == sorted(requests)
 
 
 async def test_a_request_past_the_characters_the_rules_are_given_is_a_part_of_its_question(

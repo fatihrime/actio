@@ -13,6 +13,7 @@ from collections.abc import (
     AsyncIterator,
     Awaitable,
     Callable,
+    Collection,
     Iterable,
     Iterator,
     Mapping,
@@ -107,6 +108,33 @@ class Clock:
 @pytest.fixture
 def clock() -> Clock:
     return Clock()
+
+
+class Logged(Protocol):
+    def __call__(self, *, but: Collection[str] = ()) -> str: ...
+
+
+@pytest.fixture
+def logged(caplog: pytest.LogCaptureFixture) -> Logged:
+    """Call for every line the test has logged so far, in its set-up, in its call and
+    in its teardown, at every level its loggers let through, as one text, each line with
+    its trace where it has one, but the lines of the loggers named in `but`.
+
+    For a fixture that looks at the log once its test is over, after its `yield`:
+    `caplog.text` and `caplog.records` hold one phase's lines alone, and after a `yield`
+    that phase is the teardown, so a check made of them there sees no line the test
+    itself logged. Such a fixture asks for the lowest level before its `yield`,
+    `caplog.set_level(logging.DEBUG)`, which holds for the phases after it too."""
+
+    def so_far(*, but: Collection[str] = ()) -> str:
+        return "\n".join(
+            caplog.handler.format(record)
+            for when in ("setup", "call", "teardown")
+            for record in caplog.get_records(when)
+            if record.name not in but
+        )
+
+    return so_far
 
 
 def cheap_passwords() -> Passwords:

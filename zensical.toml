@@ -119,6 +119,7 @@ nav = [
     { "0083. A WhatsApp chat is a guest whose messages Meta delivers to a webhook" = "adr/0083-a-whatsapp-chat-is-a-guest-whose-messages-meta-delivers-to-a-webhook.md" },
     { "0084. An answer's Markdown is written in WhatsApp's own marks" = "adr/0084-an-answers-markdown-is-written-in-whatsapps-own-marks.md" },
     { "0085. Several messages a chat sends in a burst are answered as one" = "adr/0085-several-messages-a-chat-sends-in-a-burst-are-answered-as-one.md" },
+    { "0086. The inbox reads the chats that asked for a person, for an account whose plan allows it" = "adr/0086-the-inbox-reads-the-chats-that-asked-for-a-person-for-an-account-whose-plan-allows-it.md" },
     { "Template" = "adr/0000-template.md" },
   ] },
 ]

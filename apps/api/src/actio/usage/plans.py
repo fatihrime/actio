@@ -6,14 +6,16 @@ Both are read from a TOML file, `config/plans.toml`:
 - **plans:** how many credits a session and a week allow, how many answers may be
   written at once, how many API keys an account may have, how many chat completions,
   messages and responses, counted together, one of its keys may ask for in a minute and
-  have under way at once, and how many documents an account may keep. Guests get one
-  plan, and accounts another, unless an account is on one of the others of its own.
+  have under way at once, how many documents an account may keep, and whether it may open
+  the inbox. Guests get one plan, and accounts another, unless an account is on one of
+  the others of its own.
 
 `load` reads and checks the file. A mistake raises `PlansError`, which says where the
 file is and what is wrong in it. Every number of the file is a whole one, taken only as
 TOML wrote it: a string, a number written with a fraction, such as `60.0`, and `true`
-are mistakes. `Plans` is what the rest of Actio asks: which plan an account has, what a
-model costs, and which windows a request has to fit in right now.
+are mistakes. Its one yes or no, `inbox`, is `true` or `false`, and nothing else.
+`Plans` is what the rest of Actio asks: which plan an account has, what a model costs,
+and which windows a request has to fit in right now.
 
 Nothing here counts anything, or reads a clock: the engine in `packages/quota` counts,
 and is told the time.
@@ -106,8 +108,8 @@ class PlanEntry(BaseModel):
     """One `[plans.<name>]` table: how many credits each window allows, how many
     answers may be written at once, how many API keys an account may have, how many
     chat completions, messages and responses, counted together, one of them may ask for
-    in a minute and have under way at once, and how many documents an account may
-    keep."""
+    in a minute and have under way at once, how many documents an account may keep, and
+    whether it may open the inbox."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -136,6 +138,10 @@ class PlanEntry(BaseModel):
     documents: int = Field(default=0, ge=0, le=MAX_DOCUMENTS, strict=True)
     """How many documents an account on the plan, a guest's included, may keep at once.
     Left out, or 0: none. Like `api_keys`, leaving it out gives nothing."""
+    inbox: bool = Field(default=False, strict=True)
+    """Whether an account on the plan may open the inbox, the chats of the installation's
+    channels that asked for a person (ADR 0086). Left out: no. A guest never may, whatever
+    its plan says."""
 
     @model_validator(mode="after")
     def _lets_a_session_reach_its_limit(self) -> Self:
@@ -231,6 +237,8 @@ class Plan:
     documents: int
     """How many documents an account on it, a guest's included, may keep at once. 0:
     none."""
+    inbox: bool
+    """Whether an account on it may open the inbox. A guest never may."""
 
 
 class Plans:
@@ -248,6 +256,7 @@ class Plans:
                 entry.key_requests_a_minute,
                 entry.key_answers_at_once,
                 entry.documents,
+                entry.inbox,
             )
             for name, entry in file.plans.items()
         }

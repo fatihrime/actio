@@ -124,11 +124,18 @@ cached_input = 25_000
 #                  keep at once, from 0 to 100. One more is refused, with the advice to
 #                  delete one first. How large a document may be is the installation's,
 #                  10 MB, the same on every plan.
+# inbox            whether an account on the plan may open the inbox, true or false: it
+#                  reads every chat of the installation's channels, Telegram and WhatsApp,
+#                  that asked for a person, whoever's it is, and what was said in it. So
+#                  give it to the people who answer those chats, and on a plan of their
+#                  own where they need nothing else of dev, below. A guest never may,
+#                  whatever its plan says.
 #
 # Leave session_credits, week_credits, answers_at_once, key_requests_a_minute or
 # key_answers_at_once out and that has no limit: a plan with none of the five limits
-# nothing. api_keys and documents are the other way round: left out, or 0, an account
-# on the plan may have no API key, or no document, at all.
+# nothing. api_keys, documents and inbox are the other way round: left out, 0 or false,
+# an account on the plan may have no API key, or no document, at all, and may not open
+# the inbox.
 
 [plans.guest]
 title = "Guest"
@@ -153,7 +160,8 @@ documents = 20
 #
 # which holds from the account's next question, and keeps what it has used in a
 # session or a week that is still open. This one is for an account that uses much more
-# than a chat does, and the one plan here that lets an account make API keys.
+# than a chat does, and the one plan here that lets an account make API keys and open
+# the inbox.
 [plans.dev]
 title = "Developer"
 session_credits = 1_500_000
@@ -163,3 +171,4 @@ api_keys = 10
 key_requests_a_minute = 60
 key_answers_at_once = 4
 documents = 100
+inbox = true

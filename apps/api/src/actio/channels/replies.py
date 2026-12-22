@@ -20,8 +20,9 @@ A text is a question, but for two commands, `/start`, which is greeted, and `/ne
 lets go of the chat's conversation, and but for a request for a person in the assistant's
 place, in English or in Turkish, as the rules of `actio.channels.person` recognise one:
 it is answered with a sentence of Actio's own, in its language, that nobody can take the
-chat over (`NO_PERSON`), and the chat keeps when it first asked (`inbox.person_asked`,
-ADR 0082). None of the three asks a model or is counted against the pace, and the chat's
+chat over (`NO_PERSON`), and the chat keeps when it first asked, and each request whole,
+as a line of the chat for the inbox to show (`inbox.person_asked`, ADR 0082, ADR 0086).
+None of the three asks a model or is counted against the pace, and the chat's
 next messages are answered as before. A question is counted against
 its guest's pace, as the page's are (`TURNS_USER`), and begun as the page's are, through
 `actio.chat.starting`: the default model, no thinking, no tools, and no title, and
@@ -598,10 +599,11 @@ class Replies:
         language = _asks_for_a_person(first.text)
         if language is not None:
             # No model, no turn and no pace: the chat keeps when it first asked, which is
-            # when the message came, not when it is answered, and its conversation is left
-            # as it was (ADR 0082).
+            # when the message came, not when it is answered, and what was written, all of
+            # the burst being requests, as lines of its own, and its conversation is left
+            # as it was (ADR 0082, ADR 0086).
             async with self._database() as db:
-                await inbox.person_asked(db, first.chat_id, now=first.received_at)
+                await inbox.person_asked(db, burst)
                 await db.commit()
             logger.info("chat %s: a person was asked for", first.chat_id)
             return [NO_PERSON[language]]

@@ -15,7 +15,9 @@ was sent, or, where the question of a message before it holds its text, with tha
 question's turn.
 
 A chat that asks for a person keeps when it first did (`person_asked`, ADR 0082), which
-a later request leaves as it was; nothing reads it yet.
+a later request leaves as it was, and each request whole, as a line of the chat, since no
+question holds its text once it is settled. The inbox reads both
+(`actio.channels.handover`, ADR 0086).
 
 Of the guests' sweep: `take_in` holds the guest's row while it keeps it
 (`sessions.keep_guest`), and the sweep takes its batch `FOR UPDATE SKIP LOCKED` and
@@ -23,7 +25,8 @@ deletes it in the same transaction. A sweep that holds the row first is waited f
 then the guest, and its chat with it, are gone: the chat is made anew, with a new guest.
 One that comes while the row is held skips it, and finds it kept for `KEPT_FOR` after.
 
-These functions change rows but never commit, and take the time as `now`.
+These functions change rows but never commit, and take the time as `now`, or with the
+messages they are given.
 """
 
 import uuid
@@ -35,7 +38,7 @@ from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from actio.channels.models import Channel, ChannelChat, ChannelMessage
+from actio.channels.models import Channel, ChannelChat, ChannelLine, ChannelMessage
 from actio.chat.models import Conversation, Message
 from actio.core.text import in_words, storable
 from actio.identity import sessions
@@ -229,14 +232,33 @@ async def let_go(db: AsyncSession, chat_id: uuid.UUID) -> None:
     )
 
 
-async def person_asked(db: AsyncSession, chat_id: uuid.UUID, *, now: datetime) -> None:
-    """The chat asked for a person, in a message taken in at `now`, which may be a while
-    before it is answered (ADR 0085): kept as the time it first did, so that a later
-    request keeps the first's."""
+async def person_asked(db: AsyncSession, requests: Sequence[Waiting]) -> None:
+    """A chat asked for a person, in each of `requests`, its messages in the order they
+    came in: when the first of them was taken in, which may be a while before it is
+    answered (ADR 0085), is kept as the time the chat first did, unless it has one, so
+    that a later request keeps the first's; and each is kept as a line of the chat, its
+    text whole, once, however often it is answered (ADR 0086)."""
+    first = requests[0]
     await db.execute(
         update(ChannelChat)
-        .where(ChannelChat.id == chat_id, ChannelChat.person_asked_at.is_(None))
-        .values(person_asked_at=now)
+        .where(ChannelChat.id == first.chat_id, ChannelChat.person_asked_at.is_(None))
+        .values(person_asked_at=first.received_at)
+    )
+    await db.execute(
+        insert(ChannelLine)
+        .values(
+            [
+                {
+                    "id": request.id,
+                    "chat_id": request.chat_id,
+                    "text": request.text,
+                    "written_at": request.received_at,
+                }
+                for request in requests
+            ]
+        )
+        # Answered again, after a crash before it was settled, or a send that failed.
+        .on_conflict_do_nothing(index_elements=[ChannelLine.id])
     )
 
 

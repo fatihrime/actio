@@ -2468,6 +2468,122 @@
           }
         }
       }
+    },
+    "/api/inbox": {
+      "get": {
+        "tags": [
+          "inbox"
+        ],
+        "summary": "Get Inbox",
+        "description": "The chats of the installation's channels that asked for a person, the one that\nasked first before the others, for an account whose plan includes the inbox: every\nsuch chat, whoever's it is.",
+        "operationId": "get_inbox",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Inbox"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session, or it has ended. Start one with `POST /api/session/guest`.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A guest can't open the inbox, nor an account whose plan doesn't include it.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/inbox/{chat_id}": {
+      "get": {
+        "tags": [
+          "inbox"
+        ],
+        "summary": "Get Inbox Chat",
+        "description": "What was said in one of the chats that asked for a person, its newest lines, the\nrequest included. Reading it changes nothing in the chat, and tells the chat nothing.",
+        "operationId": "get_inbox_chat",
+        "parameters": [
+          {
+            "name": "chat_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Chat Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InboxChatLines"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session, or it has ended. Start one with `POST /api/session/guest`.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A guest can't open the inbox, nor an account whose plan doesn't include it.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No chat has this id, or it never asked for a person.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request doesn't have the expected form. `errors` lists what is wrong, and where.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -4547,6 +4663,155 @@
           "version"
         ],
         "title": "Health"
+      },
+      "Inbox": {
+        "properties": {
+          "chats": {
+            "items": {
+              "$ref": "#/components/schemas/InboxChat"
+            },
+            "type": "array",
+            "title": "Chats",
+            "description": "The chats that asked for a person, the one that asked first before the others, 100\nat the most."
+          },
+          "more": {
+            "type": "boolean",
+            "title": "More",
+            "description": "Whether more chats asked than `chats` lists: they asked later than those."
+          }
+        },
+        "type": "object",
+        "required": [
+          "chats",
+          "more"
+        ],
+        "title": "Inbox"
+      },
+      "InboxChat": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id",
+            "description": "The chat's id in this installation, which `GET /api/inbox/{chat_id}` reads it by,\nand not its id on its channel."
+          },
+          "channel": {
+            "type": "string",
+            "enum": [
+              "telegram",
+              "whatsapp"
+            ],
+            "title": "Channel",
+            "description": "The service the chat is on: `telegram` or `whatsapp`."
+          },
+          "asked_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Asked At",
+            "description": "When it first asked for a person. It keeps this time when it asks again."
+          },
+          "request": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request",
+            "description": "The beginning of what it wrote to ask, 200 characters at the most: of the first\nrequest that was kept. Empty for a chat that asked before requests were kept, and not\nsince."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "channel",
+          "asked_at",
+          "request"
+        ],
+        "title": "InboxChat",
+        "description": "A chat that asked for a person."
+      },
+      "InboxChatLines": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id",
+            "description": "The chat's id in this installation, as `GET /api/inbox` says it."
+          },
+          "channel": {
+            "type": "string",
+            "enum": [
+              "telegram",
+              "whatsapp"
+            ],
+            "title": "Channel",
+            "description": "The service the chat is on: `telegram` or `whatsapp`."
+          },
+          "asked_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Asked At",
+            "description": "When it first asked for a person."
+          },
+          "lines": {
+            "items": {
+              "$ref": "#/components/schemas/InboxLine"
+            },
+            "type": "array",
+            "title": "Lines",
+            "description": "What was said, the chat's newest 200 lines at the most: its questions, their\nanswers and its requests for a person. What the installation itself says in a chat,\nsuch as the answer to a request for a person, isn't among them."
+          },
+          "earlier": {
+            "type": "boolean",
+            "title": "Earlier",
+            "description": "Whether the chat has lines before those."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "channel",
+          "asked_at",
+          "lines",
+          "earlier"
+        ],
+        "title": "InboxChatLines",
+        "description": "A chat that asked for a person, with what was said in it."
+      },
+      "InboxLine": {
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "At",
+            "description": "When it was written, as this installation knows it: a question, and a request for\na person, when it came in, a question of several messages when the first of them did;\nand an answer when it ended. The lines are in the order of these times."
+          },
+          "by": {
+            "type": "string",
+            "enum": [
+              "person",
+              "assistant"
+            ],
+            "title": "By",
+            "description": "`person` for whoever writes to the installation, `assistant` for the model that\nanswers."
+          },
+          "text": {
+            "type": "string",
+            "title": "Text",
+            "description": "What was written, whole. An answer is in the Markdown its model wrote, without its\nreasoning."
+          }
+        },
+        "type": "object",
+        "required": [
+          "at",
+          "by",
+          "text"
+        ],
+        "title": "InboxLine",
+        "description": "What one side wrote in a chat."
       },
       "KeyAccount": {
         "properties": {

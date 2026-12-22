@@ -16,6 +16,7 @@ from actio.api import (
     gateway,
     health,
     identity,
+    inbox,
     keys,
     metrics,
     problems,
@@ -266,6 +267,7 @@ def create_app(
     app.include_router(documents.router)
     app.include_router(gateway.router)
     app.include_router(whatsapp_routes.router)
+    app.include_router(inbox.router)
     app.include_router(metrics.router)
     return app
 

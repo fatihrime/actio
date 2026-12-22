@@ -2,9 +2,10 @@
 and into those it draws, how long a chat is waited for to fall quiet and which of its
 messages are answered as one, what a turn that ended is answered with, the greeting, the
 sentence a request for a person is answered with, the number of an answer's drafts, and
-the inbox, against a real Postgres, with the guest a chat is, the guests' sweep, and when
-a chat asked for a person. The whole of it, through the app and a stand-in for Telegram,
-is in `test_channels_api.py`."""
+the inbox, against a real Postgres, with the guest a chat is, the guests' sweep, and what
+is kept of a chat that asked for a person. The whole of it, through the app and a stand-in
+for Telegram, is in `test_channels_api.py`, and what the inbox's routes read of it in
+`test_handover.py`."""
 
 import asyncio
 import uuid
@@ -20,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from actio.channels import inbox
 from actio.channels.inbox import KEPT_FOR, Incoming, TooManyNewError, Waiting
-from actio.channels.models import ChannelChat, ChannelMessage
+from actio.channels.models import ChannelChat, ChannelLine, ChannelMessage
 from actio.channels.replies import (
     BROKE_OFF,
     BURST_AT_MOST,
@@ -532,17 +533,81 @@ async def test_a_chat_keeps_when_it_first_asked_for_a_person_and_another_chat_is
 ) -> None:
     """Empty until it asks (ADR 0082); a later request keeps the first's time; another
     chat's row is as it was."""
-    asking = await taken_in(db, incoming("1"))
+    asking = await taken_in(db, incoming("1", "I need a real person"))
     other = await taken_in(db, incoming("1", chat="5310948227"))
     assert await person_asked_at(db, asking) is None
 
-    await inbox.person_asked(db, asking, now=NOON)
-    await db.commit()
-    await inbox.person_asked(db, asking, now=NOON + timedelta(hours=1))
-    await db.commit()
+    await asked_for_a_person(db, asking)
+    assert await person_asked_at(db, asking) == NOON
+    await taken_in(db, incoming("2", "Get me a human"), now=NOON + timedelta(hours=1))
+    await asked_for_a_person(db, asking)
 
     assert await person_asked_at(db, asking) == NOON
     assert await person_asked_at(db, other) is None
+
+
+async def asked_for_a_person(db: AsyncSession, chat_id: uuid.UUID) -> list[Waiting]:
+    """The chat's waiting messages, each a request for a person: kept so, and settled, as
+    a burst of them is once it was answered."""
+    requests = await inbox.waiting_messages(db, chat_id, at_most=BURST_AT_MOST)
+    await inbox.person_asked(db, requests)
+    await inbox.settle(db, [request.id for request in requests], now=requests[-1].received_at)
+    await db.commit()
+    return requests
+
+
+async def lines_kept(db: AsyncSession) -> list[tuple[uuid.UUID, uuid.UUID, str, datetime]]:
+    """Every line kept of a chat: its id, its chat's, its text and when it was written, by
+    the last and then by the id."""
+    found = await db.execute(
+        select(
+            ChannelLine.id, ChannelLine.chat_id, ChannelLine.text, ChannelLine.written_at
+        ).order_by(ChannelLine.written_at, ChannelLine.id)
+    )
+    kept = [(each.id, each.chat_id, each.text, each.written_at) for each in found]
+    await db.commit()
+    return kept
+
+
+async def test_each_request_for_a_person_is_kept_whole_as_a_line_of_its_chat(
+    db: AsyncSession,
+) -> None:
+    """Under its message's id, with its whole text, past what the rules for a person are
+    given of it, and when it was taken in (ADR 0086); the message itself, once settled,
+    holds no text; another chat has no line."""
+    long = "Get me a human. " + "My brakes squeak. " * 300
+    assert len(long) > PERSON_READ_AT_MOST
+    chat_id = await taken_in(db, incoming("1", "I need a real person"))
+    await taken_in(db, incoming("2", long), now=NOON + timedelta(seconds=1))
+    await taken_in(db, incoming("1", chat="5310948227"))
+
+    first, second = await asked_for_a_person(db, chat_id)
+
+    assert await lines_kept(db) == [
+        (first.id, chat_id, "I need a real person", NOON),
+        (second.id, chat_id, long, NOON + timedelta(seconds=1)),
+    ]
+    texts = await db.scalars(select(ChannelMessage.text).where(ChannelMessage.chat_id == chat_id))
+    assert texts.all() == [None, None]
+
+
+async def test_a_request_for_a_person_answered_again_is_one_line_still(db: AsyncSession) -> None:
+    """As after a crash between keeping it and settling it: the message waits still, and
+    is kept again, with one that came since."""
+    chat_id = await taken_in(db, incoming("1", "I need a real person"))
+    [first] = await inbox.waiting_messages(db, chat_id, at_most=10)
+    await inbox.person_asked(db, [first])
+    await db.commit()
+    await taken_in(db, incoming("2", "Get me a human"), now=NOON + timedelta(minutes=5))
+
+    again, second = await asked_for_a_person(db, chat_id)
+
+    assert again == first
+    assert await lines_kept(db) == [
+        (first.id, chat_id, "I need a real person", NOON),
+        (second.id, chat_id, "Get me a human", NOON + timedelta(minutes=5)),
+    ]
+    assert await person_asked_at(db, chat_id) == NOON
 
 
 # --- The guest and the guests' sweep ------------------------------------------------
@@ -551,10 +616,13 @@ async def test_a_chat_keeps_when_it_first_asked_for_a_person_and_another_chat_is
 async def test_a_silent_chat_is_swept_with_everything_after_thirty_days_and_made_anew(
     db: AsyncSession,
 ) -> None:
-    """Its guest, the chat, its messages and its conversation go with the sweep that
-    exists; the chat's next message makes a new chat, with a new guest. A guest whose
-    time is over and that the sweep hasn't taken yet is taken up again."""
-    chat_id = await taken_in(db, incoming("1"))
+    """Its guest, the chat, its messages, the line kept of a request for a person and its
+    conversation go with the sweep that exists; the chat's next message makes a new chat,
+    with a new guest. A guest whose time is over and that the sweep hasn't taken yet is
+    taken up again."""
+    chat_id = await taken_in(db, incoming("1", "I need a real person"))
+    await asked_for_a_person(db, chat_id)
+    assert await count(db, ChannelLine) == 1
     guest = await guest_of(db, chat_id)
     assert guest is not None
     conversation = await conversations.create(db, new_id(), user_id=guest.id, now=NOON)
@@ -570,8 +638,10 @@ async def test_a_silent_chat_is_swept_with_everything_after_thirty_days_and_made
     await db.commit()
     assert swept == (1, 0)
     assert [
-        await count(db, table) for table in (User, ChannelChat, ChannelMessage, Conversation)
+        await count(db, table)
+        for table in (User, ChannelChat, ChannelMessage, ChannelLine, Conversation)
     ] == [
+        0,
         0,
         0,
         0,

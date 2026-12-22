@@ -247,6 +247,12 @@ def test_the_shipped_files_have_a_plan_for_developers_that_no_account_has_by_its
         ("free", 20),
         ("dev", plans.MAX_DOCUMENTS),
     ]
+    # And whose accounts may open the inbox (ADR 0086): that plan's alone.
+    assert [(plan.name, plan.inbox) for plan in map(loaded.named, loaded.names()) if plan] == [
+        ("guest", False),
+        ("free", False),
+        ("dev", True),
+    ]
     limits = [
         (dev.session_credits, accounts.session_credits),
         (dev.week_credits, accounts.week_credits),
@@ -283,6 +289,26 @@ def test_a_file_says_what_models_cost_and_what_each_plan_allows(tmp_path: Path) 
     # As API keys: a plan that says nothing of documents lets an account keep none.
     assert [entry.documents for entry in file.plans.values()] == [0, 0, 0]
     assert [plan.documents for plan in map(Plans(file).named, file.plans) if plan] == [0, 0, 0]
+    # And so for the inbox: a plan that says nothing of it doesn't open it.
+    assert [entry.inbox for entry in file.plans.values()] == [False, False, False]
+    opens = [plan.inbox for plan in map(Plans(file).named, file.plans) if plan]
+    assert opens == [False, False, False]
+
+
+@pytest.mark.parametrize(("written_as", "opens"), [("true", True), ("false", False)])
+def test_a_plan_says_whether_an_account_may_open_the_inbox(
+    tmp_path: Path, written_as: str, opens: bool
+) -> None:
+    """The plan it is written under alone."""
+    file = read_file(
+        written(tmp_path, GOOD.replace('title = "Staff"', f'title = "Staff"\ninbox = {written_as}'))
+    )
+
+    assert [plan.inbox for plan in map(Plans(file).named, file.plans) if plan] == [
+        False,
+        False,
+        opens,
+    ]
 
 
 @pytest.mark.parametrize("documents", [0, 1, 100])
@@ -589,6 +615,17 @@ MISTAKES = {
         'title = "Staff"',
         'title = "Staff"\ndocuments = true',
         "plans.staff.documents",
+    ),
+    # A true or a false as TOML writes one, and nothing else.
+    "the inbox in quotes": (
+        'title = "Staff"',
+        'title = "Staff"\ninbox = "true"',
+        "plans.staff.inbox",
+    ),
+    "the inbox as a number": (
+        'title = "Staff"',
+        'title = "Staff"\ninbox = 1',
+        "plans.staff.inbox",
     ),
     "a session's hours in quotes": ("session_hours = 5", 'session_hours = "5"', "session_hours"),
     "a session's hours written as a fraction": (

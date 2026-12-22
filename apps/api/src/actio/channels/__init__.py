@@ -1,8 +1,12 @@
 """Channels: conversations held on another service's chat, such as a private chat with
 the installation's Telegram bot (ADR 0077), or with its WhatsApp number (ADR 0083).
 
-- `models`: the tables, a chat on a channel and each message it sent;
-- `inbox`: taking a message in, with the guest account its chat is;
+- `models`: the tables, a chat on a channel, each message it sent, and what it wrote to
+  ask for a person;
+- `inbox`: taking a message in, with the guest account its chat is, and what is kept of a
+  request for a person;
+- `handover`: what the inbox reads, the chats that asked for a person and what was said in
+  one (ADR 0086);
 - `arrivals`: a channel's messages as they arrive, each kept and its chat woken, a new
   chat counted against the new guests' limit, the same for every channel;
 - `replies`: answering a chat's waiting messages, those sent in a burst as one question

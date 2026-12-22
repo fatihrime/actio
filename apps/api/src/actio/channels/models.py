@@ -1,4 +1,5 @@
-"""The tables behind the channels: a chat on a channel, and each message it sent."""
+"""The tables behind the channels: a chat on a channel, each message it sent, and what it
+wrote that no conversation of its holds."""
 
 import uuid
 from datetime import datetime
@@ -61,8 +62,8 @@ class ChannelChat(Base):
     person_asked_at: Mapped[datetime | None]
     """When the chat first asked for a person in the assistant's place, as
     `actio.channels.person` recognises a request, by when that message was taken in
-    (ADR 0085): empty until it does, and kept as it was at the next. Nothing reads it
-    yet: the inbox, where a person takes a chat over, will (ADR 0082)."""
+    (ADR 0085): empty until it does, and kept as it was at the next (ADR 0082). The inbox
+    lists the chats that have one, the oldest first (`actio.channels.handover`)."""
 
 
 class ChannelMessage(Base):
@@ -99,3 +100,23 @@ class ChannelMessage(Base):
     settled_at: Mapped[datetime | None]
     """When it was answered, or let go of, or became part of the question of a message
     before it, which holds its text (ADR 0085). Empty while it waits."""
+
+
+class ChannelLine(Base):
+    """A line of a chat that is no message of its conversations, kept for whoever reads
+    the chat in the inbox (ADR 0086): what a person wrote to ask for a person in the
+    assistant's place, which no question holds and no model is shown.
+
+    It goes with its chat."""
+
+    __tablename__ = "channel_lines"
+    # A chat's lines by when they were written: its first one, and its newest.
+    __table_args__ = (Index(None, "chat_id", "written_at"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    """The id of the message it was, `ChannelMessage.id`: a line kept twice is one row."""
+    chat_id: Mapped[uuid.UUID] = mapped_column(ForeignKey(ChannelChat.id, ondelete="CASCADE"))
+    text: Mapped[str]
+    """What was written, whole, made storable when its message was taken in."""
+    written_at: Mapped[datetime]
+    """When its message was taken in, `ChannelMessage.received_at`."""

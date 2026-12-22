@@ -22,7 +22,7 @@ from typing import Any
 
 import httpx
 import pytest
-from apps.api.tests.test_channels import admitted
+from apps.api.tests.test_channels import admitted, lines_kept
 from apps.api.tests.test_channels_api import (
     AS_ONE,
     BURST,
@@ -1359,9 +1359,10 @@ async def test_a_picture_is_answered_that_only_text_can_be_read(
 
 
 async def test_a_request_for_a_person_is_answered_that_none_can_take_the_chat_over(
-    number: Any, meta: StandIn, lineup: Any, db: AsyncSession
+    number: Any, meta: StandIn, lineup: Any, db: AsyncSession, clock: Any
 ) -> None:
-    """By `replies`' rules, as in a Telegram chat: no model asked."""
+    """By `replies`' rules, as in a Telegram chat: no model asked, and what was written
+    kept as a line of the chat."""
     model = lineup.add("standard", TextDelta("Never."), DONE)
     browser = await number()
 
@@ -1373,6 +1374,11 @@ async def test_a_request_for_a_person_is_answered_that_none_can_take_the_chat_ov
 
     assert meta.texts(PHONE) == [NO_PERSON["en"]]
     assert model.requests == []
+    [message] = await message_ids(db)
+    chat_id = await db.scalar(select(ChannelChat.id))
+    assert await lines_kept(db) == [
+        (message, chat_id, "I want to talk to a human, please.", clock.now)
+    ]
 
 
 async def test_new_starts_a_new_conversation_in_a_whatsapp_chat(

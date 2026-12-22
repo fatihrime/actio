@@ -852,7 +852,8 @@ def test_a_whatsapp_chat_comes_with_its_migration_and_going_back_needs_none_left
         connection.rollback()
     with pytest.raises(IntegrityError, match="channel_is_known"):
         schema.downgrade(database_url, "0028")
-    assert revisions_in(database_url) == ["0029"]
+    # The migrations after it, undone on the way, are there again: all of it, or nothing.
+    assert revisions_in(database_url) == [schema.head()]
 
     with psycopg.connect(database_url) as connection:
         connection.execute("DELETE FROM channel_chats WHERE channel = 'whatsapp'")
@@ -865,6 +866,58 @@ def test_a_whatsapp_chat_comes_with_its_migration_and_going_back_needs_none_left
     assert schema.upgrade(database_url) == schema.head()
     with psycopg.connect(database_url) as connection:
         connection.execute(KEEP_A_CHAT, ("whatsapp", DENIZ_ID))
+
+
+KEEP_A_LINE = (
+    "INSERT INTO channel_lines (id, chat_id, text, written_at)"
+    " SELECT gen_random_uuid(), id, 'Get me a human', now() FROM channel_chats"
+)
+
+
+def test_the_lines_of_a_chat_come_with_their_migration_and_going_back_keeps_the_chats(
+    database_url: str,
+) -> None:
+    """Migration 0030 keeps what a chat wrote to ask for a person (ADR 0086): at 0029
+    there is no table for it; migrated up, a chat that had asked is there with no line,
+    and one is kept, which goes with its chat. Going back drops the lines, and keeps the
+    chat and when it asked; going forward again starts with none."""
+    asked = "SELECT count(*) FROM channel_chats WHERE person_asked_at IS NOT NULL"
+    lines = "SELECT count(*) FROM channel_lines"
+    schema.upgrade(database_url)
+    schema.downgrade(database_url, "0029")
+    with psycopg.connect(database_url) as connection:
+        connection.execute(
+            "INSERT INTO users (id, is_guest, created_at, expires_at)"
+            " VALUES (%s, true, now(), now())",
+            (DENIZ_ID,),
+        )
+        connection.execute(KEEP_A_CHAT, ("telegram", DENIZ_ID))
+        connection.execute("UPDATE channel_chats SET person_asked_at = now()")
+        connection.commit()
+        with pytest.raises(psycopg.errors.UndefinedTable, match="channel_lines"):
+            connection.execute(KEEP_A_LINE)
+        connection.rollback()
+
+    schema.upgrade(database_url)
+    with psycopg.connect(database_url) as connection:
+        assert connection.execute(lines).fetchone() == (0,)
+        connection.execute(KEEP_A_LINE)
+        assert connection.execute(lines).fetchone() == (1,)
+
+    schema.downgrade(database_url, "0029")
+    with psycopg.connect(database_url) as connection:
+        assert connection.execute(asked).fetchone() == (1,)
+        with pytest.raises(psycopg.errors.UndefinedTable, match="channel_lines"):
+            connection.execute(lines)
+        connection.rollback()
+
+    assert schema.upgrade(database_url) == schema.head()
+    with psycopg.connect(database_url) as connection:
+        assert connection.execute(asked).fetchone() == (1,)
+        assert connection.execute(lines).fetchone() == (0,)
+        connection.execute(KEEP_A_LINE)
+        connection.execute("DELETE FROM channel_chats")
+        assert connection.execute(lines).fetchone() == (0,)
 
 
 ALEMBIC_INI = Path(__file__).resolve().parents[1] / "alembic.ini"

@@ -911,6 +911,49 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/inbox": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Inbox
+         * @description The chats of the installation's channels that asked for a person, the one that
+         *     asked first before the others, for an account whose plan includes the inbox: every
+         *     such chat, whoever's it is.
+         */
+        get: operations["get_inbox"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/inbox/{chat_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Inbox Chat
+         * @description What was said in one of the chats that asked for a person, its newest lines, the
+         *     request included. Reading it changes nothing in the chat, and tells the chat nothing.
+         */
+        get: operations["get_inbox_chat"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -2286,6 +2329,115 @@ export interface components {
             status: "ok";
             /** Version */
             version: string;
+        };
+        /** Inbox */
+        Inbox: {
+            /**
+             * Chats
+             * @description The chats that asked for a person, the one that asked first before the others, 100
+             *     at the most.
+             */
+            chats: components["schemas"]["InboxChat"][];
+            /**
+             * More
+             * @description Whether more chats asked than `chats` lists: they asked later than those.
+             */
+            more: boolean;
+        };
+        /**
+         * InboxChat
+         * @description A chat that asked for a person.
+         */
+        InboxChat: {
+            /**
+             * Id
+             * Format: uuid
+             * @description The chat's id in this installation, which `GET /api/inbox/{chat_id}` reads it by,
+             *     and not its id on its channel.
+             */
+            id: string;
+            /**
+             * Channel
+             * @description The service the chat is on: `telegram` or `whatsapp`.
+             * @enum {string}
+             */
+            channel: "telegram" | "whatsapp";
+            /**
+             * Asked At
+             * Format: date-time
+             * @description When it first asked for a person. It keeps this time when it asks again.
+             */
+            asked_at: string;
+            /**
+             * Request
+             * @description The beginning of what it wrote to ask, 200 characters at the most: of the first
+             *     request that was kept. Empty for a chat that asked before requests were kept, and not
+             *     since.
+             */
+            request: string | null;
+        };
+        /**
+         * InboxChatLines
+         * @description A chat that asked for a person, with what was said in it.
+         */
+        InboxChatLines: {
+            /**
+             * Id
+             * Format: uuid
+             * @description The chat's id in this installation, as `GET /api/inbox` says it.
+             */
+            id: string;
+            /**
+             * Channel
+             * @description The service the chat is on: `telegram` or `whatsapp`.
+             * @enum {string}
+             */
+            channel: "telegram" | "whatsapp";
+            /**
+             * Asked At
+             * Format: date-time
+             * @description When it first asked for a person.
+             */
+            asked_at: string;
+            /**
+             * Lines
+             * @description What was said, the chat's newest 200 lines at the most: its questions, their
+             *     answers and its requests for a person. What the installation itself says in a chat,
+             *     such as the answer to a request for a person, isn't among them.
+             */
+            lines: components["schemas"]["InboxLine"][];
+            /**
+             * Earlier
+             * @description Whether the chat has lines before those.
+             */
+            earlier: boolean;
+        };
+        /**
+         * InboxLine
+         * @description What one side wrote in a chat.
+         */
+        InboxLine: {
+            /**
+             * At
+             * Format: date-time
+             * @description When it was written, as this installation knows it: a question, and a request for
+             *     a person, when it came in, a question of several messages when the first of them did;
+             *     and an answer when it ended. The lines are in the order of these times.
+             */
+            at: string;
+            /**
+             * By
+             * @description `person` for whoever writes to the installation, `assistant` for the model that
+             *     answers.
+             * @enum {string}
+             */
+            by: "person" | "assistant";
+            /**
+             * Text
+             * @description What was written, whole. An answer is in the Markdown its model wrote, without its
+             *     reasoning.
+             */
+            text: string;
         };
         /**
          * KeyAccount
@@ -6817,6 +6969,102 @@ export interface operations {
             };
             /** @description A message can't be kept right now: deliver it again. What was kept of it before isn't kept twice. */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_inbox: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Inbox"];
+                };
+            };
+            /** @description No session, or it has ended. Start one with `POST /api/session/guest`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A guest can't open the inbox, nor an account whose plan doesn't include it. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_inbox_chat: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                chat_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InboxChatLines"];
+                };
+            };
+            /** @description No session, or it has ended. Start one with `POST /api/session/guest`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A guest can't open the inbox, nor an account whose plan doesn't include it. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No chat has this id, or it never asked for a person. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request doesn't have the expected form. `errors` lists what is wrong, and where. */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

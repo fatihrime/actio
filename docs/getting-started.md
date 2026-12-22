@@ -172,13 +172,13 @@ An answer costs credits, and everyone has only so many: per session, which opens
 
     It answers with your plan, and for each limit how much is used and when it starts over. The page shows exactly this, and counts nothing itself ([ADR 0021](adr/0021-usage-limits-in-the-page.md)).
 
-Prices, plans, how many answers each plan may have written at once, how many documents an account on it may keep, `documents`, the length of a session and the moment the week starts over are in `config/plans.toml`, which explains itself. Edit it and run `make up` or `make dev` again.
+Prices, plans, how many answers each plan may have written at once, how many documents an account on it may keep, `documents`, whether it may open the inbox, `inbox`, the length of a session and the moment the week starts over are in `config/plans.toml`, which explains itself. Edit it and run `make up` or `make dev` again.
 
 - Every model in `config/models.toml` needs a price there, or the API doesn't start, and says which model is missing one.
 - A model priced at nothing is free: it uses up no credits and is never refused. Offer a small one beside the default, at `input = 0` and `output = 0`, and the page offers it by its title to whoever reaches a limit: "Use Local (free)". It answers until the limit starts over, and then the model you chose before answers again, or the default. Chosen in the list of models, it answers at a limit too; choosing another model there while it stands in puts the limit back in your way.
 - A plan that names no limits limits nothing: on a machine that is yours alone, give accounts such a plan.
 
-An account can be put on another plan of the file, of its own. A plan that neither `guests` nor `accounts` names in the file is given to no account by itself: the shipped one has `dev`, for an account that uses much more than a chat does, with four answers at once. With the stack running, under `make up` or `make dev` alike:
+An account can be put on another plan of the file, of its own. A plan that neither `guests` nor `accounts` names in the file is given to no account by itself: the shipped one has `dev`, for an account that uses much more than a chat does, with four answers at once, API keys (below), and [the inbox](guides/telegram.md#the-inbox-the-chats-that-asked-for-a-person), by which it reads every chat of the installation's Telegram bot and WhatsApp number that asked for a person. With the stack running, under `make up` or `make dev` alike:
 
 ```sh
 make plan email=ada@example.com                    # say which plan the account is on
