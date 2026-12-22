@@ -163,6 +163,7 @@ async def test_a_new_guest_has_a_plan_and_has_used_nothing(api: httpx.AsyncClien
                 "resets_at": "2026-11-16T00:00:00Z",  # the Monday after the test clock's day
             },
         ],
+        "inbox": False,
     }
 
 
@@ -254,7 +255,11 @@ async def test_a_plan_without_limits_has_no_windows_and_refuses_nothing(
 
     assert [answer.status_code for answer in answers] == [200, 200]
     assert turn_of(answers[1])["credits"] == 900_000 + ROOM  # counted all the same
-    assert await usage(browser) == {"plan": {"id": "guest", "title": "Guest"}, "windows": []}
+    assert await usage(browser) == {
+        "plan": {"id": "guest", "title": "Guest"},
+        "windows": [],
+        "inbox": False,
+    }
 
 
 async def test_without_valkey_usage_cannot_be_read(
@@ -528,6 +533,7 @@ async def test_an_account_put_on_a_larger_plan_has_its_next_question_admitted_wi
                 "resets_at": "2026-11-16T00:00:00Z",
             },
         ],
+        "inbox": False,
     }
     assert admitted.status_code == 200
     assert (await windows(browser))["session"] == (1_980, 0, "2026-11-10T17:00:00Z")
@@ -610,6 +616,59 @@ async def test_a_guest_who_signs_up_has_no_plan_of_its_own_and_has_the_accounts_
     assert signed_up.status_code == 201
     assert await accounts.own_plan(db, email=DENIZ["email"]) is None
     assert (await usage(browser))["plan"] == {"id": "member", "title": "Member"}
+
+
+async def test_usage_says_whether_the_caller_may_open_the_inbox_as_its_routes_do(
+    scripted: Any, plans_with: Any, db: AsyncSession
+) -> None:
+    """A guest may not, though the guests' plan includes it here; an account may while its
+    plan includes it, from the next request on. Each time the inbox's own list answers
+    the same: the page shows its link by the one, and the other is the truth."""
+    plans = plans_with(
+        plans={
+            "guest": {"title": "Guest", "inbox": True},
+            "desk": {"title": "Desk", "inbox": True},
+        }
+    )
+    _, browser = await scripted(plans=plans)
+
+    async def said_and_done() -> tuple[bool, int]:
+        listed = await browser.get("/api/inbox")
+        return (await usage(browser))["inbox"], listed.status_code
+
+    as_a_guest = await said_and_done()
+    await browser.post("/api/account", json=DENIZ)
+    on_the_accounts_plan = await said_and_done()
+    await put_on(db, "desk")
+    on_its_own = await said_and_done()
+    await put_on(db, None)
+    taken_off = await said_and_done()
+
+    assert as_a_guest == (False, 403)
+    assert on_the_accounts_plan == (False, 403)
+    assert on_its_own == (True, 200)
+    assert taken_off == (False, 403)
+
+
+async def test_a_guest_may_not_open_the_inbox_though_every_plan_includes_it(
+    scripted: Any, plans_with: Any
+) -> None:
+    """The guests' plan and the accounts' both, so that neither says no in the place of
+    the rule that a guest never may: the usage doesn't ask an account's plan for one."""
+    plans = plans_with(
+        plans={
+            "guest": {"title": "Guest", "inbox": True},
+            "member": {"title": "Member", "inbox": True},
+        }
+    )
+    _, browser = await scripted(plans=plans)
+
+    as_a_guest = (await usage(browser))["inbox"], await browser.get("/api/inbox")
+    await browser.post("/api/account", json=DENIZ)
+    as_an_account = (await usage(browser))["inbox"], await browser.get("/api/inbox")
+
+    assert (as_a_guest[0], as_a_guest[1].status_code) == (False, 403)
+    assert (as_an_account[0], as_an_account[1].status_code) == (True, 200)
 
 
 # --- What each way of ending costs ----------------------------------------------------

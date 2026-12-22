@@ -129,3 +129,7 @@ The account's place, `/account`, also holds the account's API keys, last, after 
 
 - **The keys are held under the session they were read in,** as everything the page reads is, and read by an account's place alone: a guest asks nothing of them.
 - **The section is drawn anew for each session,** and a key just made is held in its state alone: nothing of it outlives the session it was made in.
+
+### 2026-12-22: a login from the inbox goes back to the inbox
+
+"After signing up or logging in, the page goes back to where the chat was left" holds of the inbox too, the page's fourth kind of place ([ADR 0088](0088-the-inbox-has-a-page-that-is-read-again-every-five-seconds-and-shows-what-was-written-as-plain-text.md)): whoever came to `/inbox`, or to one of its chats, with a session that had run out, is told there to log in, and is back there once they have. What is kept is where the page was left for one of the three places of this record, the chat or the inbox; going from the chat to the inbox, or back, keeps nothing.

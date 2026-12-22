@@ -101,3 +101,9 @@ Since [ADR 0087](0087-a-chat-that-asked-for-a-person-is-taken-over-by-an-account
 - **"nothing is taken over yet" and "two routes",** under "What it leaves": a chat is, and there are five.
 
 Both reads say since when a chat is taken, and whether it is by the account that asks, and never by which other. The rest of this record stands, the bot's sentence that nobody can take a chat over among it, until a later step changes it.
+
+### 2026-12-22: the inbox has a page
+
+Since [ADR 0088](0088-the-inbox-has-a-page-that-is-read-again-every-five-seconds-and-shows-what-was-written-as-plain-text.md), the inbox's third step, an account opens it at `/inbox`: "the inbox has no page", under "What it leaves", no longer holds. Both routes are as they were. The page reads the open one again every five seconds, so "Reading a chat is one line in the log" is twelve a minute there for each chat somebody has open.
+
+`GET /api/usage` says whether whoever asks may open the inbox, `inbox`, by the function this record gave the question to, `inbox_allowed`: the page shows its link by that, and the gate stays the routes' own.

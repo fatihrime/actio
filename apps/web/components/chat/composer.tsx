@@ -8,6 +8,7 @@ import type {
 
 import { PaperclipIcon } from "@/components/icons";
 import type { Attaching } from "@/lib/chat/attached";
+import { isInputMethods } from "@/lib/keyboard";
 
 import { AttachedFiles } from "./attached";
 
@@ -96,11 +97,12 @@ export function Composer({
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
     // Enter sends; Shift+Enter starts a new line. While an input method is composing
-    // a character (Japanese, Chinese, Korean), Enter belongs to it.
+    // a character (Japanese, Chinese, Korean), Enter belongs to it, the one that ends
+    // the composition too.
     if (
       event.key === "Enter" &&
       !event.shiftKey &&
-      !event.nativeEvent.isComposing
+      !isInputMethods(event.nativeEvent)
     ) {
       submit(event);
     }

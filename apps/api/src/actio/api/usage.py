@@ -4,7 +4,9 @@ developer gateway's answers say of it in their headers.
 `GET /api/usage` answers with the caller's plan and its windows: the session, which
 opens with the first question and lasts some hours, and the week. What a question may
 cost, and when it is refused, is decided where turns start (`actio.chat.starting`);
-this only reads.
+this only reads. It says too whether the caller may open the inbox, which the page shows
+its link by: who may is the inbox's own routes' to decide (`actio.api.inbox`), by the
+function asked here (ADR 0088).
 
 A chat completion, a message and a response say the same of the account whose key asked,
 in headers of Actio's own, the same in every form (`usage_headers`, ADR 0049): each window as it
@@ -19,7 +21,14 @@ from typing import Literal
 from fastapi import APIRouter
 
 from actio.api.anthropic_format import reset_at
-from actio.api.dependencies import NO_SESSION, CurrentPrincipal, Database, Now, Usage
+from actio.api.dependencies import (
+    NO_SESSION,
+    CurrentPrincipal,
+    Database,
+    Now,
+    Usage,
+    inbox_allowed,
+)
 from actio.api.described import Described
 from actio.api.problems import Problem
 from actio.usage.limits import Account, UsageUnavailableError, Window
@@ -57,6 +66,10 @@ class UsageOut(Described):
     windows: list[WindowOut]
     """The limits of the plan, each of which a question has to fit in. A plan without
     limits has none."""
+    inbox: bool
+    """Whether you may open the inbox, the chats of the installation's channels that asked
+    for a person (`GET /api/inbox`): an account whose plan includes it may, a guest never.
+    It is as your plan is now: a change of plan holds from the next request."""
 
 
 @router.get(
@@ -70,6 +83,7 @@ async def get_usage(principal: CurrentPrincipal, db: Database, usage: Usage, now
         status = await usage.status(db, account, now=now)
     except UsageUnavailableError:
         raise Problem(503, UNAVAILABLE) from None
+    _, inbox = inbox_allowed(usage.plans, is_guest=principal.is_guest, own_plan=principal.own_plan)
     return UsageOut(
         plan=PlanOut(id=status.plan.name, title=status.plan.title),
         windows=[
@@ -82,6 +96,7 @@ async def get_usage(principal: CurrentPrincipal, db: Database, usage: Usage, now
             )
             for window in status.windows
         ],
+        inbox=inbox,
     )
 
 

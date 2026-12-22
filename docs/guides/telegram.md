@@ -47,7 +47,7 @@ Then start the stack again, `make up` or `make dev`. The bot's model is told tha
 
 ## The inbox: the chats that asked for a person
 
-The inbox is where a person of the installation finds the chats that asked for one, on Telegram and on WhatsApp alike, reads what was said in them, takes one over from the bot, answers in it, and hands it back. For now it is five routes: the page for it comes with a later step, and so does another answer of the bot's to a request, which still says that nobody can take the chat over, as above. See [ADR 0086](../adr/0086-the-inbox-reads-the-chats-that-asked-for-a-person-for-an-account-whose-plan-allows-it.md) and [ADR 0087](../adr/0087-a-chat-that-asked-for-a-person-is-taken-over-by-an-account-of-the-inbox-which-answers-in-it-and-hands-it-back.md).
+The inbox is where a person of the installation finds the chats that asked for one, on Telegram and on WhatsApp alike, reads what was said in them, takes one over from the bot, answers in it, and hands it back: on a page of its own, `/inbox`, or by the five routes the page asks, for a program. Another answer of the bot's to a request comes with a later step: it still says that nobody can take the chat over, as above. See [ADR 0086](../adr/0086-the-inbox-reads-the-chats-that-asked-for-a-person-for-an-account-whose-plan-allows-it.md), [ADR 0087](../adr/0087-a-chat-that-asked-for-a-person-is-taken-over-by-an-account-of-the-inbox-which-answers-in-it-and-hands-it-back.md) and [ADR 0088](../adr/0088-the-inbox-has-a-page-that-is-read-again-every-five-seconds-and-shows-what-was-written-as-plain-text.md).
 
 **An account opens it when its plan has `inbox = true`** in `config/plans.toml`. In the file that comes with Actio that is `dev` alone, the plan that lets an account make API keys too, so an account on `dev` reads every chat that asked for a person, whoever wrote it, and may answer in it. Give it to the people who answer those chats, and give them a plan of their own where they need nothing else of `dev`:
 
@@ -63,7 +63,15 @@ inbox = true
 
 Then start the stack again, and put the account on the plan with `make plan email=ada@example.com plan=desk`: it opens the inbox from its next request, and no longer once it is taken off the plan. A guest never opens it.
 
-**Two routes read,** with an account's session:
+**On the page,** such an account finds a link, "Inbox", under the list of its conversations, above its usage. It comes and goes with the plan when the page next reads the usage: after an answer, or when you come back to the window.
+
+- **`/inbox` lists the chats that asked,** the one that asked first at the top: each with its channel, when it asked, whether it waits for a person or who has it, you or another account, and the beginning of what it wrote to ask.
+- **A chat opens at its newest lines,** each with who wrote it, "Person", "Assistant" or "Staff", and when. Every line is shown as it was written, as plain text: an answer of the assistant's with the marks of its Markdown.
+- **"Take over" makes the chat yours,** and then there is a box to answer in: Enter sends, and Shift+Enter is a new line. While an answer is being sent nothing sends again. One that was refused, or that nothing answered, stays in the box, and the page says why.
+- **"Hand back" first looks whether the person wrote something new,** and holds if they did: read it, and press again. It asks nothing else, and tells the chat.
+- **The page reads the list, or the chat that is open, again every five seconds** while its window is in view, and after everything you do in it: nothing says that a chat wrote but its own lines, so keep open the one you answer in. When it can't read, it says so, and reads again at "Try again", or when you come back to the window.
+
+**For a program, two routes read,** with an account's session:
 
 - `GET /api/inbox` lists the chats that asked, the one that asked first before the others, 100 at the most: each with its id in Actio, its channel, when it first asked, the first 200 characters of what it wrote to ask, since when somebody has it, `taken_at`, and whether that is you, `taken_by_you`;
 - `GET /api/inbox/{chat_id}` says what was said in one of them, its newest 200 lines at the most: its questions, their answers, its requests for a person, and what it and whoever took it over wrote meanwhile, each by the `person`, the `assistant` or the `staff`. A chat that never asked for one is answered 404, as one that isn't there.
@@ -86,10 +94,12 @@ curl --silent --write-out '\n' --cookie "$jar" --header 'Content-Type: applicati
 curl --silent --write-out '\n' --cookie "$jar" --request POST "$chat/hand-back"
 ```
 
-- **Taken over, the bot answers nothing in the chat.** What the person writes, a command such as `/new` and another request for a person among it, is kept for the inbox: read it with `GET /api/inbox/{chat_id}`. An answer the bot was writing just then still arrives, and what the person writes shows in the inbox only once it has; a photo is still answered that only text can be read, and isn't shown in the inbox.
-- **Only the account that took the chat answers in it,** a plain text a time, of 4,096 characters at the most, an emoji counted as two or more: it is sent as it is written, once. When the channel refuses it, as Telegram does once the person has blocked the bot, or can't take it for now, the answer says so, and nothing is kept. The command run twice sends the text twice.
+On the page and by the routes alike:
+
+- **Taken over, the bot answers nothing in the chat.** What the person writes, a command such as `/new` and another request for a person among it, is kept for the inbox, as a line of the chat. An answer the bot was writing just then still arrives, and what the person writes shows in the inbox only once it has; a photo is still answered that only text can be read, and isn't shown in the inbox.
+- **Only the account that took the chat answers in it,** a plain text a time, of 4,096 characters at the most, an emoji counted as two or more: it is sent as it is written, once. When the channel refuses it, as Telegram does once the person has blocked the bot, or can't take it for now, the answer says so, and nothing is kept. A request made twice, as the command run twice, sends the text twice.
 - **Any account of the inbox hands the chat back,** so that no chat waits for somebody who is away. The bot answers again from the chat's next message on, in a new conversation: its model isn't shown what the two of you wrote. The chat leaves the list, and is there again once it asks for a person again. Nothing hands a chat back by itself: one that is forgotten is answered by nobody.
-- **The chat is told of both,** in the language of its request, English or Turkish: "A person has taken over this chat and answers you from here on. The AI assistant doesn't answer until they hand the chat back.", and "The person has handed this chat back: the AI assistant answers again from here on. …". Where that can't be sent, `told` is `false` in the answer, and the chat is taken over, or handed back, all the same.
+- **The chat is told of both,** in the language of its request, English or Turkish: "A person has taken over this chat and answers you from here on. The AI assistant doesn't answer until they hand the chat back.", and "The person has handed this chat back: the AI assistant answers again from here on. …". Where that can't be sent, the page says so, and a route's answer says `told: false`; the chat is taken over, or handed back, all the same.
 - **A chat of another bot can't be answered:** after a change of the bot's token to another bot's, the chats of the one before can only be handed back.
 
 No answer says who wrote: no name, no chat's id on Telegram, no phone number, and not which other account has a chat. The API's log says which account read, took over, answered in or handed back which chat, by their ids in Actio, and nothing of what was said.
@@ -108,4 +118,4 @@ No answer says who wrote: no name, no chat's id on Telegram, no phone number, an
 - a message sent while an answer is being written taken as part of that answer's question: it is the next one;
 - after a crash between an answer's end and its sending, the answer may come twice;
 - a typed `/stop`, for an app that shows no draft or no Stop button;
-- a page for the inbox, and a bot that says a person can be had: a request for one is answered that nobody can take the chat over, though a person of the installation may, by the inbox's routes ([above](#the-inbox-the-chats-that-asked-for-a-person)).
+- a bot that says a person can be had: a request for one is answered that nobody can take the chat over, though a person of the installation may, in the inbox ([above](#the-inbox-the-chats-that-asked-for-a-person)).

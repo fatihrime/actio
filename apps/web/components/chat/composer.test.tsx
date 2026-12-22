@@ -152,6 +152,34 @@ describe("the box's text", () => {
     expect(written).toHaveValue("");
   });
 
+  it.each([
+    ["that says it is composing", { isComposing: true }],
+    // Safari has ended the composition by then, and says so.
+    [
+      "that has an input method's key code alone, as Safari's",
+      { keyCode: 229 },
+    ],
+  ])(
+    "isn't sent by the Enter that ends an input method's composition, a keydown %s",
+    async (_, keydown) => {
+      const api = fakeApi().on(TURNS, () => streamed("answer.sse"));
+      const user = open();
+      const written = await screen.findByLabelText("Message");
+      await user.type(written, QUESTION);
+
+      fireEvent.keyDown(written, { key: "Enter", ...keydown });
+
+      // A question that is sent leaves the box at once.
+      expect(written).toHaveValue(QUESTION);
+      expect(send()).toBeEnabled();
+
+      await user.keyboard("{Enter}");
+
+      expect(await screen.findByText(ECHO)).toBeInTheDocument();
+      expect(asked(api)).toEqual([QUESTION]);
+    },
+  );
+
   it("is sent without the blank space around it", async () => {
     const api = fakeApi().on(TURNS, () => streamed("answer.sse"));
     const user = open();

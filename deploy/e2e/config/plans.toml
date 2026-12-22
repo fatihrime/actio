@@ -125,7 +125,10 @@ documents = 3
 # number once it is past the pace, asked again after the wait a refusal for the pace
 # names: the pace's own refill reaches the number in a test's time, where a pace below
 # the number never could. Left out, a key would have no such limit. Twenty documents, as
-# people get.
+# people get. And the inbox, where the shipped file gives it to dev alone: every account
+# here is on this plan, since a test can't put one on another, which takes a command where
+# the API runs. The stack has no channel, so no chat is ever in it
+# (apps/web/e2e/inbox.spec.ts).
 [plans.free]
 title = "Free"
 session_credits = 500
@@ -135,3 +138,4 @@ api_keys = 2
 key_requests_a_minute = 20
 key_answers_at_once = 20
 documents = 20
+inbox = true

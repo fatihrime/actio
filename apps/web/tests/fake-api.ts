@@ -11,6 +11,11 @@ import type {
   ConversationList,
   ConversationSummary,
   DocumentList,
+  HandedBack,
+  Inbox,
+  InboxChat,
+  InboxChatLines,
+  InboxLine,
   KeyList,
   Me,
   Model,
@@ -20,6 +25,7 @@ import type {
   Problem,
   RevokedKey,
   StoredMessage,
+  TakenOver,
   Turn,
   UploadedDocument,
   Usage,
@@ -476,12 +482,19 @@ export function chained(changes: Partial<Model> = {}): ModelList {
   };
 }
 
-/** What `GET /api/usage` answers: a guest's plan, of which nothing is used. `windows`
- * replaces its two windows. */
+/** What `GET /api/usage` answers: a guest's plan, of which nothing is used, and no inbox
+ * to open. `windows` replaces its two windows, and `changes` says how else it differs, as
+ * for an account that may open the inbox. */
 export function usage(
   windows: UsageWindow[] = [usageWindow("session"), usageWindow("week")],
+  changes: Partial<Usage> = {},
 ): Usage {
-  return { plan: { id: "guest", title: "Guest" }, windows };
+  return {
+    plan: { id: "guest", title: "Guest" },
+    windows,
+    inbox: false,
+    ...changes,
+  };
 }
 
 /** One window of a plan, with a guest's limit at the repository's settings. `changes`
@@ -729,6 +742,66 @@ export function documentList(
   changes: Partial<DocumentList> = {},
 ): DocumentList {
   return { documents, at_most: 3, bytes_at_most: 10_000_000, ...changes };
+}
+
+/** A chat as the inbox lists it: on Telegram, which asked for a person at the fake API's
+ * moment, and which nobody has. `changes` says how it differs: its id, its channel, what
+ * it wrote to ask, who has it. */
+export function askedChat(changes: Partial<InboxChat> = {}): InboxChat {
+  return {
+    id: "01900000-0000-7000-8000-0000000000f1",
+    channel: "telegram",
+    asked_at: MOMENT,
+    request: "Can I talk to a person?",
+    taken_at: null,
+    taken_by_you: false,
+    ...changes,
+  };
+}
+
+/** What `GET /api/inbox` answers: these chats, in this order, and whether more asked than
+ * those. An inbox where no chat asked, without any. */
+export function inbox(chats: InboxChat[] = [], more = false): Inbox {
+  return { chats, more };
+}
+
+/** A line of a chat: what one side wrote, at the fake API's moment unless `at` says
+ * another. */
+export function inboxLine(
+  by: InboxLine["by"],
+  text: string,
+  at = MOMENT,
+): InboxLine {
+  return { by, text, at };
+}
+
+/** What `GET /api/inbox/{chat_id}` answers: the chat of `askedChat`, with these lines,
+ * oldest first, and none before them. `changes` says how it differs, as who has it. */
+export function chatLines(
+  lines: InboxLine[] = [inboxLine("person", "Can I talk to a person?")],
+  changes: Partial<InboxChatLines> = {},
+): InboxChatLines {
+  return {
+    id: askedChat().id,
+    channel: "telegram",
+    asked_at: MOMENT,
+    lines,
+    earlier: false,
+    taken_at: null,
+    taken_by_you: false,
+    ...changes,
+  };
+}
+
+/** What `POST /api/inbox/{chat_id}/take-over` answers: the chat is yours since the fake
+ * API's moment, and whether it could be told. */
+export function takenOver(told = true): TakenOver {
+  return { taken_at: MOMENT, told };
+}
+
+/** What `POST /api/inbox/{chat_id}/hand-back` answers: whether the chat could be told. */
+export function handedBack(told = true): HandedBack {
+  return { told };
 }
 
 /** A key that was just made, as the list has it afterwards: without the key itself. */

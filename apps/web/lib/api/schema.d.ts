@@ -4262,6 +4262,13 @@ export interface components {
              *     limits has none.
              */
             windows: components["schemas"]["WindowOut"][];
+            /**
+             * Inbox
+             * @description Whether you may open the inbox, the chats of the installation's channels that asked
+             *     for a person (`GET /api/inbox`): an account whose plan includes it may, a guest never.
+             *     It is as your plan is now: a change of plan holds from the next request.
+             */
+            inbox: boolean;
         };
         /**
          * WindowOut

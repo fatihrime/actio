@@ -50,6 +50,19 @@ export type DocumentList = Schemas["DocumentList"];
 /** A passage of a document the session's account has, with its text: as its reading
  * cut it, which a turn's model is shown quoted. */
 export type DocumentPassage = Schemas["PassageOut"];
+/** The chats of the installation's channels that asked for a person, for an account whose
+ * plan includes the inbox, and whether more asked than are listed. */
+export type Inbox = Schemas["Inbox"];
+/** One of those chats, as the list says it. */
+export type InboxChat = Schemas["InboxChat"];
+/** One of them read: what was said in it, its newest lines. */
+export type InboxChatLines = Schemas["InboxChatLines"];
+/** What one side wrote in a chat, when, and which side it was. */
+export type InboxLine = Schemas["InboxLine"];
+/** A chat taken over, and whether it could be told so. */
+export type TakenOver = Schemas["TakenOver"];
+/** A chat handed back, and whether it could be told so. */
+export type HandedBack = Schemas["HandedBack"];
 export type Problem = Schemas["Problem"];
 
 /** The API refused a request. Carries the problem document it answered with. */
@@ -343,6 +356,56 @@ export async function readPassage(
     await api().GET("/api/documents/{document_id}/passages/{position}", {
       params: { path: { document_id: documentId, position } },
       signal: stop,
+    }),
+  );
+}
+
+/** The chats of the installation's channels that asked for a person, the one that asked
+ * first before the others. Refused 403 for whoever may not open the inbox. */
+export async function getInbox(): Promise<Inbox> {
+  return answered(await api().GET("/api/inbox"));
+}
+
+/** What was said in one of those chats, its newest lines, and who has it. Refused 404 for
+ * a chat that never asked for a person, or was handed back since. */
+export async function getInboxChat(id: string): Promise<InboxChatLines> {
+  return answered(
+    await api().GET("/api/inbox/{chat_id}", {
+      params: { path: { chat_id: id } },
+    }),
+  );
+}
+
+/** Take over a chat that nobody has: from then on the AI assistant answers nothing in
+ * it, and the chat is told so. Refused 409 where somebody has it. */
+export async function takeChatOver(id: string): Promise<TakenOver> {
+  return answered(
+    await api().POST("/api/inbox/{chat_id}/take-over", {
+      params: { path: { chat_id: id } },
+    }),
+  );
+}
+
+/** Answer in a chat this account has taken over: `text` is sent to the person as one
+ * message, once for each request. Asked twice, it is sent twice. */
+export async function answerInChat(
+  id: string,
+  text: string,
+): Promise<InboxLine> {
+  return answered(
+    await api().POST("/api/inbox/{chat_id}/lines", {
+      params: { path: { chat_id: id } },
+      body: { text },
+    }),
+  );
+}
+
+/** Hand a chat that was taken over back to the AI assistant, whoever has it. It leaves
+ * the inbox until it asks for a person again. */
+export async function handChatBack(id: string): Promise<HandedBack> {
+  return answered(
+    await api().POST("/api/inbox/{chat_id}/hand-back", {
+      params: { path: { chat_id: id } },
     }),
   );
 }

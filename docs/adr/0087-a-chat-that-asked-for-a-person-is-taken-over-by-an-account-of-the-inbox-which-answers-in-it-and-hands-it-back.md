@@ -112,3 +112,11 @@ What the choice had to fit:
 ### How to reverse it
 
 Take `inbox` out of the plans file, once no chat is taken: nobody opens the inbox, and nobody takes a chat over. A chat that is still taken then stays so, and is answered by nobody: hand each back first. In the code: the three routes of `actio.api.inbox`, with `Channels` in `actio.api.dependencies` and the registry in `actio.app`, then `make openapi`; what `actio.channels.handover` changes, and `taken_at` and `taken_by` in its two reads; `inbox.keep_if_taken` and its two calls, in `Replies._chat` and `_asked`, the condition of `inbox.hold_on_to`, `Replies.say`, `Connected` and the two sentences; migration 0031 down, which deletes the staff's lines, drops who has each chat, and leaves the bot to answer them all again; the rule in `conventions/api/channels.md` with its opening words in `apps/api/AGENTS.md`, and what the rules before it say of a taken chat; the lines in the two guides, on the page of known limitations and in the two plans files; and the tests that hold them.
+
+## Revisions
+
+### 2026-12-22: the inbox has a page
+
+Since [ADR 0088](0088-the-inbox-has-a-page-that-is-read-again-every-five-seconds-and-shows-what-was-written-as-plain-text.md), an account takes a chat over, answers in it and hands it back at `/inbox`: "no page yet", under "What it leaves", no longer holds. The five routes are as they were, and `GET /api/usage` says, by its member `inbox`, whether whoever asks may open them.
+
+"A click repeated sends twice" holds of the route, and no longer of a click: the page sends nothing while an answer is being sent. An answer whose request came to nothing on its way back, as when the connection broke, may have been sent all the same, and is sent again when somebody presses again.

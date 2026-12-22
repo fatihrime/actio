@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { conversationIn, conversationPath, go, placeIn } from "./location";
+import {
+  conversationIn,
+  conversationPath,
+  go,
+  inboxChatPath,
+  placeIn,
+} from "./location";
 
 const ID = "01900000-0000-7000-8000-0000000000c1";
 
@@ -10,6 +16,26 @@ describe("placeIn", () => {
     expect(placeIn("/signup")).toEqual({ kind: "signup" });
     expect(placeIn("/account")).toEqual({ kind: "account" });
     expect(placeIn("/login/")).toEqual({ kind: "login" });
+  });
+
+  it("knows the inbox, and the chat of it an address names", () => {
+    expect(placeIn("/inbox")).toEqual({ kind: "inbox", chat: null });
+    expect(placeIn("/inbox/")).toEqual({ kind: "inbox", chat: null });
+    expect(placeIn(`/inbox/${ID}`)).toEqual({ kind: "inbox", chat: ID });
+    expect(placeIn(`/inbox/${ID}/`)).toEqual({ kind: "inbox", chat: ID });
+    expect(placeIn(inboxChatPath(ID))).toEqual({ kind: "inbox", chat: ID });
+    // The same however the id is capitalized, as a conversation's.
+    expect(placeIn(`/inbox/${ID.toUpperCase()}`)).toEqual({
+      kind: "inbox",
+      chat: ID,
+    });
+  });
+
+  it("takes whatever else is under the inbox's address for its list", () => {
+    expect(placeIn("/inbox/not-an-id")).toEqual({ kind: "inbox", chat: null });
+    expect(placeIn(`/inbox/${ID}/more`)).toEqual({ kind: "inbox", chat: null });
+    // Only what is under it: another word that begins with the same letters isn't.
+    expect(placeIn("/inboxes")).toEqual({ kind: "chat", conversation: null });
   });
 
   it("takes everything else for the chat, with the conversation it names", () => {

@@ -4,11 +4,11 @@
 // lib/chat/chosen.ts's, and tested there too; here, what the page does with it. When a
 // chosen model is asked to be loaded ahead is in warm-up.test.tsx, which loads the
 // app's modules anew for each test.
-import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
-import { clockAt, SECOND } from "@/tests/clock";
+import { clockAt, SECOND, timersByHand, timersPass } from "@/tests/clock";
 import {
   answer,
   conversation,
@@ -44,34 +44,11 @@ const SHIPPED = "1 credit a token written, 0.25 read";
  * once a second. */
 const SOON = { timeout: 3000 };
 
-/** From now on, the page's timers are the test's to move (`setTimeout` and
- * `clearTimeout`): the reads of the models every five seconds, while the one that
- * answers can't, are planned by them (SWR's `refreshInterval`). Before the page is
- * opened, so that whatever the page plans, it plans by them. The clock is as ever.
- *
- * They go on with the time that passes too, as they would by themselves, and much less
- * than five seconds of it passes in a test: Testing Library waits for a timer of its
- * own at the end of every look (`waitFor`, `findBy…`), and moves it itself only for
- * Jest's timers, and the person it drives waits for one between two keys. */
-function timersMovedByTheTest(): void {
-  vi.useFakeTimers({
-    toFake: ["setTimeout", "clearTimeout"],
-    shouldAdvanceTime: true,
-  });
+/** Move the page's timers past the next of the reads every five seconds, while the model
+ * that answers can't (SWR's `refreshInterval`), and give the page what that brings. */
+function pastTheNextLook(): Promise<void> {
+  return timersPass(6 * SECOND);
 }
-
-/** Move the page's timers past the next of the reads every five seconds, and give the
- * page what that brings. */
-async function pastTheNextLook(): Promise<void> {
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(6 * SECOND);
-  });
-}
-
-/** How long the page may take to show what a read that the test brought about says:
- * much less than the five seconds the read would wait for by itself, so that a look
- * that waited for those fails. */
-const AT_ONCE = { timeout: 2 * SECOND };
 
 /** An installation that offers two models: the default, which can reason, and a second,
  * which can't and costs nothing. `changes` says how the second differs. */
@@ -587,7 +564,7 @@ describe("the model picker", () => {
   it("offers a model that can't answer, says why in its row, and once it is chosen what to do, until it can", async () => {
     // The control of the two tests of the reads that don't come, below: the same
     // means, and a read that does.
-    timersMovedByTheTest();
+    timersByHand();
     const offered = (localStatus: "missing" | "ready") =>
       json(200, {
         default: "standard",
@@ -639,7 +616,7 @@ describe("the model picker", () => {
       expect(
         screen.queryByText("Local isn't downloaded yet."),
       ).not.toBeInTheDocument();
-    }, AT_ONCE);
+    });
     expect(api.to(MODELS)).toHaveLength(3);
     expect(send()).toBeEnabled();
   });
@@ -1004,7 +981,7 @@ describe("the model picker's rows, of what a question to each model would meet n
   ])(
     "has nothing else on the page follow a model that answers and %s",
     async (_, changes) => {
-      timersMovedByTheTest();
+      timersByHand();
       const api = fakeApi().on(MODELS, () =>
         json(200, {
           default: "standard",

@@ -1,6 +1,6 @@
 // How a component test starts: the whole app, at an address, in a browser with
 // nothing remembered, and a person in front of it.
-import { render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { UserEvent } from "@testing-library/user-event";
 import { StrictMode, Suspense } from "react";
@@ -65,6 +65,30 @@ export function runFrameScript(): void {
 export async function ask(user: UserEvent, text: string): Promise<void> {
   await user.type(await screen.findByLabelText("Message"), text);
   await user.click(screen.getByRole("button", { name: "Send" }));
+}
+
+/** Whether the page's window is seen, or hidden as behind another tab: what the browser
+ * says of it from now on, until the test is over. It tells nobody that it changed. */
+export function windowIs(seen: "visible" | "hidden"): void {
+  vi.spyOn(document, "visibilityState", "get").mockReturnValue(seen);
+}
+
+/** The window is returned to, as the browser tells of it: on the document and on the
+ * window. SWR reads again what is on the page then, if five seconds have passed on the
+ * clock since it last did: a test moves the clock on first (`clockAt`). Whatever it asks
+ * for by that has been asked for once this is over: SWR asks from a timer, planned before
+ * the one waited for here. It hands that timer the event as its wait, which a browser
+ * takes for none; Node, whose timer the tests run on, says once a test file that the wait
+ * is no number (`TimeoutNaNWarning`), and waits a millisecond. */
+export async function returnToWindow(): Promise<void> {
+  fireEvent(document, new Event("visibilitychange"));
+  fireEvent.focus(window);
+  await act(
+    () =>
+      new Promise<void>((asked) => {
+        setTimeout(asked, 0);
+      }),
+  );
 }
 
 /** A window too narrow for the list to stand beside the chat. */

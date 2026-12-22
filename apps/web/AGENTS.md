@@ -13,7 +13,8 @@ The files, and what the rules in each are about:
 - `account.md`: an account's API keys in its place on the page.
 - `markdown.md`: an answer's markdown: the one component that draws it, code coloured in a worker, a block of code's height, and an arriving answer drawn at most every 50 ms.
 - `documents.md`: files attached to a question in its box: the control, the uploads, what a row says, the looks while a file is read, Send that waits, the files sent with the question and given back, and the deletes; the files under a question once it is sent, and the documents a question that takes the place of one that got no answer names again.
-- `e2e.md`: the end-to-end tests, which live in `apps/web/e2e` and drive the real stack: "there" in a rule is that stack. The fake model and its directives, and where a new behaviour of the fake goes (`packages/fakellm`), a model's budget between tests, the model that names conversations, the stack's address, and an account's API keys. Read it before you write or review an end-to-end test.
+- `inbox.md`: the inbox's page: the chats of the installation's channels that asked for a person, read again every five seconds, their lines as they were written, and one taken over, answered in and handed back.
+- `e2e.md`: the end-to-end tests, which live in `apps/web/e2e` and drive the real stack: "there" in a rule is that stack. The fake model and its directives, and where a new behaviour of the fake goes (`packages/fakellm`), a model's budget between tests, the model that names conversations, the stack's address, an account's API keys, and its inbox, which no chat is ever in. Read it before you write or review an end-to-end test.
 - `tests.md`: the component tests: how they drive the page against the fake API and the API's recorded streams, and how a test sets the clock. Read it before you write or review a component test.
 
 ## Conventions
@@ -66,6 +67,7 @@ The files, and what the rules in each are about:
   - where models write markdown that the parser reads otherwise (formulas, money, `<br>` in tables), it is put right in `lib/chat/markdown.ts`, on the parsed markdown. Never with a pattern over the text: that changes what is inside code too;
   - colours have names by role in `app/globals.css`: `bg-muted`, `text-muted-foreground`, `border-border`, `border-input`, `outline-ring`, `bg-warning`, `bg-destructive` and so on, each light and dark at once, and the page's scheme picks one (below). Every component uses them: none names a colour with its `dark:` twin. A colour that is missing gets a name there first. **More in `interface.md`**;
   - light or dark is the reader's choice: System, the default, Light or Dark, under the list of conversations (`components/sidebar/theme.tsx`, ADR 0015, revision "the reader chooses light or dark"). **More in `interface.md`**;
+  - the inbox, `/inbox`, and one chat of it, `/inbox/<id>`, are the server's, as the list of conversations is (ADR 0088). **More in `inbox.md`**;
   - component tests drive the page as a person would, against `tests/fake-api.ts`. **More in `tests.md`**;
   - a component test that shows a time of day, or waits for a moment, sets the clock with `clockAt()` from `tests/clock.ts`. **More in `tests.md`**;
   - end-to-end tests live in `apps/web/e2e` and drive the real stack ([ADR 0017](../../docs/adr/0017-end-to-end-tests-on-the-real-stack.md)):
@@ -80,4 +82,5 @@ The files, and what the rules in each are about:
     - a test that needs an account signs up under an address made up for it, at `example.com`. The overlay raises the limits per network address, and leaves the one per email address as people get it;
     - an account may use 500 credits a session there, at a credit a word, and a guest's limit is out of reach (`deploy/e2e/config/plans.toml`). So a test of the usage limits signs up first, and any other test that signs up keeps to a few short questions;
     - an account may have two API keys there, where the shipped plans give accounts none, and a guest none (`deploy/e2e/config/plans.toml`): **More in `e2e.md`**;
+    - an account may open the inbox there, where the shipped plans let `dev` alone, and no chat is ever in it (`deploy/e2e/config/plans.toml`, ADR 0088). **More in `e2e.md`**;
     - a guest may have two answers being written at once there, and an account three, as people get. A test that has more on their way waits for one to end, or stops it.

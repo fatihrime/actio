@@ -66,8 +66,8 @@ const GONE =
 
 /** From now on, the page's timers are the test's to move (`setTimeout` and
  * `clearTimeout`): the looks every second, while a file is read, are planned by them.
- * Before the page is opened. They go on with the time that passes too, as
- * tests/clock.ts says: much less than a second of it passes between two moves. */
+ * Before the page is opened. They go on with the time that passes too, unlike those of
+ * tests/clock.ts: much less than a second of it passes between two moves. */
 function timersMovedByTheTest(): void {
   vi.useFakeTimers({
     toFake: ["setTimeout", "clearTimeout"],

@@ -1,10 +1,11 @@
 // What the address bar names, and how the page changes it.
 //
 // "/" is a new conversation; "/c/<id>" is a stored one. "/login", "/signup" and
-// "/account" are the three places for whose session this is. Moving between any of
-// them never loads a new page: the app changes the address through the browser's
-// history, and reads it back from there, so Back and Forward work and a reload shows
-// the same place. Next.js keeps its router in step with such changes by itself.
+// "/account" are the three places for whose session this is. "/inbox" is the inbox, and
+// "/inbox/<id>" one of its chats. Moving between any of them never loads a new page: the
+// app changes the address through the browser's history, and reads it back from there,
+// so Back and Forward work and a reload shows the same place. Next.js keeps its router
+// in step with such changes by itself.
 import { useSyncExternalStore } from "react";
 
 import { isId } from "./ids";
@@ -62,13 +63,29 @@ export const LOGIN = "/login";
 export const SIGNUP = "/signup";
 export const ACCOUNT = "/account";
 
-/** What the app shows at an address: the chat, with a conversation or a new one, or
- * one of the places for the session. */
+/** The inbox: the chats of the installation's channels that asked for a person. */
+export const INBOX = "/inbox";
+
+/** The address of one of the inbox's chats. */
+export function inboxChatPath(id: string): string {
+  return `${INBOX}/${id}`;
+}
+
+/** The chat of the inbox a path names, if it names one. */
+function inboxChatIn(path: string): string | null {
+  const id = /^\/inbox\/([^/]+)\/?$/.exec(path)?.[1];
+  return id !== undefined && isId(id) ? id.toLowerCase() : null;
+}
+
+/** What the app shows at an address: the chat, with a conversation or a new one, one of
+ * the places for the session, or the inbox, its list or one of its chats. */
 export type Place =
   | { kind: "chat"; conversation: string | null }
-  | { kind: "login" | "signup" | "account" };
+  | { kind: "login" | "signup" | "account" }
+  | { kind: "inbox"; chat: string | null };
 
-/** The place a path names. Whatever names nothing else is the chat. */
+/** The place a path names. Whatever names nothing else is the chat, and whatever names
+ * no chat under the inbox's address is its list. */
 export function placeIn(path: string): Place {
   switch (path.replace(/\/$/, "")) {
     case LOGIN:
@@ -77,7 +94,11 @@ export function placeIn(path: string): Place {
       return { kind: "signup" };
     case ACCOUNT:
       return { kind: "account" };
+    case INBOX:
+      return { kind: "inbox", chat: null };
     default:
-      return { kind: "chat", conversation: conversationIn(path) };
+      return path.startsWith(`${INBOX}/`)
+        ? { kind: "inbox", chat: inboxChatIn(path) }
+        : { kind: "chat", conversation: conversationIn(path) };
   }
 }

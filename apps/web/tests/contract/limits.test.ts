@@ -15,6 +15,7 @@ import {
 } from "@/lib/account";
 import { ATTACHED_AT_MOST } from "@/lib/chat/attached";
 import { MODEL_ID_MAX } from "@/lib/chat/chosen";
+import { ANSWER_MAX } from "@/lib/inbox";
 
 import { API_DESCRIPTION } from "../recorded";
 
@@ -22,6 +23,7 @@ import { API_DESCRIPTION } from "../recorded";
  * empty lists its kinds (`anyOf`). */
 interface Field {
   type?: string;
+  description?: string;
   minLength?: number;
   maxLength?: number;
   maxItems?: number;
@@ -84,6 +86,18 @@ it("lets a question bring as many files as the API does", () => {
   const documents = field("NewMessage", "documents");
   expect(documents.type).toBe("array");
   expect(ATTACHED_AT_MOST).toBe(documents.maxItems);
+});
+
+it("lets an answer in the inbox be as long as the API does", () => {
+  const text = field("InboxAnswer", "text");
+  // Its length is no `maxLength`, which counts characters: the API counts UTF-16 code
+  // units, as a string's `length` does, and says how many in words alone.
+  expect(text.maxLength).toBeUndefined();
+  const said = /of ([\d,]+) UTF-16 code units at the most/.exec(
+    text.description ?? "",
+  );
+  expect(said).not.toBeNull();
+  expect(ANSWER_MAX).toBe(Number(said?.[1]?.replaceAll(",", "")));
 });
 
 it("believes no kept choice of a model longer than a question may name", () => {

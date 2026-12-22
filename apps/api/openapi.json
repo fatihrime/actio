@@ -7714,12 +7714,18 @@
             "type": "array",
             "title": "Windows",
             "description": "The limits of the plan, each of which a question has to fit in. A plan without\nlimits has none."
+          },
+          "inbox": {
+            "type": "boolean",
+            "title": "Inbox",
+            "description": "Whether you may open the inbox, the chats of the installation's channels that asked\nfor a person (`GET /api/inbox`): an account whose plan includes it may, a guest never.\nIt is as your plan is now: a change of plan holds from the next request."
           }
         },
         "type": "object",
         "required": [
           "plan",
-          "windows"
+          "windows",
+          "inbox"
         ],
         "title": "UsageOut"
       },

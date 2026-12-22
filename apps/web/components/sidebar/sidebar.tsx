@@ -9,15 +9,15 @@ import { ApiProblem } from "@/lib/api/client";
 import type { Conversations } from "@/lib/chat/list";
 import { explain } from "@/lib/chat/outcomes";
 import { keyboardLost } from "@/lib/keyboard";
-import { conversationPath, SIGNUP } from "@/lib/location";
+import { conversationPath, INBOX, SIGNUP } from "@/lib/location";
 import type { UsageLimits } from "@/lib/usage";
 
 import { Row } from "./row";
 import { ThemeChoice } from "./theme";
 
 /** The list of the caller's conversations, most recently active first: open one,
- * rename it, delete it. Under it, how much of the usage limits is used, and last,
- * whether the page is light or dark.
+ * rename it, delete it. Under it, the link to the inbox, for whoever may open it, how
+ * much of the usage limits is used, and last, whether the page is light or dark.
  *
  * Both are read by the page around it, which also knows when to read them again
  * (`lib/chat/list.ts`, `lib/usage.ts`). What is shown here is always what the server
@@ -27,15 +27,19 @@ export function Sidebar({
   list,
   usage,
   current,
+  atInbox,
   takesFocus = false,
   guest,
   onChosen,
+  onInbox,
   onDeleted,
 }: {
   list: Conversations;
   usage: UsageLimits;
   /** The conversation on the page, if the server has it. */
   current: string | null;
+  /** Whether the inbox is on the page, its list or one of its chats. */
+  atInbox: boolean;
   /** Whether the keyboard goes to the list when it appears: when it was just asked
    * for, and lies over everything else. */
   takesFocus?: boolean;
@@ -43,6 +47,8 @@ export function Sidebar({
   guest: boolean;
   /** Called when a link in the list has taken the page somewhere else. */
   onChosen: () => void;
+  /** Called when the link to the inbox has taken the page there. */
+  onInbox: () => void;
   /** Called after a conversation was deleted, with its id. */
   onDeleted: (id: string) => void;
 }) {
@@ -202,7 +208,24 @@ export function Sidebar({
           )}
         </div>
       </nav>
-      {/* Under the list, not in it: the list holds conversations and nothing else. */}
+      {/* Under the list, not in it: the list holds conversations and nothing else. The
+          link comes with the usage's reading, as the meter does, between the list and the
+          choice of a light or dark page, which is last from the first: the list never
+          starts or stops being last. */}
+      {usage.read?.inbox === true && (
+        <div className="shrink-0 border-t border-border px-2 py-2">
+          <InAppLink
+            href={INBOX}
+            onFollow={onInbox}
+            aria-current={atInbox ? "page" : undefined}
+            // Its ground and its line, as the current conversation's row has them
+            // (row.tsx).
+            className="block rounded-lg px-3 py-2 text-sm hover:bg-muted focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring aria-[current=page]:bg-muted aria-[current=page]:font-medium forced-colors:aria-[current=page]:border"
+          >
+            Inbox
+          </InAppLink>
+        </div>
+      )}
       <UsageMeter usage={usage} />
       {guest && (
         <p className="shrink-0 border-t border-border px-5 py-3 text-xs text-muted-foreground">

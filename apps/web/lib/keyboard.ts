@@ -1,10 +1,21 @@
-// Where the keyboard is.
+// Where the keyboard is, and whose a key is.
 
 /** Whether the keyboard is on nothing, as when the element that had it left the page:
  * that says nothing of it, and leaves the keyboard to the page's body. */
 export function keyboardLost(): boolean {
   const on = document.activeElement;
   return on === null || on === document.body;
+}
+
+/** Whether a keydown is an input method's own, which composes characters (Japanese,
+ * Chinese, Korean): its Enter takes what was composed, and is no Enter of the box's.
+ *
+ * Browsers say so by `isComposing`, but for one keydown: Safari ends the composition
+ * before it sends the keydown of the Enter that ended it, which then says that nothing is
+ * being composed. It has the key code of every key an input method took, 229. */
+export function isInputMethods(event: KeyboardEvent): boolean {
+  // eslint-disable-next-line @typescript-eslint/no-deprecated -- no other member tells Safari's keydown
+  return event.isComposing || event.keyCode === 229;
 }
 
 /** What takes away the `tabindex` that `keyboardTo` gave an element, while it is still

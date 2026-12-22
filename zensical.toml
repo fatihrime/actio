@@ -121,6 +121,7 @@ nav = [
     { "0085. Several messages a chat sends in a burst are answered as one" = "adr/0085-several-messages-a-chat-sends-in-a-burst-are-answered-as-one.md" },
     { "0086. The inbox reads the chats that asked for a person, for an account whose plan allows it" = "adr/0086-the-inbox-reads-the-chats-that-asked-for-a-person-for-an-account-whose-plan-allows-it.md" },
     { "0087. A chat that asked for a person is taken over by an account of the inbox, which answers in it and hands it back" = "adr/0087-a-chat-that-asked-for-a-person-is-taken-over-by-an-account-of-the-inbox-which-answers-in-it-and-hands-it-back.md" },
+    { "0088. The inbox has a page that is read again every five seconds and shows what was written as plain text" = "adr/0088-the-inbox-has-a-page-that-is-read-again-every-five-seconds-and-shows-what-was-written-as-plain-text.md" },
     { "Template" = "adr/0000-template.md" },
   ] },
 ]

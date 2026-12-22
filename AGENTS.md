@@ -91,7 +91,7 @@ Each of the two holds every rule of its part, in the order they were written in.
 | File | What it holds |
 |---|---|
 | [`apps/api/AGENTS.md`](apps/api/AGENTS.md), with [`conventions/api/`](conventions/api/) | The API, `apps/api`: migrations and the queue's pin, what its tests are written with and the streams they record, and the API conventions, from a request's body and an error's form to turns, the worker's jobs, the models' chain with its gates, budgets and breakers, the model that embeds texts, API keys, the developer gateway, the usage limits, what the proxy does on the API's routes, documents, uploaded and kept, and what is read from the web |
-| [`apps/web/AGENTS.md`](apps/web/AGENTS.md), with [`conventions/web/`](conventions/web/) | The web app, `apps/web`: how the page calls the API and keeps a conversation, what each part of the chat holds to, with the tests that fail without it, the component tests, and the end-to-end tests |
+| [`apps/web/AGENTS.md`](apps/web/AGENTS.md), with [`conventions/web/`](conventions/web/) | The web app, `apps/web`: how the page calls the API and keeps a conversation, what each part of the chat holds to, with the tests that fail without it, the inbox's page, the component tests, and the end-to-end tests |
 
 - **Python:**
   - 3.13, managed with `uv`;
