@@ -26,8 +26,11 @@ jobs:
     # 2026-12-20, 2 to 8 minutes of a run were a few tests' databases, each held up a
     # minute when it was dropped, which the tests' fixture has ended since (`_drop` in
     # apps/api/tests/conftest.py; ADR 0008, revision of 2026-12-22). Without those the
-    # job took 19 minutes, which is 27 on a runner as slow as those two.
-    timeout-minutes: 30
+    # job took 19 minutes on a fast runner, and 26 the same day on one as slow as those
+    # two, as three of five runs read since 2026-12-17 had: a limit of 30, which it had
+    # for that one push, left four minutes, and each step's tests add to the job. A drop
+    # held up half a minute fails its own test now, so the limit isn't what shows a stall.
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
