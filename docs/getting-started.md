@@ -656,7 +656,7 @@ The answer streams to your terminal, followed by its token counts and speed. `uv
 | `make smoke` | Check a running stack: the web page, the API's health and its docs, a guest session, the models and the usage limits, and that the gateway refuses a request without an API key |
 | `make down` | Stop all containers; their data is kept |
 | `make plan` | Say which plan an account is on, or put it on another: see [Usage limits](#usage-limits) |
-| `make check` | Run what CI's main job runs: static checks, tests and builds |
+| `make check` | Run in one go what CI shares out among several jobs: static checks, tests and builds |
 | `make e2e` | Run the end-to-end tests: a stack of its own with a fake model and a web search cut off from the web, driven in a real browser |
 | `make docs` | Preview this documentation site at <http://localhost:8001> |
 

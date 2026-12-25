@@ -6,7 +6,7 @@ export NEXT_TELEMETRY_DISABLED := 1
 # `make dev` layers the development overlay on top of compose.yaml.
 DEV_COMPOSE := docker compose --file compose.yaml --file compose.dev.yaml
 
-.PHONY: help doctor bootstrap install up dev down smoke migration plan knowledge openapi docs check lint fmt test test-live test-cloud e2e build demo-record preflight whatsapp-stand-in eval-agents eval-retrieval eval-redteam
+.PHONY: help doctor bootstrap install up dev down smoke migration plan knowledge openapi docs check lint fmt test test-quota test-part test-web test-live test-cloud e2e build demo-record preflight whatsapp-stand-in eval-agents eval-retrieval eval-redteam
 
 help: ## List available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | \
@@ -101,7 +101,7 @@ openapi: ## Record the API's description again (apps/api/openapi.json), and the 
 docs: ## Preview the documentation site at http://localhost:8001, reloading on edits
 	uv run zensical serve --dev-addr 127.0.0.1:8001
 
-check: lint test build ## Run what CI's main job runs: static checks, tests, then the builds
+check: lint test build ## Run in one go what CI shares out among six jobs: static checks, tests, then the builds
 
 # The hooks read what a commit would hold: the secrets of what is staged, and the
 # private names of the files git knows. The second line scans what isn't committed yet,
@@ -120,8 +120,27 @@ fmt: ## Format code and apply safe lint fixes
 
 # The quota tests need Docker for Valkey. Without it they'd be skipped and the coverage
 # gate would fail with a misleading number, so require it and fail with the real reason.
+# ACTIO_RECORD_TEST_SECONDS=1 make test writes scripts/test_seconds.json anew, by which
+# `make test-part` deals the test files.
 test: ## Run the Python and web tests (needs Docker); fails below 90% coverage of the quota engine
 	ACTIO_REQUIRE_DOCKER=1 uv run pytest --cov
+	pnpm --dir apps/web run test
+
+# The three below are `make test` in pieces, which CI runs side by side, each part of
+# test-part in a job of its own (ADR 0089).
+
+# The folder comes before --cov, which would take a path after it for what it measures,
+# and pytest, given no path then, would run every test.
+test-quota: ## Run the quota engine's tests alone (needs Docker), with the gate on their coverage
+	ACTIO_REQUIRE_DOCKER=1 uv run pytest packages/quota/tests --cov
+
+# The files are listed first, and pytest starts only when that went well: given no files
+# it would run every test.
+test-part: ## Run one part of the other Python tests (needs Docker), dealt by how long each file takes: make test-part part=2/4
+	@test -n "$(part)" || { echo 'Usage: make test-part part=K/N, such as part=2/4, the second of four'; exit 1; }
+	files="$$(uv run python scripts/test_parts.py "$(part)")" && ACTIO_REQUIRE_DOCKER=1 uv run pytest --no-cov $$files
+
+test-web: ## Run the web app's component tests
 	pnpm --dir apps/web run test
 
 # Not part of `make check`: CI has no Ollama. Pull the models first: ollama pull

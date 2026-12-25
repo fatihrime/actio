@@ -1,7 +1,7 @@
 name: Docs
 
 # Publishes the documentation site to GitHub Pages from main. The CI workflow already
-# builds it in strict mode for every push and pull request (`make check`), so this
+# builds it in strict mode for every push and pull request (`make build`), so this
 # workflow only deploys.
 on:
   push:

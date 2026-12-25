@@ -16,21 +16,14 @@ env:
   UV_LOCKED: "1" # fail if uv.lock doesn't match pyproject.toml
 
 jobs:
-  check:
-    name: Lint, types, tests and build
+  # What `make check` runs in one go is six jobs here, side by side: `checks`, `quota`, and
+  # `tests`, the other Python tests dealt to four parts by how long each file takes
+  # (scripts/test_parts.py). Four, because more would gain nothing: the end-to-end job is
+  # the longest then. See ADR 0089.
+  checks:
+    name: Static checks, web tests and builds
     runs-on: ubuntu-24.04
-    # Well more than the job takes. It took 12 minutes until 2026-11-29, then 15 and 16
-    # on two runners that were slower at everything, the static checks by 40 %: at 15,
-    # the limit it had, it was cancelled with every test passed. On 2026-12-22 it was
-    # cancelled at 25, the limit it had then, and took 24 at the next push: since
-    # 2026-12-20, 2 to 8 minutes of a run were a few tests' databases, each held up a
-    # minute when it was dropped, which the tests' fixture has ended since (`_drop` in
-    # apps/api/tests/conftest.py; ADR 0008, revision of 2026-12-22). Without those the
-    # job took 19 minutes on a fast runner, and 26 the same day on one as slow as those
-    # two, as three of five runs read since 2026-12-17 had: a limit of 30, which it had
-    # for that one push, left four minutes, and each step's tests add to the job. A drop
-    # held up half a minute fails its own test now, so the limit isn't what shows a stall.
-    timeout-minutes: 40
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -49,12 +42,67 @@ jobs:
           path: ~/.cache/pre-commit
           key: pre-commit-${{ runner.os }}-${{ hashFiles('.pre-commit-config.yaml') }}
       - run: uv sync
-      - run: make check
+      - run: make lint
         env:
           # Both gitleaks hooks, by their id: the commit's, and the one of what isn't
           # committed yet, which `make lint` runs. The secrets job below scans the full
           # history instead.
           SKIP: gitleaks
+      - run: make test-web
+      - run: make build
+
+  quota:
+    name: Quota engine's tests and their coverage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: true
+          cache-python: true
+      # Installs pnpm and the Node.js pinned in package.json, then runs `pnpm install`.
+      - uses: pnpm/setup@fa36a5ef7dcdefc3a7cb25655c122e00cf6e636e # v3.1.2
+        with:
+          cache: true
+          require-lockfile: true
+      - run: uv sync
+      - run: make test-quota
+        env:
+          HYPOTHESIS_PROFILE: ci # more random examples than on a laptop
+
+  tests:
+    name: Python tests, part ${{ matrix.part }} of ${{ strategy.job-total }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false # a part that fails cancels no other: one run says every failure
+      matrix:
+        # A label each, for the jobs' names, and as many jobs as there are labels. Which
+        # part a job runs, and of how many, it takes from the matrix itself (below), so
+        # that a list of any length runs every test.
+        part: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: true
+          cache-python: true
+      # Installs pnpm and the Node.js pinned in package.json, then runs `pnpm install`:
+      # three of the Python test files run one of the two.
+      - uses: pnpm/setup@fa36a5ef7dcdefc3a7cb25655c122e00cf6e636e # v3.1.2
+        with:
+          cache: true
+          require-lockfile: true
+      - run: uv sync
+      - run: make test-part part="$((INDEX + 1))/$TOTAL"
+        env:
+          INDEX: ${{ strategy.job-index }} # from 0
+          TOTAL: ${{ strategy.job-total }}
           HYPOTHESIS_PROFILE: ci # more random examples than on a laptop
 
   quickstart:

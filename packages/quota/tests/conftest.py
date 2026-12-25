@@ -1,18 +1,15 @@
-"""Shared fixtures: Hypothesis profiles, and the two engines under test.
+"""Shared fixtures: the two engines under test.
 
-Hypothesis profiles: HYPOTHESIS_PROFILE=dev|ci|nightly (default: dev).
-
-Valkey: the `valkey_url` fixture comes from the conftest.py at the repository's root,
-which starts a throwaway server from the image pinned in compose.yaml.
+The Hypothesis profiles, HYPOTHESIS_PROFILE=dev|ci|nightly, are in the conftest.py at the
+repository's root, for every suite. So is the `valkey_url` fixture, which starts a
+throwaway Valkey from the image pinned in compose.yaml.
 """
 
 import asyncio
-import os
 from collections.abc import AsyncIterator, Iterator, Sequence
 from typing import Any
 
 import pytest
-from hypothesis import settings
 from valkey.asyncio import Valkey
 
 from actio_quota import (
@@ -26,11 +23,6 @@ from actio_quota import (
 )
 from actio_quota.engine import ValkeyQuota
 from actio_quota.state import BucketState
-
-settings.register_profile("dev", max_examples=100)
-settings.register_profile("ci", max_examples=200, print_blob=True)
-settings.register_profile("nightly", max_examples=5_000, print_blob=True)
-settings.load_profile(os.environ.get("HYPOTHESIS_PROFILE", "dev"))
 
 
 class SyncValkeyQuota:

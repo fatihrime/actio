@@ -1,5 +1,11 @@
 """Fixtures shared by every test suite: throwaway Valkey and Postgres servers, and the
 way they are run, for a suite that runs a container of its own (`throwaway_container`).
+And the recorder of what each test file takes (`SecondsRecorder`), which is there only in
+a run that asks for it: `ACTIO_RECORD_TEST_SECONDS=1 make test`.
+
+Hypothesis profiles: HYPOTHESIS_PROFILE=dev|ci|nightly (default: dev). They are here, and
+not beside one suite's tests, because several suites have property tests, and CI's jobs
+run some without the others.
 
 Tests use a server you already run when its URL is given:
 
@@ -9,27 +15,101 @@ Tests use a server you already run when its URL is given:
 
 Otherwise they start a throwaway container from the image pinned in compose.yaml, so
 tests run what production runs. If Docker isn't available they are skipped, unless
-ACTIO_REQUIRE_DOCKER=1 (set by `make test`, and so in CI), which turns the skip into a
-failure.
+ACTIO_REQUIRE_DOCKER=1 (set by `make test` and the targets CI runs in its place), which
+turns the skip into a failure.
 """
 
 import asyncio
+import json
 import os
 import re
 import shutil
 import subprocess
 import time
-from collections.abc import Callable, Iterator
+from collections import defaultdict
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 
 import psycopg
 import pytest
+from hypothesis import settings
 from valkey.asyncio import Valkey
 from valkey.exceptions import ConnectionError as ValkeyConnectionError
 from valkey.exceptions import TimeoutError as ValkeyTimeoutError
 
 COMPOSE = Path(__file__).resolve().parent / "compose.yaml"
+TEST_SECONDS = Path(__file__).resolve().parent / "scripts" / "test_seconds.json"
+
+settings.register_profile("dev", max_examples=100)
+settings.register_profile("ci", max_examples=200, print_blob=True)
+settings.register_profile("nightly", max_examples=5_000, print_blob=True)
+settings.load_profile(os.environ.get("HYPOTHESIS_PROFILE", "dev"))
+
+
+class SecondsRecorder:
+    """Writes what each test file took, by which `scripts/test_parts.py` deals the files
+    to CI's jobs (ADR 0089).
+
+    A file's seconds are its tests' own, as pytest counts them: the set-up, the call and
+    the tear-down of each, together. The table is written anew, and only by a run of every
+    test under `testpaths` that came to its end: a run of some, or one that was cut short,
+    would leave a table of those alone. A test that failed in its call took its time all
+    the same. One that failed in its set-up didn't: without Docker most of the API's would
+    fail there at once, and the table would say that their files take nothing.
+    """
+
+    def __init__(self) -> None:
+        self.seconds: defaultdict[str, float] = defaultdict(float)
+        self.deselected = 0
+        self.collected = 0
+        self.not_set_up = 0
+        self.ended = 0
+
+    def pytest_deselected(self, items: Sequence[pytest.Item]) -> None:
+        self.deselected += len(items)
+
+    def pytest_collection_finish(self, session: pytest.Session) -> None:
+        self.collected = len(session.items)
+
+    def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
+        self.seconds[report.nodeid.partition("::")[0]] += report.duration
+        if report.when == "setup" and report.failed:
+            self.not_set_up += 1
+        if report.when == "teardown":
+            self.ended += 1
+
+    def why_not(self, config: pytest.Config) -> str | None:
+        """Why this run's seconds are no table, or `None` when they are one."""
+        # The files pytest looks for by itself, by its own settings.
+        every_file = {
+            path.relative_to(config.rootpath).as_posix()
+            for folder in config.getini("testpaths")
+            for pattern in config.getini("python_files")
+            for path in (config.rootpath / folder).rglob(pattern)
+        }
+        if self.deselected:
+            return f"tests were deselected ({self.deselected})"
+        if self.not_set_up:
+            return f"tests failed in their set-up ({self.not_set_up})"
+        if self.ended < self.collected or not every_file <= self.seconds.keys():
+            return "not every test under `testpaths` was run"
+        return None
+
+    def pytest_terminal_summary(
+        self, terminalreporter: pytest.TerminalReporter, config: pytest.Config
+    ) -> None:
+        if why := self.why_not(config):
+            terminalreporter.write_line(f"{TEST_SECONDS.name} is left as it was: {why}")
+            return
+        table = {file: round(took, 1) for file, took in sorted(self.seconds.items())}
+        TEST_SECONDS.write_text(json.dumps(table, indent=2) + "\n")
+        terminalreporter.write_line(f"{TEST_SECONDS.name} holds {len(table)} files' seconds")
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    if os.environ.get("ACTIO_RECORD_TEST_SECONDS") == "1":
+        config.pluginmanager.register(SecondsRecorder())
 
 
 def _pinned_image(repository: str) -> str:

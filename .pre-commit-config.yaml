@@ -2,7 +2,7 @@
 #   - on staged files at each `git commit` (hooks installed by `make install`);
 #   - on all files with `make lint` and `make check`, which then run the one hook of the
 #     manual stage too: what isn't committed yet, scanned for secrets and private names;
-#   - in CI, through `make check`.
+#   - in CI, through `make lint`.
 # Update the pinned versions with `uv run pre-commit autoupdate --freeze`.
 default_install_hook_types: [pre-commit, commit-msg]
 default_stages: [pre-commit]
