@@ -1178,8 +1178,6 @@ test("the proxy refuses a body too large in the form the API answers the same pa
     data: "a".repeat(2_500_000),
     headers: { "Content-Type": "application/json" },
   };
-  const said =
-    "This is too much to send at once: Actio takes at most 2 MB in one request.";
   for (const path of ["/V1/models", "//v1/models"]) {
     const missing = await request.get(`${origin}${path}`);
     expect(missing.status(), path).toBe(404);
@@ -1201,7 +1199,9 @@ test("the proxy refuses a body too large in the form the API answers the same pa
       type: "about:blank",
       title: "Content Too Large",
       status: 413,
-      detail: `${said} Shorten the message, and send it again.`,
+      // Neither is a path where the API takes a long body.
+      detail:
+        "This is too much to send at once: Actio takes at most 32 KB in this request.",
     });
   }
 
@@ -1222,7 +1222,8 @@ test("the proxy refuses a body too large in the form the API answers the same pa
   expect(refused.headers()["content-type"]).toBe("application/json");
   expect(await refused.json()).toEqual({
     error: {
-      message: said,
+      message:
+        "This is too much to send at once: Actio takes at most 2 MB in one request.",
       type: "invalid_request_error",
       param: null,
       code: null,

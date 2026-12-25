@@ -1583,6 +1583,40 @@ async def test_a_delivery_that_meets_the_database_away_is_503_and_kept_once_when
     ]
 
 
+@pytest.mark.usefixtures("meta")
+async def test_long_deliveries_that_are_being_kept_hold_no_other_long_body_up(
+    number: Any, lineup: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two long bodies are parsed at once (`BodiesAtOnce` in `actio.api.body`), and a
+    delivery is through with that before it is kept, which can wait for Meta: a third
+    long body is read meanwhile."""
+    lineup.offer("standard", ByQuestion())
+    taking_in = inbox.take_in
+    kept = asyncio.Event()
+
+    async def once_told(*args: Any, **kwargs: Any) -> Any:
+        await kept.wait()
+        return await taking_in(*args, **kwargs)
+
+    monkeypatch.setattr(inbox, "take_in", once_told)
+    browser = await number()
+    long = "a" * 40_000
+    delivered = [
+        asyncio.create_task(deliver(browser, delivery(text_message(long, message_id=each))))
+        for each in ("wamid.1", "wamid.2")
+    ]
+    try:
+        await asyncio.sleep(0.1)
+        async with asyncio.timeout(5):
+            other = await browser.post("/api/session", json={"email": long, "password": long})
+    finally:
+        kept.set()
+        answered = await asyncio.gather(*delivered)
+
+    assert other.status_code == 422
+    assert [each.status_code for each in answered] == [200, 200]
+
+
 async def test_a_message_that_breaks_is_passed_over_and_the_others_are_taken_in(
     number: Any,
     meta: StandIn,

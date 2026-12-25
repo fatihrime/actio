@@ -6,7 +6,7 @@ passed on to it 200 `ok`, as a server that is there would, or a port where nothi
 listens, as for a server that is away. Each request is sent with its path as it is
 written, by `http.client`, which tidies no path: the proxy is held to what it does with
 a path that has dots, a doubled slash or an escape, which a client that tidied it would
-never send. A body over 2 MB is refused by the length its request's head says, before
+never send. A body over its bound is refused by the length its request's head says, before
 any of it is read: so where a refusal is expected the head alone is sent (`refused`),
 and nothing rests on how much of a body the sockets on the way hold while nobody reads
 it. Where the same body is passed on, it is sent whole: with none of it sent, or its
@@ -19,9 +19,10 @@ in chunks goes to a proxy whose upstream is a server that reads every body whole
 The forms of the proxy's own errors on the API's routes: a body too large and a server
 that is away, each in Anthropic's form on the developer gateway's messages' paths, in
 OpenAI's on its other paths, told as the API tells them, and as a problem document on the
-API's other routes (ADR 0034, revision of 2026-12-03; ADR 0043). And the bound of a
-document's upload, 10 MB at its path alone, refused in the API's own words for it, which
-every other spelling of that path doesn't share (ADR 0055)."""
+API's other routes (ADR 0034, revision of 2026-12-03; ADR 0043). And the three bounds of a
+body: a document's upload, 10 MB at its path alone, refused in the API's own words for
+it, which every other spelling of that path doesn't share (ADR 0055); 2 MB where the API
+takes long ones, and 32 KB everywhere else (ADR 0023, revision of 2026-12-24)."""
 
 import http.client
 import json
@@ -34,7 +35,7 @@ from urllib.parse import unquote
 
 import pytest
 
-from actio.api import documents, problems
+from actio.api import documents, problems, whatsapp
 from actio.knowledge.documents import MAX_BYTES
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -48,8 +49,8 @@ PATIENCE_S = 10.0
 """How long a request is given. The proxy answers in milliseconds; this only keeps a
 broken one from hanging the run."""
 TOO_LARGE = b"a" * 2_200_000
-"""A body over the 2 MB the proxy lets through to the API, which Caddy counts as two
-million bytes."""
+"""A body over the 2 MB the proxy lets through to the API where it takes long ones, which
+Caddy counts as two million bytes."""
 
 JSON = "application/json"
 PROBLEM = problems.MEDIA_TYPE
@@ -61,7 +62,7 @@ TOO_LARGE_ON_THE_GATEWAY = {
         "code": None,
     }
 }
-TOO_LARGE_ELSEWHERE = {
+TOO_LARGE_A_QUESTION = {
     "type": "about:blank",
     "title": "Content Too Large",
     "status": 413,
@@ -69,6 +70,14 @@ TOO_LARGE_ELSEWHERE = {
         "This is too much to send at once: Actio takes at most 2 MB in one request."
         " Shorten the message, and send it again."
     ),
+}
+"""Where the API takes long bodies beside the gateway: a question's path, and the WhatsApp
+webhook's."""
+TOO_LARGE_ELSEWHERE = {
+    "type": "about:blank",
+    "title": "Content Too Large",
+    "status": 413,
+    "detail": "This is too much to send at once: Actio takes at most 32 KB in this request.",
 }
 AWAY_ON_THE_GATEWAY = {
     "error": {
@@ -126,18 +135,28 @@ TO_THE_API = [
     "/x/../v1/messages",
     "/v1/messages/../models",
     "/v1/models/../messages",
-    # Paths that look like a document's upload, and aren't its path as the API's server
-    # hands it to the app: each keeps the 2 MB of every path but that one.
+    # Paths that look like a document's upload, a question's or the WhatsApp webhook's, and
+    # aren't one as the API's server hands them to the app: each takes a short body.
     "/api/documents/",
     "/API/documents",
     "/api//documents",
     "/api/x/../documents",
     "/api/documents/abc",
     "/api/documents%2F",
+    "/api/conversations/abc/turns/",
+    "/API/conversations/abc/turns",
+    "/api//conversations/abc/turns",
+    "/api/conversations//turns",
+    "/api/conversations/abc/def/turns",
+    "/api/conversations/abc%2Fdef/turns",
+    "/api/conversations/abc/turns/def/stream",
+    "/api/channels/whatsapp/webhook/",
+    "/api/channels/WhatsApp/webhook",
 ]
 """Paths, some of them odd, that the proxy sends to the API: the matcher that sends
 `/api/*` and `/v1/*` there is Caddy's path matcher, which ignores the letters' case,
-merges doubled slashes and resolves dots before it matches."""
+merges doubled slashes and resolves dots before it matches. None takes a long body but the
+gateway's."""
 TO_THE_WEB_APP = [
     "/v10/x",
     "/v1",
@@ -159,8 +178,8 @@ REFUSED_IN: dict[str, tuple[str, Any]] = {
     "gateway": (JSON, TOO_LARGE_ON_THE_GATEWAY),
     "elsewhere": (PROBLEM, TOO_LARGE_ELSEWHERE),
 }
-"""The proxy's refusal of a body too large, in each form: its type, and its body, as text
-on the messages' paths and as JSON on the others."""
+"""The proxy's refusal of a body too large at `TO_THE_API`, in each form: its type, and its
+body, as text on the messages' paths and as JSON on the others."""
 AWAY_IN: dict[str, tuple[str, Any]] = {
     "messages": (JSON, AWAY_ON_THE_MESSAGES),
     "gateway": (JSON, AWAY_ON_THE_GATEWAY),
@@ -181,6 +200,16 @@ UPLOADS = [documents.PATH, "/api/%64ocuments", f"{documents.PATH}?a=/api/other"]
 upload sends: each is the route's own path once the API's server hands it to the app."""
 SOME_MB = 3_000_000
 """More than every other path takes, less than a document may be."""
+LONG: dict[str, tuple[str, Any]] = {
+    "/api/conversations/abc/turns": (PROBLEM, TOO_LARGE_A_QUESTION),
+    "/api/conversations/a%62c/%74urns?a=/api/other": (PROBLEM, TOO_LARGE_A_QUESTION),
+    whatsapp.PATH: (PROBLEM, TOO_LARGE_A_QUESTION),
+    "/v1/chat/completions": (JSON, TOO_LARGE_ON_THE_GATEWAY),
+    "/v1/messages": (JSON, TOO_LARGE_ON_THE_MESSAGES),
+}
+"""Paths where the API takes long bodies, 2 MB, and the refusal of a longer one there."""
+SHORT = 32_000
+"""What every other path of the API's takes, in bytes: 32 KB, as Caddy counts them."""
 
 READER = """\
 {
@@ -396,11 +425,51 @@ def test_a_body_too_large_is_refused_in_the_form_the_api_gives_its_path(
 
 @pytest.mark.parametrize("path", TO_THE_WEB_APP)
 def test_the_same_body_beside_the_apis_routes_is_passed_on(there: str, path: str) -> None:
-    """The 2 MB are the API's routes' alone: the web app's are its own. Sent whole: a
+    """The bounds are the API's routes' alone: the web app's are its own. Sent whole: a
     request that is passed on wasn't answered while only a part of its body had come."""
     answer = asked(there, "POST", path, TOO_LARGE)
 
     assert (answer.status, answer.body) == (200, b"ok")
+
+
+def sent(address: str, path: str, length: int, way: str) -> Answer:
+    """What the proxy at `address`, whose server reads, answers a body of `length` bytes
+    at `path`, `in chunks` or with its length said."""
+    if way == "in chunks":
+        return in_chunks(address, path, length)
+    return asked(address, "POST", path, b"a" * length)
+
+
+@pytest.mark.parametrize("way", ["its length said", "in chunks"])
+def test_a_path_that_takes_no_long_body_takes_32_kb_and_not_a_byte_more(
+    reading: str, way: str
+) -> None:
+    taken = sent(reading, "/api/other", SHORT, way)
+    refusal = sent(reading, "/api/other", SHORT + 1, way)
+
+    assert (taken.status, taken.body) == (200, b"read")
+    assert refusal.status == 413
+    said_as("elsewhere", refusal, (PROBLEM, TOO_LARGE_ELSEWHERE))
+
+
+@pytest.mark.parametrize("way", ["its length said", "in chunks"])
+@pytest.mark.parametrize("path", LONG)
+def test_a_question_a_delivery_and_a_gateways_request_of_1_9_mb_are_passed_on(
+    reading: str, path: str, way: str
+) -> None:
+    answer = sent(reading, path, 1_900_000, way)
+
+    assert (answer.status, answer.body) == (200, b"read")
+
+
+@pytest.mark.parametrize("path", LONG)
+def test_a_body_over_2_mb_is_refused_where_long_ones_are_taken_in_the_words_of_its_path(
+    there: str, path: str
+) -> None:
+    answer = refused(there, path, 2_000_001)
+
+    assert answer.status == 413
+    said_as(form_of(path), answer, LONG[path])
 
 
 # --- A document's upload ----------------------------------------------------------------
@@ -457,9 +526,7 @@ def test_a_document_a_byte_over_the_bound_sent_in_chunks_is_refused_in_the_apis_
 @pytest.mark.parametrize(
     "path", ["/api/other", "/v1/chat/completions", "/api/documents/", "/api/documents%2F"]
 )
-def test_the_same_document_elsewhere_meets_the_2_mb_of_every_other_path(
-    there: str, path: str
-) -> None:
+def test_the_same_document_elsewhere_meets_the_bound_of_its_path(there: str, path: str) -> None:
     """By its length, in the form the API gives the path, and never the upload's words."""
     form = form_of(path)
 
@@ -469,16 +536,16 @@ def test_the_same_document_elsewhere_meets_the_2_mb_of_every_other_path(
     said_as(form, answer, REFUSED_IN[form])
 
 
-def test_a_body_a_byte_over_2_mb_sent_in_chunks_elsewhere_is_refused(reading: str) -> None:
-    answer = in_chunks(reading, "/api/other", 2_000_001)
+def test_a_question_a_byte_over_2_mb_sent_in_chunks_is_refused(reading: str) -> None:
+    answer = in_chunks(reading, "/api/conversations/abc/turns", 2_000_001)
 
     assert answer.status == 413
-    said_as("elsewhere", answer, REFUSED_IN["elsewhere"])
+    said_as("elsewhere", answer, (PROBLEM, TOO_LARGE_A_QUESTION))
 
 
-def test_a_body_of_2_mb_sent_in_chunks_elsewhere_is_passed_on(reading: str) -> None:
+def test_a_question_of_2_mb_sent_in_chunks_is_passed_on(reading: str) -> None:
     """So the refusal above is of its one byte more."""
-    answer = in_chunks(reading, "/api/other", 2_000_000)
+    answer = in_chunks(reading, "/api/conversations/abc/turns", 2_000_000)
 
     assert (answer.status, answer.body) == (200, b"read")
 

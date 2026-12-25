@@ -4309,8 +4309,9 @@ export interface components {
          * @description An error, as RFC 9457 problem details. Every error this API answers looks like
          *     this, but under `/v1/`, where it is OpenAI's (`OpenAIErrorResponse`), and on
          *     `/v1/messages` and below it, where it is Anthropic's (`AnthropicErrorResponse`). Some
-         *     carry more members: `errors` (422: what is wrong with the request, and where; and 403, a
-         *     password that is wrong, by the member that holds it),
+         *     carry more members: `errors` (422: what is wrong with the request, and where, the
+         *     first 20 mistakes at the most; and 403, a password that is wrong, by the member that
+         *     holds it),
          *     `retry_after` (429: seconds to wait), `window`, `resets_at` and `alternatives`
          *     (429: the usage limit that is reached, when it starts over, and the
          *     models that cost nothing), `at_once` (429: how many answers the plan allows to be
@@ -6042,7 +6043,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description The model can't answer right now, nor can any model asked in its place: `model_status` says why the model itself can't. Or messages, or usage, can't be counted right now, or an answer couldn't be read along with. Or the conversation's documents can't be searched for the message right now, and it isn't answered without them. */
+            /** @description The model can't answer right now, nor can any model asked in its place: `model_status` says why the model itself can't. Or messages, or usage, can't be counted right now, or an answer couldn't be read along with. Or the conversation's documents can't be searched for the message right now, and it isn't answered without them. Or the server is taking in too much at once. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -6729,6 +6730,15 @@ export interface operations {
                     "application/json": components["schemas"]["AnthropicErrorResponse"];
                 };
             };
+            /** @description The server is taking in too much at once. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AnthropicErrorResponse"];
+                };
+            };
         };
     };
     create_chat_completion: {
@@ -6808,7 +6818,7 @@ export interface operations {
                     "application/json": components["schemas"]["OpenAIErrorResponse"];
                 };
             };
-            /** @description The model can't answer right now, nor can any model asked in its place. Or the key's pace, its chat completions under way or the account's usage can't be counted right now, or this server is stopping, and the answer wasn't finished. */
+            /** @description The model can't answer right now, nor can any model asked in its place. Or the key's pace, its chat completions under way or the account's usage can't be counted right now, or this server is stopping, and the answer wasn't finished. Or the server is taking in too much at once. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -6905,7 +6915,7 @@ export interface operations {
                     "application/json": components["schemas"]["AnthropicErrorResponse"];
                 };
             };
-            /** @description The model can't answer right now, nor can any model asked in its place. Or the key's pace, what it has under way or the account's usage can't be counted right now, or this server is stopping, and the answer wasn't finished. */
+            /** @description The model can't answer right now, nor can any model asked in its place. Or the key's pace, what it has under way or the account's usage can't be counted right now, or this server is stopping, and the answer wasn't finished. Or the server is taking in too much at once. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -7002,7 +7012,7 @@ export interface operations {
                     "application/json": components["schemas"]["OpenAIErrorResponse"];
                 };
             };
-            /** @description The model can't answer right now, nor can any model asked in its place. Or the key's pace, what it has under way or the account's usage can't be counted right now, or this server is stopping, and the answer wasn't finished. */
+            /** @description The model can't answer right now, nor can any model asked in its place. Or the key's pace, what it has under way or the account's usage can't be counted right now, or this server is stopping, and the answer wasn't finished. Or the server is taking in too much at once. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -7117,7 +7127,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description A message can't be kept right now: deliver it again. What was kept of it before isn't kept twice. */
+            /** @description A message can't be kept right now, or the server is taking in too much at once: deliver it again. What was kept of it before isn't kept twice. */
             503: {
                 headers: {
                     [name: string]: unknown;

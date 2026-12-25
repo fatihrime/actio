@@ -142,7 +142,10 @@ async def test_every_error_is_described_as_a_problem_document_or_on_the_gateway_
 
     assert len(errors) > 10
     assert on_the_messages == {
-        *(("POST /v1/messages/count_tokens", status) for status in ("400", "401", "403", "404")),
+        *(
+            ("POST /v1/messages/count_tokens", status)
+            for status in ("400", "401", "403", "404", "503")
+        ),
         *(
             ("POST /v1/messages", status)
             for status in ("400", "401", "403", "404", "429", "502", "503", "504")
@@ -183,7 +186,7 @@ async def test_the_count_of_a_requests_tokens_is_described_in_anthropics_form(
 
     assert ok == {"$ref": "#/components/schemas/AnthropicTokensCount"}
     assert asked == {"$ref": "#/components/schemas/AnthropicCountTokensRequest"}
-    assert set(count["responses"]) == {"200", "400", "401", "403", "404"}
+    assert set(count["responses"]) == {"200", "400", "401", "403", "404", "503"}
     assert "says where" in count["responses"]["400"]["description"]
     assert schemas["AnthropicTokensCount"]["required"] == ["input_tokens"]
     assert "guess" in schemas["AnthropicTokensCount"]["properties"]["input_tokens"]["description"]

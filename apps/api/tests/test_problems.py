@@ -6,6 +6,7 @@ from fastapi import FastAPI
 
 from actio.api import problems
 from actio.api.problems import Problem
+from actio.core.ids import new_id
 
 pytestmark = pytest.mark.anyio
 
@@ -65,6 +66,22 @@ async def test_an_invalid_request_lists_what_is_wrong_and_where(toy: httpx.Async
         "The request doesn't have the expected form.",
     )
     assert [error["where"] for error in body["errors"]] == ["path.number"]
+
+
+async def test_an_invalid_request_lists_its_first_twenty_mistakes(api: httpx.AsyncClient) -> None:
+    """A body can be all mistakes, a hundred thousand of them: twenty say what is wrong."""
+    assert (await api.post("/api/session/guest")).status_code == 201
+    unknown = [f"unknown_{number}" for number in range(21)]
+
+    response = await api.post(
+        f"/api/conversations/{new_id()}/turns",
+        json={"answer_to": str(new_id())} | dict.fromkeys(unknown),
+    )
+
+    assert response.status_code == 422
+    assert [error["where"] for error in response.json()["errors"]] == [
+        f"body.{name}" for name in unknown[:20]
+    ]
 
 
 async def test_a_problem_raised_in_a_route_keeps_its_extra_members(toy: httpx.AsyncClient) -> None:

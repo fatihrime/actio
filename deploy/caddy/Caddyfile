@@ -34,30 +34,44 @@
 	# same two tests hold it. See
 	# docs/adr/0043-the-gateway-answers-in-anthropics-form-on-its-messages-paths.md.
 	@messages expression `{http.request.uri.path} == "/v1/messages" || {http.request.uri.path}.startsWith("/v1/messages/")`
-	# The upload of a document (actio.api.documents), whose body is the file itself, and
-	# every other path, apart: the two bounds below, and the upload's own refusal. By an
-	# expression on the request's path, as @gateway is and for its reason: the path, as
-	# the API's server hands it to the app, is the route's own exactly, and nothing else.
-	# /api/documents/, /API/documents and /api//documents keep the 2 MB of every other
-	# path. deploy/tests/test_compose_policy.py holds the two expressions to the route's
-	# path, and deploy/tests/test_proxy.py what the proxy answers, spelling by spelling.
-	# See docs/adr/0055-a-document-is-uploaded-and-kept-in-postgres.md.
+	# The three bounds of a body, below, and their refusals. The upload of a document
+	# (actio.api.documents), whose body is the file itself; the paths where the API takes
+	# a long body, the gateway's, the WhatsApp webhook's (actio.api.whatsapp) and a
+	# question's (actio.api.turns); and every other, by the very opposite of the two, so
+	# that a path is always one of the three. By expressions on the request's path, as
+	# @gateway is and for its reason: the path, as the API's server hands it to the app, is
+	# the route's own exactly. /api/documents/, /API/documents and /api//documents take a
+	# short body, and so does /V1/x. deploy/tests/test_compose_policy.py holds the three
+	# expressions to the routes' paths, and deploy/tests/test_proxy.py what the proxy
+	# answers, spelling by spelling. See
+	# docs/adr/0055-a-document-is-uploaded-and-kept-in-postgres.md, and
+	# docs/adr/0023-answers-that-wait-their-turn.md, revision of 2026-12-24.
 	@upload expression `{http.request.uri.path} == "/api/documents"`
-	@not_upload expression `{http.request.uri.path} != "/api/documents"`
+	@long expression `{http.request.uri.path}.startsWith("/v1/") || {http.request.uri.path} == "/api/channels/whatsapp/webhook" || {http.request.uri.path}.matches("^/api/conversations/[^/]+/turns$")`
+	@short expression `!({http.request.uri.path} == "/api/documents" || {http.request.uri.path}.startsWith("/v1/") || {http.request.uri.path} == "/api/channels/whatsapp/webhook" || {http.request.uri.path}.matches("^/api/conversations/[^/]+/turns$"))`
 	handle @api {
 		# A document is at most 10 MB (MAX_BYTES, in actio.knowledge.documents), which
 		# the API holds it to as well. A larger body is refused here, as below.
 		request_body @upload {
 			max_size 10MB
 		}
-		# The largest request the API takes elsewhere is a question of 100,000
+		# The largest request the page sends elsewhere is a question of 100,000
 		# characters (MAX_QUESTION_CHARS), at most twelve bytes each as JSON: a character
 		# beyond the first 65,536 written as two \u escapes. That is 1.2 MB and a little
-		# more. A larger body is refused here: one that says its length before any of it
-		# is passed on, and one sent in chunks once the limit is reached.
-		# deploy/tests/test_compose_policy.py holds each bound to its number in the API.
-		request_body @not_upload {
+		# more. A delivery of WhatsApp's is at most 2 MB (BODY_AT_MOST, in
+		# actio.channels.whatsapp). A larger body is refused here: one that says its
+		# length before any of it is passed on, and one sent in chunks once the limit is
+		# reached. deploy/tests/test_compose_policy.py holds each bound to its number in
+		# the API.
+		request_body @long {
 			max_size 2MB
+		}
+		# Everywhere else the largest is the inbox's answer, 4,096 UTF-16 code units
+		# (PART_AT_MOST, in actio.channels.replies) of at most six bytes each as JSON,
+		# 24.6 KB. The API parses a body whole before it asks who sent it, and parsed it
+		# can be thirty times its size: a longer one is refused here, as above.
+		request_body @short {
+			max_size 32KB
 		}
 		# What the API answers as JSON goes out compressed, to a client that takes gzip:
 		# a conversation is about three times smaller. Matched by the response's type, so
@@ -107,9 +121,10 @@
 	# and on the developer gateway's paths (@gateway) in OpenAI's, as every error there
 	# is, so that the SDKs read it, but on its messages' paths (@messages) in Anthropic's.
 	# A document's upload (@upload) says its own bound, in the API's own words for it
-	# (actio.api.documents.TOO_LARGE). deploy/tests/test_compose_policy.py holds the four
-	# answers. See docs/adr/0034-the-gateway-answers-in-openais-form.md, and its revision
-	# of 2026-12-03, docs/adr/0043-the-gateway-answers-in-anthropics-form-on-its-messages-paths.md
+	# (actio.api.documents.TOO_LARGE), and so does a path that takes a short body alone
+	# (@short). deploy/tests/test_compose_policy.py holds the five answers. See
+	# docs/adr/0034-the-gateway-answers-in-openais-form.md, and its revision of
+	# 2026-12-03, docs/adr/0043-the-gateway-answers-in-anthropics-form-on-its-messages-paths.md
 	# and docs/adr/0055-a-document-is-uploaded-and-kept-in-postgres.md.
 	handle_errors 413 {
 		handle @upload {
@@ -125,6 +140,10 @@
 				header Content-Type application/json
 				respond `{"error":{"message":"This is too much to send at once: Actio takes at most 2 MB in one request.","type":"invalid_request_error","param":null,"code":null}}` 413
 			}
+		}
+		handle @short {
+			header Content-Type application/problem+json
+			respond `{"type":"about:blank","title":"Content Too Large","status":413,"detail":"This is too much to send at once: Actio takes at most 32 KB in this request."}` 413
 		}
 		handle {
 			header Content-Type application/problem+json

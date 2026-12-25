@@ -110,7 +110,7 @@ on 2026-12-18. Each of five real deliveries had it, as seen on 2026-12-20, and a
 `X-Hub-Signature`, the SHA-1 one, which is not read."""
 
 BODY_AT_MOST = 2_000_000
-"""The largest delivery taken, in bytes: the proxy's bound on the API's routes, which it
+"""The largest delivery taken, in bytes: the proxy's bound at the webhook's path, which it
 refuses past first, though a delivery can be up to 3 MB, as read in Meta's documentation
 on 2026-12-18."""
 

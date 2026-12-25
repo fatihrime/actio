@@ -269,7 +269,8 @@ class TurnRequest(Body):
             "in its place: `model_status` says why the model itself can't. Or messages, "
             "or usage, can't be counted right now, or an answer couldn't be read along "
             "with. Or the conversation's documents can't be searched for the message right"
-            " now, and it isn't answered without them."
+            " now, and it isn't answered without them. Or the server is taking in too much"
+            " at once."
         },
     },
 )

@@ -733,7 +733,10 @@ Everyone behind one router shares an address. With Docker Desktop, every browser
 :   The model's server writes one answer at a time, so this one waits its turn inside Actio, says behind how many other answers, and begins when they are done. The API's log says how long it waited: `turn …: waited 12.3 s for the model's server`. If the server can write several at once, say how many in `config/models.toml`: see [Models](#models).
 
 **"This is too much to send at once"**
-:   A request to the API was larger than 2 MB, and the proxy in front of it refused it. A question has room for 100,000 characters, which is far less. A document's upload has room for 10 MB, and a larger file is refused with "This file is too large: Actio takes a document of at most 10 MB." ([ADR 0055](adr/0055-a-document-is-uploaded-and-kept-in-postgres.md)).
+:   A request to the API was larger than the proxy in front of it lets through: 2 MB for a question, or for a program's request under `/v1/`, and 32 KB for nearly every other. A question has room for 100,000 characters, which is far less than its 2 MB. A document's upload has room for 10 MB, and a larger file is refused with "This file is too large: Actio takes a document of at most 10 MB." ([ADR 0055](adr/0055-a-document-is-uploaded-and-kept-in-postgres.md)).
+
+**"The server is taking in too much at once"**
+:   The API holds 24 MB of large requests at once, those over 32 KB, so that they can't take all its memory, and refused this one for now, with a 503. Send it again in a moment ([ADR 0023](adr/0023-answers-that-wait-their-turn.md), revision of 2026-12-24).
 
 **"The server isn't answering right now"**
 :   The proxy is running, and the API behind it doesn't answer: it is starting, starting again or stopped. The page and a program get this as a 502, from the proxy. `docker compose ps` shows the API's state, and its log says more. Under `make dev` the API starts again after a change to its code, and answers a moment later.

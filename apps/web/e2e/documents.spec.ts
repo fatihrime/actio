@@ -1,7 +1,7 @@
 // A document uploaded and kept, through the whole stack (ADR 0055): the file is the
 // request's body, and its name a header, `Document-Name`, percent-encoded as UTF-8, as a
 // page's encodeURIComponent writes it. The proxy takes the body up to 10 MB at the
-// upload's path alone, where every other path takes 2 MB (turns.spec.ts and
+// upload's path alone, where every other path takes less (turns.spec.ts and
 // gateway.spec.ts hold that), and refuses past it in the API's own words, before any of
 // it reaches the API. Then the stack's worker reads it, in a process of its own, and the
 // document says so (ADR 0056): `embedding`, while the fake model embeds its passages, a

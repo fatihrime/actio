@@ -25,6 +25,7 @@ from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import JSONResponse, PlainTextResponse
 from starlette.requests import ClientDisconnect
 
+from actio.api.body import taken_in
 from actio.api.documents import GONE
 from actio.api.problems import Problem
 from actio.channels.whatsapp import BODY_AT_MOST, SIGNATURE, NotNowError, WhatsAppNumber
@@ -122,8 +123,9 @@ async def verify_whatsapp_webhook(request: Request, number: Number) -> PlainText
             " says or once more than that has come. Nothing is kept."
         },
         503: {
-            "description": "A message can't be kept right now: deliver it again. What was"
-            " kept of it before isn't kept twice."
+            "description": "A message can't be kept right now, or the server is taking in"
+            " too much at once: deliver it again. What was kept of it before isn't kept"
+            " twice."
         },
     },
     openapi_extra={
@@ -149,6 +151,8 @@ async def take_whatsapp_delivery(request: Request, number: Number) -> Response:
         return Response(status_code=GONE)
     if not number.signed(body, request.headers.get(SIGNATURE)):
         raise Problem(403, NOT_SIGNED)
+    # It is parsed first thing, and then kept, which can wait for Meta.
+    taken_in()
     try:
         await number.take_in(body)
     except NotNowError:

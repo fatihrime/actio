@@ -23,7 +23,7 @@ word that the search is the weaker one (ADR 0057).
 The upload's body is the file, as it is, never JSON or a form: the one body of the API's
 that isn't a `Body`. Its type is not read: the kind is told by the bytes
 (`documents.kind_of`). It is refused at `MAX_BYTES` in three places: by the proxy on the
-upload's path alone, which takes 2 MB on every other, by the length the request says
+upload's path alone, which takes less on every other, by the length the request says
 here before any of it is read, and by what it sends, read piece by piece into one buffer
 and never past the bound. While it is read the request holds no database connection: the
 session's read has ended its transaction (`CurrentPrincipal`), and the next one begins

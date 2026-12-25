@@ -570,3 +570,27 @@ Three sentences of this record's revisions were looked into on 2026-12-01, on th
 ### 2026-12-10: a document's upload takes 10 MB, at its path alone
 
 The decision's "**The API's routes, `/api/*` and `/v1/*`, take a body of at most 2 MB**" holds of every path but one. A document's upload, `POST /api/documents`, sends the file itself as its body, of 10 MB at the most, and the proxy takes that much there: by a second `request_body` bound, 10 MB, under a matcher that asks whether the request's path is `/api/documents` exactly, an expression on the path as the gateway's paths are told ([ADR 0034](0034-the-gateway-answers-in-openais-form.md), revision of 2026-12-03), and the 2 MB of every other path under the very opposite expression. Its refusal there is a problem document in the API's own words for it, "This file is too large: Actio takes a document of at most 10 MB.", and the API holds a file to the same bound itself. The tests in `deploy/tests/` that held the one bound to the largest question hold the two now, each to its number in the API, on purpose. Why, what was measured, and what was left: [ADR 0055](0055-a-document-is-uploaded-and-kept-in-postgres.md).
+
+### 2026-12-24: a long body is taken only where one is needed, and only so many bodies at once
+
+The framework reads a request's body whole and parses it before any dependency runs, so before the session, the API key or a limit is looked at, and the proxy let 2 MB through on every path but the upload's. 2 MB of `{"":0},{"":0},…` is about 59 MB once parsed, and it is held while the session is looked up in the database.
+
+- Before: twelve such requests at once to a question's path, without a login, and the kernel killed the API's container, which has 512 MB (`compose.yaml`) and was at 92 at rest (`OOMKilled`, exit 137). It stayed down.
+- After: the same twelve were answered 401, and of 60 at once 12 were and 48 were the 503 below. The container lived, at 248 MB at its most, and so it did with 300 bodies of 31 kB at once to the login.
+
+**The proxy has three bounds now:** 10 MB at a document's upload, as before; 2 MB where the API takes a long body, a question's path, the gateway's and the WhatsApp webhook's; and 32 KB on every other path of the API's, whose longest body is the inbox's answer, 24.6 KB with every character escaped. Its refusal there says 32 KB.
+
+**The API bounds how many bodies it takes in at once** (`BodiesAtOnce` in `actio.api.body`), whoever sent them:
+
+- bodies over 32,000 bytes hold 24 MB together at the most, twelve of the longest. One more is refused for now, a 503 with `Retry-After: 1`, in the form of its surface;
+- two of them are parsed at once, and 64 of the smaller ones, each in the order they came, and the small never wait behind the large;
+- a request gives back what it holds once its body was found to be of the expected form, its response starts, or its call ends, and never holds it while an answer is written.
+
+**Why these numbers:** 92 MB at rest, 24 MB of bodies as they came, two of about 60 MB parsed, about 50 MB for the copy that is made while one is looked through, and 64 of about 0.8 MB stay under the container's 512 MB.
+
+**A 422 lists the first 20 mistakes:** a body of 2 MB of unknown members made it list 206,000.
+
+**What is left:**
+
+- somebody who keeps 24 MB of large bodies open, never sent to their end, makes everybody else's large requests a 503 for as long, while the small ones go on;
+- the framework keeps a parsed body until its route has returned, which the two places don't count: a program with an API key can have as many of them held as its plan lets it have answers under way (`key_answers_at_once`). A question can't be made to: one with a member the API doesn't know is refused.

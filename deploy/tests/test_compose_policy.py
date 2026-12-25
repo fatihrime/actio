@@ -22,11 +22,22 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import pytest
+from fastapi.routing import APIRoute
 
 from actio import catalog
-from actio.api import anthropic_format, documents, openai_format, problems, ui_stream
+from actio.api import (
+    anthropic_format,
+    documents,
+    openai_format,
+    problems,
+    turns,
+    ui_stream,
+    whatsapp,
+)
+from actio.api import body as bodies
 from actio.api.turns import MAX_QUESTION_CHARS
-from actio.channels.replies import LAST_SENDS_S
+from actio.channels.replies import LAST_SENDS_S, PART_AT_MOST
+from actio.channels.whatsapp import BODY_AT_MOST
 from actio.chat.running import GRACE, LAST_WORDS
 from actio.cli import KEEPS_A_CONNECTION_S, WAITS_FOR_REQUESTS_S
 from actio.core import alive, jobs
@@ -578,23 +589,16 @@ def messages_matcher(caddyfile: str) -> tuple[str, str]:
     return placeholder, path
 
 
-def upload_matchers(caddyfile: str) -> tuple[str, str]:
-    """What the proxy's two matchers of a document's upload test, a placeholder's name,
-    and the path they hold it against: their one definition each, in the site's block,
-    `@upload` an expression of the form `{placeholder} == "path"`, and `@not_upload` the
-    very same with `!=`, so that each path is the one's or the other's, and never both."""
+def body_matchers(caddyfile: str) -> dict[str, str]:
+    """The proxy's three matchers a body's bound goes by, each by its name with its
+    expression: `@upload`, `@long` and `@short`, their one definition each, in the site's
+    block."""
     site = without_comments(caddy_block(caddyfile, ":8080 {"))
-    text = r'("(?:[^"\\]|\\.)*")'
-    found: dict[str, tuple[str, str]] = {}
-    for name, sign in (("upload", "=="), ("not_upload", "!=")):
-        [expression] = re.findall(
-            rf"^\s*@{name}\s+expression\s+`([^`]*)`\s*$", site, flags=re.MULTILINE
-        )
-        said = re.fullmatch(rf"\{{([\w.]+)\}} {sign} {text}", expression)
-        assert said is not None, f'{expression!r}: of the form {{placeholder}} {sign} "path"'
-        found[name] = (said[1], json.loads(said[2]))
-    assert found["upload"] == found["not_upload"]
-    return found["upload"]
+    found = re.findall(
+        r"^\s*(@upload|@long|@short)\s+expression\s+`([^`]*)`\s*$", site, flags=re.MULTILINE
+    )
+    assert len(found) == len(dict(found)), "two definitions of one matcher"
+    return dict(found)
 
 
 def request_bodies(caddyfile: str) -> dict[str, int]:
@@ -612,29 +616,37 @@ def request_bodies(caddyfile: str) -> dict[str, int]:
 
 def test_the_proxy_takes_every_request_the_api_would_and_refuses_much_larger_ones() -> None:
     """The API reads a request's body whole before it can say that it is too large.
-    So the proxy refuses a body over a size of its own, for the API's routes, first.
+    So the proxy refuses a body over a size of its own, for the API's routes, first: a
+    long one where the API takes long ones, and a short one everywhere else, but at a
+    document's upload, which has a limit of its own (below).
 
-    The limit must let through every request the API takes but a document's upload,
-    which has a limit of its own (below): the longest question, `MAX_QUESTION_CHARS`
-    characters, and the rest of the request around it. A character takes at most twelve
-    bytes in JSON: one beyond the first 65,536, written as two `\\u` escapes, as a client
-    that escapes everything outside ASCII writes it (Python's `json.dumps` does). The
-    API counts it as one character.
+    Each limit must let through every request the API takes there. The long one: the
+    longest question, `MAX_QUESTION_CHARS` characters, and the rest of the request around
+    it. A character takes at most twelve bytes in JSON: one beyond the first 65,536,
+    written as two `\\u` escapes, as a client that escapes everything outside ASCII writes
+    it (Python's `json.dumps` does). The API counts it as one character. And the
+    WhatsApp webhook's longest delivery, `whatsapp.BODY_AT_MOST`. The short one: the
+    inbox's longest answer, `PART_AT_MOST` UTF-16 code units, of at most six bytes each,
+    one such escape; and the API counts no request of it among the large ones it takes in
+    only so many of at once (`body.SMALL`).
 
     And the refusal is in the API's own form: a problem document, as every error of the
     API is, so that the page has words to show; on the developer gateway OpenAI's error,
     as every error there is, so that an SDK reads it, and on its messages' paths
     Anthropic's, chosen inside the gateway's, both with the same sentence but for the
-    chat's advice. The gateway's paths are told by the API's own rule, by an expression
-    on the request's path: its text starts with `problems.GATEWAY`, read as the API's
+    chat's advice; and where the short limit is, a problem document that says that one.
+    The gateway's paths are told by the API's own rule, by an expression on the request's
+    path: its text starts with `problems.GATEWAY`, read as the API's
     server reads it, percent-decoded and nothing else tidied; and its messages' paths so
     too, by `problems.MESSAGES` and the paths below it. Caddy's path matcher ignores the
     letters' case, merges doubled slashes and resolves dots before it matches, and took
     paths for the gateway's that the API doesn't. What the proxy answers, path by path,
-    is `test_proxy.py`'s. See ADR 0023, ADR 0034, with its revision of 2026-12-03, and
-    ADR 0043."""
+    is `test_proxy.py`'s. See ADR 0023, with its revision of 2026-12-24, ADR 0034, with
+    its revision of 2026-12-03, and ADR 0043."""
     room_for_the_rest = 64 * 1024  # ids, a model's name, a flag, 16 parts' keys: far less
+    room_around_an_answer = 4 * 1024  # its one member's name, and white space: far less
     longest_character = len(json.dumps("\U0001f6b2")) - 2  # a bicycle: two escapes
+    longest_unit = len(json.dumps("\u011f")) - 2  # a code unit of UTF-16: one escape
     caddyfile = (ROOT / "deploy/caddy/Caddyfile").read_text()
     bounds = request_bodies(caddyfile)
     refusal = without_comments(caddy_block(caddyfile, "handle_errors 413 {"))
@@ -647,20 +659,31 @@ def test_the_proxy_takes_every_request_the_api_would_and_refuses_much_larger_one
     error = json.loads(body_on_the_gateway)
     [body_on_the_messages] = re.findall(r"respond `(.+)` 413", on_the_gateway["@messages"])
     anthropics = json.loads(body_on_the_messages)
+    [body_on_the_short] = re.findall(r"respond `(.+)` 413", handled["@short"])
 
     assert longest_character == 12
-    assert bounds["@not_upload"] >= longest_character * MAX_QUESTION_CHARS + room_for_the_rest
-    # Both on the API's routes: the web app's own routes are its own.
-    assert set(bounds) == {"@upload", "@not_upload"}
-    assert len(re.findall(r"respond `", refusal)) == 4
-    # A document's upload, then the gateway's paths, then every other; and of the
-    # gateway's, its messages' first, then every other, nested so that the order Caddy
-    # sorts them in is moot. The upload's path is none of the gateway's.
+    assert bounds["@long"] >= longest_character * MAX_QUESTION_CHARS + room_for_the_rest
+    assert bounds["@long"] >= BODY_AT_MOST
+    assert longest_unit == 6
+    assert bounds["@short"] >= longest_unit * PART_AT_MOST + room_around_an_answer
+    assert bounds["@short"] <= bodies.SMALL
+    # All on the API's routes: the web app's own routes are its own.
+    assert set(bounds) == {"@upload", "@long", "@short"}
+    assert len(re.findall(r"respond `", refusal)) == 5
+    # A document's upload, then the gateway's paths, then the short ones, then every
+    # other; and of the gateway's, its messages' first, then every other, nested so that
+    # the order Caddy sorts them in is moot. No path is two of the first three.
     assert [" ".join(words) for words in caddy_directives(refusal)] == [
         "handle @upload",
         "handle @gateway",
+        "handle @short",
         "handle",
     ]
+    assert "header Content-Type application/problem+json" in handled["@short"]
+    assert json.loads(body_on_the_short) == problem | {
+        "detail": "This is too much to send at once: Actio takes at most"
+        f" {bounds['@short'] // CADDY_SIZES['KB']} KB in this request."
+    }
     assert [" ".join(words) for words in caddy_directives(handled["@gateway"])] == [
         "handle @messages",
         "handle",
@@ -701,10 +724,23 @@ def test_the_proxy_takes_a_document_as_large_as_the_api_does_at_the_uploads_path
     as the API's server reads it, percent-decoded and nothing else tidied, as the gateway's
     paths are: the route's own path, exactly. Caddy's path matcher ignores the letters'
     case, merges doubled slashes and resolves dots before it matches, and would give the
-    larger bound to paths the API answers otherwise. Every other path the API is sent
-    keeps the 2 MB, by the very opposite expression: no path is both, and none is
-    neither. What the proxy answers, spelling by spelling, is `test_proxy.py`'s. See ADR
-    0055."""
+    larger bound to paths the API answers otherwise. The paths that take a long body are
+    told so too: the gateway's, the WhatsApp webhook's, and a question's, by the very
+    pattern the framework matches it by. Every other path the API is sent takes a short
+    one, by the very opposite of the two: no path is two of the three, and none is none.
+    What the proxy answers, spelling by spelling, is `test_proxy.py`'s. See ADR 0055, and
+    ADR 0023, revision of 2026-12-24."""
+    path = "{http.request.uri.path}"
+    [question] = [
+        re.sub(r"\(\?P<\w+>(.+?)\)", r"\1", route.path_regex.pattern)
+        for route in turns.router.routes
+        if isinstance(route, APIRoute) and route.name == "start_turn"
+    ]
+    upload_is = f'{path} == "{documents.PATH}"'
+    long_is = (
+        f'{path}.startsWith("{problems.GATEWAY}") || {path} == "{whatsapp.PATH}"'
+        f' || {path}.matches("{question}")'
+    )
     caddyfile = (ROOT / "deploy/caddy/Caddyfile").read_text()
     bounds = request_bodies(caddyfile)
     refusal = without_comments(caddy_block(caddyfile, "handle_errors 413 {"))
@@ -713,9 +749,14 @@ def test_the_proxy_takes_a_document_as_large_as_the_api_does_at_the_uploads_path
     problem = json.loads(body)
     others = [words for words in caddy_directives(upload) if words[0] != "respond"]
 
-    assert upload_matchers(caddyfile) == ("http.request.uri.path", documents.PATH)
+    assert question == "^/api/conversations/[^/]+/turns$"
+    assert body_matchers(caddyfile) == {
+        "@upload": upload_is,
+        "@long": long_is,
+        "@short": f"!({upload_is} || {long_is})",
+    }
     assert bounds["@upload"] == MAX_BYTES
-    assert bounds["@not_upload"] < MAX_BYTES
+    assert bounds["@short"] < bounds["@long"] < MAX_BYTES
     assert others == [["header", "Content-Type", problems.MEDIA_TYPE]]
     assert problem == {
         "type": "about:blank",

@@ -205,8 +205,9 @@ class ProblemDocument(Described):
     """An error, as RFC 9457 problem details. Every error this API answers looks like
     this, but under `/v1/`, where it is OpenAI's (`OpenAIErrorResponse`), and on
     `/v1/messages` and below it, where it is Anthropic's (`AnthropicErrorResponse`). Some
-    carry more members: `errors` (422: what is wrong with the request, and where; and 403, a
-    password that is wrong, by the member that holds it),
+    carry more members: `errors` (422: what is wrong with the request, and where, the
+    first 20 mistakes at the most; and 403, a password that is wrong, by the member that
+    holds it),
     `retry_after` (429: seconds to wait), `window`, `resets_at` and `alternatives`
     (429: the usage limit that is reached, when it starts over, and the
     models that cost nothing), `at_once` (429: how many answers the plan allows to be
@@ -307,6 +308,10 @@ def error_response(
 
 
 INVALID = "The request doesn't have the expected form. `errors` lists what is wrong, and where."
+
+ERRORS_AT_MOST = 20
+"""How many mistakes a 422 lists, the first ones: a body can be nothing but mistakes, a
+hundred thousand of them, and nobody reads those."""
 
 NOT_CAUGHT = "Something went wrong on the server. Its log says what happened."
 """What a mistake of the API's own is answered with, an exception nobody caught: words
@@ -423,7 +428,7 @@ def install(app: FastAPI, *, also: Callable[[dict[str, Any]], None] | None = Non
             return openai_format.error_response(400, said, param=param)
         errors = [
             {"where": ".".join(str(part) for part in issue["loc"]), "problem": issue["msg"]}
-            for issue in error.errors()
+            for issue in error.errors()[:ERRORS_AT_MOST]
         ]
         return problem_response(422, "The request doesn't have the expected form.", errors=errors)
 

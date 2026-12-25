@@ -24,6 +24,7 @@ from actio.api import (
     usage,
 )
 from actio.api import whatsapp as whatsapp_routes
+from actio.api.body import BodiesAtOnce
 from actio.api.dependencies import get_clock, get_new_id
 from actio.api.metrics import CountedRequests, Counts
 from actio.api.no_store import NoStore
@@ -249,6 +250,9 @@ def create_app(
     app.state.counts = counts = Counts()
     # The description says what the gateway streams too, which isn't an error.
     problems.install(app, also=gateway.describe_streams)
+    # Added first, so it is the innermost: a request refused by one outside it takes
+    # nothing of the room for bodies.
+    app.add_middleware(BodiesAtOnce, but=documents.PATH)
     app.add_middleware(SameOriginOnly, origin=settings.public_url)
     # After it, so it is outside it: the refusal of a request from another site's page
     # says that nothing may keep it too.

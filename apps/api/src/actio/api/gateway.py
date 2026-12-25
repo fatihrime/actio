@@ -492,6 +492,7 @@ async def get_gateway_model(model: str, _: CurrentKey, catalog: Models) -> OpenA
         },
         **NO_KEY,
         404: {"description": "No model is called that."},
+        503: {"description": "The server is taking in too much at once."},
     },
 )
 async def count_message_tokens(
@@ -596,7 +597,7 @@ async def count_message_tokens(
             "description": "The model can't answer right now, nor can any model asked in "
             "its place. Or the key's pace, its chat completions under way or the account's "
             "usage can't be counted right now, or this server is stopping, and the answer "
-            "wasn't finished."
+            "wasn't finished. Or the server is taking in too much at once."
         },
         504: {"description": "The model took too long, and wrote no answer."},
     },
@@ -783,7 +784,7 @@ async def create_chat_completion(
             "description": "The model can't answer right now, nor can any model asked in "
             "its place. Or the key's pace, what it has under way or the account's usage "
             "can't be counted right now, or this server is stopping, and the answer wasn't "
-            "finished."
+            "finished. Or the server is taking in too much at once."
         },
         504: {"description": "The model took too long, and wrote no answer."},
     },
@@ -986,7 +987,7 @@ async def create_message(
             "description": "The model can't answer right now, nor can any model asked in "
             "its place. Or the key's pace, what it has under way or the account's usage "
             "can't be counted right now, or this server is stopping, and the answer wasn't "
-            "finished."
+            "finished. Or the server is taking in too much at once."
         },
         504: {"description": "The model took too long, and wrote no answer."},
     },
