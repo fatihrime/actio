@@ -37,6 +37,7 @@ test("everything is sent with a policy that names no other site", async () => {
       "object-src 'none'",
       "base-uri 'self'",
       "form-action 'self'",
+      "frame-ancestors 'none'",
     ],
   });
 });

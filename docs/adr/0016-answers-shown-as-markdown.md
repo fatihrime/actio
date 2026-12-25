@@ -755,17 +755,23 @@ At the start, nothing an answer said led anywhere on the page, and the cleaning 
 
 ### 2026-12-24: a page asks no other site for anything
 
-What no longer holds: under "What an answer can't do", that a diagram has no HTML in its labels; and under "Not done yet", "no Content-Security-Policy".
+What no longer holds: under "What an answer can't do", that a diagram has no HTML in its labels, and "no clicks" but for a script that a click would run: a node can be a link (below, "What is left"); and under "Not done yet", "no Content-Security-Policy".
 
 A diagram's source is read by Mermaid, and `harden` never sees the addresses in it. In Chromium, with Mermaid 11.17.2, each of these had the browser ask another site as the diagram was drawn, with no click: a picture as a node's shape; an `<img>` in a label, which the strict mode leaves in; an address in a state diagram's `classDef`; and one in the `fontFamily` or the `themeCSS` of the settings a diagram may bring. A web page or a file that had the model write such a diagram could so be sent what was said.
 
 **Decided:**
 
 - **The web app's server sends everything with a Content-Security-Policy that names no other origin** (`policy` in `apps/web/next.config.ts`). By itself it stopped every one of these. Its looser words are each there for something that fails without it: inline scripts, Next.js's own among them; WebAssembly, for the worker that colours code; inline styles, which a diagram's drawing brings; a picture at a `data:` address, for a diagram's download as a PNG; and under `next dev` alone `'unsafe-eval'`, for React. No nonces: they would have every page rendered anew at each request. So the policy is no lock against a script in the page; that no HTML is obeyed still is.
+- **And no site may show one of the app's pages in a frame** (`frame-ancestors 'none'`), which `default-src` doesn't stand for, as it doesn't for `base-uri` and `form-action`. No page of the app shows another in a frame, so the app's own site is refused as any other is.
 - **Mermaid is told two things more** (`DRAWN_ONLY` in `components/chat/markdown.tsx`): a label's HTML loses every attribute but the ones a formula is written with, none of which holds an address, and a diagram can't change the settings that are written into its styles. A second lock, and not a whole one: Mermaid has no setting against a picture as a node's shape, or an address in a `classDef`.
 
 **Considered:** Mermaid's HTML labels off, which stops an `<img>` in a label too. But Mermaid then drew the words of a mindmap's round node half outside of it, and `#quot;` as `&quot;`. With the attributes gone, ordinary diagrams of nine kinds were drawn as before, to the byte, but that words that a label's HTML coloured lose that colour. A formula needs its own: without them "n choose k" was drawn as the fraction n/k.
 
 **What it costs:** a diagram with a picture as a node is shown as it was written, and one that brings a font, CSS or a theme's colours of its own is drawn without them.
 
-**What is left:** the policy stops what a page loads, not where a link leads. Only Chromium was tried.
+**In three browsers** (2026-12-25, Playwright's Chromium, Firefox and WebKit, on the built page and under `next dev`): a heading, formulas, a table, coloured code and a diagram were drawn, in light and in dark and after a reload, every page came with the policy, a page that doesn't exist and a script's file among them, and hot reload connected. One thing was refused, on every page: the chat library's validator (Zod, in the AI SDK) tries `Function("")` once, to learn whether it may make code of its own. It takes the refusal for its answer, and validates each piece of an answer's stream the slower way. An answer of 1,500 words took the page the same script time with the policy and with its header taken off, 0.183 s and 0.185 s, the median of four each in Chromium. Firefox writes an error into its console for it; the other two write nothing.
+
+**What is left:**
+
+- the policy stops what a page loads, not where a link leads. A diagram can make a node a link (`click A href "…"`), which Mermaid's strict mode draws as one. A click on it did nothing in the three browsers, but the middle button had the browser ask for its address, and so did Enter on the node once it has the keyboard, neither asking first, as a link in an answer's words does. Not mended here;
+- Firefox's line of error at each page, above.

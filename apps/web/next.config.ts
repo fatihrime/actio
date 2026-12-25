@@ -22,9 +22,11 @@ function policy(): string {
     // `data:`: a diagram that is downloaded as a PNG is drawn from such an address.
     "img-src 'self' data:",
     "object-src 'none'",
-    // The two that `default-src` doesn't stand for.
+    // The three that `default-src` doesn't stand for. No page of the app shows another
+    // in a frame, so no site may show one of its pages in one, this site included.
     "base-uri 'self'",
     "form-action 'self'",
+    "frame-ancestors 'none'",
   ].join("; ");
 }
 
