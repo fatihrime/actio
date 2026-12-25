@@ -575,3 +575,19 @@ So "Stop ends the reading at once", in "The page, in this step" above, holds onc
 ### 2026-12-18: a channel's turn is begun with the installation's knowledge base, and told of the search in a sentence of its own
 
 `begin` takes `knowledge`, which the channels' replies alone pass: with it, the look before the first commit reads the `ready` documents of the installation's knowledge base too, and the turn is searched among them beside its branch's ([ADR 0080](0080-an-installations-knowledge-base-is-documents-of-no-account-which-a-channels-chats-are-answered-from.md)). So "for a route and a channel alike", in the revision of 2026-12-17, no longer holds of one sentence: a chat whose question couldn't be embedded is told `CANT_BE_LOOKED_UP`, which stands in `actio.chat.starting` beside `CANT_BE_SEARCHED`, the page's, since that one speaks of the documents of the conversation, and a chat has none of its own. The order, the one commit and every other sentence are as they were. The rest of this record stands.
+
+### 2026-12-24: an answer whose id was taken while it was written is kept under another
+
+What no longer holds: under "what a dead process had written is kept", "The answer keeps the id the stream named", for an answer that ends in the ordinary way after a message took that id.
+
+**What was wrong:** an answer's id is told to its readers with the stream's first chunk, and stored with the answer, at its end. Whoever sends a question chooses its id. So a reader could send one under the answer's id, in another conversation, while the answer was written. Giving up on a turn met that ("A draft that can't be kept"); `finish` didn't. The database refused the answer, and with it the whole outcome: every word had been streamed, nothing was kept, and nothing was counted. That was a free answer, as often as one liked.
+
+**What is done:**
+
+- **`finish` writes the answer in a savepoint,** as giving up writes a draft. When a message already has its id, the answer is written once more, under an id made then, and a warning names the turn. Any other error is raised as before.
+- **The turn ends as any other:** its outcome, its rows in the ledger, its credits and the job for its conversation's title. The message that took the id stays as it is.
+- **The stream's last metadata names the id the answer is kept under** (`Ended.answer_id`), among the versions of the answer.
+
+**Decided against:** keeping the id free from the start, by a row for the answer when the turn begins. It is a write for every turn, and an answer without words in every read, for what only somebody who takes the id on purpose meets.
+
+**What it leaves:** the page of whoever took the id holds the answer under the id it was told first, until it reads the conversation again. A question asked there until then is refused, since it names a message its conversation doesn't have. A turn given up on whose draft's id was taken still keeps no answer, and costs nothing.

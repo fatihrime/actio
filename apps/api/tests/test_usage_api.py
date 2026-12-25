@@ -12,6 +12,7 @@ How the limits themselves behave, below the API, is in `test_usage_limits.py`.
 import asyncio
 import json
 import logging
+import uuid
 from datetime import timedelta
 from typing import Any
 
@@ -960,6 +961,38 @@ async def test_a_stopped_answer_is_counted_by_guess_for_what_had_arrived(
     [entry] = await ledger(db)
     assert (entry.credits, entry.estimated) == (guessed, True)
     assert turn_of(asked.result()) == stopped  # whoever read along was told the same
+
+
+async def test_a_stopped_answer_whose_id_a_question_took_is_counted_for_what_had_arrived(
+    scripted: Any, server_ids: Any, db: AsyncSession
+) -> None:
+    """Its reader sends a question under the id the answer was going to have, in another
+    conversation, and then stops the answer: what had arrived is kept, and counted, as
+    any stopped answer's."""
+    never = asyncio.Event()
+    model, browser = await scripted(TextDelta("Half an answer"), never, used(read=40, written=9))
+    chat = Chat(browser)
+    asked = asyncio.create_task(chat.ask("Tell me something."))
+    await asyncio.wait_for(model.waiting.wait(), PATIENCE_S)
+    taken = {"id": str(server_ids.made[-1]), "parts": [{"type": "text", "text": "What's new?"}]}
+    model.script = [TextDelta("Not much."), used(read=10, written=2)]
+    other = await Chat(browser).turn({"message": taken})
+
+    stopped = await stop(chat)
+    after = await windows(browser)
+    await asyncio.wait_for(asked, PATIENCE_S)
+
+    guessed = prompt_tokens(model.requests[0].messages) + tokens_in("Half an answer")
+    assert chat.last_answer == taken["id"]  # the id its reader was told
+    assert (stopped["status"], stopped["credits"]) == ("stopped", guessed)
+    assert turn_of(asked.result()) == stopped
+    assert turn_of(other)["credits"] == 12
+    assert (after["session"][:2], after["week"][:2]) == ((guessed + 12, 0), (guessed + 12, 0))
+    entry = await db.get(UsageEntry, uuid.UUID(stopped["id"]))
+    assert entry is not None
+    assert (entry.credits, entry.estimated) == (guessed, True)
+    _, answer = (await browser.get(chat.path)).json()["messages"]
+    assert answer["parts"] == [{"type": "text", "text": "Half an answer"}]
 
 
 async def test_an_answer_stopped_before_its_first_word_costs_nothing(

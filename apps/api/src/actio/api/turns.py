@@ -611,15 +611,14 @@ def _limit_reached(reached: LimitReachedError, now: datetime) -> Problem:
 
 def _metadata(
     begun: Begun,
-    answer_id: uuid.UUID,
+    answer_id: uuid.UUID | None,
     about: TurnOut,
     created_at: datetime,
-    *,
-    written: bool = True,
 ) -> dict[str, Any]:
     """An answer's metadata, in the shape a message has in GET /api/conversations/{id}.
-    A turn that wrote nothing adds no version to the question's answers."""
-    versions = [*begun.earlier_answers, answer_id] if written else begun.earlier_answers
+    A turn that wrote nothing, whose `answer_id` is `None`, adds no version to the
+    question's answers."""
+    versions = begun.earlier_answers if answer_id is None else [*begun.earlier_answers, answer_id]
     return MessageMetadata(
         parent_id=begun.turn.question_id, created_at=created_at, versions=versions, turn=about
     ).model_dump(mode="json")
@@ -681,7 +680,7 @@ async def _write(
     when the stream was opened.
 
     This runs in a task of its own (`actio.chat.running`), whoever reads."""
-    begun, answer_id = started.begun, started.answer_id
+    begun = started.begun
     turn = begun.turn
     running = TurnOut.of(turn, answer=None)
     await out.send({"type": "start-step"})
@@ -707,9 +706,8 @@ async def _write(
         await out.send({"type": "error", "errorText": lost})
         await out.end()
         return
-    about = _metadata(
-        begun, answer_id, _ended(running, ended), ended.at, written=bool(ended.ending.parts)
-    )
+    # By the id the answer is kept under: a message may have taken the one `start` named.
+    about = _metadata(begun, ended.answer_id, _ended(running, ended), ended.at)
     if ended.ending.status == "failed":
         # A failed turn that was counted all the same, as one whose model called a tool,
         # can be the first to pass a share of a window, as any counted turn: said first.

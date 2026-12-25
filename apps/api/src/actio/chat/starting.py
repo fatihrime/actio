@@ -192,7 +192,8 @@ class Started:
     begun: Begun
     """The turn, its conversation, its branch and its documents."""
     answer_id: uuid.UUID
-    """The id its answer is stored under."""
+    """The id its answer is stored under, unless a message has taken it by then
+    (`turns.finish`)."""
     offered: OfferedModel
     """The model asked: the turn's, and its price's, whoever answers."""
     reserved: Reserved

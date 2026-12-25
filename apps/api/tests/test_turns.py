@@ -106,7 +106,7 @@ async def test_finishing_a_turn_writes_the_answer_and_what_it_cost(db: AsyncSess
     await db.commit()
 
     turn = begun.turn
-    assert recorded == "recorded"
+    assert recorded == ("recorded", answer_id)
     assert (turn.status, turn.finish_reason, turn.error) == ("completed", "stop", None)
     assert (turn.answer_id, turn.finished_at) == (answer_id, later)
     assert turn.first_word_at == NOON + timedelta(seconds=1)
@@ -139,9 +139,107 @@ async def test_a_turn_that_produced_nothing_writes_no_answer(db: AsyncSession) -
     )
 
     turn = begun.turn
-    assert recorded == "recorded"
+    assert recorded == ("recorded", None)
     assert (turn.status, turn.error, turn.answer_id) == ("failed", "model_unavailable", None)
     assert await count(db, Message) == 1  # the question, still without an answer
+
+
+async def test_an_answer_whose_id_a_message_already_has_is_kept_under_another(
+    db: AsyncSession, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Whoever sends a message chooses its id, and can choose the one an answer that is
+    being written was to have. The answer ends as any other does, under an id made then,
+    which `finish` hands back: with what it cost, and its conversation's title asked
+    for. The message that has the id stays as it is."""
+    begun, beside = await asked(db), await asked(db, "What holds the wheel?")
+    conversation_id, turn_id = begun.conversation.id, begun.turn.id
+    question_id, taken = begun.turn.question_id, beside.turn.question_id
+    # As in the API, where whoever records a turn doesn't have the other conversation's
+    # message at hand: the database is what refuses the second one under that id.
+    db.expunge_all()
+    later = NOON + timedelta(seconds=4)
+
+    recorded, kept_as = await turns.finish(
+        db,
+        conversation_id,
+        turn_id,
+        Ending("completed", [TextPart(text="The saddle.")], finish_reason="stop"),
+        answer_id=taken,
+        now=later,
+        credits=7,
+        ask_for_title=True,
+    )
+    await db.commit()
+    db.expunge_all()
+
+    assert recorded == "recorded"
+    assert kept_as not in (None, taken)
+    turn = await db.get(Turn, turn_id)
+    assert turn is not None
+    assert (turn.status, turn.finished_at, turn.credits) == ("completed", later, 7)
+    assert turn.answer_id == kept_as
+    answer = await db.get(Message, kept_as)
+    assert answer is not None
+    assert (answer.parent_id, answer.parts) == (
+        question_id,
+        [{"type": "text", "text": "The saddle."}],
+    )
+    conversation = await db.get(Conversation, conversation_id)
+    assert conversation is not None
+    assert (conversation.current_leaf_id, conversation.title_asked_at) == (kept_as, later)
+    has_it = await db.get(Message, taken)
+    assert has_it is not None
+    assert has_it.parts == [{"type": "text", "text": "What holds the wheel?"}]
+    assert await count(db, Message) == 3
+    said = [
+        (record.levelno, record.getMessage(), record.exc_info)
+        for record in caplog.records
+        if record.name == "actio.chat.turns"
+    ]
+    assert said == [
+        (
+            logging.WARNING,
+            f"turn {turn_id}: a message already has its answer's id, and the answer is"
+            " kept under another",
+            None,
+        )
+    ]
+
+
+async def test_only_a_taken_id_has_an_answer_written_once_more(
+    db: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Anything else the database refuses while an answer is written is raised, though
+    a second try would go through, as it would here."""
+    begun = await asked(db)
+    append = tree.append
+    tried = 0
+
+    class RefusedError(Exception):
+        sqlstate = "23503"  # Postgres's code for "the row this points at is missing"
+
+    async def refuse_once(*args: Any, **kwargs: Any) -> Message:
+        nonlocal tried
+        tried += 1
+        if tried == 1:
+            raise IntegrityError("INSERT INTO messages", {}, RefusedError())
+        return await append(*args, **kwargs)
+
+    monkeypatch.setattr(tree, "append", refuse_once)
+
+    with pytest.raises(IntegrityError):
+        await turns.finish(
+            db,
+            begun.conversation.id,
+            begun.turn.id,
+            Ending("completed", [TextPart(text="The saddle.")], finish_reason="stop"),
+            answer_id=new_id(),
+            now=NOON,
+        )
+    await db.rollback()
+
+    await db.refresh(begun.turn)
+    assert (tried, begun.turn.status) == (1, "running")
 
 
 async def test_a_turn_that_was_given_up_on_stays_given_up_on(db: AsyncSession) -> None:
@@ -162,7 +260,7 @@ async def test_a_turn_that_was_given_up_on_stays_given_up_on(db: AsyncSession) -
     )
 
     turn = begun.turn
-    assert recorded == "left"
+    assert recorded == ("left", None)
     assert (turn.status, turn.finished_at, turn.answer_id) == ("interrupted", much_later, None)
     assert await count(db, Message) == 1
 
@@ -231,7 +329,7 @@ async def test_a_turn_that_ends_keeps_no_draft(db: AsyncSession, ending: Ending)
     await db.commit()
     drafted = await has_draft(db, begun.turn.id)
 
-    recorded = await turns.finish(
+    recorded, _ = await turns.finish(
         db,
         begun.conversation.id,
         begun.turn.id,
@@ -261,7 +359,7 @@ async def test_finishing_a_turn_whose_conversation_is_gone_does_nothing(db: Asyn
         now=NOON,
     )
 
-    assert recorded == "gone"
+    assert recorded == ("gone", None)
     assert (await count(db, Conversation), await count(db, Message), await count(db, Turn)) == (
         0,
         0,
@@ -399,7 +497,7 @@ async def test_a_stale_turn_that_is_being_recorded_is_skipped_not_waited_for(
     engine = create_engine(migrated)
     try:
         async with create_session_factory(engine)() as other:
-            recorded = await turns.finish(
+            recorded, _ = await turns.finish(
                 other,
                 late.conversation.id,
                 late.turn.id,
@@ -541,7 +639,7 @@ async def test_whoever_looks_asks_again_once_it_holds_the_rows(
             # What the other one does is not committed yet: whoever looks still finds
             # the turn stale, and then has to wait for the conversation's row.
             if meanwhile == "its process recorded it":
-                recorded = await turns.finish(
+                recorded, _ = await turns.finish(
                     other,
                     begun.conversation.id,
                     begun.turn.id,

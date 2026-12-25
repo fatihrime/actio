@@ -1134,6 +1134,54 @@ async def test_the_reader_of_a_turn_whose_conversation_is_gone_when_it_ends_is_n
     assert (await browser.get(chat.path)).status_code == 404
 
 
+# --- An answer whose id was taken while it was written --------------------------------
+
+
+async def test_an_answer_whose_id_a_question_took_while_it_was_written_is_kept_and_counted(
+    scripted: Any, server_ids: Any, db: AsyncSession, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A reader is told the id of the answer from the stream's first chunk on, and
+    whoever sends a question chooses its id. So the reader sends one under the answer's,
+    in another conversation, while the answer is written. The answer is no less kept for
+    it, nor counted: it has an id made for it then, which its stream names at its end."""
+    hold = asyncio.Event()
+    model, browser = await scripted(TextDelta("Half an "), hold, TextDelta("answer."), DONE)
+    chat, other = Chat(browser), Chat(browser)
+    asked = chat.asking()
+    await held(model)
+    other.question = server_ids.made[-1]
+    model.script = [TextDelta("Not much."), DONE]
+    await ended(other.asking("What's new?"))
+    taken_by = await other.read()
+
+    hold.set()
+    [reader] = await ended(asked)
+    conversation = await chat.read()
+    usage = (await browser.get("/api/usage")).json()
+
+    # The id its reader was told, and which the other conversation's question has.
+    assert chunk(reader, "start")["messageId"] == taken_by["messages"][0]["id"]
+    _, answer = conversation["messages"]
+    assert answer["id"] != chunk(reader, "start")["messageId"]
+    assert answer["parts"] == [{"type": "text", "text": "Half an answer."}]
+    assert conversation["current_leaf_id"] == answer["id"]
+    turn = answer["metadata"]["turn"]
+    assert (turn["status"], turn["credits"]) == ("completed", 9)
+    entry = await db.get(UsageEntry, uuid.UUID(turn["id"]))
+    assert entry is not None
+    assert (entry.credits, entry.estimated) == (9, False)
+    assert [(w["used"], w["reserved"]) for w in usage["windows"]] == [(18, 0), (18, 0)]  # of both
+    assert said(reader) == "Half an answer."
+    assert kinds(reader)[-4:] == ["text-end", "finish-step", "finish", "[DONE]"]
+    assert chunk(reader, "finish")["messageMetadata"] == answer["metadata"]
+    assert answer["metadata"]["versions"] == [answer["id"]]
+    assert await other.read() == taken_by
+    assert [r.getMessage() for r in caplog.records if r.name == "actio.chat.turns"] == [
+        f"turn {turn['id']}: a message already has its answer's id, and the answer is kept"
+        " under another"
+    ]
+
+
 # --- A shutdown -----------------------------------------------------------------------
 
 

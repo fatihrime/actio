@@ -201,9 +201,9 @@ class Turn(Base):
     seconds while the turn runs. A running turn that has been silent for too long is
     taken for dead: see `actio.chat.turns.STALE_AFTER`."""
     draft: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
-    """What the answer holds so far, saved with each beat, and the id its message will
-    have: see `actio.chat.turns.Draft`. Empty until something is written, and once the
-    turn has ended. A turn whose process died is given up on with it as its answer."""
+    """What the answer holds so far, saved with each beat, and the id its readers were
+    told it has: see `actio.chat.turns.Draft`. Empty until something is written, and once
+    the turn has ended. A turn whose process died is given up on with it as its answer."""
     first_word_at: Mapped[datetime | None]
     """When the first piece of the model's answer came, its reasoning included, by the
     clock of the process that wrote the turn: written with the turn's outcome. Empty

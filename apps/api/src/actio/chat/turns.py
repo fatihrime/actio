@@ -46,6 +46,7 @@ from actio.chat import attachments, context, conversations, titles, tree
 from actio.chat.models import Conversation, Message, Turn
 from actio.chat.parts import Part, from_stored
 from actio.core import jobs
+from actio.core.ids import new_id
 from actio.knowledge.models import Document, Kind
 from actio.knowledge.search import Found
 from actio_llm import Timings, Usage
@@ -199,8 +200,8 @@ class Draft(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     answer_id: uuid.UUID
-    """The id the answer's message will have: the one the turn's stream has named to its
-    readers."""
+    """The id the answer's message will have, unless a message takes it by then: the one
+    the turn's stream has named to its readers."""
     parts: list[Part]
     """What the model had written by the beat, reasoning and text, and its calls of the
     chat's tools as they stood then: one whose tool was running, as asked for."""
@@ -384,8 +385,13 @@ async def finish(
     now: datetime,
     credits: int | None = None,
     ask_for_title: bool = False,
-) -> Recorded:
+) -> tuple[Recorded, uuid.UUID | None]:
     """Record how a turn ended, and write its answer if the model produced anything.
+
+    The answer is written under `answer_id`, the id its readers were told, unless a
+    message has it already: whoever sends a message chooses its id, so a reader can give
+    one that very id while the answer is written. Then the answer is written under an id
+    made here, and the log says so: it was read, so it is kept, and paid for, as any.
 
     `credits` is what the turn cost its account, when it cost something: the same
     number the usage ledger gets, in the same transaction.
@@ -401,12 +407,14 @@ async def finish(
       as it is: its conversation may have moved on since, and an answer that turns up
       after all is not slipped in behind everyone's back;
     - `gone`: its conversation was deleted meanwhile, and the turn with it.
+
+    And beside it the id the answer was written under, `None` when none was written.
     """
     # The conversation first, then the turn: the same order in which a new turn takes
     # them, so the two can't wait for each other.
     conversation = await _hold(db, conversation_id)
     if conversation is None:
-        return "gone"
+        return "gone", None
     turn = await db.scalar(
         select(Turn)
         .where(Turn.id == turn_id)
@@ -414,13 +422,29 @@ async def finish(
         .execution_options(populate_existing=True)
     )
     if turn is None:
-        return "gone"
+        return "gone", None
     if turn.status != "running":
-        return "left"
-    await _end(db, conversation, turn, ending, answer_id=answer_id, now=now, credits=credits)
+        return "left", None
+    try:
+        async with db.begin_nested():  # an answer that can't be written undoes only itself
+            await _end(
+                db, conversation, turn, ending, answer_id=answer_id, now=now, credits=credits
+            )
+    except IntegrityError as error:
+        if getattr(error.orig, "sqlstate", None) != _UNIQUE_VIOLATION:
+            raise
+        logger.warning(
+            "turn %s: a message already has its answer's id, and the answer is kept under another",
+            turn_id,
+        )
+        # As they are in the database, after what was undone: both are still held.
+        await db.refresh(conversation)
+        await db.refresh(turn)
+        answer_id = new_id()
+        await _end(db, conversation, turn, ending, answer_id=answer_id, now=now, credits=credits)
     if ask_for_title and ending.status == "completed":
         await _ask_for_title(db, conversation, now=now)
-    return "recorded"
+    return "recorded", answer_id if ending.parts else None
 
 
 async def _ask_for_title(db: AsyncSession, conversation: Conversation, *, now: datetime) -> None:

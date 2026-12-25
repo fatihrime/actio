@@ -554,6 +554,9 @@ class Ended:
     warnings: tuple[UsageWarning, ...] = ()
     """The shares of a usage window, such as 75 percent of the session, that this turn
     was the first to pass."""
+    answer_id: uuid.UUID | None = None
+    """The id its answer is kept under, which isn't the one its readers were told when a
+    message took that one meanwhile (`turns.finish`). `None`: no answer was written."""
 
 
 type Written = Opened | Wrote | Closed
@@ -1102,7 +1105,7 @@ async def answer(
             finished = clock()
             with anyio.CancelScope(shield=True):
                 await asyncio.wait({beats})  # so that no beat is written after the outcome
-                recorded, credits, warnings = await _record(
+                recorded, kept_as, credits, warnings = await _record(
                     open_session,
                     conversation_id,
                     turn_id,
@@ -1114,7 +1117,7 @@ async def answer(
                     ask_for_title=ask_for_title,
                     counted_though_failed=counted_though_failed,
                 )
-    return Ended(ending, finished, recorded, credits, warnings)
+    return Ended(ending, finished, recorded, credits, warnings, kept_as)
 
 
 def _offers_tools(walk: Walk, failing: ChatRequest) -> bool:
@@ -1913,13 +1916,13 @@ async def _record(
     *,
     ask_for_title: bool = False,
     counted_though_failed: bool = False,
-) -> tuple[turns.Recorded, int | None, tuple[UsageWarning, ...]]:
+) -> tuple[turns.Recorded, uuid.UUID | None, int | None, tuple[UsageWarning, ...]]:
     """Write how the turn ended, and what each of its `requests` used, in one
     transaction, with the job that asks for the conversation's title when it is due
     (`turns.finish`). Then tell the counters, and once they were told, note that they
-    were, in a transaction of its own. Returns what became of the outcome, as
-    `turns.finish` says it, what the turn cost, every request together, and the warnings
-    the counters gave, each once.
+    were, in a transaction of its own. Returns what became of the outcome and the id its
+    answer is kept under, as `turns.finish` says them, what the turn cost, every request
+    together, and the warnings the counters gave, each once.
 
     A turn that costs nothing, interrupted, or failed and not counted all the same,
     costs nothing for any of its requests. Otherwise each request is counted as a turn
@@ -1966,7 +1969,7 @@ async def _record(
                     charged.append((request, counted, cost))
             if charged:
                 credits = sum(cost for _, _, cost in charged)
-            recorded = await turns.finish(
+            recorded, kept_as = await turns.finish(
                 db,
                 conversation_id,
                 turn_id,
@@ -1999,7 +2002,7 @@ async def _record(
         if request.reserved.id not in kept:
             await usage.release(request.reserved, now=now)
     if credits is None:
-        return recorded, None, ()
+        return recorded, kept_as, None, ()
     if ending.status == "failed":  # counted: its rows are written
         # Once its rows are written, and after the line that says how it failed: numbers
         # alone, a line for each request.
@@ -2021,7 +2024,7 @@ async def _record(
         warnings += [warning for warning in said if warning not in warnings]
     if told:
         await _counted(open_session, turn_id, usage, told)
-    return recorded, credits, tuple(warnings)
+    return recorded, kept_as, credits, tuple(warnings)
 
 
 async def _counted(
