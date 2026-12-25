@@ -73,6 +73,7 @@ from pydantic_core import PydanticCustomError
 from actio.api.body import Body
 from actio.api.described import Described
 from actio.api.openai_format import (
+    GATEWAY_VALUES_AT_MOST,
     NO_TOOL_TO_CALL,
     ROLES,
     SAME_NAME,
@@ -352,6 +353,8 @@ class OpenAIResponseCreateRequest(Body):
     OpenAI's Responses API takes one. Any member beside these, known to OpenAI's API or
     not, such as `store`, `include`, `metadata`, `prompt_cache_key`, `truncation` or
     `service_tier`, is passed over, whatever it says: nothing is kept here."""
+
+    values_at_most = GATEWAY_VALUES_AT_MOST
 
     model: str
     """The name of the model to ask, as `GET /v1/models` lists it, such as `standard`.

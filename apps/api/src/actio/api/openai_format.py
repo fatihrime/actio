@@ -175,8 +175,8 @@ class OpenAIError(Described):
     """The member of the request that is wrong, as the request wrote it, such as
     `messages[0].content`: for a body that isn't of the expected form, the place of the
     first thing wrong in it, and for a member that is refused, that member. `null` when
-    no member is to blame, or the body as a whole is: none at all, no JSON, or no
-    object."""
+    no member is to blame, or the body as a whole is: none at all, no JSON, no
+    object, or one of too many values."""
     code: str | None
     """A word a program can tell the error by, where there is one: `invalid_api_key` for
     any 401, a key missing, not known, or one of two different keys; `model_not_found`
@@ -330,6 +330,11 @@ Arguments = Annotated[
 
 TOOL_NAME = r"^[A-Za-z0-9_-]{1,64}$"
 """A tool's name, as OpenAI's API takes one: 1 to 64 letters, digits, `_` and `-`."""
+
+GATEWAY_VALUES_AT_MOST = 50_000
+"""How many values a program's request may hold, in any of the gateway's forms
+(`Body.values_at_most`): 2 MB, the longest body, at 40 bytes a value. The coding agents'
+recorded requests of over 10 KB have 46 or more, and the most values of any is 667."""
 
 
 class ChatCompletionToolFunction(Described):
@@ -523,6 +528,8 @@ class ChatCompletionRequest(Body):
     API takes one. Any member beside these, known to OpenAI's API or not, such as
     `user`, `metadata`, `store`, `service_tier`, the penalties or `logit_bias`, is
     passed over, whatever it says."""
+
+    values_at_most = GATEWAY_VALUES_AT_MOST
 
     model: str
     """The name of the model to ask, as `GET /v1/models` lists it, such as `standard`.
@@ -1425,9 +1432,9 @@ def what_is_wrong(errors: Sequence[Mapping[str, Any]], sent: Any) -> tuple[str, 
 
     Never what was sent: only the names of the members this API knows, the places of
     items in a list, and the words the framework has for each kind of mistake. `param` is
-    `null` when the place is the body itself: none at all, no JSON, or no object. The
-    same words are Anthropic's form's on its paths, whose error has no place for `param`
-    and says the place in them alone (`actio.api.problems`).
+    `null` when the place is the body itself: none at all, no JSON, no object, or one of
+    too many values. The same words are Anthropic's form's on its paths, whose error has
+    no place for `param` and says the place in them alone (`actio.api.problems`).
 
     Every mistake is taken to be in the body: no route under `/v1/` takes a query, or a
     header of its own, that can be refused for its form. A route that takes one says

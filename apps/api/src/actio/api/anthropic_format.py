@@ -133,6 +133,7 @@ from pydantic_core import PydanticCustomError
 from actio.api.body import Body
 from actio.api.described import Described
 from actio.api.openai_format import (
+    GATEWAY_VALUES_AT_MOST,
     TOOL_NAME,
     ChatCompletionRequestToolCallExtraContent,
     ChatCompletionToolCallExtraContent,
@@ -490,6 +491,8 @@ class AnthropicRequest(Body):
     """What both requests of the messages' paths hold, read the same way for each: the
     model, the conversation's messages, its instructions, and the tools the model may
     call."""
+
+    values_at_most = GATEWAY_VALUES_AT_MOST
 
     model: str
     """The name of the model, as `GET /v1/models` lists it, such as `standard`."""

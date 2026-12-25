@@ -4411,8 +4411,8 @@ export interface components {
              * @description The member of the request that is wrong, as the request wrote it, such as
              *     `messages[0].content`: for a body that isn't of the expected form, the place of the
              *     first thing wrong in it, and for a member that is refused, that member. `null` when
-             *     no member is to blame, or the body as a whole is: none at all, no JSON, or no
-             *     object.
+             *     no member is to blame, or the body as a whole is: none at all, no JSON, no
+             *     object, or one of too many values.
              */
             param: string | null;
             /**

@@ -590,7 +590,15 @@ The framework reads a request's body whole and parses it before any dependency r
 
 **A 422 lists the first 20 mistakes:** a body of 2 MB of unknown members made it list 206,000.
 
+**A body holds only so many values** (`Body.values_at_most` in `actio.api.body`), every object, list and scalar one, at whatever level: 1,000, where the largest question has under 100, and 50,000 in a program's request under `/v1/`. That is 2 MB at 40 bytes a value; the coding agents' recorded requests of over 10 KB have 46 or more, and the most values of any is 667. The bounds above say how many bodies are parsed at once, and not what one costs: 2 MB can hold a million values, each copied on the one thread that serves everybody, and each perhaps a mistake, of which the framework makes a list of its own, however few the refusal then names. So the values are counted first, before anything is copied or any member looked at, and a body past its bound is refused for its form, as one mistake: a 422, or a 400 under `/v1/`.
+
+- Before: a guest's question of 2 MB of unknown members took 0.9 s and 375 MB, and kept a health check waiting for 0.6 s; three of them at once, by that one guest, and the kernel killed the API's container. A chat completion of a million wrong messages, with an API key, took 5.3 s and 1.6 GB.
+- After: twelve of the guest's question at once are each refused with one mistake, in 1.2 s together, the container at 188 MB at its most, and no health check waited longer than 0.15 s.
+- At the bound, 50,000 wrong messages are still listed, in 0.2 s and 78 MB, and 100,000 mistakes where each message lacks two members, in 0.3 s and 114 MB. The copy counted above at about 50 MB is one of 50,000 values at the most.
+
 **What is left:**
 
+- 2 MB are parsed before they are counted, which takes the one thread for 50 to 120 ms;
+- the JSON that an earlier call's `arguments` hold, in a chat completion or a response, is text, which is counted as one value: 2 MB of it, with an API key, takes the thread for about 0.7 s;
 - somebody who keeps 24 MB of large bodies open, never sent to their end, makes everybody else's large requests a 503 for as long, while the small ones go on;
 - the framework keeps a parsed body until its route has returned, which the two places don't count: a program with an API key can have as many of them held as its plan lets it have answers under way (`key_answers_at_once`). A question can't be made to: one with a member the API doesn't know is refused.

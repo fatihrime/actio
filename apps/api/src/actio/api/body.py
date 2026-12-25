@@ -14,14 +14,19 @@ The framework reads a body whole and parses it before it asks who sent it, and p
 can be thirty times its size. So the app holds only so many bytes of large bodies at
 once, and parses only so many bodies at once, whoever sent them (ADR 0023, revision of
 2026-12-24).
+
+And a body holds only so many values, counted before anything else is done with them:
+each is looked through on the one thread that serves everybody, and each could be a
+mistake of its own for the framework to list (the same revision).
 """
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from contextvars import ContextVar
-from typing import Any, Self
+from typing import Any, ClassVar, Self
 
 from pydantic import model_validator
+from pydantic_core import PydanticCustomError
 from starlette.exceptions import HTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -32,15 +37,18 @@ LOOKED_THROUGH = 16
 """How deep a body is looked through, in objects and lists inside each other. No request
 of this API goes deeper than five in what a route reads: a chat completion of the
 gateway's, its messages, one of them, its content, and a part of that
-(`actio.api.openai_format`). Below this nothing is looked at, and no route reads
-anything there: a body nested a thousand deep isn't walked to its bottom. What is down
-there is refused for its form, or passed over where a body may hold more than it needs,
-or, where a route passes JSON on as it came, made storable at every level, up to a
-bound of its own, by the model that takes it: a tool's schema, and the arguments of an
-earlier call of it
+(`actio.api.openai_format`). Below this nothing is looked at, only counted
+(`Body.values_at_most`), and no route reads anything there. What is down there is refused
+for its form, or passed over where a body may hold more than it needs, or, where a route
+passes JSON on as it came, made storable at every level, up to a bound of its own, by the
+model that takes it: a tool's schema, and the arguments of an earlier call of it
 (`actio.api.openai_format`). The refusal of a body says where it is wrong and never
 repeats what was sent (`actio.api.problems`), so what wasn't looked at isn't written
 into a response."""
+
+VALUES_AT_MOST = 1_000
+"""How many values a body may hold, unless its class says another bound: more than ten
+times what the largest question holds, with its 16 parts and 10 documents."""
 
 
 SMALL = 32_000
@@ -160,9 +168,21 @@ class BodiesAtOnce:
 class Body(Described):
     """The body of a request. Every string in it can be stored."""
 
+    values_at_most: ClassVar[int] = VALUES_AT_MOST
+    """How many values it may hold: each object, list, string, number, boolean and `null`
+    is one, itself among them, and a member's name none."""
+
     @model_validator(mode="before")
     @classmethod
     def _made_storable(cls, sent: Any) -> Any:
+        # Before anything is copied, and before the members are looked at: past the bound
+        # the body is one mistake, whatever is wrong in it.
+        if _holds_more(sent, cls.values_at_most):
+            raise PydanticCustomError(
+                "too_many_values",
+                "Input holds too many values: {most} at the most, its objects and lists counted",
+                {"most": f"{cls.values_at_most:,}"},
+            )
         return _looked_through(sent, LOOKED_THROUGH)
 
     @model_validator(mode="after")
@@ -170,6 +190,29 @@ class Body(Described):
         # Not before: a body that is refused is kept until its refusal is sent.
         taken_in()
         return self
+
+
+def _holds_more(sent: Any, at_most: int) -> bool:
+    """Whether `sent` holds more than `at_most` values, itself among them, at whatever
+    level. An object or a list is counted by its length before anything in it is looked
+    at, so the count ends at the first that goes past the bound; and none calls this
+    again, so a body can be nested as deep as Python reads one."""
+    count = 1
+    found = [sent]
+    while found:
+        holder = found.pop()
+        inside: Collection[Any]
+        if isinstance(holder, dict):
+            inside = holder.values()
+        elif isinstance(holder, list):
+            inside = holder
+        else:
+            continue
+        count += len(inside)
+        if count > at_most:
+            return True
+        found.extend(inside)
+    return False
 
 
 def _looked_through(sent: Any, deeper: int) -> Any:
