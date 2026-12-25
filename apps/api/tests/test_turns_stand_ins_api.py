@@ -655,6 +655,34 @@ async def test_a_turn_stopped_while_it_waits_at_its_stand_ins_gate_is_stopped(
     assert await answered_by(chat, response) is None
 
 
+async def test_a_turn_stopped_once_its_stand_in_was_asked_is_counted_for_its_prompt(
+    start_app: Any, settings: Settings, migrated: str, lineup: Any, db: AsyncSession
+) -> None:
+    """Its own model failed, which costs nothing, and the stand-in was asked, and is
+    stopped before its first word. Nobody answered: the record names no model."""
+    assert migrated
+    never = asyncio.Event()
+    lineup.add("standard", ProviderUnavailableError("busy"), then=["second"])
+    stand_in = lineup.add("second", never, TextDelta("Too late."), DONE)
+    chat = Chat(await guest_on(start_app, settings, lineup))
+    asked = chat.asking()
+    await held(stand_in)
+
+    stopped = await chat.stop(await chat.running_turn())
+    await ended(asked)
+
+    guessed = prompt_tokens(stand_in.requests[0].messages)
+    assert (stopped.json()["status"], stopped.json()["credits"]) == ("stopped", guessed)
+    assert stopped.json()["answered_by"] is None
+    [entry] = (await db.scalars(select(UsageEntry))).all()
+    assert (entry.model, entry.input_tokens, entry.output_tokens, entry.estimated) == (
+        "standard",
+        guessed,
+        0,
+        True,
+    )
+
+
 async def test_a_turn_waits_at_its_stand_ins_gate_as_the_answer_of_the_account_that_asked_it(
     start_app: Any, settings: Settings, migrated: str, lineup: Any
 ) -> None:

@@ -2051,8 +2051,8 @@ async def test_a_turn_stopped_once_it_passed_says_its_number_and_that_its_turn_c
     turn has passed, and waits for the number under way before it says that its turn
     has come, and before its model is asked. It is stopped then. The number is handed on
     whole, and then that its turn came, before anything else of the turn: the stop waits
-    for both, and its model isn't asked meanwhile. The turn ends as stopped, and gives
-    its place back."""
+    for both, and its model isn't asked meanwhile, nor after: so the turn ends as stopped,
+    costs nothing, and gives its place back."""
     assert migrated
     handing_on, slow = handing_on_slowly(monkeypatch, 1)
     gate, never = Gate(1), asyncio.Event()
@@ -2078,6 +2078,8 @@ async def test_a_turn_stopped_once_it_passed_says_its_number_and_that_its_turn_c
     assert at_once == set()
     assert not asked_meanwhile
     assert stopped.json()["status"] == "stopped"
+    assert stopped.json()["credits"] is None
+    assert not model.started.is_set()
     assert kinds(reader) == [
         "start",
         "start-step",

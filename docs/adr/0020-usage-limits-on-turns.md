@@ -587,3 +587,25 @@ Every answer of the developer gateway's, from the hold on its account's credits 
 ### 2026-12-14: a turn that runs the chat's tools holds credits for each request
 
 A turn whose model calls the chat's tools asks its model again after them, five requests at the most ([ADR 0068](0068-a-turns-model-may-call-the-chats-tools-which-actio-runs.md)). "The turn is started, and its credits are held, in one transaction" holds for its first request; **each later request holds credits of its own** before it is asked, by `reserve`, under an id of its own, for the asked model, at its price, for that request's guess at its prompt as the model that answers reads it, up to the asked model's longest answer, and goes out with the room for its answer that its hold gives. The beat renews every hold. Nothing is recorded or settled before the turn ends; then **each request is a row of the ledger of its own,** in the one transaction that records the turn, counted as a turn of one request is, by its server's count or by guess, and the turn's `credits` is their sum. A turn that costs nothing costs nothing for any of its requests. The usage limit reached before a later request fails the turn, `usage_limit`, counted for the requests that ran, as a turn whose model called a tool it wasn't offered is (revision of 2026-12-03). "A row per turn that is counted" now reads a row per request counted, each under its own reservation; the order of the four moments is as it was.
+
+### 2026-12-24: a question stopped before its first word costs its prompt
+
+"Stopped before the model wrote anything | Nothing", in the table of what is counted, was a way to use a model for nothing. Its provider counts the request against the budget everybody shares ([ADR 0030](0030-the-providers-budgets-are-counted.md)), and a local model spends the time, while the one who asked and stopped, again and again, met no limit. The row is two now:
+
+| The turn | Costs |
+|---|---|
+| Stopped before anything was written, once a model was asked | The guess at the prompt, without the margin. The ledger marks it as estimated |
+| Stopped before any model was asked, as while it waits at a gate | Nothing |
+
+- **A model is asked from when Actio begins to send it the request,** its place at the gate and its budget had by then, until that try fails. So a turn stopped while a stand-in is waited for, its own model having failed, still costs nothing. The client every model is asked through notes it (`Sent` in `actio.catalog`), and `answering.used` alone decides by it.
+- **The same for a later request of a turn with tools,** and for a program that hangs up on the developer gateway: its prompt is counted as the model that was asked is sent it.
+- **As before:** a failure, a shutdown and a turn given up on cost nothing, and the providers' budgets are counted on their own.
+- **The page** shows such a turn as it did, "This answer was stopped before it was finished.", and reads the meter again, which has moved. The turn's record says its `credits`.
+
+**Fewer guests an address in a public demo.** Each guest has an allowance of their own, and one address could start 30 an hour. `compose.demo.yaml` now lets it start `3/day`, unless `.env` says another number: right only where Actio is told of the proxy in front of it ([ADR 0011](0011-rate-limits-as-token-buckets-in-valkey.md), revision of 2026-12-24). So the overlay changes one thing beside the restart policies of [ADR 0024](0024-background-jobs-in-a-queue-in-postgres.md)'s revision of the same day. `compose.yaml` keeps the API's 30 an hour, for a classroom and one's own machine.
+
+**What is left:**
+
+- a stopped question costs what it had its model read, so a short one costs little: some 27 credits of a guest's 25,000 a session at the default price. With the chat's tools it is some 188, for their descriptions. The limit on messages, 120 an hour, is reached before that, so one guest can still take a budget as small as Groq's free 100 requests a day, stopped or not;
+- the guess may charge for a prompt the model had not begun to read;
+- a channel's new chats count as one address, so with the overlay a Telegram bot takes 3 new people a day until `.env` says more.

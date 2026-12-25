@@ -7,7 +7,8 @@ matters there: those ports listen on 127.0.0.1 only. compose.e2e.yaml, the overl
 behind `make e2e`, adds a fake model as one more container: the stack it makes is held
 to every rule again, so what the end-to-end tests drive is locked down like what people
 run. compose.demo.yaml, the overlay of a public installation, changes the restart policies
-alone, so what it makes follows every other rule as compose.yaml does.
+and the limit of new guests alone, so what it makes follows every other rule as
+compose.yaml does.
 """
 
 import fnmatch
@@ -1167,21 +1168,45 @@ def test_a_public_installations_services_are_all_started_again(demo: dict[str, A
     assert left_down == []
 
 
-def test_a_public_installations_stack_is_the_usual_one_but_for_its_restart_policies(
+GUESTS_LIMIT = "ACTIO_LIMIT_GUESTS_PER_ADDRESS"
+
+
+def test_a_public_installations_stack_is_the_usual_one_but_for_its_policies_and_guests(
     stack: dict[str, Any], demo: dict[str, Any]
 ) -> None:
     """So every other rule above holds for it too. A job's policy is compared as well: it
     still runs once."""
 
-    def without_policies(config: dict[str, Any]) -> dict[str, Any]:
+    def without_the_two(config: dict[str, Any]) -> dict[str, Any]:
         services = {
             name: {key: value for key, value in svc.items() if key != "restart"}
             for name, svc in config["services"].items()
             if name not in ONE_SHOT_JOBS
         }
+        api = services["api"]
+        environment = {
+            name: value for name, value in api["environment"].items() if name != GUESTS_LIMIT
+        }
+        services["api"] = api | {"environment": environment}
         return config | {"services": config["services"] | services}
 
-    assert without_policies(demo) == without_policies(stack)
+    assert without_the_two(demo) == without_the_two(stack)
+
+
+def test_a_public_installation_takes_fewer_guests_an_address_unless_told_otherwise() -> None:
+    """compose.yaml alone passes on what `.env` says, and nothing otherwise: the API's own
+    default, for a classroom or one's own machine. See ADR 0020, revision of 2026-12-24."""
+
+    def limit(*files: str, given: Mapping[str, str] | None = None) -> str | None:
+        config = shell_config(*files, names=[GUESTS_LIMIT], given=given)
+        value: str | None = config["services"]["api"]["environment"][GUESTS_LIMIT]
+        return value
+
+    demo = ("compose.yaml", "compose.demo.yaml")
+
+    assert limit(*demo) == "3/day"
+    assert limit(*demo, given={GUESTS_LIMIT: "10/day"}) == "10/day"
+    assert limit("compose.yaml") is None
 
 
 def test_the_line_in_env_example_makes_a_public_installations_stack(demo: dict[str, Any]) -> None:

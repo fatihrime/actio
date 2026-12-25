@@ -657,7 +657,7 @@ async def create_chat_completion(
     counted.
 
     A program that closes the connection before the answer is whole stops the model:
-    what it had written is counted all the same."""
+    what it was sent to read, and what it had written, are counted all the same."""
     if (refused := openai_format.refused(body)) is not None:
         raise Problem(400, refused.message, param=refused.param)
     # The tools the models are shown: none when `tool_choice` says "none".
@@ -858,7 +858,7 @@ async def create_message(
     tool is a block of its own, its input whole in one `input_json_delta`.
 
     A program that closes the connection before the answer is whole stops the model:
-    what it had written is counted all the same."""
+    what it was sent to read, and what it had written, are counted all the same."""
     if (refused := anthropic_format.refused(body)) is not None:
         raise Problem(400, refused)
     # The tools the models are shown: none when `tool_choice` is of type "none".
@@ -1056,7 +1056,7 @@ async def create_response(
     response whole, with the tokens counted.
 
     A program that closes the connection before the answer is whole stops the model:
-    what it had written is counted all the same."""
+    what it was sent to read, and what it had written, are counted all the same."""
     if (refused := responses_format.refused(body)) is not None:
         raise Problem(400, refused.message, param=refused.param)
     # The tools the models are shown: none when `tool_choice` says "none".
@@ -1691,8 +1691,8 @@ class _Streaming(StreamingResponse):
         try:
             await super().__call__(scope, receive, send)
         finally:
-            # Nobody else can read the answer: its model is stopped, and what it had
-            # written is counted. The request is recorded once this returns.
+            # Nobody else can read the answer: its model is stopped, and what it was sent to
+            # read and had written is counted. The request is recorded once this returns.
             await self._runner.stop(self._request_id)
             _said_if_a_mistake(self._outcome, self._request_id)
 
@@ -1831,8 +1831,8 @@ async def _answered_or_gone(
         await asyncio.wait(either, return_when=asyncio.FIRST_COMPLETED)
         if outcome.done() or (begun is not None and begun.done()):
             return False
-        # Nobody else can read the answer: its model is stopped, and what it had written
-        # is counted.
+        # Nobody else can read the answer: its model is stopped, and what it was sent to
+        # read and had written is counted.
         await runner.stop(request_id)
         return True
     finally:

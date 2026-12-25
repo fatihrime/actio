@@ -10,6 +10,7 @@ import re
 import uuid
 from dataclasses import replace
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any
 
 import anyio
@@ -838,7 +839,9 @@ def test_which_limit_is_told_by_the_counts_the_turn_keeps() -> None:
 #
 # A gateway's request whose failure its sender can bring about, a call required and not
 # made or an answer refused for its use of tools, is counted all the same when told so
-# (`counted_though_failed`). Every other failure, and a shutdown, costs nothing.
+# (`counted_though_failed`). Every other failure, and a shutdown, costs nothing. A request
+# whose reader stopped it before its model wrote anything is counted for its prompt, when
+# its model was asked (`asked`).
 
 RESERVED = Reserved(
     id=uuid.uuid4(),
@@ -938,6 +941,45 @@ def test_a_shutdown_costs_nothing_whatever_it_is_told(told: bool) -> None:
 def test_being_told_changes_nothing_of_an_ending_that_didnt_fail(ending: Ending) -> None:
     assert used(ending, RESERVED, counted_though_failed=True) == used(ending, RESERVED)
     assert used(ending, RESERVED) is not None
+
+
+BY_GUESS = Used(40, 0, tokens_in("Hm.") + tokens_in("It is sunny."), estimated=True)
+"""`WRITTEN`, without a count."""
+PROMPT_ALONE = Used(40, 0, 0, estimated=True)
+
+
+@pytest.mark.parametrize("asked", [True, False], ids=["asked", "not asked"])
+@pytest.mark.parametrize(
+    ("ending", "told", "words", "nothing_once_asked"),
+    [
+        (Ending("stopped"), False, BY_GUESS, PROMPT_ALONE),
+        (Ending("completed", finish_reason="stop"), False, BY_GUESS, None),
+        (Ending("failed", error="model_error"), False, None, None),
+        (Ending("failed", error="model_error"), True, BY_GUESS, None),
+        (Ending("interrupted"), False, None, None),
+        (Ending("interrupted"), True, None, None),
+    ],
+    ids=["stopped", "completed", "failed", "failed, told", "a shutdown", "a shutdown, told"],
+)
+def test_only_a_stop_is_counted_for_a_prompt_that_nothing_was_written_for(
+    ending: Ending, told: bool, words: Used | None, nothing_once_asked: Used | None, asked: bool
+) -> None:
+    """Without a count of its model's server. Whether the model was asked decides one case
+    alone: stopped, with nothing written, it is the prompt when it was, and otherwise
+    nothing. What was written is counted as it is either way."""
+    count = partial(used, reserved=RESERVED, counted_though_failed=told, asked=asked)
+
+    assert count(replace(ending, parts=WRITTEN)) == words
+    assert count(ending) == (nothing_once_asked if asked else None)
+
+
+def test_a_stopped_request_is_counted_for_the_prompt_as_its_model_was_sent_it() -> None:
+    """The one given, as a gateway's request gives it. And line breaks alone are nothing
+    written: they never make it free."""
+    stopped = Ending("stopped", [TextPart(text="\n\n")])
+
+    assert used(stopped, RESERVED, asked=True) == PROMPT_ALONE
+    assert used(stopped, RESERVED, asked=True, prompt_tokens=140) == Used(140, 0, 0, estimated=True)
 
 
 # A gateway's request may drop some of its model's calls: those of another tool than the

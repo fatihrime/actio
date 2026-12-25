@@ -191,7 +191,8 @@ class Turn(Base):
     """What the turn cost its account, as the usage ledger has it: 0 for a model that
     costs nothing. Empty when nothing was counted for the turn: it failed, but where its
     model called a tool (`answering.TOOL_NOT_OFFERED`), or was interrupted, or it wrote
-    nothing and its model's server counted nothing."""
+    nothing and its model's server counted nothing, but where it was stopped once a model
+    was asked (`answering.used`)."""
     capped_by_usage: Mapped[bool] = mapped_column(server_default=false())
     """Whether the answer was given less room than the model allows, because a usage
     limit was near. With the finish reason `length`, that is why it was cut."""

@@ -190,7 +190,8 @@ class TurnOut(Described):
     nothing was counted for it: a turn that failed, but for one whose model tried to use
     a tool (`tool_not_offered`, `tool_call_failed`, `too_many_steps`) or that reached the
     usage limit after a tool (`usage_limit`), a turn that was interrupted, or one that
-    wrote nothing and whose model's server counted nothing."""
+    wrote nothing and whose model's server counted nothing. But a turn stopped before its
+    first word, once its model was asked, costs what the model was sent to read."""
     capped_by_usage: bool
     """Whether a usage limit left the answer less room than the model allows. With the
     `finish_reason` `length`, that is why the answer was cut. For an answer that used

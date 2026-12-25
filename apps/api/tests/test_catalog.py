@@ -46,6 +46,7 @@ from actio.catalog import (
     ModelStatus,
     OfferedModel,
     OwnWait,
+    Sent,
     Spent,
     UnknownModelError,
     asked_through,
@@ -2531,6 +2532,65 @@ async def test_a_try_a_stop_cuts_off_is_recorded_and_the_stop_passes_on(
     assert await ends_as(chat, budgets, stopped) == outcome
     assert stop.cancelled_caught
     assert not reached_the_end
+
+
+class NotingWhom(Budgets):
+    """Budgets that note, at each count, whom the request being counted is with."""
+
+    def __init__(self, client: Valkey, sent: Sent) -> None:
+        super().__init__(client, prefix=f"test-{uuid.uuid4().hex}")
+        self.sent = sent
+        self.noted: list[str | None] = []
+
+    async def add(self, *amounts: tuple[Bucket, int], now: datetime) -> None:
+        self.noted.append(self.sent.to)
+        await super().add(*amounts, now=now)
+
+
+@pytest.mark.parametrize("words", [(), (TextDelta(""),)], ids=["silent", "an empty piece"])
+async def test_a_request_is_with_a_model_once_it_is_sent_and_still_when_it_is_stopped(
+    words: tuple[StreamEvent, ...], valkey: Valkey
+) -> None:
+    """Not yet while its budget is taken: a stop there finds it with nobody."""
+    sent = Sent()
+    budgets = NotingWhom(valkey, sent)
+    chat = HeldAfter(*words)
+    model = offered("counted", chat=chat, budget={"tokens_a_minute": 1_000})
+    client = asked_through(model, budgets, GUESS, lambda: NOON, sent)
+    before = sent.to
+    reading = asyncio.create_task(read(client, into=[]))
+    await asyncio.wait_for(chat.waiting.wait(), 5)
+
+    reading.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(reading, 5)
+
+    assert before is None
+    assert budgets.noted[0] is None
+    assert sent.to == "counted"
+
+
+@pytest.mark.parametrize(
+    "script",
+    [(ProviderUnavailableError(SECRET),), (ConnectionFailedError(SECRET),), ()],
+    ids=["too busy", "refused", "ended without a word"],
+)
+async def test_a_request_whose_model_failed_is_with_nobody_until_it_is_sent_again(
+    script: tuple[Exception, ...], budgets: Budgets
+) -> None:
+    """So a stop finds it so before its second try, and while it waits for a stand-in."""
+    sent = Sent()
+
+    await to_its_end(
+        asked_through(offered("first", chat=Says(*script)), budgets, GUESS, lambda: NOON, sent)
+    )
+    after_the_failure = sent.to
+    second = asked_through(offered("second", chat=Says(WORDS)), budgets, GUESS, lambda: NOON, sent)
+    async with aclosing(second.stream(REQUEST)) as events:
+        await anext(events)
+
+    assert after_the_failure is None
+    assert sent.to == "second"
 
 
 async def test_a_try_that_tries_a_model_once_its_wait_is_over_ends_however_it_is_stopped(

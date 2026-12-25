@@ -5475,14 +5475,16 @@ async def test_a_chain_holds_the_credits_by_the_largest_request_and_counts_by_th
     ]
 
 
-async def test_a_program_that_hangs_up_pays_for_no_signature_its_answering_model_isnt_sent(
-    bare: Any, gateway: Gateway, lineup: Any, db: AsyncSession
+@pytest.mark.parametrize("written", ["Let me look. ", ""], ids=["after a word", "before one"])
+async def test_a_program_that_hangs_up_pays_for_no_signature_its_model_isnt_sent(
+    bare: Any, gateway: Gateway, lineup: Any, db: AsyncSession, written: str
 ) -> None:
-    """The same chain, the first answering and held, and its program hanging up: what it
-    wrote is counted by guess, with the prompt as that model was sent it, without the
-    signature the stand-in would have read."""
+    """The same chain, the first asked and held, and its program hanging up: what it
+    wrote, if anything, is counted by guess, with the prompt as that model was sent it,
+    without the signature the stand-in would have read."""
     never = asyncio.Event()
-    first = lineup.add("standard", TextDelta("Let me look. "), never, DONE, then=["signed"])
+    words = [TextDelta(written)] if written else []
+    first = lineup.add("standard", *words, never, DONE, then=["signed"])
     lineup.add("signed", TextDelta("Never."), DONE, thought_signatures=True)
     catalog = lineup.catalog()
     served: Bare = await bare(catalog, gateway.limited(catalog))
@@ -5511,7 +5513,7 @@ async def test_a_program_that_hangs_up_pays_for_no_signature_its_answering_model
     [entry] = await ledger(db)
     assert (entry.input_tokens, entry.output_tokens, entry.estimated) == (
         prompt_tokens(SENT_BACK, [WEATHER_SPEC]),
-        tokens_in("Let me look. "),
+        tokens_in(written),
         True,
     )
 
@@ -6212,6 +6214,45 @@ async def test_the_relay_never_waits_for_a_program_that_reads_slowly(
     assert bodies(sent).endswith("data: [DONE]\n\n")
 
 
+async def test_a_program_that_hangs_up_while_its_request_waits_at_a_gate_pays_nothing(
+    bare: Any, gateway: Gateway, lineup: Any, db: AsyncSession
+) -> None:
+    """Behind another account's answer: its model was never asked, and nothing is held."""
+    gate = Gate(1)
+    model = lineup.add("standard", TextDelta("Never."), DONE, gate=gate)
+    catalog = lineup.catalog()
+    served: Bare = await bare(catalog, gateway.limited(catalog))
+    passed, go = asyncio.Event(), asyncio.Event()
+    holding = asyncio.create_task(holding_a_place(gate, passed, go))
+    await asyncio.wait_for(passed.wait(), PATIENCE_S)
+    sent: list[Any] = []
+    read = False
+
+    async def receive() -> Any:
+        nonlocal read
+        if not read:
+            read = True
+            return {
+                "type": "http.request",
+                "body": json.dumps(asked()).encode(),
+                "more_body": False,
+            }
+        await until(lambda: gate.waiting == 1)
+        return {"type": "http.disconnect"}
+
+    async def send(message: Any) -> None:
+        sent.append(message)
+
+    await asyncio.wait_for(served.app(served.scope(), receive, send), PATIENCE_S)
+    go.set()
+    await asyncio.wait_for(holding, PATIENCE_S)
+
+    assert [m.get("status") for m in sent if m["type"] == "http.response.start"] == [499]
+    assert model.requests == []
+    assert await ledger(db) == []
+    assert await served.session() == (0, 0)
+
+
 async def test_a_program_gone_before_its_stream_was_read_has_its_model_stopped(
     bare: Any,
     gateway: Gateway,
@@ -6512,8 +6553,8 @@ async def test_a_program_that_hangs_up_on_a_response_is_answered_the_499_nobody_
 ) -> None:
     """`POST /v1/responses`, asked by the body a chat completion is (ADR 0052): its route
     answers a hang-up before anything of a stream as a chat completion's does, with the
-    empty 499, and raises nothing. The model is stopped, and what it wrote counted, or
-    nothing, and nothing is held."""
+    empty 499, and raises nothing. The model is stopped, its prompt and what it wrote, if
+    anything, are counted, and nothing is held."""
     never = asyncio.Event()
     words = () if stream else (TextDelta("Half an answer"),)
     model = lineup.add("standard", *words, never, TextDelta("."), DONE)
@@ -6544,14 +6585,13 @@ async def test_a_program_that_hangs_up_on_a_response_is_answered_the_499_nobody_
 
     assert [m.get("status") for m in sent if m["type"] == "http.response.start"] == [499]
     assert bodies(sent) == ""
-    rows = await ledger(db)
-    if stream:
-        assert rows == []
-        assert await served.session() == (0, 0)
-    else:
-        [entry] = rows
-        assert (entry.estimated, entry.output_tokens) == (True, tokens_in("Half an answer"))
-        assert await served.session() == (entry.credits, 0)
+    [entry] = await ledger(db)
+    assert (entry.estimated, entry.input_tokens, entry.output_tokens) == (
+        True,
+        prompt_tokens([User("Hi")]),
+        0 if stream else tokens_in("Half an answer"),
+    )
+    assert await served.session() == (entry.credits, 0)
 
 
 async def test_a_program_that_hangs_up_before_a_streamed_messages_first_piece_gets_the_499(
@@ -6564,7 +6604,7 @@ async def test_a_program_that_hangs_up_before_a_streamed_messages_first_piece_ge
     """A message asked with `stream: true` (ADR 0045), whose model is held before it
     hands anything on: nothing of a stream had begun, so its route hears the hang-up, as
     for a whole message, stops the model and answers the empty 499, raising nothing.
-    Nothing was written, nothing is counted, and nothing is held."""
+    Nothing was written: the prompt alone is counted, and nothing is held."""
     never = asyncio.Event()
     model = lineup.add("standard", never, TextDelta("Too late."), DONE)
     catalog = lineup.catalog()
@@ -6598,8 +6638,13 @@ async def test_a_program_that_hangs_up_before_a_streamed_messages_first_piece_ge
 
     assert [m.get("status") for m in sent if m["type"] == "http.response.start"] == [499]
     assert bodies(sent) == ""
-    assert await ledger(db) == []
-    assert await served.session() == (0, 0)
+    [entry] = await ledger(db)
+    assert (entry.estimated, entry.input_tokens, entry.output_tokens) == (
+        True,
+        prompt_tokens([User("Hi")]),
+        0,
+    )
+    assert await served.session() == (entry.credits, 0)
     assert len([m for m in caplog.messages if m.endswith("its model was stopped")]) == 1
     assert [named(prefix) for prefix in ("request-", "hang-up-", "hold-")] == [[], [], []]
 

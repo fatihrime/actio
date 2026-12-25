@@ -995,9 +995,12 @@ async def test_a_stopped_answer_whose_id_a_question_took_is_counted_for_what_had
     assert answer["parts"] == [{"type": "text", "text": "Half an answer"}]
 
 
-async def test_an_answer_stopped_before_its_first_word_costs_nothing(
+async def test_an_answer_stopped_before_its_first_word_is_counted_for_its_prompt(
     scripted: Any, db: AsyncSession
 ) -> None:
+    """Its model was asked, and may have read all of the prompt. Free, a question asked
+    and stopped again and again would take the model from everybody, and never meet a
+    limit."""
     never = asyncio.Event()
     model, browser = await scripted(never, TextDelta("Too late."), used(read=40, written=2))
     chat = Chat(browser)
@@ -1008,9 +1011,17 @@ async def test_an_answer_stopped_before_its_first_word_costs_nothing(
     after = await windows(browser)
     await asyncio.wait_for(asked, PATIENCE_S)
 
-    assert (stopped["status"], stopped["credits"]) == ("stopped", None)
-    assert (after["session"][:2], after["week"][:2]) == ((0, 0), (0, 0))
-    assert await ledger(db) == []
+    guessed = prompt_tokens(model.requests[0].messages)
+    assert (stopped["status"], stopped["credits"]) == ("stopped", guessed)
+    assert (after["session"][:2], after["week"][:2]) == ((guessed, 0), (guessed, 0))
+    [entry] = await ledger(db)
+    assert (entry.input_tokens, entry.output_tokens, entry.credits, entry.estimated) == (
+        guessed,
+        0,
+        guessed,
+        True,
+    )
+    assert turn_of(asked.result()) == stopped  # whoever read along was told the same
 
 
 async def test_deleting_a_conversation_stops_its_answer_which_is_counted_like_any_stopped_one(

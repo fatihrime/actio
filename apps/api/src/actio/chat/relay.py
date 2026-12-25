@@ -75,9 +75,9 @@ from both (`Answer`, `code_for`, `reason_for`, `believed`, `used`):
   use of tools is said above, and a call by a model offered none is `model_error`,
   counted by guess all the same, the call by its guess: the answer is left at the call,
   before any count of its server's could come;
-- **halted** (`Halt`): `stopped`, when its program hung up, with what was written
-  counted by guess; `interrupted`, when the process is shutting down, which costs
-  nothing. A cancellation from outside is `interrupted` too.
+- **halted** (`Halt`): `stopped`, when its program hung up, with its prompt and what was
+  written counted by guess, once a model was asked; `interrupted`, when the process is
+  shutting down, which costs nothing. A cancellation from outside is `interrupted` too.
 
 Then it records what the request cost, under a shield, as a turn's record does it: its
 row of the usage ledger in a transaction of its own, under the request's own id, which
@@ -115,7 +115,7 @@ import anyio
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from actio.catalog import Gate, asked_through
+from actio.catalog import Gate, Sent, asked_through
 from actio.chat.answering import (
     Answer,
     Asking,
@@ -259,9 +259,9 @@ async def relay(
     model is sent it (`OfferedModel.reads`): `tokens`, what every model reads, and
     `signatures`, the guess at the thoughts' signatures of its earlier calls, for a model
     that is sent them. A request counted by guess is counted with the prompt as the
-    model that answered was sent it. At a model's gate, the request waits as the answer
-    of `account`, the id of the account whose key asked. `reserved` holds the credits it
-    may cost, under `request_id`.
+    model that answered, or was asked when it was stopped, was sent it. At a model's
+    gate, the request waits as the answer of `account`, the id of the account whose key
+    asked. `reserved` holds the credits it may cost, under `request_id`.
 
     `halt` ends it early: `stopped`, when its program hung up, or `interrupted`, at a
     shutdown. Returns once what it cost is recorded. Raises `NotRecordedError` when that
@@ -315,6 +315,7 @@ async def relay(
     # The request as each model is sent it, by Actio's guess: with the signatures, for a
     # model that is sent them.
     reads = {asking.offered.name: asking.offered.reads(tokens, signatures) for asking in chain}
+    sent = Sent()  # the model it is with, for what it costs when its program hangs up
     # Each model is asked only once the request has passed its gate, and gives its place
     # back as soon as its last try's stream is closed: before the next one's gate is
     # waited at.
@@ -322,7 +323,7 @@ async def relay(
         [
             Link(
                 asking.offered.name,
-                asked_through(asking.offered, budgets, reads[asking.offered.name], clock),
+                asked_through(asking.offered, budgets, reads[asking.offered.name], clock, sent),
                 asking.request,
                 _through(asking.offered.gate, account, request_id, clock),
             )
@@ -503,6 +504,8 @@ async def relay(
             await asyncio.wait({holding})  # so that no hold is renewed after the record
             try:
                 if ending is not None:
+                    # The model that answered, or that was asked when it was stopped.
+                    whose = sent.to if walk.answered is None else walk.answered.name
                     credits, counted = await _record(
                         open_session,
                         request_id,
@@ -512,9 +515,10 @@ async def relay(
                         reserved,
                         calls,
                         dropped_tokens=dropped_tokens,
-                        # By guess, the prompt as the model that answered was sent it.
-                        # When none answered, nothing was written, and nothing is guessed.
-                        prompt_tokens=None if walk.answered is None else reads[walk.answered.name],
+                        # By guess, the prompt as that model was sent it. With none, nothing
+                        # was written, and nothing is guessed.
+                        prompt_tokens=None if whose is None else reads[whose],
+                        asked=sent.to is not None,
                         counted_though_failed=counted_though_failed,
                     )
                 else:
@@ -729,6 +733,7 @@ async def _record(
     *,
     dropped_tokens: int = 0,
     prompt_tokens: int | None = None,
+    asked: bool = False,
     counted_though_failed: bool = False,
 ) -> tuple[int | None, Used | None]:
     """Write what the request used to the usage ledger, and add what it cost to what its
@@ -738,7 +743,8 @@ async def _record(
     the tokens counted: by guess, its answer's `calls` too, and the calls it dropped,
     `dropped_tokens`, with `prompt_tokens` read, or the reservation's guess when left
     out. A request that failed is counted only when `counted_though_failed` says its
-    sender can bring the failure about (`used`), and the log says so.
+    sender can bring the failure about (`used`), and the log says so. `asked`: whether it
+    was with a model's server when it ended, for one its program hung up on.
 
     In that order, because the counters can be lost and are then rebuilt from the ledger,
     as for a turn (`answering`): what the counters weren't told, the worker tells them
@@ -749,6 +755,7 @@ async def _record(
         calls=calls,
         dropped_tokens=dropped_tokens,
         prompt_tokens=prompt_tokens,
+        asked=asked,
         counted_though_failed=counted_though_failed,
     )
     if counts is None:

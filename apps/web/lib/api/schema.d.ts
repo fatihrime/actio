@@ -730,7 +730,7 @@ export interface paths {
          *     counted.
          *
          *     A program that closes the connection before the answer is whole stops the model:
-         *     what it had written is counted all the same.
+         *     what it was sent to read, and what it had written, are counted all the same.
          */
         post: operations["create_chat_completion"];
         delete?: never;
@@ -804,7 +804,7 @@ export interface paths {
          *     tool is a block of its own, its input whole in one `input_json_delta`.
          *
          *     A program that closes the connection before the answer is whole stops the model:
-         *     what it had written is counted all the same.
+         *     what it was sent to read, and what it had written, are counted all the same.
          */
         post: operations["create_message"];
         delete?: never;
@@ -873,7 +873,7 @@ export interface paths {
          *     response whole, with the tokens counted.
          *
          *     A program that closes the connection before the answer is whole stops the model:
-         *     what it had written is counted all the same.
+         *     what it was sent to read, and what it had written, are counted all the same.
          */
         post: operations["create_response"];
         delete?: never;
@@ -4159,7 +4159,8 @@ export interface components {
              *     nothing was counted for it: a turn that failed, but for one whose model tried to use
              *     a tool (`tool_not_offered`, `tool_call_failed`, `too_many_steps`) or that reached the
              *     usage limit after a tool (`usage_limit`), a turn that was interrupted, or one that
-             *     wrote nothing and whose model's server counted nothing.
+             *     wrote nothing and whose model's server counted nothing. But a turn stopped before its
+             *     first word, once its model was asked, costs what the model was sent to read.
              */
             credits: number | null;
             /**

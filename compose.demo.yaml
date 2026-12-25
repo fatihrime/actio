@@ -10,6 +10,8 @@
 # `make up` migrated it. A service added to compose.yaml is added here too, or
 # deploy/tests/test_compose_policy.py fails. See
 # docs/adr/0024-background-jobs-in-a-queue-in-postgres.md, revision of 2026-12-24.
+#
+# And fewer new guests an address, below: every guest has an allowance of their own.
 services:
   caddy:
     restart: unless-stopped
@@ -19,6 +21,12 @@ services:
 
   api:
     restart: unless-stopped
+    environment:
+      # Another number in .env wins. Right only with ACTIO_TRUSTED_PROXIES set there:
+      # without it every visitor comes from the proxy's one address, and this is 3 a day
+      # for all of them together. The Telegram bot's new chats count as one address, and
+      # so do the WhatsApp number's: raise it for either.
+      ACTIO_LIMIT_GUESTS_PER_ADDRESS: ${ACTIO_LIMIT_GUESTS_PER_ADDRESS:-3/day}
 
   worker:
     restart: unless-stopped

@@ -2306,17 +2306,16 @@ async def test_a_turn_stopped_while_its_tool_runs_cancels_it_and_counts_its_firs
     assert turn_of(response)["credits"] == 38
 
 
+@pytest.mark.parametrize("written", ["A saddle ", ""], ids=["after a word", "before one"])
 async def test_a_turn_stopped_while_its_second_request_is_written_counts_both(
-    started: Any, lineup: Any, db: AsyncSession, server_ids: Any
+    started: Any, lineup: Any, db: AsyncSession, server_ids: Any, written: str
 ) -> None:
     """The first by its server's count, the second by guess, with its own guess at its
-    prompt, which its hold was made with, and what it wrote."""
+    prompt, which its hold was made with, and what it wrote, if it wrote anything."""
     hold = asyncio.Event()
+    words = [TextDelta(written)] if written else []
     model = lineup.add(
-        "standard",
-        SADDLE,
-        CALLED,
-        later=[[TextDelta("A saddle "), hold, TextDelta("is."), ANSWERED]],
+        "standard", SADDLE, CALLED, later=[[*words, hold, TextDelta("is."), ANSWERED]]
     )
     chat = await started(lineup.catalog(), LookUp())
     asked = chat.asking()
@@ -2332,7 +2331,7 @@ async def test_a_turn_stopped_while_its_second_request_is_written_counts_both(
     assert second.reservation_id == server_ids.made[2]
     assert (second.input_tokens, second.output_tokens, second.estimated) == (
         prompt_tokens(later.messages, later.tools),
-        tokens_in("A saddle "),
+        tokens_in(written),
         True,
     )
     assert turn_of(response)["credits"] == first.credits + second.credits

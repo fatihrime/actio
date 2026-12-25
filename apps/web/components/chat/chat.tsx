@@ -655,8 +655,8 @@ export function Chat({
           // after that is how the answer ended, and what was kept of it.
           await cancelTurn(id, writing.id);
           conversation = await readConversation(id);
-          // A stopped answer is counted for what it wrote, and is the conversation's
-          // newest message now.
+          // A stopped answer is counted for what its model read and wrote, and is the
+          // conversation's newest message now.
           refreshUsage();
           onActivity();
         } catch (error) {

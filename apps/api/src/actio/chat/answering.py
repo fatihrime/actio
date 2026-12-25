@@ -145,7 +145,7 @@ import anyio
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from actio.catalog import Gate, OfferedModel, asked_through
+from actio.catalog import Gate, OfferedModel, Sent, asked_through
 from actio.chat import context, turns
 from actio.chat.given import Given
 from actio.chat.parts import (
@@ -785,6 +785,9 @@ class _Request:
     dropped_tokens: int = 0
     """The guess at a call its model made that is no part of the answer: a call by a model
     asked without tools, or in the turn's last request."""
+    sent: Sent = field(default_factory=Sent)
+    """The model it is with, once one was asked: what it costs when it is stopped before
+    its model wrote anything goes by it (`used`)."""
 
 
 async def answer(
@@ -882,7 +885,7 @@ async def answer(
         [
             Link(
                 asking.offered.name,
-                asked_through(asking.offered, budgets, tokens, clock),
+                asked_through(asking.offered, budgets, tokens, clock, asked[0].sent),
                 asking.request,
                 _through(asking.offered.gate, account, turn_id, clock, emit),
             )
@@ -992,7 +995,7 @@ async def answer(
                     [
                         Link(
                             offered.name,
-                            asked_through(offered, budgets, guess, clock),
+                            asked_through(offered, budgets, guess, clock, asked[-1].sent),
                             failing,
                             _through(offered.gate, account, turn_id, clock, emit),
                         )
@@ -1810,6 +1813,7 @@ def used(
     calls: Sequence[ToolCall] = (),
     dropped_tokens: int = 0,
     prompt_tokens: int | None = None,
+    asked: bool = False,
     counted_though_failed: bool = False,
 ) -> Used | None:
     """What to count for a turn's request that ended this way, or a gateway's request,
@@ -1818,9 +1822,11 @@ def used(
     tools, of which it is told their guess alone, `dropped_tokens`. `prompt_tokens` is
     the guess at the prompt to count by guess, and the reservation's when left out
     (`Reserved.prompt_tokens`): a gateway's request gives the prompt as the model that
-    answered was sent it, with the thoughts' signatures of its earlier calls when that
-    model is sent them, and without them otherwise (`OfferedModel.reads`); a turn's
-    request was held at its own. `None`: nothing.
+    answered, or was asked when it was stopped, was sent it, with the thoughts'
+    signatures of its earlier calls when that model is sent them, and without them
+    otherwise (`OfferedModel.reads`); a turn's request was held at its own. `asked`:
+    whether it was with a model's server when it ended (`actio.catalog.Sent`). `None`:
+    nothing.
 
     - **A failed turn costs nothing,** and neither does one that a shutdown
       interrupted. The fault was the model's, its server's, or Actio's own.
@@ -1847,11 +1853,15 @@ def used(
       that is a call alone, kept or dropped, is never free. That is every stopped turn: a
       stream that is closed never sends its count. So stopping an answer at its last
       word doesn't make it free.
-    - **A request that wrote nothing, and has no count, costs nothing.** Nobody can say
-      whether the model had even begun to read. A turn's request is told of its calls of
-      the chat's tools, and of a dropped one only for a call its model's client handed
-      over where none was offered, by its guess alone (`ToolNotOfferedError.tokens`,
-      `TooManyStepsError.tokens`).
+    - **A request that wrote nothing, and has no count, costs nothing.** A turn's request
+      is told of its calls of the chat's tools, and of a dropped one only for a call its
+      model's client handed over where none was offered, by its guess alone
+      (`ToolNotOfferedError.tokens`, `TooManyStepsError.tokens`).
+    - **But one its reader stopped once a model was asked costs its prompt,** by guess:
+      the model may have read all of it, and its provider counts the request. Free, a
+      question asked and stopped again and again would take a model from everybody, and
+      never meet a limit. One stopped before that, as while it waits at a gate, or for a
+      stand-in once its model failed, costs nothing (ADR 0020, revision of 2026-12-24).
     """
     if _costs_nothing(ending, counted_though_failed=counted_though_failed):
         return None
@@ -1863,7 +1873,7 @@ def used(
         if ending.status == "failed" and counted.output_tokens == 0 and written == 0:
             return None  # its model wrote nothing, by its server's own count: it only read
         return Used(counted.input_tokens, counted.cached_input_tokens, counted.output_tokens, False)
-    if written == 0:
+    if written == 0 and not (asked and ending.status == "stopped"):
         return None
     read = reserved.prompt_tokens if prompt_tokens is None else prompt_tokens
     return Used(read, 0, written, estimated=True)
@@ -1871,13 +1881,15 @@ def used(
 
 @dataclass(frozen=True, slots=True)
 class _Counting:
-    """One request of a turn, as it is counted: its hold, how it ended, its calls and the
-    guess at a call that is no part of the answer."""
+    """One request of a turn, as it is counted: its hold, how it ended, its calls, the
+    guess at a call that is no part of the answer, and whether it was with a model's
+    server when it ended."""
 
     reserved: Reserved
     ending: Ending
-    calls: tuple[ToolCall, ...] = ()
-    dropped_tokens: int = 0
+    calls: tuple[ToolCall, ...]
+    dropped_tokens: int
+    asked: bool
 
 
 def _counted_as(
@@ -1899,7 +1911,13 @@ def _counted_as(
         else:
             each = Ending("completed", written, usage=request.kept)
         counting.append(
-            _Counting(request.reserved, each, tuple(request.calls), request.dropped_tokens)
+            _Counting(
+                request.reserved,
+                each,
+                tuple(request.calls),
+                request.dropped_tokens,
+                asked=request.sent.to is not None,
+            )
         )
     return counting
 
@@ -1946,6 +1964,7 @@ async def _record(
                 request.reserved,
                 calls=request.calls,
                 dropped_tokens=request.dropped_tokens,
+                asked=request.asked,
                 counted_though_failed=counted_though_failed,
             ),
         )

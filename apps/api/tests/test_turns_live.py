@@ -535,8 +535,8 @@ async def test_a_program_that_hangs_up_stops_its_model_which_gives_its_place_bac
     script: tuple[str, ...],
     written: str,
 ) -> None:
-    """After some words, what had been written is counted by guess; before any, nothing
-    is counted, and the hold is given back."""
+    """After some words, or before any: the prompt its model was sent is counted, and what
+    had been written, by guess, and the hold is given back."""
     gate, never = Gate(1), asyncio.Event()
     model = lineup.add(
         "standard", *(TextDelta(text) for text in script), never, TextDelta("."), DONE, gate=gate
@@ -551,27 +551,22 @@ async def test_a_program_that_hangs_up_stops_its_model_which_gives_its_place_bac
         while True:
             rows = (await db.scalars(select(UsageEntry))).all()
             await db.commit()
-            if (rows or not written) and not gate.full and await held_now(browser, address) == 0:
+            if rows and not gate.full and await held_now(browser, address) == 0:
                 break
             await asyncio.sleep(0.01)
     assert (gate.full, gate.waiting, gate.accounts) == (False, 0, 0)
     stopped = [
         m for m in caplog.messages if m.endswith(": its program hung up, and its model was stopped")
     ]
-    assert len(stopped) == 1
-    if written:
-        [entry] = rows
-        assert (entry.estimated, entry.input_tokens, entry.output_tokens) == (
-            True,
-            prompt_tokens([User(QUESTION)]),
-            tokens_in(written),
-        )
-        assert (
-            stopped[0]
-            == f"request {entry.reservation_id}: its program hung up, and its model was stopped"
-        )
-    else:
-        assert rows == []
+    [entry] = rows
+    assert (entry.estimated, entry.input_tokens, entry.output_tokens) == (
+        True,
+        prompt_tokens([User(QUESTION)]),
+        tokens_in(written),
+    )
+    assert stopped == [
+        f"request {entry.reservation_id}: its program hung up, and its model was stopped"
+    ]
 
 
 @pytest.mark.parametrize(
@@ -588,8 +583,8 @@ async def test_a_program_that_hangs_up_on_a_message_stops_its_model(
     written: str,
 ) -> None:
     """`POST /v1/messages`, asked as a chat completion is (ADR 0044): the same. Its model's
-    stream closed, its place at its gate given back, what it had written counted by
-    guess, or nothing, and the hold given back."""
+    stream closed, its place at its gate given back, its prompt and what it had written
+    counted by guess, and the hold given back."""
     gate, never = Gate(1), asyncio.Event()
     model = lineup.add(
         "standard", *(TextDelta(text) for text in script), never, TextDelta("."), DONE, gate=gate
@@ -604,7 +599,7 @@ async def test_a_program_that_hangs_up_on_a_message_stops_its_model(
         while True:
             rows = (await db.scalars(select(UsageEntry))).all()
             await db.commit()
-            if (rows or not written) and not gate.full and await held_now(browser, address) == 0:
+            if rows and not gate.full and await held_now(browser, address) == 0:
                 break
             await asyncio.sleep(0.01)
     assert (gate.full, gate.waiting, gate.accounts) == (False, 0, 0)
@@ -612,15 +607,12 @@ async def test_a_program_that_hangs_up_on_a_message_stops_its_model(
         m for m in caplog.messages if m.endswith(": its program hung up, and its model was stopped")
     ]
     assert len(stopped) == 1
-    if written:
-        [entry] = rows
-        assert (entry.estimated, entry.input_tokens, entry.output_tokens) == (
-            True,
-            prompt_tokens([User(QUESTION)]),
-            tokens_in(written),
-        )
-    else:
-        assert rows == []
+    [entry] = rows
+    assert (entry.estimated, entry.input_tokens, entry.output_tokens) == (
+        True,
+        prompt_tokens([User(QUESTION)]),
+        tokens_in(written),
+    )
 
 
 @pytest.mark.parametrize(
@@ -637,8 +629,8 @@ async def test_a_program_that_hangs_up_on_a_response_stops_its_model(
     written: str,
 ) -> None:
     """`POST /v1/responses`, asked as a chat completion is (ADR 0052): the same. Its
-    model's stream closed, its place at its gate given back, what it had written counted
-    by guess, or nothing, and the hold given back."""
+    model's stream closed, its place at its gate given back, its prompt and what it had
+    written counted by guess, and the hold given back."""
     gate, never = Gate(1), asyncio.Event()
     model = lineup.add(
         "standard", *(TextDelta(text) for text in script), never, TextDelta("."), DONE, gate=gate
@@ -653,7 +645,7 @@ async def test_a_program_that_hangs_up_on_a_response_stops_its_model(
         while True:
             rows = (await db.scalars(select(UsageEntry))).all()
             await db.commit()
-            if (rows or not written) and not gate.full and await held_now(browser, address) == 0:
+            if rows and not gate.full and await held_now(browser, address) == 0:
                 break
             await asyncio.sleep(0.01)
     assert (gate.full, gate.waiting, gate.accounts) == (False, 0, 0)
@@ -661,15 +653,12 @@ async def test_a_program_that_hangs_up_on_a_response_stops_its_model(
         m for m in caplog.messages if m.endswith(": its program hung up, and its model was stopped")
     ]
     assert len(stopped) == 1
-    if written:
-        [entry] = rows
-        assert (entry.estimated, entry.input_tokens, entry.output_tokens) == (
-            True,
-            prompt_tokens([User(QUESTION)]),
-            tokens_in(written),
-        )
-    else:
-        assert rows == []
+    [entry] = rows
+    assert (entry.estimated, entry.input_tokens, entry.output_tokens) == (
+        True,
+        prompt_tokens([User(QUESTION)]),
+        tokens_in(written),
+    )
 
 
 async def test_a_program_that_hangs_up_before_a_streams_first_piece_stops_its_model(
@@ -683,8 +672,8 @@ async def test_a_program_that_hangs_up_before_a_streams_first_piece_stops_its_mo
     """A streamed answer's response hasn't begun before its model's first piece, so
     nothing of the response can hear the hang-up yet: the route's own listener does, as
     for a whole answer. The model is stopped at once, and doesn't write on for nobody
-    until its first piece: its stream is closed, its place at its gate given back,
-    nothing counted, and the hold given back."""
+    until its first piece: its stream is closed, its place at its gate given back, its
+    prompt alone counted, and the hold given back."""
     gate, never = Gate(1), asyncio.Event()
     model = lineup.add("standard", never, TextDelta("Too late."), DONE, gate=gate)
     address = await serve(lineup.catalog(), plans=plans_with(plans=DEV, models=lineup.names))
@@ -695,11 +684,18 @@ async def test_a_program_that_hangs_up_before_a_streams_first_piece_stops_its_mo
 
     async with asyncio.timeout(PATIENCE_S):
         while True:
-            if not gate.full and await held_now(browser, address) == 0:
+            rows = (await db.scalars(select(UsageEntry))).all()
+            await db.commit()
+            if rows and not gate.full and await held_now(browser, address) == 0:
                 break
             await asyncio.sleep(0.01)
     assert (gate.full, gate.waiting, gate.accounts) == (False, 0, 0)
-    assert (await db.scalars(select(UsageEntry))).all() == []
+    [entry] = rows
+    assert (entry.estimated, entry.input_tokens, entry.output_tokens) == (
+        True,
+        prompt_tokens([User(QUESTION)]),
+        0,
+    )
     stopped = [
         m for m in caplog.messages if m.endswith(": its program hung up, and its model was stopped")
     ]
@@ -914,8 +910,8 @@ async def test_a_program_that_hangs_up_before_a_streamed_messages_first_piece_st
 ) -> None:
     """A message asked with `stream: true` (ADR 0045), by the stream a chat completion
     has: heard by its route's own listener, as for a whole message. The model is stopped
-    at once: its stream is closed, its place at its gate given back, nothing counted, and
-    the hold given back."""
+    at once: its stream is closed, its place at its gate given back, its prompt alone
+    counted, and the hold given back."""
     gate, never = Gate(1), asyncio.Event()
     model = lineup.add("standard", never, TextDelta("Too late."), DONE, gate=gate)
     address = await serve(lineup.catalog(), plans=plans_with(plans=DEV, models=lineup.names))
@@ -926,11 +922,18 @@ async def test_a_program_that_hangs_up_before_a_streamed_messages_first_piece_st
 
     async with asyncio.timeout(PATIENCE_S):
         while True:
-            if not gate.full and await held_now(browser, address) == 0:
+            rows = (await db.scalars(select(UsageEntry))).all()
+            await db.commit()
+            if rows and not gate.full and await held_now(browser, address) == 0:
                 break
             await asyncio.sleep(0.01)
     assert (gate.full, gate.waiting, gate.accounts) == (False, 0, 0)
-    assert (await db.scalars(select(UsageEntry))).all() == []
+    [entry] = rows
+    assert (entry.estimated, entry.input_tokens, entry.output_tokens) == (
+        True,
+        prompt_tokens([User(QUESTION)]),
+        0,
+    )
     stopped = [
         m for m in caplog.messages if m.endswith(": its program hung up, and its model was stopped")
     ]

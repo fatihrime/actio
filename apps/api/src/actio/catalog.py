@@ -38,7 +38,8 @@ what to call it at its provider, its limits, and the client to stream an answer 
   `Catalog.stop_tasks` ends the asks under way, and the loads.
 - `asked_through` gives the client a model is asked through: one that records each try
   in the model's breaker, and notes the wait its provider names (`OwnWait`), around
-  the one `counted` gives, which counts in its budget what each request takes of it.
+  the one `counted` gives, which counts in its budget what each request takes of it. It
+  notes too whose server a request is with (`Sent`), for what a stopped one costs.
 - `Catalog.load_ahead` has a model's server load it into memory before the first
   question to it, where the server can be asked to (ADR 0026): the model itself, never
   one that stands in for it.
@@ -75,6 +76,7 @@ from types import TracebackType
 from typing import Annotated, Literal, Self
 
 import anyio
+import anyio.lowlevel
 import httpx2
 from pydantic import (
     BaseModel,
@@ -1777,8 +1779,25 @@ class _Counted:
         return True
 
 
+@dataclass(slots=True)
+class Sent:
+    """Whether one request of a turn's, or of the gateway's, is with a model's server:
+    noted by the client it is asked through (`asked_through`), for whoever counts it when
+    its reader stops it (`actio.chat.answering.used`)."""
+
+    to: str | None = None
+    """The name in the models file of the model it is with: from when Actio begins to
+    send it, its place at the model's gate and its budget taken by then, until that try
+    fails, and still when it was stopped. `None` before that, and after a failure, while
+    the next try or a stand-in is waited for."""
+
+
 def asked_through(
-    offered: OfferedModel, budgets: Budgets, tokens: int, clock: Callable[[], datetime]
+    offered: OfferedModel,
+    budgets: Budgets,
+    tokens: int,
+    clock: Callable[[], datetime],
+    sent: Sent | None = None,
 ) -> ChatProvider:
     """The client a turn, a title or a gateway's request asks `offered` through, in a
     link of its walk: one that records each try of it in its breaker (ADR 0031), around
@@ -1824,7 +1843,14 @@ def asked_through(
     too. What the end of a try changed of the breaker, and then of the provider's wait,
     is said in the log, a warning each, by the model's name and numbers alone.
     `OfferedModel.chat` stays the bare client: whether a server has a model, and a load
-    ahead, are recorded nowhere."""
+    ahead, are recorded nowhere.
+
+    `sent`, for a request that is charged when its reader stops it, notes while the
+    model's server is asked that the request is with it. A title gives none: it costs
+    nothing."""
+    if sent is not None:
+        # Innermost, inside the client that counts: the budget is taken by then.
+        offered = replace(offered, chat=_Noted(offered.name, offered.chat, sent))
     return _Recorded(
         offered.name,
         counted(offered, budgets, tokens, clock),
@@ -1832,6 +1858,31 @@ def asked_through(
         offered.own_wait,
         clock,
     )
+
+
+class _Noted:
+    """A model's client that notes in `sent` that a request is with the model, until it
+    fails: see `Sent`."""
+
+    def __init__(self, name: str, chat: ChatProvider, sent: Sent) -> None:
+        self._name = name
+        self._chat = chat
+        self._sent = sent
+
+    async def stream(self, request: ChatRequest) -> AsyncGenerator[StreamEvent]:
+        # A stop that came while its reader was still told that its turn had come waits
+        # for the next wait: here, and not at the client's first, which sends nothing.
+        await anyio.lowlevel.checkpoint_if_cancelled()
+        self._sent.to = self._name
+        try:
+            async with aclosing(self._chat.stream(request)) as events:
+                async for event in events:
+                    yield event
+        except LLMError:
+            self._sent.to = None
+            raise
+        # A stream that ends without its last event is a failure too.
+        self._sent.to = None
 
 
 class _Recorded:
