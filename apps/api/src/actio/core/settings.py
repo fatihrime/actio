@@ -89,8 +89,9 @@ class Settings(PlanSettings):
     that stack no client reaches the API but through the reverse proxy: what else shares
     a network with it is the stack's own containers.
 
-    The rate limits count by the address this yields. Behind a further proxy or a CDN,
-    name the proxies here instead of ``*``, or a client could choose its own address.
+    The rate limits count by the address this yields. Under ``*`` it is the first of the
+    header, so the reverse proxy sends one address and never a list, behind a further
+    proxy or a CDN too, which it is told of (``ACTIO_TRUSTED_PROXIES``).
     """
 
     valkey_url: SecretStr

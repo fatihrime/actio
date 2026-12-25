@@ -1,17 +1,27 @@
 # Caddy is the stack's single entry point: http://localhost:8080 in development.
 # /api/* and /v1/* go to the API; every other path goes to the web app.
 #
-# The global options: no admin endpoint, and no TLS. Each start of the proxy says five
-# warnings, and each is one of these two choices: "admin endpoint disabled", of
-# `admin off`; and for each of the two listeners, :8080 and 127.0.0.1:2020, "HTTP/2
-# skipped because it requires TLS" and "HTTP/3 skipped because it requires TLS", of
-# `auto_https off`. The four of HTTP would go with the listeners kept to HTTP/1.1, by
-# the servers' option `protocols h1`: that isn't done, since it would keep an
-# installation that puts TLS on this file to HTTP/1.1 by a line it didn't write,
-# without a word. See docs/adr/0005-container-images.md, revision of 2026-11-30.
+# The global options: no admin endpoint, no TLS, and which proxies' word is taken for a
+# client's address. Each start of the proxy says five warnings, and each is one of the
+# first two choices: "admin endpoint disabled", of `admin off`; and for each of the two
+# listeners, :8080 and 127.0.0.1:2020, "HTTP/2 skipped because it requires TLS" and
+# "HTTP/3 skipped because it requires TLS", of `auto_https off`. The four of HTTP would
+# go with the listeners kept to HTTP/1.1, by the servers' option `protocols h1`: that
+# isn't done, since it would keep an installation that puts TLS on this file to HTTP/1.1
+# by a line it didn't write, without a word. See docs/adr/0005-container-images.md,
+# revision of 2026-11-30.
 {
 	admin off
 	auto_https off
+	servers {
+		# The proxies in front of this one whose X-Forwarded-For is believed, as
+		# ACTIO_TRUSTED_PROXIES names them in .env: nobody's when it is empty. Strict: the
+		# header is read from its end, and the first address that is none of theirs is the
+		# client's. What stands before it, a client may have written. See
+		# docs/adr/0011-rate-limits-as-token-buckets-in-valkey.md, revision of 2026-12-24.
+		trusted_proxies static {$ACTIO_TRUSTED_PROXIES}
+		trusted_proxies_strict
+	}
 }
 
 :8080 {
@@ -89,6 +99,12 @@
 		}
 		reverse_proxy {$ACTIO_API_UPSTREAM} {
 			flush_interval -1 # pass streamed tokens (server-sent events) through at once
+			# The address the API counts a client under: one, as the options at the top of
+			# this file find it, and never the list the request came with. The API takes the
+			# first it is handed (ACTIO_FORWARDED_ALLOW_IPS, in compose.yaml).
+			# deploy/tests/test_compose_policy.py holds it, and deploy/tests/test_proxy.py
+			# what the API is told.
+			header_up X-Forwarded-For {client_ip}
 			# A connection to the API that nothing is asked on is kept 2 minutes, then
 			# closed: Caddy's own default, said here so that the servers' own times can be
 			# held above it. The proxy, which sends the requests, has to close first: a

@@ -75,6 +75,11 @@ services:
     environment:
       ACTIO_API_UPSTREAM: api:8000
       ACTIO_WEB_UPSTREAM: web:3000
+      # The proxies in front of the stack, such as a tunnel, whose word for a visitor's
+      # address Caddy takes, from .env. Empty there, nobody's: a visitor is the address
+      # that connects. See docs/adr/0011-rate-limits-as-token-buckets-in-valkey.md,
+      # revision of 2026-12-24.
+      ACTIO_TRUSTED_PROXIES: ${ACTIO_TRUSTED_PROXIES:-}
     ports:
       - "127.0.0.1:${ACTIO_HTTP_PORT:-8080}:8080"
     networks: [edge]

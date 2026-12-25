@@ -22,13 +22,16 @@ OpenAI's on its other paths, told as the API tells them, and as a problem docume
 API's other routes (ADR 0034, revision of 2026-12-03; ADR 0043). And the three bounds of a
 body: a document's upload, 10 MB at its path alone, refused in the API's own words for
 it, which every other spelling of that path doesn't share (ADR 0055); 2 MB where the API
-takes long ones, and 32 KB everywhere else (ADR 0023, revision of 2026-12-24)."""
+takes long ones, and 32 KB everywhere else (ADR 0023, revision of 2026-12-24). And the
+address the API is told a client by, with and without another proxy in front (ADR 0011,
+revision of 2026-12-24)."""
 
 import http.client
 import json
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
+from ipaddress import ip_address
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
@@ -219,6 +222,7 @@ READER = """\
 
 http://127.0.0.1:9000 {
 	bind 127.0.0.1
+	header Was-Told "{header.X-Forwarded-For}"
 	@read expression `{http.request.body}.size() >= 0`
 	respond @read "read" 200
 }
@@ -226,7 +230,7 @@ http://127.0.0.1:9000 {
 """A server of the test's own, run in the proxy's container beside the proxy, that reads
 every body it is sent whole, by the placeholder of a request's body, and answers 200
 `read`: in the API's place, where a body sent in chunks has to be read for the proxy to
-count it."""
+count it. Its answer's `Was-Told` is the `X-Forwarded-For` the proxy sent it."""
 READING = "127.0.0.1:9000"
 
 
@@ -376,18 +380,19 @@ def read_through(address: str) -> None:
         raise ConnectionError(f"the reader isn't there yet: {answer.status}")
 
 
-@pytest.fixture(scope="module")
-def reading(throwaway_container: Any) -> Iterator[str]:
-    """The address of a proxy whose server reads every body it is sent whole (`READER`):
-    the proxy's pinned image with the tree's Caddyfile, as `the_proxy` runs it, and the
-    reader started beside it in the same container."""
-    with throwaway_container(
+def before_the_reader(throwaway_container: Any, trusted: str) -> Any:
+    """The proxy, its pinned image with the tree's Caddyfile, as `the_proxy` runs it, told
+    `trusted` as `ACTIO_TRUSTED_PROXIES`, and its server, `READER`, started beside it in
+    the same container: in `with`, which gives the proxy's address."""
+    return throwaway_container(
         "The proxy, before a server that reads",
         8080,
         "--env",
         f"ACTIO_API_UPSTREAM={READING}",
         "--env",
         f"ACTIO_WEB_UPSTREAM={READING}",
+        "--env",
+        f"ACTIO_TRUSTED_PROXIES={trusted}",
         "--env",
         f"READER={READER}",
         "--volume",
@@ -400,7 +405,22 @@ def reading(throwaway_container: Any) -> Iterator[str]:
         " && exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile",
         answers=read_through,
         not_yet=(OSError, http.client.HTTPException),
-    ) as address:
+    )
+
+
+@pytest.fixture(scope="module")
+def reading(throwaway_container: Any) -> Iterator[str]:
+    """The address of a proxy whose server reads every body it is sent whole (`READER`),
+    and that no proxy is named to, as `compose.yaml` runs it by default."""
+    with before_the_reader(throwaway_container, trusted="") as address:
+        yield address
+
+
+@pytest.fixture(scope="module")
+def behind_a_proxy(throwaway_container: Any) -> Iterator[str]:
+    """The same, told to take the word of a proxy on this machine, `private_ranges`: which
+    the tests are, asking it from outside its container."""
+    with before_the_reader(throwaway_container, trusted="private_ranges") as address:
         yield address
 
 
@@ -624,3 +644,62 @@ def test_the_same_requests_to_a_server_that_is_there_are_passed_on(
     answer = asked(there, method, path, SMALL if method == "POST" else None)
 
     assert (answer.status, answer.body) == (200, b"ok")
+
+
+# --- The address the API is told a client by --------------------------------------------
+
+
+def told(address: str, *forwarded: str) -> str:
+    """The `X-Forwarded-For` that the proxy at `address` sends the API for a request that
+    came with each of `forwarded` as a line of that header."""
+    host, port = address.rsplit(":", 1)
+    connection = http.client.HTTPConnection(host, int(port), timeout=PATIENCE_S)
+    try:
+        connection.putrequest("GET", "/api/x")
+        for line in forwarded:
+            connection.putheader("X-Forwarded-For", line)
+        connection.endheaders()
+        response = connection.getresponse()
+        assert (response.status, response.read()) == (200, b"read")
+        return str(response.headers["Was-Told"])
+    finally:
+        connection.close()
+
+
+@pytest.mark.parametrize(
+    "forwarded", ["203.0.113.7", "6.6.6.6, 203.0.113.7", "6.6.6.6, 203.0.113.7, 10.1.1.1", "junk"]
+)
+def test_with_no_proxy_named_the_api_is_told_the_connections_address_whatever_a_client_sends(
+    reading: str, forwarded: str
+) -> None:
+    connections_own = told(reading)
+
+    assert ip_address(connections_own).is_private  # Docker's own, one address and no list
+    assert told(reading, forwarded) == connections_own
+
+
+@pytest.mark.parametrize(
+    ("forwarded", "client"),
+    [
+        (["203.0.113.7"], "203.0.113.7"),
+        (["6.6.6.6, 203.0.113.7"], "203.0.113.7"),  # a client's lie, then the proxy's word
+        (["6.6.6.6", "203.0.113.7"], "203.0.113.7"),  # the same, the proxy's a line of its own
+        (["6.6.6.6, 203.0.113.7, 10.1.1.1"], "203.0.113.7"),  # two proxies
+        (["6.6.6.6, 2001:db8::7"], "2001:db8::7"),
+    ],
+)
+def test_behind_a_proxy_it_names_the_api_is_told_the_one_address_that_proxy_wrote(
+    behind_a_proxy: str, forwarded: list[str], client: str
+) -> None:
+    """The last address that isn't a trusted proxy's own, and never one before it, which
+    the client may have written."""
+    assert told(behind_a_proxy, *forwarded) == client
+
+
+def test_behind_a_proxy_that_writes_no_address_the_api_is_told_the_proxys(
+    behind_a_proxy: str,
+) -> None:
+    connections_own = told(behind_a_proxy)
+
+    assert ip_address(connections_own).is_private
+    assert told(behind_a_proxy, "junk") == connections_own

@@ -246,3 +246,31 @@ The script replied one number, the wait, 0 for a call that took a token of each 
 - **A key's pace** hands what its take left on to the gateway, which says it in the headers of its answers.
 
 **Tests:** in `apps/api/tests/test_rate_limit.py`, the examples of what a call says it left, named in ADR 0048, and the property test.
+
+### 2026-12-24: behind another proxy, a client is counted under the address that proxy wrote
+
+"**Behind another proxy or a CDN**", above, was left to whoever puts one there, as a change to two files. But the stack listens on 127.0.0.1 without TLS, so every public installation has one, a tunnel or a web server, and all its visitors were one address: with the `3/day` suggested for a public demo, three new guests, then one every eight hours, for everybody together. `trusted_proxies` alone, half of that change, was worse: Caddy then hands on the list it was sent, whose first address is the visitor's to choose.
+
+**It is one setting now,** `ACTIO_TRUSTED_PROXIES` in `.env`, which Caddy alone is given, empty by default. Two things in the Caddyfile go with it:
+
+- `trusted_proxies_strict`: the header is read from its end, and the first address there that is no trusted proxy's is the client's;
+- `header_up X-Forwarded-For {client_ip}`: the API is told that one address, and never a list. So `ACTIO_FORWARDED_ALLOW_IPS` stays `*`, and names no proxy.
+
+What the API is told, asked from outside Caddy's container, on the pinned 2.11.9:
+
+| `X-Forwarded-For` as Caddy got it | Empty, the default | `private_ranges` |
+|---|---|---|
+| none, or `junk` | the connection's address | the connection's address |
+| `203.0.113.7` | the connection's address | `203.0.113.7` |
+| `6.6.6.6, 203.0.113.7`: a visitor's lie, then what the proxy added | the connection's address | `203.0.113.7` |
+| `6.6.6.6, 203.0.113.7, 10.1.1.1`: two proxies | the connection's address | `203.0.113.7` |
+| `6.6.6.6, 192.168.1.5`: a visitor on a private network | the connection's address | `6.6.6.6` |
+
+**Why `private_ranges`:** Caddy's port is published on 127.0.0.1 alone, so a proxy that reaches it is on the same machine, and from inside the container that is the gateway of a Docker network, an address nobody knows beforehand. A range such as `172.16.0.0/12` works as well, and so do several, with a space between. With a word that is no address Caddy doesn't start, and its log says "invalid IP address".
+
+**What is left:**
+
+- the proxy in front has to write or append the visitor's address itself, and Actio can't tell whether it does: "Configuration" in [Getting started](../getting-started.md#configuration) says how to check it;
+- behind a proxy that appends to the header in the place of writing it, a visitor whom that proxy sees at a private address can choose the address they are counted under, as the table's last row says: an address in a trusted range is taken for one more proxy. So the guide has the outermost proxy write it.
+
+**Tests:** `deploy/tests/test_proxy.py` holds the table but for its last row, and `deploy/tests/test_compose_policy.py` that the lines stay together.

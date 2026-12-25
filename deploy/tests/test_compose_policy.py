@@ -266,23 +266,40 @@ def test_a_client_cannot_choose_the_address_it_is_counted_under(stack: dict[str,
       the worker, and SearXNG, another project's program with a way out of its own,
       which could ask the API directly and name any address if it were taken over (ADR
       0070, "Known, and left");
-    - Caddy writes the header itself. It keeps what a client sent only when
-      `trusted_proxies` tells it to, and then the first address is the client's to choose.
+    - Caddy writes the header itself, as one address, `{client_ip}`, and never hands on the
+      list it was sent, whose first address a client may have written.
 
-    Behind another proxy or a CDN, set `trusted_proxies` in the Caddyfile and replace
-    `*` with the proxies' addresses in ACTIO_FORWARDED_ALLOW_IPS, both in one change.
-    See ADR 0011.
+    That one address is the connection's, unless it comes from a proxy that
+    `ACTIO_TRUSTED_PROXIES` names, in `.env`: empty by default, so nobody's word is taken.
+    With a proxy named, Caddy reads the header it was sent `strict`, from its end, where
+    that proxy wrote the client's address, and not from its start. What the API is told is
+    held in `test_proxy.py`. See ADR 0011, revision of 2026-12-24.
     """
     api = stack["services"]["api"]
-    caddyfile = (ROOT / "deploy/caddy/Caddyfile").read_text()
+    caddyfile = without_comments((ROOT / "deploy/caddy/Caddyfile").read_text())
+    options = caddy_block(caddyfile, "{")  # the file's first block, the global options
+    to_the_api = caddy_block(caddyfile, "reverse_proxy {$ACTIO_API_UPSTREAM} {")
     sharing_a_network = {
         name
         for name, svc in stack["services"].items()
         if name not in ONE_SHOT_JOBS and set(svc["networks"]) & {"edge"}
     }
 
+    def trusted(given: dict[str, str]) -> str:
+        config = shell_config("compose.yaml", names=["ACTIO_TRUSTED_PROXIES"], given=given)
+        value: str = config["services"]["caddy"]["environment"]["ACTIO_TRUSTED_PROXIES"]
+        return value
+
     assert api["environment"]["ACTIO_FORWARDED_ALLOW_IPS"] == "*"
-    assert "trusted_proxies" not in caddyfile
+    assert caddy_directives(caddy_block(options, "servers {")) == [
+        ["trusted_proxies", "static", "{$ACTIO_TRUSTED_PROXIES}"],
+        ["trusted_proxies_strict"],
+    ]
+    assert [said for said in caddy_directives(to_the_api) if said[0] == "header_up"] == [
+        ["header_up", "X-Forwarded-For", "{client_ip}"]
+    ]
+    assert trusted({}) == ""
+    assert trusted({"ACTIO_TRUSTED_PROXIES": "private_ranges"}) == "private_ranges"
     assert sharing_a_network == {"caddy", "web", "api"}
 
 

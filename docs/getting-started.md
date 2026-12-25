@@ -680,6 +680,33 @@ ACTIO_PUBLIC_URL=https://chat.example.com
 
 The API accepts changes only from pages at that address, and over HTTPS it marks the session cookie `Secure`. See [ADR 0009](adr/0009-sessions-in-the-database.md).
 
+Actio listens on this machine alone, without TLS, so a public address has a tunnel or another proxy in front of it. Then set this beside it:
+
+```sh
+ACTIO_TRUSTED_PROXIES=private_ranges
+```
+
+Without it every visitor comes from that proxy's one address, and the limits per address, below, count all of them together. `private_ranges` stands for a proxy on this machine.
+
+The proxy must itself write the visitor's address into the header `X-Forwarded-For`, in the place of whatever the visitor sent there. nginx does when it is told `proxy_set_header X-Forwarded-For $remote_addr;`. Behind one that only passes the header on, visitors choose the address they are counted under.
+
+With a CDN in front of that proxy, name the CDN's addresses too, `"private_ranges 198.51.100.0/24"`, and have the proxy append to the header the CDN wrote: in nginx, `$proxy_add_x_forwarded_for` in the place of `$remote_addr`.
+
+Check it after `make up`, by claiming a false address from another network than the server's:
+
+```sh
+curl -H 'X-Forwarded-For: 6.6.6.6' 'https://chat.example.com/api/healthz?whose'
+docker compose logs api | grep whose   # on the server
+```
+
+The line names the address you asked from, the public one of your network. If it names something else:
+
+- `6.6.6.6`: the proxy passes the header on as it came, or appends to it and saw you at a private address;
+- a private address, such as `172.18.0.1`: the setting is missing, or the proxy sends no address;
+- another public address: a CDN's, which isn't named.
+
+See [ADR 0011](adr/0011-rate-limits-as-token-buckets-in-valkey.md), revision of 2026-12-24.
+
 New guests, sign-ups and password attempts are rate-limited, and so is what one account asks of the models, and the documents it uploads. A limit is written as a count per `second`, `minute`, `hour` or `day`: `30/hour` allows 30 at once, then one more every two minutes. These are the defaults:
 
 ```sh
@@ -692,7 +719,7 @@ ACTIO_LIMIT_WARM_UPS_PER_USER=120/hour   # requests of one account to have a mod
 ACTIO_LIMIT_UPLOADS_PER_USER=60/hour     # documents one account, a guest included, uploads
 ```
 
-Everyone behind one router shares an address. With Docker Desktop, every browser on your machine does. Raise the first limit for a classroom; lower it, to `3/day` say, for a public demo. See [ADR 0011](adr/0011-rate-limits-as-token-buckets-in-valkey.md).
+Everyone behind one router shares an address. With Docker Desktop, every browser on your machine does. Raise the first limit for a classroom; lower it, to `3/day` say, for a public demo: behind a proxy that is 3 for each visitor only with `ACTIO_TRUSTED_PROXIES` set, and 3 for all of them together without it. See [ADR 0011](adr/0011-rate-limits-as-token-buckets-in-valkey.md).
 
 ## Troubleshooting
 
