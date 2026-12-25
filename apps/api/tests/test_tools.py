@@ -681,6 +681,16 @@ async def test_an_address_that_isnt_fetched_is_said_by_the_sentence_of_its_kind(
     assert refused.shown == refused.said
 
 
+async def test_a_page_of_too_many_pieces_is_said_to_be_too_large() -> None:
+    """In the words of one over the fetcher's bound; and its error holds nothing that was
+    read of the page, which would then stay beside the next page's."""
+    async with reading(page("<main><pre>" + "<" * pages.PIECES_AT_MOST)) as tool:
+        refused = await refusal(tool, {"url": URL})
+
+    assert refused.said == refused.shown == "The page is too large to read."
+    assert refused.__context__ is None
+
+
 def test_read_pages_bounds_are_the_numbers_that_were_decided() -> None:
     """Each by its number: the tests below go by the names, and would pass with any."""
     assert (FETCHES_AT_ONCE, PAGE_CHARACTERS_AT_MOST, PAGE_TOKENS_AT_MOST) == (4, 7_500, 2_000)
@@ -1641,6 +1651,32 @@ async def test_a_pages_text_is_made_off_the_loop(monkeypatch: pytest.MonkeyPatch
 
     assert released == [True]
     assert ran.shown == {"url": URL, "title": "Velora Cycles"}
+
+
+async def test_one_pages_text_is_made_at_a_time_whoever_asked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two calls, of two tools, both fetched: while the one's text is made, the other's
+    isn't begun, and it is once the one's is over."""
+    entered, release = threading.Semaphore(0), threading.Event()
+    making: Callable[..., pages.Page] = pages.page_of
+
+    def slow(body: bytes, *, media_type: str, charset: str | None) -> pages.Page:
+        entered.release()
+        release.wait(PATIENCE_S)
+        return making(body, media_type=media_type, charset=charset)
+
+    monkeypatch.setattr(pages, "page_of", slow)
+    async with reading(page(VELORA)) as one, reading(page(VELORA)) as other:
+        calls = [asyncio.create_task(read(tool, {"url": URL})) for tool in (one, other)]
+        try:
+            assert await asyncio.to_thread(entered.acquire, timeout=PATIENCE_S)
+            assert not await asyncio.to_thread(entered.acquire, timeout=SHORT_S)
+        finally:
+            release.set()
+        await asyncio.gather(*calls)
+
+    assert entered.acquire(blocking=False)
 
 
 # --- search_web -------------------------------------------------------------------------

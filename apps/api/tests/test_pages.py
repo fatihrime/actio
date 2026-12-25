@@ -1,7 +1,8 @@
 """A page's bytes made text (`actio.core.pages`): its kinds, its charset, and the six rules
 by which HTML is read, each by a small page that shows it and one beside it that the rule
-leaves alone; and that whatever comes, it ends in a page that can be stored, or in its
-own "not a kind I read".
+leaves alone; what a page made to be costly takes of the memory, and what bounds it; and
+that whatever comes, it ends in a page that can be stored, or in its own "not a kind I
+read".
 
 A page made to be slow, and a charset that a careless reader would decode by its codec,
 is read on a thread of the test's own, given a few seconds (`within`): a reader that
@@ -10,7 +11,9 @@ hangs fails its test instead of the run.
 
 import codecs
 import threading
+import tracemalloc
 from collections.abc import Callable
+from html.parser import HTMLParser
 
 import pytest
 from hypothesis import example, given, settings
@@ -23,6 +26,8 @@ from actio.core.pages import (
     LINKS_AT_LEAST,
     LISTS_TRACKED,
     MAIN_AT_LEAST,
+    PIECES_AT_MOST,
+    TAG_AT_MOST,
     TITLE_AT_MOST,
     NotTextError,
     Page,
@@ -125,6 +130,7 @@ def test_the_bounds_are_the_numbers_that_were_decided() -> None:
         32,
         1_024,
     )
+    assert (PIECES_AT_MOST, TAG_AT_MOST) == (250_000, 100_000)
 
 
 def test_a_skipped_element_ends_at_its_own_end_however_it_nests() -> None:
@@ -662,7 +668,7 @@ def test_what_cant_be_stored_is_made_storable_in_text_that_isnt_html() -> None:
     [
         pytest.param("<ul><li>" * 10_000 + "words", "- words", id="10,000 nested lists"),
         pytest.param("<div>" * 10_000 + "words", "words", id="10,000 open divisions"),
-        pytest.param("<" * 1_000_000, "<" * 1_000_000, id="a megabyte of <"),
+        pytest.param("<" * PIECES_AT_MOST, "<" * PIECES_AT_MOST, id="as many < as are read"),
         pytest.param("<p>a</p><!--" + "x" * 100_000, "a", id="a comment that never closes"),
         pytest.param(
             '<p>a</p><p class="' + "x" * 100_000, "a", id="an attribute that never closes"
@@ -671,6 +677,182 @@ def test_what_cant_be_stored_is_made_storable_in_text_that_isnt_html() -> None:
 )
 def test_a_page_made_to_be_slow_is_read_within_seconds(markup: str, text: str) -> None:
     assert within(lambda: text_of(markup)) == text
+
+
+# --- What a page costs ------------------------------------------------------------------
+
+
+COSTS_AT_MOST = 100_000_000
+"""How many bytes the making of a page's text takes at the most, whatever the page: the
+API's container has 512 MB."""
+
+
+def cost_of(before: str, unit: str, after: str, size: int) -> tuple[int, str | None]:
+    """How many bytes the making of a page's text took at its most, for a page of about
+    `size` bytes, `unit` over and over between `before` and `after`; and the text, `None`
+    for a page too large to read."""
+    body = (before + unit * (size // len(unit.encode())) + after).encode()
+    text = None
+    tracemalloc.start()
+    try:
+        text = page_of(body, media_type="text/html", charset="utf-8").text
+    except pages.TooLargeError:
+        pass
+    finally:
+        peak = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+    return peak, text
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "text"),
+    [
+        pytest.param("<main>Words<a", "> go on.", "Words go on.", id="a start tag"),
+        pytest.param("<main>Words<b></b", "> go on.", "Words go on.", id="an end tag"),
+        pytest.param("<main>Words<a", "", "Words", id="a start tag that never ends"),
+        pytest.param('<main>Words<b></b c=">"', "", "Words", id="an end tag that never ends"),
+    ],
+)
+def test_a_tag_of_half_a_million_attributes_costs_little(
+    before: str, after: str, text: str
+) -> None:
+    """The parser's look at where a tag ends costs as much as its attributes do: so an
+    end tag, whose attributes nobody reads, does too, and a tag that never ends."""
+    peak, read = cost_of(before, " b", after, 1_000_000)
+    assert peak < COSTS_AT_MOST
+    assert read == text
+
+
+@pytest.mark.parametrize(
+    ("before", "unit", "size"),
+    [
+        pytest.param("<main><pre>", "<", 1_000_000, id="< in a pre"),
+        pytest.param("<main><p>", "&a", 5_000_000, id="names of characters"),
+    ],
+)
+def test_a_page_of_a_million_pieces_or_more_costs_little_and_is_too_large(
+    before: str, unit: str, size: int
+) -> None:
+    peak, read = cost_of(before, unit, "", size)
+    assert peak < COSTS_AT_MOST
+    assert read is None
+
+
+@pytest.mark.parametrize(
+    ("before", "unit", "after", "text"),
+    [
+        pytest.param("<main><p>", "ab\n", "end", "ab " * 1_666_666 + "end", id="a line each"),
+        pytest.param("<main><p>", "ab ", "<b> </b>end", "ab " * 1_666_666 + "end", id="a gap"),
+        pytest.param("<main><p>", "ab\x00", "", f"ab{MARK}" * 1_666_666, id="U+0000 between"),
+        pytest.param("<title>", "ab\n", "</title>", "\N{BICYCLE}", id="in the title"),
+    ],
+)
+def test_a_page_of_five_megabytes_of_short_words_costs_little(
+    before: str, unit: str, after: str, text: str
+) -> None:
+    """However they are set apart."""
+    peak, read = cost_of(f"\N{BICYCLE}{before}", unit, after, 5_000_000)
+    assert peak < COSTS_AT_MOST
+    # Apart from the `assert`, which would write out how two texts of millions differ.
+    as_written = read == text
+    assert as_written
+
+
+def test_a_page_whose_every_piece_is_as_wide_as_can_be_costs_no_more() -> None:
+    """The dearest page there is: a character outside the first 65,536 in every piece makes
+    each of a string's characters take four bytes, in the page, in its pieces and in its
+    text, which must not all be held at once. A quarter of a page, for a quarter of the
+    cost: a whole one takes seconds to trace."""
+    peak, _ = cost_of("<main>", "<b> \N{BICYCLE}abcdefghijk ", "", 1_250_000)
+    assert peak < COSTS_AT_MOST / 4
+
+
+def test_white_space_that_a_long_text_is_cut_in_runs_together_all_the_same() -> None:
+    word = "a" * (pages.RUN_AT_ONCE - 1)
+    assert text_of(f"<p>{word} \n b</p>") == f"{word} b"
+
+
+@pytest.mark.parametrize(
+    ("before", "unit", "most", "said"),
+    [
+        pytest.param("", "<", PIECES_AT_MOST, "<", id="words"),
+        pytest.param("", "<br>", PIECES_AT_MOST, "", id="breaks"),
+        pytest.param("<pre>", "<", PIECES_AT_MOST - 1, "<", id="a pre, whose start is a break"),
+        pytest.param("", "&amp;", PIECES_AT_MOST, "&", id="characters by their names"),
+    ],
+)
+def test_a_page_of_as_many_pieces_as_are_read_is_read_and_one_more_is_too_large(
+    before: str, unit: str, most: int, said: str
+) -> None:
+    as_written = text_of(before + unit * most) == said * most
+    assert as_written
+    with pytest.raises(pages.TooLargeError):
+        text_of(before + unit * (most + 1))
+
+
+def test_a_page_is_too_large_as_soon_as_it_has_too_many_pieces() -> None:
+    """Not at its end: this one's are a list of links, which is left out at its own."""
+    item = "<li><a href='/'>x</a></li>"  # four: a break, the item's mark, a word, a break
+    assert text_of(f"<p>Words</p><ul>{item * 62_000}</ul>") == "Words"
+    with pytest.raises(pages.TooLargeError):
+        text_of(f"<p>Words</p><ul>{item * 63_000}</ul>")
+
+
+# --- A long tag -------------------------------------------------------------------------
+
+
+def of_length(before: str, after: str, length: int) -> str:
+    """A tag of `length` characters, `a` over and over between `before` and `after`."""
+    return before + "a" * (length - len(before) - len(after)) + after
+
+
+@pytest.mark.parametrize("quote", ['"', "'", ""])
+def test_a_page_around_a_picture_written_into_its_tag_is_read_whole(quote: str) -> None:
+    picture = of_length(f"<img src={quote}data:image/png;base64,", f"{quote} alt='1 > 0'>", 200_000)
+    page = f"<title>Saddles</title><main><p>{LONG}</p><p>Before {picture}after.</p></main>"
+    assert html(page) == Page(title="Saddles", text=f"{LONG.strip()}\n\nBefore after.")
+
+
+def test_a_tag_is_read_up_to_its_bound_and_passed_over_past_it() -> None:
+    """Its attributes say that it is hidden, or nothing does."""
+    for length, text in ((TAG_AT_MOST, "After."), (TAG_AT_MOST + 1, "Inside.\n\nAfter.")):
+        opened = of_length('<div class="', '" hidden>', length)
+        assert text_of(f"{opened}<p>Inside.</p></div><p>After.</p>") == text
+
+
+def test_an_end_tag_is_read_up_to_its_bound_and_passed_over_past_it() -> None:
+    for length, text in ((TAG_AT_MOST, "After."), (TAG_AT_MOST + 1, "")):
+        ended = of_length('</svg class="', '">', length)
+        assert text_of(f"<svg>Drawn.{ended}<p>After.</p>") == text
+
+
+@pytest.mark.parametrize("tag", ["script", "style", "SCRIPT"])
+def test_code_after_a_tag_passed_over_is_still_never_read(tag: str) -> None:
+    opened = of_length(f'<{tag} data-made="', '">', TAG_AT_MOST + 1)
+    code = f"write('<{tag}><p>Unseen.</p>'); if (a<b) {{ go() }}"
+    assert text_of(f"<p>Before.</p>{opened}{code}</{tag}><p>After.</p>") == "Before.\n\nAfter."
+
+
+def test_a_tag_passed_over_that_ends_itself_opens_nothing() -> None:
+    script = of_length('<script src="data:', '"/>', TAG_AT_MOST + 1)
+    assert text_of(f"<p>Before.</p>{script}<p>After.</p>") == "Before.\n\nAfter."
+
+
+@settings(deadline=None)
+@given(
+    inside=st.text(alphabet="ab=\"'/> \n\t<", max_size=40),
+    opening=st.sampled_from(["<a", "</a"]),
+)
+@example(inside=' b= "x>y', opening="<a")
+@example(inside=' b"="x>y">', opening="</a")
+def test_a_tag_ends_where_the_parser_says(inside: str, opening: str) -> None:
+    """`_TAG` stands in for the parser's own look at where a tag ends: one that ended
+    elsewhere would have a tag's end read as text, or text taken for the tag's."""
+    parser = HTMLParser()
+    parser.rawdata = markup = opening + inside
+    start = opening == "<a"
+    ends = parser.check_for_whole_start_tag(0) if start else parser.parse_endtag(0)
+    assert pages._end_of_tag(markup, 0) == ends
 
 
 # --- Whatever comes ---------------------------------------------------------------------

@@ -277,3 +277,22 @@ What no longer holds: under decision 2, that the tool reads whatever address its
 [ADR 0074](0074-once-something-from-the-web-was-read-read-page-reads-only-an-address-that-was-given.md): once a request's messages hold something a tool read on the web in this turn, a page or a search's results, `read_page` reads an address only when it stands, to the character, in what its model was given, the person's words, the conversation's earlier answers and the blocks of what was read, its scheme, a `www.` and a last `/` aside; else its model is told `NOT_GIVEN` and a person shown `NOT_GIVEN_SHOWN`, before the call waits for a place, and nothing is resolved or fetched. Until something from the web was read in a turn, any address is read, as before. An address without `://` still has `https://` put before it, and is looked for as the fetcher would be asked it; a redirect is followed as before. Unchanged, to the character: the description, the arguments' descriptions, every other sentence and line, and what is shown and kept. The tool's `run` takes what its model was given (`given`), which the loop hands it ([ADR 0068](0068-a-turns-model-may-call-the-chats-tools-which-actio-runs.md), revision of this day).
 
 Since ADR 0074's revision of the same day, "an earlier answer's words give no address; an earlier turn's tools' addresses do", the conversation's earlier answers are no longer given: the pages earlier turns' calls read, after their redirects, and the results they found are.
+
+### 2026-12-24: what a page's text costs has a bound
+
+What no longer holds: under decision 1, that `page_of` raises `NotTextError` "and nothing else"; under decision 3, that the making of a hostile page's text takes "some tens of megabytes more", and that four are made at once.
+
+A page's bytes didn't bound what its text cost, and the API's container has 512 MB, which four pages shared.
+
+- Before: 1 MB of `<main><pre>` and a million `<` took 163 MB and 2.3 s, each `<` a piece of text of its own; 1 MB that is one start tag of half a million attributes took 162 MB; five times as much of either is more than the container has. An ordinary page of 5 MB takes about 45 MB.
+- After: 5 MB that is one tag of attributes takes 5 MB, where it took 813; 5 MB of `<` in a `pre`, which took 816 MB and 12 s, is too large to read, and is found to be at its 250,000th piece; and the dearest page that is still read, a character outside the first 65,536 in each of 249,000 pieces, takes 66 MB, or 93 by the interpreter's own count.
+
+**Decided:**
+
+- **A page whose text has more than 250,000 pieces is too large to read** (`PIECES_AT_MOST`), breaks among them, and so is one that holds more `&`, each of which may begin a character written by its name. It ends as soon as it has them, a `TooLargeError`, which the model and the reader are told in the words of a page over 5 MB.
+- **A tag longer than 100,000 characters is passed over whole** (`TAG_AT_MOST`), as if it weren't there, before its attributes are read: a picture written into its tag is one. The code after a `script`'s or a `style`'s still isn't read.
+- **Where a tag ends is looked for by a pattern of the module's own.** The standard library's look costs as much as the attributes, since it keeps a way back to each: half a million of them in an end tag, which nobody reads, took 160 MB too. A test holds the two to the same end.
+- **White space is run together 100,000 characters at a time:** done in one go, 5 MB of short words took 120 to 160 MB.
+- **One page's text is made at a time in the process,** by a lock around the thread's work. Four fetches at once stay, and so does the place a cancelled call keeps until its thread returns. Two makings at once were never faster: the interpreter runs one thread at a time.
+
+**What is left:** a page can still hold its thread for some seconds, and the calls behind it wait for as long, inside their 20 s. And a page of very short elements is refused from about 4 MB on: the densest of the documentation pages looked at had a piece for every 15 bytes.

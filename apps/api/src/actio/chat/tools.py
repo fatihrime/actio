@@ -31,6 +31,7 @@ its `spec` and its `run`, and a place in `shipped`.
 import asyncio
 import itertools
 import re
+import threading
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, tzinfo
@@ -186,10 +187,15 @@ def _offset(local: datetime) -> str:
 
 
 FETCHES_AT_ONCE = 4
-"""How many calls of `read_page` fetch a page and make its text at once, in the whole
+"""How many calls of `read_page` fetch a page or have its text made at once, in the whole
 installation, whoever asked: a fetch holds up to 5 MB of body, and the making of a
-hostile page's text some tens of megabytes more. A later call waits for a place, inside
-the 20 s its turn gives a tool."""
+hostile page's text up to some 100 MB more, one page's at a time (`_MAKING`). A later
+call waits for a place, inside the 20 s its turn gives a tool."""
+
+_MAKING = threading.Lock()
+"""Held while a page's text is made, on the thread that makes it, so that one is made at a
+time in the process. The interpreter runs one thread at a time, so two at once were no
+faster, and took the memory of both."""
 
 PAGE_CHARACTERS_AT_MOST = 7_500
 """How many characters of a page's text its model is told at the most in one part: fewer
@@ -279,7 +285,8 @@ NOT_FETCHED: Mapping[Why, str] = {
     Why.TOO_SLOW: "The site took too long to answer.",
 }
 """What `read_page` says of an address that wasn't fetched, by why: one sentence a kind,
-which quotes nothing of the address."""
+which quotes nothing of the address. A page fetched whole whose text has too many pieces
+(`pages.TooLargeError`) is `TOO_LARGE` too."""
 
 ANSWERED_WITH_AN_ERROR = (
     "The site answered with an error, status {status}, in the place of the page."
@@ -347,7 +354,7 @@ cut of a result keeps it (`actio.chat.answering._told`, `_cut`)."""
 class ReadPage:
     """`read_page`: a part of the text of the web page at an address a model names, read
     through the one fetcher (`actio.core.fetching.Fetcher`, ADR 0067) and made text by
-    `actio.core.pages`, in a thread (ADR 0069).
+    `actio.core.pages`, in a thread, one page's at a time (ADR 0069).
 
     An address without `://` is asked with `https://` before it, as a person writes
     `news.ycombinator.com`; nothing else is done to it: the fetcher vets it. Once
@@ -450,7 +457,9 @@ class ReadPage:
                 raise ToolError(ANSWERED_WITH_AN_ERROR.format(status=fetched.status))
             # Off the loop: a page made to be slow takes seconds to read, and holds no
             # other request up there; and so does a page whose words are looked for.
-            making = asyncio.create_task(asyncio.to_thread(_read, fetched, find=find, start=start))
+            making = asyncio.create_task(
+                asyncio.to_thread(_read_alone, fetched, find=find, start=start)
+            )
             making.add_done_callback(self._made)
         finally:
             if making is None:
@@ -498,13 +507,26 @@ def _from(given: object) -> int:
     return 0
 
 
+def _read_alone(fetched: Fetched, *, find: str | None, start: int) -> Ran:
+    """`_read`, while no other thread of the process does (`_MAKING`)."""
+    with _MAKING:
+        return _read(fetched, find=find, start=start)
+
+
 def _read(fetched: Fetched, *, find: str | None, start: int) -> Ran:
     """What `read_page` tells and shows of what an address gave, for the words `find`
     and the character `start` its call gave: see `ReadPage`."""
+    page: pages.Page | None = None
     try:
         page = pages.page_of(fetched.body, media_type=fetched.media_type, charset=fetched.charset)
     except pages.NotTextError:
         raise ToolError(NOT_TEXT) from None
+    except pages.TooLargeError:
+        pass
+    if page is None:
+        # Not where the error is caught: this one would hold it, and with it all that was
+        # read of the page, while the next page's text is made.
+        raise ToolError(NOT_FETCHED[Why.TOO_LARGE])
     text = page.text
     if not text.strip():
         raise ToolError(NO_WORDS)

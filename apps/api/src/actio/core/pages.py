@@ -3,7 +3,8 @@
 
 `page_of` takes a body with its media type and its charset, as `actio.core.fetching`'s
 `Fetched` says them, and gives the page's title and its text, both made storable
-(`actio.core.text.storable`), or raises `NotTextError` for a kind it doesn't read.
+(`actio.core.text.storable`), or raises `NotTextError` for a kind it doesn't read, and
+`TooLargeError` for a page of too many pieces.
 
 - **Kinds.** `text/html` and `application/xhtml+xml` are read as HTML. Any other
   `text/…`, and `application/json`, is told as it is, without a title. Everything else,
@@ -20,8 +21,11 @@
 
 Synchronous and pure: no clock, no I/O, no log line. The parser's time grows with the
 page, up to some seconds for 5 MB made to be slow: whoever calls it from a loop calls it
-on a thread. Its state is counters, and a stack of lists bounded by `LISTS_TRACKED`:
-nothing grows with how deep a page nests. A skipped element that never closes has the
+on a thread. Its state is counters, a stack of lists bounded by `LISTS_TRACKED`, and the
+pieces of the text, bounded by `PIECES_AT_MOST`: nothing grows with how deep a page
+nests, and no page of 5 MB takes more than about 100 MB, whatever it holds, since every
+step that would keep an entry for each of a page's words, characters or attributes has a
+bound (`TAG_AT_MOST`, `RUN_AT_ONCE`). A skipped element that never closes has the
 rest of the page skipped, and an end tag without its start, or a start without its end,
 raises nothing. Which errors the standard library raises for hostile markup is nobody's
 promise: none is known, and none is caught here.
@@ -32,7 +36,7 @@ import re
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 
-from actio.core.text import storable
+from actio.core.text import MARK, storable
 
 MAIN_AT_LEAST = 200
 """How many characters the main part's text has at the least to be the page's text: a
@@ -53,6 +57,21 @@ tracked: so nothing grows with how deep a page nests."""
 CHARSET_WITHIN = 1_024
 """How many of an HTML body's first bytes are looked through for a `<meta>` that names
 its charset, as a browser looks before it reads a page."""
+
+PIECES_AT_MOST = 250_000
+"""How many pieces a page's text is made of at the most, its breaks among them: a page
+with more is too large to read. A piece costs some 160 bytes however short it is, and
+1 MB can hold a million: each `<` in a `pre` is one. No more `&` either: each may begin a
+character written by its name or its number, which is a piece while it is read."""
+
+TAG_AT_MOST = 100_000
+"""How many characters a tag has at the most: a longer one, as a picture written into its
+tag makes it, is passed over as if it weren't there, before its attributes are read, each
+of which costs some 160 bytes."""
+
+RUN_AT_ONCE = 100_000
+"""How many characters of a text have their white space run together at once, which keeps
+an entry for each word meanwhile: 120 MB for 5 MB of short words done in one go."""
 
 CHARSETS = frozenset(
     {
@@ -106,6 +125,29 @@ _BYTE_ORDER_MARK = "\N{ZERO WIDTH NO-BREAK SPACE}"
 
 _SPACES = re.compile(r"\s+")
 """White space, which runs together into one space: U+00A0 among it."""
+
+_MET = re.compile(r" {2,}")
+"""Spaces that meet where two pieces of text are joined."""
+
+_TAG = re.compile(
+    r"""
+    </?[a-zA-Z][^\t\n\r\f />]*  # its name
+    [\t\n\r\f /]*
+    (?:
+        (?<=['"\t\n\r\f /])[^\t\n\r\f />][^\t\n\r\f /=>]*  # an attribute's name
+        (?:[\t\n\r\f ]*=[\t\n\r\f ]*(?:'[^']*'|"[^"]*"|(?!['"])[^>\t\n\r\f ]*))?  # its value
+        [\t\n\r\f /]*
+    )*+
+    >?
+    """,
+    re.VERBOSE,
+)
+"""A start tag or an end tag, to where the standard library's parser says that it ends, or
+as far as one goes that doesn't end. The parser's own look keeps what it would need to go
+back to each attribute, 160 MB for 1 MB of them; `*+` keeps nothing."""
+
+_CODE = re.compile(r"<(script|style)[\t\n\r\f /]", re.IGNORECASE)
+"""The start of a tag after which code stands, up to the end tag of its name."""
 
 _NEVER = frozenset(
     {
@@ -188,6 +230,13 @@ class NotTextError(Exception):
         super().__init__("a kind that isn't read")
 
 
+class TooLargeError(Exception):
+    """A page of more than `PIECES_AT_MOST` pieces."""
+
+    def __init__(self) -> None:
+        super().__init__("more pieces than are read")
+
+
 @dataclass(frozen=True, slots=True)
 class Page:
     """What a page is, made text."""
@@ -203,17 +252,25 @@ class Page:
 
 def page_of(body: bytes, *, media_type: str, charset: str | None) -> Page:
     """The page `body` is, by its media type and its charset as `Fetched` says them: see
-    the module. Raises `NotTextError` for a kind that isn't read, and nothing else."""
+    the module. Raises `NotTextError` for a kind that isn't read, `TooLargeError` for a
+    page of too many pieces, as soon as it has them, and nothing else."""
     html = media_type in _HTML
     if not html and not (media_type.startswith("text/") or media_type == "application/json"):
         raise NotTextError
     codec = _codec(charset) or (_declared(body) if html else None) or "utf-8"
     text = body.decode(codec, errors="replace").removeprefix(_BYTE_ORDER_MARK)
+    # As `storable` does below, which keeps an entry for each character it replaces.
+    text = text.replace("\x00", MARK)
     if not html:
         return Page(title="", text=storable(text))
     reader = _Reader()
     # As HTML reads a page: a line ends with `\n` alone.
-    reader.feed(text.replace("\r\n", "\n").replace("\r", "\n"))
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    if text.count("&") > PIECES_AT_MOST:
+        raise TooLargeError
+    reader.feed(text)
+    # Up to 20 MB, which its pieces and the text made of them each take again.
+    del text
     reader.close()
     return Page(title=storable(reader.title), text=storable(reader.text))
 
@@ -362,6 +419,33 @@ class _Reader(HTMLParser):
         main = _joined(self._texts.main)
         return main if len(main) >= MAIN_AT_LEAST else _joined(self._texts.body)
 
+    def check_for_whole_start_tag(self, i: int) -> int:
+        """What the parser asks before it reads a start tag's attributes: where the tag at
+        `i` ends, or -1 when it hasn't ended. And -1 for one longer than `TAG_AT_MOST`,
+        so that the parser reads nothing of it."""
+        end = _end_of_tag(self.rawdata, i)
+        return -1 if end - i > TAG_AT_MOST else end
+
+    def parse_starttag(self, i: int) -> int:
+        """The parser reads the start tag at `i`, and one longer than `TAG_AT_MOST` is
+        passed over here."""
+        end = super().parse_starttag(i)
+        if end >= 0:
+            return end
+        end = _end_of_tag(self.rawdata, i)
+        code = _CODE.match(self.rawdata, i)
+        if code and end >= 0 and self.rawdata[end - 2] != "/":
+            # What stands inside it is code all the same, and no text of the page's.
+            self.handle_starttag(code[1].lower(), [])
+            self.set_cdata_mode(code[1])
+        return end
+
+    def parse_endtag(self, i: int) -> int:
+        """The parser reads the end tag at `i`, once it is known to end, and to be no
+        longer than `TAG_AT_MOST`: it looks where one ends itself, and asks nothing."""
+        end = _end_of_tag(self.rawdata, i)
+        return end if end < 0 or end - i > TAG_AT_MOST else super().parse_endtag(i)
+
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if self._skipped is not None:
             if tag == self._skipped:
@@ -482,12 +566,14 @@ class _Reader(HTMLParser):
         # Most text has no white space to run together: a page made of a million `<`
         # has the parser call this a million times.
         if not data.isprintable() or "  " in data:
-            data = _SPACES.sub(" ", data)
+            data = _run_together(data)
         if (
             self._cell or self._item or self._heading is not None or self._unmarked
         ) and data.strip():
             self._worded()
         self._texts.body.append(data)
+        if len(self._texts.body) > PIECES_AT_MOST:
+            raise TooLargeError
         if self._main is not None:
             self._texts.main.append(data)
 
@@ -495,8 +581,9 @@ class _Reader(HTMLParser):
         """The title's words, or a `pre`'s."""
         if self._titling:
             if not self._titled:
-                # Run together as it comes, and kept no longer than the title can be.
-                said = _SPACES.sub(" ", self._title + data).lstrip()
+                # Run together as it comes, as far as it is kept, and kept no longer than
+                # the title can be.
+                said = _SPACES.sub(" ", self._title + data, TITLE_AT_MOST + 1).lstrip()
                 self._title = said[: TITLE_AT_MOST + 1]
             return
         if self._pre_begun:
@@ -527,8 +614,28 @@ class _Reader(HTMLParser):
 
     def _put(self, piece: _Piece) -> None:
         self._texts.body.append(piece)
+        if len(self._texts.body) > PIECES_AT_MOST:
+            raise TooLargeError
         if self._main is not None:
             self._texts.main.append(piece)
+
+
+def _run_together(text: str) -> str:
+    """`text` with its white space run together, `RUN_AT_ONCE` characters at a time, so
+    that two spaces may meet between two of them, as they do between two pieces."""
+    return "".join(
+        _SPACES.sub(" ", text[start : start + RUN_AT_ONCE])
+        for start in range(0, len(text), RUN_AT_ONCE)
+    )
+
+
+def _end_of_tag(markup: str, i: int) -> int:
+    """Where the tag at `i` of `markup` ends, a start tag or an end tag: -1 for one that
+    hasn't ended, and `i` itself where no tag stands, as at the `</` of `</>`."""
+    tag = _TAG.match(markup, i)
+    if tag is None:
+        return i
+    return tag.end() if markup[tag.end() - 1] == ">" else -1
 
 
 def _joined(pieces: list[_Piece]) -> str:
@@ -567,7 +674,7 @@ def _joined(pieces: list[_Piece]) -> str:
 def _words_after(out: list[str], said: str, lines: int, space: bool) -> tuple[int, bool]:
     """`said`, words whose white space is spaces, after the text so far: the line breaks
     and the space that stand before what comes after it."""
-    said = _SPACES.sub(" ", said) if "  " in said else said
+    said = _MET.sub(" ", said) if "  " in said else said
     space = space or said.startswith(" ")
     words = said.strip(" ")
     if not words:
