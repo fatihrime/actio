@@ -45,6 +45,9 @@ function builtIn(plugins: Record<string, Plugins[number]>, name: string) {
 //   to an email address.
 // - No picture is shown: fetching one tells whoever owns its address what the
 //   address says, and an address can be written to carry what was said here.
+// - A diagram's source is Mermaid's to read, and none of this looks into it. What
+//   keeps a diagram from fetching is the policy the page was sent with
+//   (next.config.ts), and before it what Mermaid is told (`DRAWN_ONLY`, below).
 const CLEANING = builtIn(defaultRehypePlugins, "sanitize");
 const HARDENING: Plugins[number] = [
   harden,
@@ -85,6 +88,53 @@ const READ: Plugins = [
   dollars,
 ];
 
+/** The attributes KaTeX writes a formula with, as `$$…$$` in a diagram's label: without
+ * them "n choose k" is the fraction n/k. None of them holds an address. */
+const OF_FORMULAS = [
+  "accent",
+  "accentunder",
+  "columnalign",
+  "columnlines",
+  "columnspacing",
+  "depth",
+  "display",
+  "displaystyle",
+  "fence",
+  "height",
+  "largeop",
+  "linethickness",
+  "lspace",
+  "mathbackground",
+  "mathcolor",
+  "mathsize",
+  "mathvariant",
+  "maxsize",
+  "minsize",
+  "notation",
+  "rowlines",
+  "rowspacing",
+  "rspace",
+  "scriptlevel",
+  "separator",
+  "stretchy",
+  "voffset",
+  "width",
+];
+
+/** What Mermaid is told beside the theme, so that a diagram asks for nothing (ADR 0016).
+ * The page's policy stops whatever it would ask of another site (next.config.ts); this
+ * keeps most of it from being asked.
+ *
+ * - A label's HTML keeps its tags, and no attribute but a formula's: a picture's
+ *   address is one. Mermaid's strict mode leaves them in. HTML labels off would do too, but then
+ *   Mermaid draws a mindmap's round node with its words outside of it.
+ * - `secure` names settings a diagram's source can't change, beside the ones Mermaid
+ *   names itself: those it writes into the drawing's styles as they are. */
+const DRAWN_ONLY = {
+  dompurifyConfig: { ALLOWED_ATTR: OF_FORMULAS, FORBID_TAGS: ["style"] },
+  secure: ["themeCSS", "themeVariables", "fontFamily", "altFontFamily"],
+};
+
 /** Draws diagrams, in light or dark colours. The library that does it is large, so it
  * is fetched when the first diagram is drawn. */
 function diagrams(theme: "default" | "dark"): DiagramPlugin {
@@ -96,7 +146,7 @@ function diagrams(theme: "default" | "dark"): DiagramPlugin {
       initialize: () => undefined,
       render: async (id, source) => {
         const { mermaid } = await import("@streamdown/mermaid");
-        return mermaid.getMermaid({ theme }).render(id, source);
+        return mermaid.getMermaid({ ...DRAWN_ONLY, theme }).render(id, source);
       },
     }),
   };

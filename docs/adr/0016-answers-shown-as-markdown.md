@@ -752,3 +752,20 @@ The rest, which numbers, when, what a press does, and what the line under the an
 #### Why now, and not at the start
 
 At the start, nothing an answer said led anywhere on the page, and the cleaning had nothing of the page's to leave alone. The passages an answer names, and the line under it that lists them, came with ADR 0062, and a number that leads to one with ADR 0064.
+
+### 2026-12-24: a page asks no other site for anything
+
+What no longer holds: under "What an answer can't do", that a diagram has no HTML in its labels; and under "Not done yet", "no Content-Security-Policy".
+
+A diagram's source is read by Mermaid, and `harden` never sees the addresses in it. In Chromium, with Mermaid 11.17.2, each of these had the browser ask another site as the diagram was drawn, with no click: a picture as a node's shape; an `<img>` in a label, which the strict mode leaves in; an address in a state diagram's `classDef`; and one in the `fontFamily` or the `themeCSS` of the settings a diagram may bring. A web page or a file that had the model write such a diagram could so be sent what was said.
+
+**Decided:**
+
+- **The web app's server sends everything with a Content-Security-Policy that names no other origin** (`policy` in `apps/web/next.config.ts`). By itself it stopped every one of these. Its looser words are each there for something that fails without it: inline scripts, Next.js's own among them; WebAssembly, for the worker that colours code; inline styles, which a diagram's drawing brings; a picture at a `data:` address, for a diagram's download as a PNG; and under `next dev` alone `'unsafe-eval'`, for React. No nonces: they would have every page rendered anew at each request. So the policy is no lock against a script in the page; that no HTML is obeyed still is.
+- **Mermaid is told two things more** (`DRAWN_ONLY` in `components/chat/markdown.tsx`): a label's HTML loses every attribute but the ones a formula is written with, none of which holds an address, and a diagram can't change the settings that are written into its styles. A second lock, and not a whole one: Mermaid has no setting against a picture as a node's shape, or an address in a `classDef`.
+
+**Considered:** Mermaid's HTML labels off, which stops an `<img>` in a label too. But Mermaid then drew the words of a mindmap's round node half outside of it, and `#quot;` as `&quot;`. With the attributes gone, ordinary diagrams of nine kinds were drawn as before, to the byte, but that words that a label's HTML coloured lose that colour. A formula needs its own: without them "n choose k" was drawn as the fraction n/k.
+
+**What it costs:** a diagram with a picture as a node is shown as it was written, and one that brings a font, CSS or a theme's colours of its own is drawn without them.
+
+**What is left:** the policy stops what a page loads, not where a link leads. Only Chromium was tried.

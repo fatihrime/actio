@@ -751,6 +751,57 @@ describe("diagrams", () => {
     vi.doUnmock("@streamdown/mermaid");
   });
 
+  test("a diagram's labels keep no attribute but a formula's, and it can't bring styles of its own", async () => {
+    // An attribute can be a picture's address, and a style can name one. What Mermaid
+    // makes of being told so, only a real browser shows: e2e/answers.spec.ts.
+    onScreen();
+    const told: Record<string, unknown>[] = [];
+    vi.doMock("@streamdown/mermaid", () => ({
+      mermaid: {
+        getMermaid: (config: Record<string, unknown>) => {
+          told.push(config);
+          return {
+            render: () =>
+              Promise.resolve({ svg: "<svg><title>x</title></svg>" }),
+          };
+        },
+      },
+    }));
+    const { container } = show(DIAGRAM);
+
+    await waitFor(() => {
+      expect(container.querySelector("svg title")).not.toBeNull();
+    });
+    expect(told).toEqual([
+      {
+        theme: "default",
+        dompurifyConfig: {
+          ALLOWED_ATTR: expect.any(Array) as string[],
+          FORBID_TAGS: ["style"],
+        },
+        secure: ["themeCSS", "themeVariables", "fontFamily", "altFontFamily"],
+      },
+    ]);
+    const { ALLOWED_ATTR: kept } = told[0]?.dompurifyConfig as {
+      ALLOWED_ATTR: string[];
+    };
+    expect(kept).toContain("linethickness"); // a binomial's: 0, so that it is no fraction
+    for (const addressed of [
+      "src",
+      "srcset",
+      "href",
+      "xlink:href",
+      "poster",
+      "background",
+      "style",
+      "class",
+      "id",
+    ]) {
+      expect(kept).not.toContain(addressed);
+    }
+    vi.doUnmock("@streamdown/mermaid");
+  });
+
   test("a diagram is drawn anew in the dark theme once the reader chooses a dark page", async () => {
     // Through the whole app: the reader chooses under the list of conversations
     // (components/sidebar/theme.tsx), and the diagram asks lib/scheme.ts.
