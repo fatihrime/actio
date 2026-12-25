@@ -137,3 +137,13 @@ Since [ADR 0086](0086-the-inbox-reads-the-chats-that-asked-for-a-person-for-an-a
 ### 2026-12-22: a chat may be taken over by a person
 
 Since [ADR 0087](0087-a-chat-that-asked-for-a-person-is-taken-over-by-an-account-of-the-inbox-which-answers-in-it-and-hands-it-back.md), a chat that asked for a person may be taken over by an account of the inbox: until it is handed back, "Answering" above doesn't hold for its texts, which are kept for whoever has it, asked of no model and counted against nothing, and what that person answers is sent through the same client, once. The rest of this record stands.
+
+### 2026-12-25: a channel's new chats have a limit of their own
+
+"A new chat counts against the new guests' limit", under "Taking in" above, held a channel to the number of a visitor's address, `ACTIO_LIMIT_GUESTS_PER_ADDRESS`. No one number fits both. A public installation lets an address start 3 guests a day ([ADR 0020](0020-usage-limits-on-turns.md), revision of 2026-12-24): enough for a visitor of the page, and far too few for a bot, whose new chats are many people's. Raised for the bot, it was raised for every visitor.
+
+**A channel's new chats count against `ACTIO_LIMIT_GUESTS_PER_CHANNEL` now:** `30/hour` by default, what a channel had, and `30/day` with `compose.demo.yaml`, unless `.env` says another number. Each channel still has a bucket of its own, and a new person past the limit is told what they were told before.
+
+**On an upgrade:** an installation that had lowered `ACTIO_LIMIT_GUESTS_PER_ADDRESS` to hold its bot back has to set the new one now, or the bot takes 30 new people an hour, 30 a day with the overlay. One that had raised it for its bot has to move that number to the new one, or the bot is held to those 30, and can take the old line out unless its visitors need it. The log's line of a refusal says "the new chats' limit" now, which is this one.
+
+Two passages of ADR 0020 no longer hold: that a bot takes 3 new people a day with the overlay, at the end of its revision of 2026-12-24, and that a demo with a bot has to raise the guests' limit for every visitor, at the end of that of 2026-12-25. The rest of this record stands.

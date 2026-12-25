@@ -9,7 +9,7 @@ the installation's Telegram bot (ADR 0077), or with its WhatsApp number (ADR 008
   one and what was said in one (ADR 0086), and takes one over, answers in it and hands it
   back (ADR 0087);
 - `arrivals`: a channel's messages as they arrive, each kept and its chat woken, a new
-  chat counted against the new guests' limit, the same for every channel;
+  chat counted against the new chats' limit, the same for every channel;
 - `replies`: answering a chat's waiting messages, those sent in a burst as one question
   put to the models, once the chat has fallen quiet, and what is sent back; none of them
   while a person has the chat;

@@ -7,7 +7,7 @@ matters there: those ports listen on 127.0.0.1 only. compose.e2e.yaml, the overl
 behind `make e2e`, adds a fake model as one more container: the stack it makes is held
 to every rule again, so what the end-to-end tests drive is locked down like what people
 run. compose.demo.yaml, the overlay of a public installation, changes the restart policies
-and the limit of new guests alone, so what it makes follows every other rule as
+and the limits of `LOWERED` alone, so what it makes follows every other rule as
 compose.yaml does.
 """
 
@@ -310,6 +310,7 @@ def test_a_client_cannot_choose_the_address_it_is_counted_under(stack: dict[str,
     "limit",
     [
         "ACTIO_LIMIT_GUESTS_PER_ADDRESS",
+        "ACTIO_LIMIT_GUESTS_PER_CHANNEL",
         "ACTIO_LIMIT_SIGNUPS_PER_ADDRESS",
         "ACTIO_LIMIT_LOGINS_PER_ADDRESS",
         "ACTIO_LIMIT_LOGINS_PER_EMAIL",
@@ -1168,9 +1169,14 @@ def test_a_public_installations_services_are_all_started_again(demo: dict[str, A
     assert left_down == []
 
 
-LOWERED = ["ACTIO_LIMIT_GUESTS_PER_ADDRESS", "ACTIO_LIMIT_SIGNUPS_PER_ADDRESS"]
-"""The limits a public installation lowers: whoever is at the first could sign up in the
-place of starting another guest, and an account has more credits than a guest."""
+LOWERED = {
+    "ACTIO_LIMIT_GUESTS_PER_ADDRESS": "3/day",
+    "ACTIO_LIMIT_SIGNUPS_PER_ADDRESS": "3/day",
+    "ACTIO_LIMIT_GUESTS_PER_CHANNEL": "30/day",
+}
+"""The limits a public installation lowers, and to what: whoever is at the first could
+sign up in the place of starting another guest, and an account has more credits than a
+guest. A channel's new chats are many people's, where an address is one visitor's."""
 
 
 def test_a_public_installations_stack_is_the_usual_one_but_for_its_policies_and_limits(
@@ -1195,10 +1201,13 @@ def test_a_public_installations_stack_is_the_usual_one_but_for_its_policies_and_
     assert without_what_it_changes(demo) == without_what_it_changes(stack)
 
 
-@pytest.mark.parametrize("name", LOWERED)
-def test_a_public_installation_lowers_a_limit_an_address_unless_told_otherwise(name: str) -> None:
+@pytest.mark.parametrize(("name", "lowered"), LOWERED.items())
+def test_a_public_installation_lowers_a_limit_unless_told_otherwise(
+    name: str, lowered: str
+) -> None:
     """compose.yaml alone passes on what `.env` says, and nothing otherwise: the API's own
-    default, for a classroom or one's own machine. See ADR 0020, its last two revisions."""
+    default, for a classroom or one's own machine. See ADR 0020, its last two revisions,
+    and ADR 0077's of 2026-12-25."""
 
     def limit(*files: str, given: Mapping[str, str] | None = None) -> str | None:
         config = shell_config(*files, names=[name], given=given)
@@ -1207,7 +1216,7 @@ def test_a_public_installation_lowers_a_limit_an_address_unless_told_otherwise(n
 
     demo = ("compose.yaml", "compose.demo.yaml")
 
-    assert limit(*demo) == "3/day"
+    assert limit(*demo) == lowered
     assert limit(*demo, given={name: "10/day"}) == "10/day"
     assert limit("compose.yaml") is None
 

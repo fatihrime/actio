@@ -117,7 +117,7 @@ The access token the dashboard generates is a temporary one, which expires quick
 
 ## Who can write, and what it costs
 
-**Each chat is a guest of its own,** as someone who opens the page without an account is, on the guests' plan of `config/plans.toml`, with its usage limits. New chats count against the limit of new guests, `ACTIO_LIMIT_GUESTS_PER_ADDRESS`, apart from the Telegram bot's, 30 an hour by default for the whole number, and 3 a day with `compose.demo.yaml`: past it, a new person is told to try again later, and nothing of their message is kept. What the number can cost grows with its chats: lower the limit, or the guests' plan, to spend less, and unset one of the four settings to end it.
+**Each chat is a guest of its own,** as someone who opens the page without an account is, on the guests' plan of `config/plans.toml`, with its usage limits. New chats count against a limit of their own, `ACTIO_LIMIT_GUESTS_PER_CHANNEL`, apart from the Telegram bot's, 30 an hour by default for the whole number, and 30 a day with `compose.demo.yaml`: past it, a new person is told to try again later, and nothing of their message is kept. An installation that had set `ACTIO_LIMIT_GUESTS_PER_ADDRESS` for it before 25 December 2026 moves that number here. What the number can cost grows with its chats: lower the limit, or the guests' plan, to spend less, and unset one of the four settings to end it.
 
 **The installation is reachable from the internet** at the webhook's path, for as long as the channel is on, and Meta's servers carry every message and every answer. A delivery is taken only once its signature fits, made with the Meta app's secret.
 

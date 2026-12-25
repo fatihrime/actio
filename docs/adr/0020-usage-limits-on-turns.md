@@ -615,3 +615,5 @@ A turn whose model calls the chat's tools asks its model again after them, five 
 `compose.demo.yaml` lowered the guests an address may start, and left it 10 sign-ups an hour, each an account with four times a guest's credits: whoever was at the first limit went on by the second. It now sets `ACTIO_LIMIT_SIGNUPS_PER_ADDRESS` to `3/day` as well, unless `.env` says another number. What is counted is a try, so one with an address that has an account already takes one of the three, and people behind one router share them. `compose.yaml` keeps the API's 10 an hour.
 
 A public demo with a Telegram bot has to raise the guests' limit in `.env`, and with it every visitor's, since the two are one setting: `docs/getting-started.md` says `30/day`.
+
+**Since the same day** a channel's new chats have a limit of their own, so a demo with a bot raises nothing: [ADR 0077](0077-a-telegram-chat-is-a-guest-whose-messages-are-fetched-by-the-apis-process.md), revision of 2026-12-25.

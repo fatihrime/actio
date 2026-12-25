@@ -51,8 +51,9 @@ request may wait 30 s for a database connection on its way there."""
 
 
 GUESTS_ADDRESS = "guests-address"
-"""The limit of new guests, by the network address they come from: the page's, and a
-channel's new chats, under the channel's name (`actio.channels.inbox`)."""
+"""The buckets of new guests: the page's, by the network address they come from, and a
+channel's new chats, under the channel's name (`actio.channels.arrivals`), at a rate of
+their own."""
 
 TURNS_USER = "turns-user"
 """The limit of the questions one account puts to a model, a guest's included: the

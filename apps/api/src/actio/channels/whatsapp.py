@@ -714,7 +714,7 @@ class WhatsAppNumber:
             account=client.account,
             database=resources.database,
             limiter=resources.limiter,
-            new_guests=settings.limit_guests_per_address,
+            new_guests=settings.limit_guests_per_channel,
             clock=clock,
             new_id=new_id,
         )
@@ -767,7 +767,7 @@ class WhatsAppNumber:
     async def take_in(self, body: bytes) -> None:
         """Take a signed delivery in: each message it holds for the number kept, in its
         order, in a transaction of its own, and its chat woken, one delivery at a time; a
-        new chat past the new guests' limit told so once, nothing of it kept, once the next
+        new chat past the new chats' limit told so once, nothing of it kept, once the next
         delivery may be taken in, so that no call to Meta holds that up; and a status
         that says a message wasn't delivered one line, with Meta's code. Its messages for
         another number are one line at `warning`, their count, which names the number's

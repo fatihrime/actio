@@ -50,7 +50,7 @@ KEPT_FOR = timedelta(days=30)
 
 
 def too_many_new(seconds: int) -> str:
-    """What a person whose chat is new is told when the new guests' limit refuses it,
+    """What a person whose chat is new is told when the new chats' limit refuses it,
     `seconds` before it takes one again: nothing of the message is kept."""
     return f"Too many new people are writing right now. Try again in {in_words(seconds)}."
 
@@ -88,7 +88,7 @@ class Waiting:
 
 
 class TooManyNewError(Exception):
-    """A new chat was refused by the new guests' limit: nothing of it is kept."""
+    """A new chat was refused by the new chats' limit: nothing of it is kept."""
 
     def __init__(self, wait: timedelta) -> None:
         super().__init__(wait)
@@ -97,7 +97,7 @@ class TooManyNewError(Exception):
 
 
 type Admits = Callable[[], Awaitable[None]]
-"""What counts a new chat against the new guests' limit, and raises `TooManyNewError`
+"""What counts a new chat against the new chats' limit, and raises `TooManyNewError`
 past it."""
 
 

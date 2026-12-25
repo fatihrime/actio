@@ -394,6 +394,7 @@ def test_the_rate_limits_have_defaults() -> None:
     settings = Settings()
 
     assert str(settings.limit_guests_per_address) == "30/hour"
+    assert str(settings.limit_guests_per_channel) == "30/hour"
     assert str(settings.limit_signups_per_address) == "10/hour"
     assert str(settings.limit_logins_per_address) == "30/hour"
     assert str(settings.limit_logins_per_email) == "10/hour"
@@ -409,7 +410,7 @@ def test_every_rate_limit_can_be_set_for_the_container_stack() -> None:
     compose, example = (root / "compose.yaml").read_text(), (root / ".env.example").read_text()
     limits = [name for name in Settings.model_fields if name.startswith("limit_")]
 
-    assert len(limits) == 7
+    assert len(limits) == 8
     for name in limits:
         default = Settings.model_fields[name].default
         assert f"ACTIO_{name.upper()}:" in compose
@@ -424,6 +425,19 @@ def test_a_rate_limit_is_read_from_the_environment_as_text(monkeypatch: pytest.M
 
     assert settings.limit_guests_per_address == Rate(count=3, period_ms=86_400_000)
     assert settings.limit_guests_per_address.interval_ms == 8 * 3_600_000
+
+
+@pytest.mark.usefixtures("stores")
+def test_a_channels_new_guests_have_a_variable_of_their_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ACTIO_LIMIT_GUESTS_PER_ADDRESS", "3/day")
+    monkeypatch.setenv("ACTIO_LIMIT_GUESTS_PER_CHANNEL", "20/day")
+
+    settings = Settings()
+
+    assert str(settings.limit_guests_per_address) == "3/day"
+    assert str(settings.limit_guests_per_channel) == "20/day"
 
 
 @pytest.mark.usefixtures("stores")

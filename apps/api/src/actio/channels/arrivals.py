@@ -1,10 +1,11 @@
 """A channel's messages as they arrive, taken in the same way whatever the channel: each
 kept, in a transaction of its own, and its chat woken (`Arrivals.kept`); a new chat
-counted against the new guests' limit under the channel's name, nothing of it kept, and
-told once, while that lasts, that it was refused (`Arrivals.tell`), when the channel is
-free to wait for its service; and the chats with a waiting message
-taken up, once Postgres answers (`Arrivals.take_up`). How a channel's messages come, a
-poll or a webhook, and when its service is told they were had, are the channel's own.
+counted against the channels' own limit of new guests, under the channel's name, nothing
+of it kept past that, and told once, while that lasts, that it was refused
+(`Arrivals.tell`), when the channel is free to wait for its service; and the chats with a
+waiting message taken up, once Postgres answers (`Arrivals.take_up`). How a channel's
+messages come, a poll or a webhook, and when its service is told they were had, are the
+channel's own.
 
 Each line in the log begins with the channel's name, and is its own module's logger's,
 `actio.channels.<channel>`: what a channel says, it says under one name.
@@ -43,7 +44,7 @@ def pauses() -> Iterator[float]:
 
 @dataclass(frozen=True, slots=True)
 class Refused:
-    """A new chat the new guests' limit refused, nothing of it kept, which is to be told
+    """A new chat the new chats' limit refused, nothing of it kept, which is to be told
     so (`Arrivals.tell`)."""
 
     chat: str
@@ -83,7 +84,7 @@ class Arrivals:
         self._new_id = new_id
         self._logger = logging.getLogger(f"actio.channels.{channel}")
         self._told: dict[str, datetime] = {}
-        """The new chats told of the new guests' limit, each until the wait it was told:
+        """The new chats told of the new chats' limit, each until the wait it was told:
         told once."""
 
     async def take_up(self) -> None:
@@ -105,7 +106,7 @@ class Arrivals:
 
     async def kept(self, incoming: Incoming) -> Refused | None:
         """Keep the message in a transaction of its own, and wake its chat: `None`; or,
-        for a new chat the new guests' limit refused, nothing of it kept, what it is to be
+        for a new chat the new chats' limit refused, nothing of it kept, what it is to be
         told (`tell`), which the channel sends when it is free to wait for its service.
         Raises `FOR_NOW`'s errors, and any other a statement raises."""
         now = self._clock()
@@ -136,13 +137,13 @@ class Arrivals:
             raise inbox.TooManyNewError(charged.wait)
 
     async def tell(self, refused: Refused) -> None:
-        """Tell a new chat the new guests' limit refused it, once while that lasts: a
+        """Tell a new chat the new chats' limit refused it, once while that lasts: a
         failed send of it is let go."""
         now = refused.now
         self._told = {told: until for told, until in self._told.items() if until > now}
         seconds = max(1, math.ceil(refused.wait.total_seconds()))
         self._logger.info(
-            "%s: a new chat was refused for the new guests' limit, for about %d s",
+            "%s: a new chat was refused for the new chats' limit, for about %d s",
             self._channel,
             seconds,
         )

@@ -1312,11 +1312,10 @@ async def test_a_failed_turn_is_answered_with_its_explanation(
 async def test_too_many_new_chats_are_told_so_once_and_nothing_of_them_is_kept(
     bot: Any, stand_in: StandIn, lineup: Any, with_bot: Settings, db: AsyncSession
 ) -> None:
-    """The new guests' limit, under the channel's name: Bob's chat is the second in an
-    hour where one is allowed; he is told once, and his second message is passed over
-    quietly."""
+    """The channel's limit of new chats: Bob's is the second in an hour where one is
+    allowed; he is told once, and his second message is passed over quietly."""
     lineup.add("standard", TextDelta("A saddle."), DONE)
-    once = with_bot.model_copy(update={"limit_guests_per_address": Rate.parse("1/hour")})
+    once = with_bot.model_copy(update={"limit_guests_per_channel": Rate.parse("1/hour")})
     await bot(settings=once)
     stand_in.message(ADA, "Name a bike part.")
     await until(lambda: len(stand_in.drawn(ADA)) == 1)
@@ -1326,6 +1325,38 @@ async def test_too_many_new_chats_are_told_so_once_and_nothing_of_them_is_kept(
     await until(lambda: stand_in.offsets[-1] == last["update_id"] + 1)
     assert stand_in.texts(BOB) == [inbox.too_many_new(3600)]
     assert await rows(db, ChannelChat) == 1
+
+
+async def test_a_channels_new_chats_and_an_addresss_new_guests_are_limited_apart(
+    bot: Any, stand_in: StandIn, lineup: Any, start_app: Any, with_bot: Settings
+) -> None:
+    """Each by its own number: with the one guest an hour of a visitor's address used up,
+    the bot still takes its two new chats; and once it refuses a third, a visitor from
+    another address still becomes a guest."""
+    lineup.add("standard", TextDelta("Never."), DONE)
+    carol = 734_219_865_399
+    settings = with_bot.model_copy(
+        update={
+            "limit_guests_per_address": Rate.parse("1/hour"),
+            "limit_guests_per_channel": Rate.parse("2/hour"),
+        }
+    )
+    visitor = await bot(settings=settings)
+    without_the_bot = settings.model_copy(update={"telegram_bot_token": None})
+    elsewhere = await start_app(without_the_bot, address="198.51.100.20")
+    first = await visitor.post("/api/session/guest")
+    visitor.cookies.clear()
+    second = await visitor.post("/api/session/guest")
+
+    chats = (ADA, BOB, carol)
+    for chat in chats:
+        stand_in.message(chat, "/start")
+    await until(lambda: all(len(stand_in.texts(chat)) == 1 for chat in chats))
+
+    assert [first.status_code, second.status_code] == [201, 429]
+    assert stand_in.texts(ADA) == stand_in.texts(BOB) == [GREETING]
+    assert stand_in.texts(carol) == [inbox.too_many_new(1800)]
+    assert (await elsewhere.post("/api/session/guest")).status_code == 201
 
 
 # --- Answered from the knowledge base ---------------------------------------------------

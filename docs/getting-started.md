@@ -718,11 +718,7 @@ Docker then starts every service again when it ends, killed for memory say, and 
 
 The same line lets one address start 3 new guests a day, in the place of 30 an hour, and try 3 sign-ups a day, in the place of 10 an hour: each guest and each account has an allowance of their own. That is 3 for each visitor only with `ACTIO_TRUSTED_PROXIES` set, above, and 3 for all of them together without it. `ACTIO_LIMIT_GUESTS_PER_ADDRESS` and `ACTIO_LIMIT_SIGNUPS_PER_ADDRESS` in `.env` say other numbers. See [ADR 0020](adr/0020-usage-limits-on-turns.md), revisions of 2026-12-24 and 2026-12-25.
 
-With a Telegram bot or a WhatsApp number, raise the first. All new chats of a bot count as one address, so it would take 3 new people a day. This lets it take 30, and each visitor of the page start as many:
-
-```sh
-ACTIO_LIMIT_GUESTS_PER_ADDRESS=30/day
-```
+A Telegram bot takes 30 new people a day with that line, in the place of 30 an hour, and a WhatsApp number 30 of its own, whatever an address may start. `ACTIO_LIMIT_GUESTS_PER_CHANNEL` in `.env` says another number. See [ADR 0077](adr/0077-a-telegram-chat-is-a-guest-whose-messages-are-fetched-by-the-apis-process.md), revision of 2026-12-25.
 
 On a provider's key that is paid for, state in the models file, for each model on it, `requests_a_day` and `tokens_a_day` as what you are willing to spend a day, not as what the provider would take (see [Models](#models)). Actio keeps to nine tenths of each, for all visitors together. What was used comes back steadily, so the first day, or one after a quiet day, can take up to twice that, and a restart of Valkey starts the count over: set a limit at the provider too, where it has one.
 
@@ -732,13 +728,14 @@ New guests, sign-ups and password attempts are rate-limited, and so is what one 
 ACTIO_LIMIT_GUESTS_PER_ADDRESS=30/hour   # new guests from one address
 ACTIO_LIMIT_SIGNUPS_PER_ADDRESS=10/hour  # sign-up attempts from one address
 ACTIO_LIMIT_LOGINS_PER_ADDRESS=30/hour   # login attempts from one address
+ACTIO_LIMIT_GUESTS_PER_CHANNEL=30/hour   # new people who write to the Telegram bot, and as many to the WhatsApp number
 ACTIO_LIMIT_LOGINS_PER_EMAIL=10/hour     # password attempts for one account, from anywhere, API keys made among them
 ACTIO_LIMIT_TURNS_PER_USER=120/hour      # messages one account, a guest included, sends to a model
 ACTIO_LIMIT_WARM_UPS_PER_USER=120/hour   # requests of one account to have a model loaded ahead
 ACTIO_LIMIT_UPLOADS_PER_USER=60/hour     # documents one account, a guest included, uploads
 ```
 
-Everyone behind one router shares an address. With Docker Desktop, every browser on your machine does. Raise the first limit for a classroom; for a public demo, `compose.demo.yaml` lowers it and the second, above. See [ADR 0011](adr/0011-rate-limits-as-token-buckets-in-valkey.md).
+Everyone behind one router shares an address. With Docker Desktop, every browser on your machine does. Raise the first limit for a classroom; for a public demo, `compose.demo.yaml` lowers it, the second and a channel's, above. See [ADR 0011](adr/0011-rate-limits-as-token-buckets-in-valkey.md).
 
 ## Troubleshooting
 

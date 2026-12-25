@@ -1124,12 +1124,12 @@ async def test_a_refused_new_chats_notice_holds_up_no_other_delivery(
     with_number: Settings,
     db: AsyncSession,
 ) -> None:
-    """The new guests' limit refuses Bob's chat, and Meta is slow to take what he is told:
-    meanwhile a message of a known chat is delivered, taken in and answered 200, and
+    """The channel's limit of new chats refuses Bob's, and Meta is slow to take what he is
+    told: meanwhile a message of a known chat is delivered, taken in and answered 200, and
     answered. Bob's delivery is answered 200 once he was told."""
     lineup.add("standard", TextDelta("A saddle."), DONE)
     browser = await number(
-        settings=with_number.model_copy(update={"limit_guests_per_address": Rate.parse("1/hour")})
+        settings=with_number.model_copy(update={"limit_guests_per_channel": Rate.parse("1/hour")})
     )
     await deliver(browser, delivery(text_message("Name a bike part.", message_id="wamid.1")))
     await until(lambda: len(meta.texts(PHONE)) == 1)
@@ -1782,7 +1782,7 @@ async def test_a_send_meta_refuses_settles_its_message_with_the_status_and_metas
     assert lines_of(caplog, logging.WARNING) == [f"whatsapp: Meta refused a text (code {code})"]
 
 
-# --- The new guests' limit, a start, and Telegram beside --------------------------------
+# --- The new chats' limit, a start, and Telegram beside --------------------------------
 
 
 async def test_the_new_guests_limit_counts_whatsapps_new_chats_apart_from_telegrams(
@@ -1799,7 +1799,7 @@ async def test_the_new_guests_limit_counts_whatsapps_new_chats_apart_from_telegr
     telegram = TelegramStandIn()
     once = with_number.model_copy(
         update={
-            "limit_guests_per_address": Rate.parse("1/hour"),
+            "limit_guests_per_channel": Rate.parse("1/hour"),
             "telegram_bot_token": SecretStr(TELEGRAM_TOKEN),
         }
     )
@@ -1817,7 +1817,7 @@ async def test_the_new_guests_limit_counts_whatsapps_new_chats_apart_from_telegr
     assert [answered.status_code for answered in refused] == [200, 200]
     assert meta.texts(BOB) == [inbox.too_many_new(3600)]
     # Said under the channel's own name, by its own logger, each time it is refused.
-    said = "whatsapp: a new chat was refused for the new guests' limit, for about 3600 s"
+    said = "whatsapp: a new chat was refused for the new chats' limit, for about 3600 s"
     assert lines_of(caplog, logging.INFO).count(said) == 2
     chats = list(await db.execute(select(ChannelChat.channel, ChannelChat.external_id)))
     assert sorted(tuple(chat) for chat in chats) == [

@@ -422,7 +422,7 @@ def incoming(message: str, text: str | None = "Name a bike part.", chat: str = C
 
 
 async def admitted() -> None:
-    """The new guests' limit, with room."""
+    """The new chats' limit, with room."""
 
 
 async def taken_in(db: AsyncSession, message: Incoming, *, now: datetime = NOON) -> uuid.UUID:

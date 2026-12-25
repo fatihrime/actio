@@ -178,7 +178,11 @@ class Settings(PlanSettings):
     # behind one router share an address, and so share these.
 
     limit_guests_per_address: RateSetting = Rate.parse("30/hour")
-    """New guest accounts from one address."""
+    """New guest accounts from one address, started by the page's visitors."""
+
+    limit_guests_per_channel: RateSetting = Rate.parse("30/hour")
+    """New chats of one channel, each a guest account: all of the Telegram bot's
+    together, and all of the WhatsApp number's together, each channel counted apart."""
 
     limit_signups_per_address: RateSetting = Rate.parse("10/hour")
     """Sign-up attempts from one address. Each one hashes a password, and says whether

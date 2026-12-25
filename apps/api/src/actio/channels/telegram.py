@@ -437,7 +437,7 @@ class TelegramBot:
             account=self._account,
             database=resources.database,
             limiter=resources.limiter,
-            new_guests=settings.limit_guests_per_address,
+            new_guests=settings.limit_guests_per_channel,
             clock=clock,
             new_id=new_id,
         )
