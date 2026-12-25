@@ -114,3 +114,27 @@ The same day, after it, on that machine, with Docker held to 4 CPUs and 6.2 GB:
 - **Mistakes planted,** 34, one at a time in a scratch clone, with the tests run as a part runs them in CI, the `ci` profile set: each failed a test of `scripts/tests/test_test_parts.py`. Among them: a folder of `testpaths` forgotten, a file dealt twice and one dealt to no part, part 0 taken, `make test-part` running pytest though the script had refused, or with no files; a job taking its part from its label, the number of parts written as a number, each of the six jobs' commands taken out; the profiles not loaded, and the `ci` one at 100 examples; the recorder writing after a run cut short, of some files, with tests deselected, or with tests that failed in their set-up. The tests were written before any was planted.
 
 What the six take on GitHub's own runners, with their set-ups and the images they pull, is not in this record yet: the first run follows as a revision.
+
+## Revisions
+
+### 2026-12-25: the first run on GitHub
+
+The run of `69ae48e`, the commit of this record, the same day: **5 minutes 10 seconds from the push to the last job's end, every job passed,** where the two runs before it took 20 minutes 38 seconds and 27 minutes 13 seconds. The nine jobs began within a second of each other.
+
+| Job | The job | Its commands | Tests |
+|---|---|---|---|
+| Python tests, part 1 of 4 | 4 min 7 s | 216 s, of which pytest 211 s | 1,959 passed, 1 skipped |
+| Python tests, part 2 of 4 | 4 min 20 s | 231 s, pytest 224 s | 2,047 passed |
+| Python tests, part 3 of 4 | 4 min 31 s | 247 s, pytest 239 s | 2,299 passed |
+| Python tests, part 4 of 4 | 5 min 6 s | 281 s, pytest 274 s | 2,538 passed, 8 skipped |
+| Quota engine's tests and their coverage | 1 min 11 s | 48 s, pytest 45 s | 97 passed, 97.88 % covered |
+| Static checks, web tests and builds | 3 min 57 s | `make lint` 104 s, `make test-web` 81 s, `make build` 30 s | 1,581 web tests |
+| End-to-end tests in a browser | 5 min 1 s | | |
+| Quickstart on Linux | 1 min 14 s | | |
+| Secret scan | 12 s | | |
+
+- **No test was lost.** The five Python jobs ran 8,940 tests and skipped 9, which is the 8,949 pytest collects. The nine are the ones the one job skipped before: eight that need a real Ollama server, and one that needs zsh.
+- **Each job ran its own part.** The four ran 1,960, 2,047, 2,299 and 2,546 tests, the very counts of parts 1 to 4 on the development machine: `strategy.job-index` and `strategy.job-total` say what they were taken to say.
+- **A job's set-up took 18 to 26 seconds,** its caches found in each of the six, and the run had no warning.
+- **The parts are a little uneven on a runner:** pytest took 211, 224, 239 and 274 s, where even would be 237. The table was recorded on a laptop.
+- **Four parts are enough:** the longest part and the end-to-end job ended five seconds apart, so a fifth part would not end the run sooner.
