@@ -406,3 +406,7 @@ Nothing of the decision changes. [ADR 0069](0069-the-chats-tool-that-reads-a-web
 - **It was slow that afternoon:** 13 of the 14 requests began their answer after 35 to 98 s, and one after 5 s. The first try at the first question had its second request refused as too busy, 503, which in the product fails the turn (decision 9).
 
 Left: four questions, one run each, and not through the page. A provider's refusal of a call of the chat's own tools was still never seen.
+
+### 2026-12-25: a request stopped before it wrote anything costs its prompt
+
+Under "Decision", at 9, "a request that wrote nothing and has no count is not counted" no longer holds for the request a turn was in when its reader stopped it, once its model was asked: that one costs its own guess at its prompt, by its own hold, and the requests before it are counted as they were. One that failed, or was stopped before a model was asked, is still not counted. Why: [ADR 0020](0020-usage-limits-on-turns.md), revision of 2026-12-24.

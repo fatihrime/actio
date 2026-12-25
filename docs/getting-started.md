@@ -691,7 +691,7 @@ Without it every visitor comes from that proxy's one address, and the limits per
 
 The proxy must itself write the visitor's address into the header `X-Forwarded-For`, in the place of whatever the visitor sent there. nginx does when it is told `proxy_set_header X-Forwarded-For $remote_addr;`. Behind one that only passes the header on, visitors choose the address they are counted under.
 
-With a CDN in front of that proxy, name the CDN's addresses too, `"private_ranges 198.51.100.0/24"`, and have the proxy append to the header the CDN wrote: in nginx, `$proxy_add_x_forwarded_for` in the place of `$remote_addr`.
+With a CDN in front of that proxy, name the CDN's addresses too, `"private_ranges 198.51.100.0/24"`, and have the proxy append to the header the CDN wrote: in nginx, `$proxy_add_x_forwarded_for` in the place of `$remote_addr`. Several ranges are one value, with spaces between them and quotes around it. Without the quotes `make up` reads the line all the same, but `make dev` reads `.env` through the shell, which takes the second range for a command, and stops. With a comma between two ranges, or a word that is no address, the proxy doesn't start, and the whole site is away: `docker compose logs caddy` names what it couldn't read.
 
 Check it after `make up`, by claiming a false address from another network than the server's:
 
@@ -780,6 +780,9 @@ Everyone behind one router shares an address. With Docker Desktop, every browser
 
 **"The server is taking in too much at once"**
 :   The API holds 24 MB of large requests at once, those over 32 KB, so that they can't take all its memory, and refused this one for now, with a 503. Send it again in a moment ([ADR 0023](adr/0023-answers-that-wait-their-turn.md), revision of 2026-12-24).
+
+**"Input holds too many values"**
+:   A request's body held more values than the API looks through: 1,000 on the chat's own routes, and 50,000 in a program's request under `/v1/`, where every object, list, string, number, boolean and `null` is one, at whatever level. It is refused for that alone, a 422, or a 400 under `/v1/`, whatever else it holds. Send less in one request ([ADR 0023](adr/0023-answers-that-wait-their-turn.md), revision of 2026-12-24).
 
 **"The server isn't answering right now"**
 :   The proxy is running, and the API behind it doesn't answer: it is starting, starting again or stopped. The page and a program get this as a 502, from the proxy. `docker compose ps` shows the API's state, and its log says more. Under `make dev` the API starts again after a change to its code, and answers a moment later.

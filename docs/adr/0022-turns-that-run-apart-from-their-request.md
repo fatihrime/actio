@@ -591,3 +591,7 @@ What no longer holds: under "what a dead process had written is kept", "The answ
 **Decided against:** keeping the id free from the start, by a row for the answer when the turn begins. It is a write for every turn, and an answer without words in every read, for what only somebody who takes the id on purpose meets.
 
 **What it leaves:** the page of whoever took the id holds the answer under the id it was told first, until it reads the conversation again. A question asked there until then is refused, since it names a message its conversation doesn't have. A turn given up on whose draft's id was taken still keeps no answer, and costs nothing.
+
+### 2026-12-25: a turn stopped before it wrote anything may cost its prompt
+
+In the revision of 2026-12-11, of what was seen with a file, "a turn stopped before it wrote anything costs nothing" was the rule of that day, and the 0 credits are what was seen then. Since 2026-12-24 such a turn costs the guess at its prompt once a model was asked, and nothing when it is stopped before that, as while it waits at a model's gate: the same click may now move the session's usage. Why: [ADR 0020](0020-usage-limits-on-turns.md), revision of 2026-12-24.

@@ -240,3 +240,7 @@ Unset `WHATSAPP_API_URL`: the client asks Meta, as before. In the code: `whatsap
 
 - Under "What it leaves", of what isn't taken, "a burst of messages answered as one": done by ADR 0085.
 - Under "Decision", of **Answering**, "a read receipt of the message being answered": of the newest of the messages answered as one, with which Meta's documentation says the earlier ones are marked read too, as read on 2026-12-18, not seen.
+
+### 2026-12-25: the number's new chats have the channels' own limit
+
+Under "Decision", "a new chat counted against the new guests' limit under the channel's name", and what "a new chat the new guests' limit refused" is told, name the limit of a visitor's address, `ACTIO_LIMIT_GUESTS_PER_ADDRESS`. Since this day a channel's new chats count against `ACTIO_LIMIT_GUESTS_PER_CHANNEL`, 30 an hour by default, the WhatsApp number's in a bucket of its own beside the Telegram bot's. What a new person past it is told is as it was. Why, and what an installation that had set the older limit for its number does: [ADR 0077](0077-a-telegram-chat-is-a-guest-whose-messages-are-fetched-by-the-apis-process.md), revision of 2026-12-25.

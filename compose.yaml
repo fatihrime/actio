@@ -1,6 +1,7 @@
 # The whole stack in containers, shaped like production: `make up` serves it at
 # http://localhost:8080. `make dev` adds compose.dev.yaml and runs only Postgres,
-# Valkey, SearXNG and Caddy here, with the API and the web app native.
+# Valkey, SearXNG and Caddy here, with the API and the web app native. A public
+# installation adds compose.demo.yaml, by a line in .env that Compose reads itself.
 # See docs/adr/0004-local-development-stack.md and 0005-container-images.md.
 #
 # Rules, checked by deploy/tests/test_compose_policy.py:

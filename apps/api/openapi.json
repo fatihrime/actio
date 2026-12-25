@@ -1177,7 +1177,7 @@
           "conversations"
         ],
         "summary": "Cancel Turn",
-        "description": "Stop a turn that is being written. What it had written is kept, and counted.\n\nAnswers once the turn is recorded, with the turn as it is then: `stopped`. A turn\nthat had ended already is left as it ended, and answered the same way. So is one\nthat this server can't stop, because the process that was writing it is gone: it\nsays `running` until it is given up on, a minute after it was last heard from.",
+        "description": "Stop a turn that is being written. What it had written is kept, and counted, with\nwhat its model was sent to read: that also when nothing was written yet, once the\nmodel was asked.\n\nAnswers once the turn is recorded, with the turn as it is then: `stopped`. A turn\nthat had ended already is left as it ended, and answered the same way. So is one\nthat this server can't stop, because the process that was writing it is gone: it\nsays `running` until it is given up on, a minute after it was last heard from.",
         "operationId": "cancel_turn",
         "parameters": [
           {

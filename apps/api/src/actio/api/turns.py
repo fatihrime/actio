@@ -426,7 +426,9 @@ async def follow_turn(
 async def cancel_turn(
     turn_id: uuid.UUID, conversation: OwnConversation, db: Database, runner: Runner, now: Now
 ) -> TurnOut:
-    """Stop a turn that is being written. What it had written is kept, and counted.
+    """Stop a turn that is being written. What it had written is kept, and counted, with
+    what its model was sent to read: that also when nothing was written yet, once the
+    model was asked.
 
     Answers once the turn is recorded, with the turn as it is then: `stopped`. A turn
     that had ended already is left as it ended, and answered the same way. So is one

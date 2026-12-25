@@ -586,7 +586,7 @@ The framework reads a request's body whole and parses it before any dependency r
 - two of them are parsed at once, and 64 of the smaller ones, each in the order they came, and the small never wait behind the large;
 - a request gives back what it holds once its body was found to be of the expected form, its response starts, or its call ends, and never holds it while an answer is written.
 
-**Why these numbers:** 92 MB at rest, 24 MB of bodies as they came, two of about 60 MB parsed, about 50 MB for the copy that is made while one is looked through, and 64 of about 0.8 MB stay under the container's 512 MB.
+**Why these numbers:** 92 MB at rest, 24 MB of bodies as they came, two of about 60 MB parsed, about 50 MB for the copy that is made while one is looked through, and 64 of about 0.8 MB stay under the container's 512 MB, at about 337 MB. That is the sum of bodies alone. It leaves out what else the process can hold at the same moment: two passwords being checked, 64 MiB each ([ADR 0010](0010-accounts-with-a-password.md)), and the text of one web page as it is made, up to 93 MB ([ADR 0069](0069-the-chats-tool-that-reads-a-web-page.md), revision of the same day). With all of them at their most at once the sum is past 512 MB; that was not tried.
 
 **A 422 lists the first 20 mistakes:** a body of 2 MB of unknown members made it list 206,000.
 
