@@ -1168,16 +1168,18 @@ def test_a_public_installations_services_are_all_started_again(demo: dict[str, A
     assert left_down == []
 
 
-GUESTS_LIMIT = "ACTIO_LIMIT_GUESTS_PER_ADDRESS"
+LOWERED = ["ACTIO_LIMIT_GUESTS_PER_ADDRESS", "ACTIO_LIMIT_SIGNUPS_PER_ADDRESS"]
+"""The limits a public installation lowers: whoever is at the first could sign up in the
+place of starting another guest, and an account has more credits than a guest."""
 
 
-def test_a_public_installations_stack_is_the_usual_one_but_for_its_policies_and_guests(
+def test_a_public_installations_stack_is_the_usual_one_but_for_its_policies_and_limits(
     stack: dict[str, Any], demo: dict[str, Any]
 ) -> None:
     """So every other rule above holds for it too. A job's policy is compared as well: it
     still runs once."""
 
-    def without_the_two(config: dict[str, Any]) -> dict[str, Any]:
+    def without_what_it_changes(config: dict[str, Any]) -> dict[str, Any]:
         services = {
             name: {key: value for key, value in svc.items() if key != "restart"}
             for name, svc in config["services"].items()
@@ -1185,27 +1187,28 @@ def test_a_public_installations_stack_is_the_usual_one_but_for_its_policies_and_
         }
         api = services["api"]
         environment = {
-            name: value for name, value in api["environment"].items() if name != GUESTS_LIMIT
+            name: value for name, value in api["environment"].items() if name not in LOWERED
         }
         services["api"] = api | {"environment": environment}
         return config | {"services": config["services"] | services}
 
-    assert without_the_two(demo) == without_the_two(stack)
+    assert without_what_it_changes(demo) == without_what_it_changes(stack)
 
 
-def test_a_public_installation_takes_fewer_guests_an_address_unless_told_otherwise() -> None:
+@pytest.mark.parametrize("name", LOWERED)
+def test_a_public_installation_lowers_a_limit_an_address_unless_told_otherwise(name: str) -> None:
     """compose.yaml alone passes on what `.env` says, and nothing otherwise: the API's own
-    default, for a classroom or one's own machine. See ADR 0020, revision of 2026-12-24."""
+    default, for a classroom or one's own machine. See ADR 0020, its last two revisions."""
 
     def limit(*files: str, given: Mapping[str, str] | None = None) -> str | None:
-        config = shell_config(*files, names=[GUESTS_LIMIT], given=given)
-        value: str | None = config["services"]["api"]["environment"][GUESTS_LIMIT]
+        config = shell_config(*files, names=[name], given=given)
+        value: str | None = config["services"]["api"]["environment"][name]
         return value
 
     demo = ("compose.yaml", "compose.demo.yaml")
 
     assert limit(*demo) == "3/day"
-    assert limit(*demo, given={GUESTS_LIMIT: "10/day"}) == "10/day"
+    assert limit(*demo, given={name: "10/day"}) == "10/day"
     assert limit("compose.yaml") is None
 
 

@@ -609,3 +609,9 @@ A turn whose model calls the chat's tools asks its model again after them, five 
 - a stopped question costs what it had its model read, so a short one costs little: some 27 credits of a guest's 25,000 a session at the default price. With the chat's tools it is some 188, for their descriptions. The limit on messages, 120 an hour, is reached before that, so one guest can still take a budget as small as Groq's free 100 requests a day, stopped or not;
 - the guess may charge for a prompt the model had not begun to read;
 - a channel's new chats count as one address, so with the overlay a Telegram bot takes 3 new people a day until `.env` says more.
+
+### 2026-12-25: fewer sign-ups an address in a public demo too
+
+`compose.demo.yaml` lowered the guests an address may start, and left it 10 sign-ups an hour, each an account with four times a guest's credits: whoever was at the first limit went on by the second. It now sets `ACTIO_LIMIT_SIGNUPS_PER_ADDRESS` to `3/day` as well, unless `.env` says another number. What is counted is a try, so one with an address that has an account already takes one of the three, and people behind one router share them. `compose.yaml` keeps the API's 10 an hour.
+
+A public demo with a Telegram bot has to raise the guests' limit in `.env`, and with it every visitor's, since the two are one setting: `docs/getting-started.md` says `30/day`.
