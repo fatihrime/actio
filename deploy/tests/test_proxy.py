@@ -24,11 +24,16 @@ body: a document's upload, 10 MB at its path alone, refused in the API's own wor
 it, which every other spelling of that path doesn't share (ADR 0055); 2 MB where the API
 takes long ones, and 32 KB everywhere else (ADR 0023, revision of 2026-12-24). And the
 address the API is told a client by, with and without another proxy in front (ADR 0011,
-revision of 2026-12-24)."""
+revision of 2026-12-24). And a request that is slow to arrive, which is cut off, where an
+answer that takes as long isn't, by a proxy whose time limits are short ones
+(`impatient`; ADR 0005, revision of 2026-12-24)."""
 
+import contextlib
 import http.client
 import json
 import re
+import socket
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from ipaddress import ip_address
@@ -104,6 +109,24 @@ TOO_LARGE_ON_THE_MESSAGES = (
 AWAY_ON_THE_MESSAGES = (
     b'{"type":"error","error":{"type":"api_error","message":"The server isn\'t answering right'
     b' now. Try again in a moment."}}'
+)
+LATE_ON_THE_GATEWAY = {
+    "error": {
+        "message": "This request took too long to arrive. Send it again.",
+        "type": "server_error",
+        "param": None,
+        "code": None,
+    }
+}
+LATE_ELSEWHERE = {
+    "type": "about:blank",
+    "title": "Gateway Timeout",
+    "status": 504,
+    "detail": "This request took too long to arrive. Send it again.",
+}
+LATE_ON_THE_MESSAGES = (
+    b'{"type":"error","error":{"type":"timeout_error","message":"This request took too long'
+    b' to arrive. Send it again."}}'
 )
 
 TO_THE_API = [
@@ -189,6 +212,12 @@ AWAY_IN: dict[str, tuple[str, Any]] = {
     "elsewhere": (PROBLEM, AWAY_ELSEWHERE),
 }
 """The proxy's own 502 on the API's routes, in each form, as `REFUSED_IN` has its 413."""
+LATE_IN: dict[str, tuple[str, Any]] = {
+    "messages": (JSON, LATE_ON_THE_MESSAGES),
+    "gateway": (JSON, LATE_ON_THE_GATEWAY),
+    "elsewhere": (PROBLEM, LATE_ELSEWHERE),
+}
+"""The proxy's own 504 on the API's routes, in each form, as `REFUSED_IN` has its 413."""
 
 TOO_LARGE_A_DOCUMENT = {
     "type": "about:blank",
@@ -223,6 +252,11 @@ READER = """\
 http://127.0.0.1:9000 {
 	bind 127.0.0.1
 	header Was-Told "{header.X-Forwarded-For}"
+	handle /api/lasting {
+		reverse_proxy 127.0.0.1:9001 {
+			flush_interval -1
+		}
+	}
 	@read expression `{http.request.body}.size() >= 0`
 	respond @read "read" 200
 }
@@ -230,8 +264,24 @@ http://127.0.0.1:9000 {
 """A server of the test's own, run in the proxy's container beside the proxy, that reads
 every body it is sent whole, by the placeholder of a request's body, and answers 200
 `read`: in the API's place, where a body sent in chunks has to be read for the proxy to
-count it. Its answer's `Was-Told` is the `X-Forwarded-For` the proxy sent it."""
+count it. Its answer's `Was-Told` is the `X-Forwarded-For` the proxy sent it. At
+`/api/lasting` it passes on the answer of `LASTING`."""
 READING = "127.0.0.1:9000"
+LASTING = r"""
+while read -r line && [ "${line%?}" ]; do
+	case $line in Content-Length:*) length=$(echo "${line#*: }" | tr -d '\r') ;; esac
+done
+head -c "${length:-0}" > /dev/null
+printf 'HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n'
+for n in 1 2 3 4 5; do printf 'data: %s\n\n' "$n"; sleep 0.5; done
+"""
+"""What answers one connection behind `READER`, a shell's script run by the image's own
+`nc`, since Caddy has no slow answer of its own: it reads a request to its end, and
+answers it with five events, one every half second, as a turn's stream goes on after its
+question was read."""
+SHORTER = {"read_header 10s": "read_header 1s", "read_body 2m": "read_body 1s"}
+"""The proxy's two time limits, as the Caddyfile writes them, and what a test waits for in
+the place of each. `test_compose_policy.py` holds the Caddyfile to its own."""
 
 
 @dataclass(frozen=True)
@@ -380,10 +430,11 @@ def read_through(address: str) -> None:
         raise ConnectionError(f"the reader isn't there yet: {answer.status}")
 
 
-def before_the_reader(throwaway_container: Any, trusted: str) -> Any:
-    """The proxy, its pinned image with the tree's Caddyfile, as `the_proxy` runs it, told
-    `trusted` as `ACTIO_TRUSTED_PROXIES`, and its server, `READER`, started beside it in
-    the same container: in `with`, which gives the proxy's address."""
+def before_the_reader(throwaway_container: Any, trusted: str, caddyfile: Path = CADDYFILE) -> Any:
+    """The proxy, its pinned image with the tree's Caddyfile, or the one at `caddyfile`, as
+    `the_proxy` runs it, told `trusted` as `ACTIO_TRUSTED_PROXIES`, and its server,
+    `READER`, with the one behind that, `LASTING`, started beside it in the same
+    container: in `with`, which gives the proxy's address."""
     return throwaway_container(
         "The proxy, before a server that reads",
         8080,
@@ -395,12 +446,15 @@ def before_the_reader(throwaway_container: Any, trusted: str) -> Any:
         f"ACTIO_TRUSTED_PROXIES={trusted}",
         "--env",
         f"READER={READER}",
+        "--env",
+        f"LASTING={LASTING}",
         "--volume",
-        f"{CADDYFILE}:/etc/caddy/Caddyfile:ro",
+        f"{caddyfile}:/etc/caddy/Caddyfile:ro",
         the_proxys_image(),
         "sh",
         "-c",
-        'printf "%s" "$READER" > /tmp/reader'
+        'printf "%s" "$READER" > /tmp/reader && printf "%s" "$LASTING" > /tmp/lasting'
+        " && { nc -lk -p 9001 -e sh /tmp/lasting & }"
         " && { caddy run --config /tmp/reader --adapter caddyfile & }"
         " && exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile",
         answers=read_through,
@@ -421,6 +475,20 @@ def behind_a_proxy(throwaway_container: Any) -> Iterator[str]:
     """The same, told to take the word of a proxy on this machine, `private_ranges`: which
     the tests are, asking it from outside its container."""
     with before_the_reader(throwaway_container, trusted="private_ranges") as address:
+        yield address
+
+
+@pytest.fixture(scope="module")
+def impatient(throwaway_container: Any, tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
+    """The address of the same proxy as `reading`, its Caddyfile the tree's but for its two
+    time limits, each a short one (`SHORTER`): nobody waits two minutes in a test."""
+    written = CADDYFILE.read_text()
+    for limit, shorter in SHORTER.items():
+        assert written.count(limit) == 1, f"the Caddyfile says {limit!r}, once"
+        written = written.replace(limit, shorter)
+    caddyfile = tmp_path_factory.mktemp("impatient") / "Caddyfile"
+    caddyfile.write_text(written)
+    with before_the_reader(throwaway_container, trusted="", caddyfile=caddyfile) as address:
         yield address
 
 
@@ -644,6 +712,131 @@ def test_the_same_requests_to_a_server_that_is_there_are_passed_on(
     answer = asked(there, method, path, SMALL if method == "POST" else None)
 
     assert (answer.status, answer.body) == (200, b"ok")
+
+
+# --- A request that is slow to arrive ---------------------------------------------------
+
+
+CUT_OFF_AT = list(dict.fromkeys([*TO_THE_API, *LONG, documents.PATH]))
+"""The paths the API is sent, the ones that take a long body among them, each once."""
+A_PAGE = "/chat"
+TIMES = 3
+"""How often each is asked, since what the proxy answers is one of two."""
+
+
+@pytest.fixture(scope="module")
+def cut_off(impatient: str) -> dict[str, list[Answer]]:
+    """What the impatient proxy answers a POST whose head says 100 bytes, of which ten
+    come and no more, at each of `CUT_OFF_AT` and at a page's path, `TIMES` times. All are
+    sent before the first answer is read, so that together they take the one second that a
+    request has."""
+    host, port = impatient.rsplit(":", 1)
+    unfinished = []
+    answers: dict[str, list[Answer]] = {}
+    try:
+        for path in [*CUT_OFF_AT, A_PAGE] * TIMES:
+            connection = http.client.HTTPConnection(host, int(port), timeout=PATIENCE_S)
+            unfinished.append((path, connection))
+            connection.putrequest("POST", path)
+            connection.putheader("Content-Length", "100")
+            connection.endheaders(b"a" * 10)
+        for path, connection in unfinished:
+            response = connection.getresponse()
+            answer = Answer(response.status, response.headers, response.read())
+            answers.setdefault(path, []).append(answer)
+    finally:
+        for _, connection in unfinished:
+            connection.close()
+    return answers
+
+
+@pytest.mark.parametrize("path", CUT_OFF_AT)
+def test_a_body_never_finished_is_the_proxys_504_in_the_form_the_api_gives_its_path(
+    cut_off: dict[str, list[Answer]], path: str
+) -> None:
+    """About one in four is a 499 without a word in its place, as if the client had gone:
+    the proxy's to choose (the Caddyfile, at its 504)."""
+    for answer in cut_off[path]:
+        if answer.status == 499:
+            assert answer.body == b""
+        else:
+            assert answer.status == 504
+            said_as(form_of(path), answer, LATE_IN[form_of(path)])
+
+
+@pytest.mark.parametrize("form", LATE_IN)
+def test_each_form_of_the_504_is_said_somewhere(
+    cut_off: dict[str, list[Answer]], form: str
+) -> None:
+    """So that the test above can't pass by the 499 alone, which fifteen requests or more
+    in one form all get less than once in a thousand million runs."""
+    statuses = [
+        each.status for path in CUT_OFF_AT if form_of(path) == form for each in cut_off[path]
+    ]
+
+    assert len(statuses) >= 15
+    assert 504 in statuses
+
+
+def test_a_body_never_finished_on_its_way_to_a_page_is_cut_off_without_a_word(
+    cut_off: dict[str, list[Answer]],
+) -> None:
+    """The forms are the API's routes' alone, as the 502's are: a page's path gets what the
+    proxy says by itself, either of the two."""
+    assert {answer.status for answer in cut_off[A_PAGE]} <= {499, 504}
+    assert {answer.body for answer in cut_off[A_PAGE]} == {b""}
+
+
+def test_a_body_that_drips_on_is_cut_off_all_the_same(impatient: str) -> None:
+    """The limit is on the whole of a request, and doesn't start again with each byte: a
+    body of which nothing more comes Caddy ends by itself after a minute, one that goes on
+    a byte at a time it never did."""
+    host, port = impatient.rsplit(":", 1)
+    began = time.monotonic()
+    with socket.create_connection((host, int(port)), timeout=PATIENCE_S) as connection:
+        connection.sendall(b"POST /api/x HTTP/1.1\r\nHost: actio\r\nContent-Length: 1000\r\n\r\n")
+        with contextlib.suppress(ConnectionError):  # the proxy closed it
+            while time.monotonic() - began < PATIENCE_S:
+                connection.sendall(b"a")
+                time.sleep(0.1)
+
+    assert time.monotonic() - began < PATIENCE_S
+
+
+def test_a_header_over_what_the_proxys_memory_counts_with_is_refused(impatient: str) -> None:
+    """Its container's memory is what its connections take at the most (`compose.yaml`),
+    each with as long a header as Caddy takes, by a default of its own: an upgrade that
+    takes longer ones has to be counted with."""
+    host, port = impatient.rsplit(":", 1)
+    connection = http.client.HTTPConnection(host, int(port), timeout=PATIENCE_S)
+    try:
+        connection.request("GET", "/api/x", headers={"X-Long": "a" * 40_000})
+        assert connection.getresponse().status == 431
+    finally:
+        connection.close()
+
+
+def test_a_header_never_finished_ends_its_connection(impatient: str) -> None:
+    """The proxy closes it: the connection is read to its end, with nothing more sent, and
+    one still open after `PATIENCE_S` fails the test."""
+    host, port = impatient.rsplit(":", 1)
+    with socket.create_connection((host, int(port)), timeout=PATIENCE_S) as connection:
+        connection.sendall(b"GET /api/x HTTP/1.1\r\nHost: actio")
+        while connection.recv(1024):
+            pass
+
+
+def test_an_answer_that_lasts_longer_than_a_request_may_take_to_arrive_comes_whole(
+    impatient: str,
+) -> None:
+    """The time limit is on what a client sends, and never on what it is answered: a turn's
+    stream goes on for as long as its answer is written."""
+    began = time.monotonic()
+    answer = asked(impatient, "POST", "/api/lasting", b"{}")
+
+    assert time.monotonic() - began > 2  # seconds: a request has one here (`SHORTER`)
+    assert answer.status == 200
+    assert answer.body == b"".join(b"data: %d\n\n" % n for n in range(1, 6))
 
 
 # --- The address the API is told a client by --------------------------------------------

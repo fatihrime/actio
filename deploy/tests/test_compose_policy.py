@@ -294,6 +294,7 @@ def test_a_client_cannot_choose_the_address_it_is_counted_under(stack: dict[str,
     assert caddy_directives(caddy_block(options, "servers {")) == [
         ["trusted_proxies", "static", "{$ACTIO_TRUSTED_PROXIES}"],
         ["trusted_proxies_strict"],
+        ["timeouts"],
     ]
     assert [said for said in caddy_directives(to_the_api) if said[0] == "header_up"] == [
         ["header_up", "X-Forwarded-For", "{client_ip}"]
@@ -786,29 +787,33 @@ def test_the_proxy_takes_a_document_as_large_as_the_api_does_at_the_uploads_path
     assert f"at most {MAX_BYTES // CADDY_SIZES['MB']} MB." in documents.TOO_LARGE
 
 
-def test_the_proxys_own_502_is_in_the_form_of_the_surface_on_the_apis_routes_alone() -> None:
+@pytest.mark.parametrize("status", [502, 504])
+def test_the_proxys_own_502_and_504_are_in_the_form_of_the_surface_on_the_apis_routes_alone(
+    status: int,
+) -> None:
     """When the API doesn't answer, nothing listening at its port, its container gone, or
-    a connection closed without a word, the proxy answers 502 itself. On the API's routes
-    it does so in the API's own forms, so that an SDK and the page have words to read: on
-    the gateway's paths OpenAI's error, and on its messages' paths Anthropic's, each with
-    `type` by the API's own table, by the matchers the refusal of a body too large goes
-    by (above), and on the other paths the API is sent a problem document, all three with
-    the same sentence. All are chosen inside `@api`, the matcher that sends the API its
-    routes, and nothing else is handled: so a page's path gets the 502 as before, with no
-    body, whatever its text. By `@gateway` alone, a path the web app is sent whose text
-    starts with `/v1/`, as `/v1/../chat` does, got OpenAI's error. And no header but the
-    body's type: an SDK tries a 502 twice more by itself, which is right while a server
-    restarts. What the proxy answers is `test_proxy.py`'s. See ADR 0034, revision of
-    2026-12-03, and ADR 0043."""
+    a connection closed without a word, the proxy answers 502 itself, and 504 when a
+    request's body takes too long to arrive. On the API's routes it does so in the API's
+    own forms, so that an SDK and the page have words to read: on the gateway's paths
+    OpenAI's error, and on its messages' paths Anthropic's, each with `type` by the API's
+    own table, by the matchers the refusal of a body too large goes by (above), and on the
+    other paths the API is sent a problem document, all three with the same sentence. All
+    are chosen inside `@api`, the matcher that sends the API its routes, and nothing else
+    is handled: so a page's path gets the status alone, with no body, whatever its text.
+    By `@gateway` alone, a path the web app is sent whose text starts with `/v1/`, as
+    `/v1/../chat` does, got OpenAI's error. And no header but the body's type: an SDK
+    tries either twice more by itself, which is right while a server restarts. What the
+    proxy answers is `test_proxy.py`'s. See ADR 0034, revision of 2026-12-03, ADR 0043,
+    and for the 504 ADR 0005, revision of 2026-12-24."""
     caddyfile = (ROOT / "deploy/caddy/Caddyfile").read_text()
     site = without_comments(caddy_block(caddyfile, ":8080 {"))
-    away = without_comments(caddy_block(caddyfile, "handle_errors 502 {"))
+    away = without_comments(caddy_block(caddyfile, f"handle_errors {status} {{"))
     to_the_api = caddy_handles(caddy_handles(away)["@api"])
     on_the_gateway = caddy_handles(to_the_api["@gateway"])
 
     def said(handled: str) -> tuple[list[list[str]], Any]:
         """A `handle`'s directives but its answer, and the body it answers with."""
-        [body] = re.findall(r"^\s*respond `(.+)` 502\s*$", handled, flags=re.MULTILINE)
+        [body] = re.findall(rf"^\s*respond `(.+)` {status}\s*$", handled, flags=re.MULTILINE)
         others = [words for words in caddy_directives(handled) if words[0] != "respond"]
         return others, json.loads(body)
 
@@ -837,12 +842,15 @@ def test_the_proxys_own_502_is_in_the_form_of_the_surface_on_the_apis_routes_alo
     assert others_headers == [["header", "Content-Type", problems.MEDIA_TYPE]]
     assert anthropics == {
         "type": "error",
-        "error": {"type": anthropic_format.error_type(502), "message": error["error"]["message"]},
+        "error": {
+            "type": anthropic_format.error_type(status),
+            "message": error["error"]["message"],
+        },
     }
     assert error == {
         "error": {
             "message": error["error"]["message"],
-            "type": openai_format.error_type(502),
+            "type": openai_format.error_type(status),
             "param": None,
             "code": None,
         }
@@ -850,10 +858,49 @@ def test_the_proxys_own_502_is_in_the_form_of_the_surface_on_the_apis_routes_alo
     assert set(problem) == {"type", "title", "status", "detail"}
     assert (problem["type"], problem["title"], problem["status"]) == (
         "about:blank",
-        HTTPStatus(502).phrase,
-        502,
+        HTTPStatus(status).phrase,
+        status,
     )
     assert problem["detail"] == error["error"]["message"]
+
+
+A_SLOW_LINE = 700_000
+"""Bits a second: the slowest line a document of the largest size has to come through."""
+
+
+def test_the_proxy_gives_a_request_two_minutes_to_arrive_and_a_document_fits_in_them() -> None:
+    """A client that never finishes a request holds a connection of the proxy's for as long
+    as the proxy lets it: 10 seconds for a header, and 2 minutes for all of a request.
+    A document of `MAX_BYTES`, the largest there is, arrives in that on `A_SLOW_LINE`. What
+    the proxy does at the end of each is `test_proxy.py`'s, which waits for shorter ones.
+    See ADR 0005, revision of 2026-12-24."""
+    caddyfile = without_comments((ROOT / "deploy/caddy/Caddyfile").read_text())
+    options = caddy_block(caddyfile, "{")  # the file's first block, the global options
+    limits = caddy_directives(caddy_block(caddy_block(options, "servers {"), "timeouts {"))
+    said = {name: caddy_duration(limit) for name, limit in limits}
+
+    assert said == {"read_header": timedelta(seconds=10), "read_body": timedelta(minutes=2)}
+    assert timedelta(seconds=MAX_BYTES * 8 / A_SLOW_LINE) < said["read_body"]
+
+
+A_REQUEST_COSTS = 430_000
+"""Bytes: the most one request that is passed on was seen to take of the proxy's container,
+one with nearly 500 header lines. It holds two open files, the client's connection and the
+one to the API; one of ordinary headers and a long body took 110,000."""
+
+
+def test_the_proxys_open_files_run_out_before_its_memory_does(stack: dict[str, Any]) -> None:
+    """Nothing in the proxy bounds how many connections it takes, and each takes memory: a
+    few thousand requests that are never finished had the kernel end it, and the whole site
+    with it. Its container's open files bound them: out of files, it takes no new
+    connection until one is closed. So that many requests have to fit in its memory, and a
+    change to either number is a change to the other. The soft limit is the hard one, which
+    Caddy would raise it to by itself. See ADR 0005, revision of 2026-12-24."""
+    caddy = stack["services"]["caddy"]
+    files = caddy["ulimits"]["nofile"]
+
+    assert isinstance(files, int), "one number, the soft limit and the hard one"
+    assert files // 2 * A_REQUEST_COSTS < int(caddy["mem_limit"])
 
 
 def test_the_proxy_compresses_the_apis_json_and_never_an_answers_stream() -> None:

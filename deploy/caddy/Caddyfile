@@ -1,15 +1,15 @@
 # Caddy is the stack's single entry point: http://localhost:8080 in development.
 # /api/* and /v1/* go to the API; every other path goes to the web app.
 #
-# The global options: no admin endpoint, no TLS, and which proxies' word is taken for a
-# client's address. Each start of the proxy says five warnings, and each is one of the
-# first two choices: "admin endpoint disabled", of `admin off`; and for each of the two
-# listeners, :8080 and 127.0.0.1:2020, "HTTP/2 skipped because it requires TLS" and
-# "HTTP/3 skipped because it requires TLS", of `auto_https off`. The four of HTTP would
-# go with the listeners kept to HTTP/1.1, by the servers' option `protocols h1`: that
-# isn't done, since it would keep an installation that puts TLS on this file to HTTP/1.1
-# by a line it didn't write, without a word. See docs/adr/0005-container-images.md,
-# revision of 2026-11-30.
+# The global options: no admin endpoint, no TLS, which proxies' word is taken for a
+# client's address, and how long a request may take to arrive. Each start of the proxy
+# says five warnings, and each is one of the first two choices: "admin endpoint
+# disabled", of `admin off`; and for each of the two listeners, :8080 and 127.0.0.1:2020,
+# "HTTP/2 skipped because it requires TLS" and "HTTP/3 skipped because it requires TLS",
+# of `auto_https off`. The four of HTTP would go with the listeners kept to HTTP/1.1, by
+# the servers' option `protocols h1`: that isn't done, since it would keep an
+# installation that puts TLS on this file to HTTP/1.1 by a line it didn't write, without
+# a word. See docs/adr/0005-container-images.md, revision of 2026-11-30.
 {
 	admin off
 	auto_https off
@@ -21,6 +21,16 @@
 		# docs/adr/0011-rate-limits-as-token-buckets-in-valkey.md, revision of 2026-12-24.
 		trusted_proxies static {$ACTIO_TRUSTED_PROXIES}
 		trusted_proxies_strict
+		# How long a request may take to arrive, its header and then all of it, so that
+		# whoever never finishes one doesn't hold a connection for good. Two minutes let a
+		# document of 10 MB come through a line of 0.7 Mbit/s. What a client is answered,
+		# as an answer's stream, may take as long as it takes. How many connections there
+		# are at once is bounded by the container's open files (compose.yaml). See
+		# docs/adr/0005-container-images.md, revision of 2026-12-24.
+		timeouts {
+			read_header 10s
+			read_body 2m
+		}
 	}
 }
 
@@ -181,10 +191,10 @@
 	# right while a server restarts.
 	# An error route is for the proxy's own errors: what the API answers, a 502 of its
 	# own among them, is passed on as it is, headers and all.
-	# 502 alone: the one status the proxy was seen to answer for a server that is away.
-	# Its reverse_proxy has no time limit of its own and no health check, from which a 504
-	# or a 503 of the proxy's own would come: whoever adds one gives its status its three
-	# forms here. deploy/tests/test_compose_policy.py holds the three forms, and
+	# 502 is the one status the proxy was seen to answer for a server that is away, one
+	# that can't be connected to in time among them. Its reverse_proxy has no health check,
+	# from which a 503 of the proxy's own would come: whoever adds one gives its status its
+	# three forms here. deploy/tests/test_compose_policy.py holds the three forms, and
 	# deploy/tests/test_proxy.py what the proxy answers. See
 	# docs/adr/0034-the-gateway-answers-in-openais-form.md, revision of 2026-12-03, and
 	# docs/adr/0043-the-gateway-answers-in-anthropics-form-on-its-messages-paths.md.
@@ -203,6 +213,31 @@
 			handle {
 				header Content-Type application/problem+json
 				respond `{"type":"about:blank","title":"Bad Gateway","status":502,"detail":"The server isn't answering right now. Try again in a moment."}` 502
+			}
+		}
+	}
+
+	# A request's body took too long to arrive: the time limit at the top of this file, or
+	# nothing more of it for a minute, Caddy's own. In the three forms of the 502, chosen
+	# as they are, and held by the same tests. About one time in four Caddy answers 499
+	# with no body in its place, past every error route: the read that fails also says to
+	# it that the client has gone. That is left so: what would catch it, `intercept`, is
+	# experimental in Caddy, and would stand in the way of every answer.
+	handle_errors 504 {
+		handle @api {
+			handle @gateway {
+				handle @messages {
+					header Content-Type application/json
+					respond `{"type":"error","error":{"type":"timeout_error","message":"This request took too long to arrive. Send it again."}}` 504
+				}
+				handle {
+					header Content-Type application/json
+					respond `{"error":{"message":"This request took too long to arrive. Send it again.","type":"server_error","param":null,"code":null}}` 504
+				}
+			}
+			handle {
+				header Content-Type application/problem+json
+				respond `{"type":"about:blank","title":"Gateway Timeout","status":504,"detail":"This request took too long to arrive. Send it again."}` 504
 			}
 		}
 	}

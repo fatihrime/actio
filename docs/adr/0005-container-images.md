@@ -116,3 +116,20 @@ The revision "a fourth image, the proxy with its config" runs the proxy as a non
 - **Five warnings stay, on purpose:** `admin endpoint disabled`, and for each of the two listeners, `:8080` and `127.0.0.1:2020`, `HTTP/2 skipped because it requires TLS` and `HTTP/3 skipped because it requires TLS`. Each says a choice of the config: `admin off`, and no TLS (`auto_https off`). The servers' option `protocols h1` in the global options took the four of HTTP away (tried). It isn't taken: an installation that puts TLS on this Caddyfile would be kept to HTTP/1.1 by a line it didn't write, without a word. A comment at the Caddyfile's global options says so.
 - **Why only now.** The lines were named at Phase 1's end as "two harmless errors", and never looked at. They were harmless: Caddy serves without its storage and its autosave. They are fixed in the backlog's first sweep, in which the maintainer asked for every thing named and left to be fixed.
 - **Tests:** in `deploy/tests/test_compose_policy.py`, the proxy's two folders in memory and its user's own: for each of `/config` and `/data`, one `tmpfs` entry, whose options state the `uid` and the `gid` of the service's `user`, and `mode=700`. The end-to-end stack's proxy is held to be this one already.
+
+### 2026-12-24: slow connections can't end the proxy
+
+Caddy bounds no number of connections. It ends a request of which nothing comes for a minute, but one that drips on had no limit at all, and its container had 128 MB.
+
+- Before: 3,500 connections from one machine, each a POST that says 1.9 MB and sends 20 kB of it, and the kernel killed the proxy within 6 s (`OOMKilled`, exit 137), and the whole site with it. More memory alone moves the point: with 6,000 connections 256 MB were gone, and with 9,000 512 MB.
+- After: 6,000 such connections at once took it to 175 MB, and 6,000 with 480 header lines each to 431 MB. It lived, others were answered again by themselves once the two minutes were over, and sooner after the first kind.
+
+**Three settings, which belong together:**
+
+- **2,048 open files for its container** (`ulimits`). Out of files, Caddy takes no new connection until one is closed, and dies of nothing; a request it had taken already, and can't pass on for want of a second file, may meet its 502. A request that is passed on holds two, so that is 1,024 of them at once.
+- **512 MB** (`mem_limit`), room for that many. One costs 110 kB with an ordinary header and a long body, and up to 430 kB with nearly 500 header lines, the most Caddy takes; a header over some 30 kB it refuses by itself, with a 431, which a test holds for the next version. With 4,096 files the ordinary ones took 231 MB, but those of 480 header lines had the proxy killed at 384 MB, and at 768 MB; with 2,048 and 512 MB it was at 433 MB at the most, whichever were sent.
+- **10 seconds for a header and 2 minutes for all of a request** (`timeouts`, in the Caddyfile), so that its files come back. In 2 minutes a document of 10 MB comes through a line of 0.7 Mbit/s. An answer may last as long as it takes. How long a connection is kept that nothing is asked on stays Caddy's own 5 minutes: a tunnel or a proxy in front keeps its own for a minute or two, and has to be the one that closes first.
+
+**A request that is cut off is answered 504 by the proxy itself,** in the three forms of its 502 ([ADR 0004](0004-local-development-stack.md), revision of 2026-12-03). Caddy says so only about three times in four: the read that fails also tells it that the client has gone, and when it hears that first it answers 499, with no body and past every error route. An `intercept` on the API's routes made that the 504 too, and was left out: Caddy calls it experimental, and every answer, a stream's included, would have gone through it for the words of a rare failure.
+
+**What is left:** whoever keeps opening more connections than that keeps everybody else out for as long as they do. A CDN or a tunnel in front takes that away.

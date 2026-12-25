@@ -83,7 +83,13 @@ services:
     ports:
       - "127.0.0.1:${ACTIO_HTTP_PORT:-8080}:8080"
     networks: [edge]
-    mem_limit: 128m
+    # Caddy bounds no number of connections, and each takes memory. Its open files do, two
+    # a request that is passed on: out of them, it takes no new connection until one is
+    # closed. The memory is what so many take at the most, of which an ordinary load needs
+    # a tenth, and the time limits in the Caddyfile end those that are never finished. The
+    # three belong together. See docs/adr/0005-container-images.md, revision of 2026-12-24.
+    ulimits: { nofile: 2048 }
+    mem_limit: 512m
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:2020"]
       interval: 5s
