@@ -707,6 +707,14 @@ The line names the address you asked from, the public one of your network. If it
 
 See [ADR 0011](adr/0011-rate-limits-as-token-buckets-in-valkey.md), revision of 2026-12-24.
 
+A public installation should also come back by itself, which a stack on your own machine doesn't. Add this line to `.env`, and run `make up` again:
+
+```sh
+COMPOSE_FILE=compose.yaml:compose.demo.yaml
+```
+
+Docker then starts every service again when it ends, killed for memory say, and after a reboot, if Docker itself starts with the machine. What you stop yourself stays stopped. After a mistake in a file of `config/`, `make up` fails, and Docker goes on starting the API until the file is right: `docker compose logs api` names the mistake. See [ADR 0024](adr/0024-background-jobs-in-a-queue-in-postgres.md), revision of 2026-12-24.
+
 New guests, sign-ups and password attempts are rate-limited, and so is what one account asks of the models, and the documents it uploads. A limit is written as a count per `second`, `minute`, `hour` or `day`: `30/hour` allows 30 at once, then one more every two minutes. These are the defaults:
 
 ```sh

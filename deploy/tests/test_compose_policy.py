@@ -6,7 +6,8 @@ ports, and the web search's, for the native processes, so it is held to the rule
 matters there: those ports listen on 127.0.0.1 only. compose.e2e.yaml, the overlay
 behind `make e2e`, adds a fake model as one more container: the stack it makes is held
 to every rule again, so what the end-to-end tests drive is locked down like what people
-run.
+run. compose.demo.yaml, the overlay of a public installation, changes the restart policies
+alone, so what it makes follows every other rule as compose.yaml does.
 """
 
 import fnmatch
@@ -1143,6 +1144,57 @@ def test_dev_overlay_publishes_ports_only_on_localhost() -> None:
     }
 
     assert host_ips == {"127.0.0.1"}
+
+
+# --- A public installation's stack: compose.yaml with compose.demo.yaml ---------------
+
+
+@pytest.fixture(scope="module")
+def demo() -> dict[str, Any]:
+    return resolved_config("compose.yaml", "compose.demo.yaml")
+
+
+def test_a_public_installations_services_are_all_started_again(demo: dict[str, Any]) -> None:
+    """Whatever ended them, and when Docker itself starts again, as after a reboot, but
+    not after somebody stopped them. A service added to compose.yaml is added to the
+    overlay too. See ADR 0024, revision of 2026-12-24."""
+    left_down = [
+        name
+        for name, svc in demo["services"].items()
+        if name not in ONE_SHOT_JOBS and svc.get("restart") != "unless-stopped"
+    ]
+
+    assert left_down == []
+
+
+def test_a_public_installations_stack_is_the_usual_one_but_for_its_restart_policies(
+    stack: dict[str, Any], demo: dict[str, Any]
+) -> None:
+    """So every other rule above holds for it too. A job's policy is compared as well: it
+    still runs once."""
+
+    def without_policies(config: dict[str, Any]) -> dict[str, Any]:
+        services = {
+            name: {key: value for key, value in svc.items() if key != "restart"}
+            for name, svc in config["services"].items()
+            if name not in ONE_SHOT_JOBS
+        }
+        return config | {"services": config["services"] | services}
+
+    assert without_policies(demo) == without_policies(stack)
+
+
+def test_the_line_in_env_example_makes_a_public_installations_stack(demo: dict[str, Any]) -> None:
+    """Compose reads `COMPOSE_FILE` itself where a command names no file, as `make up`
+    names none: one that did would leave the line without effect, and without a word."""
+    example = (ROOT / ".env.example").read_text()
+    [files] = re.findall(r"^# COMPOSE_FILE=(\S+)$", example, re.MULTILINE)
+
+    makefile = (ROOT / "Makefile").read_text()
+    [up] = re.findall(r"^up:.*\n((?:\t.*\n)+)", makefile, re.MULTILINE)
+
+    assert shell_config(names=[], given={"COMPOSE_FILE": files}) == demo
+    assert "docker compose up " in up
 
 
 # --- The stack the end-to-end tests drive: compose.yaml with compose.e2e.yaml ---------

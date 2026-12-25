@@ -114,6 +114,12 @@ repos:
         language: unsupported
         files: ^(compose(\.e2e)?\.yaml|\.env\.example)$
         pass_filenames: false
+      - id: compose-config-demo
+        name: docker compose config (a public installation's stack)
+        entry: env POSTGRES_PASSWORD=placeholder VALKEY_PASSWORD=placeholder docker compose --file compose.yaml --file compose.demo.yaml config --quiet
+        language: unsupported
+        files: ^(compose(\.demo)?\.yaml|\.env\.example)$
+        pass_filenames: false
 
   # The documentation site's pages. Its Markdown reader is stricter about lists than
   # GitHub's, so a list can look right there and wrong on the site: see the script.

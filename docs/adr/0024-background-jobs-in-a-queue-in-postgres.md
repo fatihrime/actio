@@ -681,3 +681,27 @@ The worker has a ninth job, `clear-away-documents` (`worker.CLEAR_AWAY`), the si
 - **What it needs:** the database alone, and the worker's clock, which it passes on as `now`.
 - **It is safe to repeat and to run beside itself,** as every handler has to be: what one run holds, another skips, and a document deleted is not found again.
 - **What the log gets:** Procrastinate's three lines for each run, 432 more a day, and the job's own line, with the count alone, only when it cleared some: `cleared away documents no conversation holds: 2`.
+
+### 2026-12-24: a public installation's stack comes back by itself
+
+"A stack that comes back after a reboot", under "Still not done" in the revision "the worker's container", is done, for an installation that asks for it.
+
+- Before: when any service but the worker ended, killed for memory say, it stayed down until somebody ran `make up`, and so did the whole stack after a reboot.
+- After, on a stack started with the line below: the main process of each of the seven services killed from outside, one after the other, and each was healthy again within 6 s. Docker stopped and started again, as at a reboot, and the API was ready 3.9 s after Docker began to start; Docker and every container killed at once, as when the power goes, and it was ready after 4.5 s. A service stopped by hand stayed stopped.
+
+**An overlay, `compose.demo.yaml`,** gives every service `restart: unless-stopped`, the worker too, and changes nothing else. `migrate` still runs once. `compose.yaml` keeps its one policy, the worker's: a stack on somebody's own machine shouldn't come back by itself. Not `always`, which would also bring back, when Docker starts again, what somebody had stopped.
+
+**One line in `.env` adds it,** `COMPOSE_FILE=compose.yaml:compose.demo.yaml`, which Compose reads itself, so no command changed. Files named on the command line win over it (tried on Compose 5.8.1): `make dev` and `make e2e` never take the overlay, and `make down`, which names its files too, takes the stack away all the same. The one-off container of `make knowledge` gets no policy.
+
+**After a reboot Docker starts the containers in no order,** without `depends_on`, and `migrate` not at all. None of them needs the order:
+
+- the API connects to Postgres and Valkey on first use, and `/api/readyz` says what is missing until then;
+- the worker waits 30 seconds for its database, then ends, and is started again;
+- the proxy looks its upstreams up at each request, and answers 502 while one is away;
+- the database is as the last `make up` migrated it, which is also what built the code that runs.
+
+**What is left:**
+
+- Docker starts again what ended, not what hangs. A container that is unhealthy is only said to be.
+- The files in `config/` are read from the working tree at each start. After `git pull` without `make up`, a start by itself reads the new files with the old code, and a member it doesn't know keeps the API from starting. With a mistake in the models file `make up` failed after 12 s, as it does without the overlay, and Docker went on starting the API, which came up by itself once the file was right.
+- Containers that `make up` made and never started, as after a migration that failed, aren't started by a reboot either.

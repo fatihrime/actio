@@ -137,7 +137,7 @@ The containers follow the same rules in both modes. Tests in `deploy/tests/` che
 - the data services sit only on the internal network;
 - the web search, SearXNG, is reached by the API alone, and reaches the web through a network of its own, which the end-to-end tests' stack makes internal;
 - every container runs as a non-root user, on a read-only filesystem, without Linux capabilities, with a memory limit and a health check;
-- only the worker is started again by Docker, and only when it failed.
+- only the worker is started again by Docker, and only when it failed. A public installation adds `compose.demo.yaml`, with which every service is, after a reboot too.
 
 ## Planned
 
@@ -157,7 +157,7 @@ The channels are next: the first of them, a Telegram bot that answers private te
 | `packages/fakellm` | A fake LLM server for tests, scripted by directives in the prompt, which embeds texts into vectors made of their words alone |
 | `packages/llm` | Model clients: a neutral chat format, adapters for Ollama and for OpenAI-compatible servers, Groq and the Gemini API among them, the walk down a chain of models that stand in for each other, the circuit breaker that says whether a model keeps failing, a guess at a text's tokens, texts turned into vectors by either adapter, and the `actio-llm` command |
 | `packages/quota` | The usage-limits engine: Lua scripts for Valkey, and the Python reference model they're tested against |
-| `compose.yaml`, `compose.dev.yaml` | The stack for `make up`, and the overlay for `make dev` |
+| `compose.yaml`, `compose.dev.yaml`, `compose.demo.yaml`, `compose.e2e.yaml` | The stack for `make up`, and the overlays for `make dev`, a public installation and `make e2e` |
 | `config/` | What an installation changes without touching code. Today: `models.toml`, the models on offer, and `plans.toml`, what they cost and how much each kind of account may use; and `examples/free-cloud/`, a pair of the two to copy, which offers Groq's and the Gemini API's models beside the shipped one |
 | `deploy/` | Caddy's configuration and the image it is built into, SearXNG's settings, and the tests for the containers' rules |
 | `docs/` | This site, including the decision records |

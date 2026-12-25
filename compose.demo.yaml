@@ -1,0 +1,33 @@
+# Overlay for a public installation, on top of compose.yaml: Docker starts every service
+# again when it ends, and when Docker itself starts, as after a reboot, unless somebody
+# stopped it. `make up` takes it by one line in .env, which Docker Compose reads itself:
+#
+#   COMPOSE_FILE=compose.yaml:compose.demo.yaml
+#
+# compose.yaml alone starts only the worker again: a stack on somebody's own machine
+# shouldn't come back by itself. `make dev` and `make e2e` name the files they start a stack
+# from, and this is none of them. `migrate` isn't here, since a job runs once: the database is as the last
+# `make up` migrated it. A service added to compose.yaml is added here too, or
+# deploy/tests/test_compose_policy.py fails. See
+# docs/adr/0024-background-jobs-in-a-queue-in-postgres.md, revision of 2026-12-24.
+services:
+  caddy:
+    restart: unless-stopped
+
+  web:
+    restart: unless-stopped
+
+  api:
+    restart: unless-stopped
+
+  worker:
+    restart: unless-stopped
+
+  postgres:
+    restart: unless-stopped
+
+  searxng:
+    restart: unless-stopped
+
+  valkey:
+    restart: unless-stopped
