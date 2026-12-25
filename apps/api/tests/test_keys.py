@@ -62,6 +62,28 @@ async def count(db: AsyncSession) -> int:
     return await db.scalar(select(func.count()).select_from(ApiKey)) or 0
 
 
+async def test_two_keys_made_at_once_are_counted_one_after_the_other(
+    db: AsyncSession, migrated: str
+) -> None:
+    """The second waits for the account's row, and finds the first's key once it has it:
+    by the rule here, whatever its caller holds."""
+    user_id = await an_account(db)
+    await db.commit()
+    engine = create_engine(migrated)
+    try:
+        async with create_session_factory(engine)() as other:
+            await made(db, user_id, at_most=1)
+            second = asyncio.create_task(made(other, user_id, at_most=1))
+            await asyncio.sleep(0.1)
+            assert not second.done()
+            await db.commit()
+            with pytest.raises(keys.TooManyKeysError):
+                async with asyncio.timeout(PATIENCE_S):
+                    await second
+    finally:
+        await engine.dispose()
+
+
 async def test_a_key_has_its_form_and_two_keys_differ(db: AsyncSession) -> None:
     user_id = await an_account(db)
 

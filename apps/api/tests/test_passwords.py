@@ -7,7 +7,7 @@ import argon2.profiles
 import pytest
 from argon2 import PasswordHasher
 
-from actio.identity.passwords import Passwords
+from actio.identity.passwords import Passwords, TooManyWaitingError
 
 pytestmark = pytest.mark.anyio
 
@@ -103,3 +103,35 @@ async def test_only_a_few_hashes_run_at_once() -> None:
 
     assert len(set(hashes)) == 12
     assert 1 <= hasher.most_at_once <= 2
+
+
+async def test_so_many_wait_for_a_place_and_one_more_is_refused_with_nothing_hashed() -> None:
+    """Thirty-two, checks and new hashes together. A place comes back from one that was
+    cut off while it waited, so that another may wait in its stead."""
+    hasher = recording()
+    passwords = Passwords(hasher)
+    hashed = hasher.hash(GOOD)
+
+    async with asyncio.timeout(5):  # a place that is lost would be waited for for ever
+        async with passwords._slots, passwords._slots:
+            waiting = [asyncio.create_task(passwords.verify(hashed, GOOD)) for _ in range(31)]
+            cut_off = asyncio.create_task(passwords.hash(GOOD))
+            await asyncio.sleep(0)  # each has come as far as its wait
+            for one_more in (passwords.verify(None, GOOD), passwords.hash(GOOD)):
+                with pytest.raises(TooManyWaitingError):
+                    await one_more
+            cut_off.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await cut_off
+            waiting.append(asyncio.create_task(passwords.verify(hashed, GOOD)))
+            await asyncio.sleep(0)
+            with pytest.raises(TooManyWaitingError):
+                await passwords.verify(hashed, GOOD)
+            checked_meanwhile = list(hasher.verified)
+        checked = await asyncio.gather(*waiting)
+        async with passwords._slots, passwords._slots:  # both places are free again
+            pass
+
+    assert checked_meanwhile == []
+    assert checked == [True] * 32
+    assert hasher.verified == [hashed] * 32

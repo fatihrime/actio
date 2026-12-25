@@ -107,3 +107,21 @@ An account can now make API keys ([ADR 0033](0033-api-keys-kept-as-their-hashes.
 ### 2026-12-03: making a key asks for the password
 
 "Making a key asks for no password", in the revision above, no longer holds: `POST /api/keys` takes the account's password, and each making is a password attempt, counted before the work with the logins and the changes of the password, right or wrong. Whoever holds only a session can no longer make a key to outlive it. See [ADR 0033](0033-api-keys-kept-as-their-hashes.md)'s revision "making a key asks for the account's password, and the password's attempts pace it".
+
+### 2026-12-24: a password is checked with no database connection held
+
+Two passwords are checked at once, and the others wait. A login, a change of the password and the making of an API key waited inside the transaction that had read the account, each with one of the pool's ten connections, which are every request's.
+
+- Before: 30 logins at once, as many as one network address may send, each with a wrong password, took 3.1 s, and a guest's request for their conversations, 10 to 25 ms when it is quiet, waited up to 2.2 s meanwhile.
+- After: the same 30 took as long, and that request waited at most 0.15 s.
+
+**The account is read twice now.** The first read ends before the password is checked, and a new hash is made before the second, which holds the account's row until the login, the change or the key is written. It goes on only if the hash is still the one that was checked. If it is another one, the password is checked against that too, once: two logins at once may both replace a hash made with weaker parameters.
+
+**So "Changing the password logs every other browser out" holds for a login under way too.** Nothing held the account between the check and the new session, and a login with the old password that overlapped the change kept its session. Now whichever is second sees the other: the login is a wrong password, or its session ends with the others.
+
+**At most 32 wait** (`WAITING_AT_MOST` in `actio.identity.passwords`), sign-ups among them. One more is answered 503 with `Retry-After: 1`, "Too many people are logging in right now. Try again in a moment.", with nothing hashed. An unknown address waits and is refused as any other.
+
+**What is left:**
+
+- a password still waits for those before it, whoever sent them: with 32 waiting, about as long as the 30 logins above took;
+- an attempt refused with that 503 was counted already, since the limits are asked first.

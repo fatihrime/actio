@@ -40,13 +40,13 @@ from actio.api.dependencies import (
     no_keys_on,
 )
 from actio.api.described import Described
-from actio.api.identity import TOO_MANY
+from actio.api.identity import TOO_MANY_PASSWORDS, too_many_waiting
 from actio.api.problems import Problem
 from actio.api.rate_limits import Limits
 from actio.api.usage import PlanOut
 from actio.identity import accounts, keys
 from actio.identity.models import ApiKey
-from actio.identity.passwords import MAX_LENGTH
+from actio.identity.passwords import MAX_LENGTH, TooManyWaitingError
 
 router = APIRouter(tags=["keys"])
 
@@ -209,7 +209,7 @@ class MakeKey(Body):
             " none; or the password is wrong, and `errors` names `body.password`."
         },
         409: {"description": "You have as many API keys as your plan allows, or more."},
-        **TOO_MANY,
+        **TOO_MANY_PASSWORDS,
     },
 )
 async def make_key(
@@ -243,9 +243,13 @@ async def make_key(
     # Counted before the work, right or wrong, as a login is; refused, it is never
     # checked (ADR 0033, revision of 2026-12-03).
     await limits.make_key(principal.email)
-    if not await accounts.has_password(
-        db, passwords, user_id=principal.user_id, password=body.password
-    ):
+    try:
+        right = await accounts.has_password(
+            db, passwords, user_id=principal.user_id, password=body.password
+        )
+    except TooManyWaitingError:
+        raise too_many_waiting() from None
+    if not right:
         raise Problem(
             403,
             WRONG_PASSWORD,

@@ -162,7 +162,7 @@
             }
           },
           "503": {
-            "description": "Attempts can't be counted right now, so this one is refused.",
+            "description": "Attempts can't be counted right now, or too many passwords wait to be checked, and `Retry-After` says when to try again. This one is refused.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -234,7 +234,7 @@
             }
           },
           "503": {
-            "description": "Attempts can't be counted right now, so this one is refused.",
+            "description": "Attempts can't be counted right now, or too many passwords wait to be checked, and `Retry-After` says when to try again. This one is refused.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -332,7 +332,7 @@
             }
           },
           "503": {
-            "description": "Attempts can't be counted right now, so this one is refused.",
+            "description": "Attempts can't be counted right now, or too many passwords wait to be checked, and `Retry-After` says when to try again. This one is refused.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -511,7 +511,7 @@
             }
           },
           "503": {
-            "description": "Attempts can't be counted right now, so this one is refused.",
+            "description": "Attempts can't be counted right now, or too many passwords wait to be checked, and `Retry-After` says when to try again. This one is refused.",
             "content": {
               "application/problem+json": {
                 "schema": {

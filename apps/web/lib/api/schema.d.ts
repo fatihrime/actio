@@ -5309,7 +5309,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Attempts can't be counted right now, so this one is refused. */
+            /** @description Attempts can't be counted right now, or too many passwords wait to be checked, and `Retry-After` says when to try again. This one is refused. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -5369,7 +5369,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Attempts can't be counted right now, so this one is refused. */
+            /** @description Attempts can't be counted right now, or too many passwords wait to be checked, and `Retry-After` says when to try again. This one is refused. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -5463,7 +5463,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Attempts can't be counted right now, so this one is refused. */
+            /** @description Attempts can't be counted right now, or too many passwords wait to be checked, and `Retry-After` says when to try again. This one is refused. */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -5626,7 +5626,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Attempts can't be counted right now, so this one is refused. */
+            /** @description Attempts can't be counted right now, or too many passwords wait to be checked, and `Retry-After` says when to try again. This one is refused. */
             503: {
                 headers: {
                     [name: string]: unknown;

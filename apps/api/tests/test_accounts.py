@@ -1,14 +1,17 @@
 """Lasting accounts below the API, against a real Postgres."""
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 
 import argon2.profiles
 import pytest
+from apps.api.tests.test_keys_api import PATIENCE_S, until_waiting_for_a_lock
 from argon2 import PasswordHasher
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from actio.core.database import create_engine, create_session_factory
 from actio.core.ids import new_id
 from actio.identity import accounts, sessions
 from actio.identity.accounts import (
@@ -18,7 +21,7 @@ from actio.identity.accounts import (
     WrongPasswordError,
 )
 from actio.identity.models import BrowserSession, User
-from actio.identity.passwords import Passwords
+from actio.identity.passwords import Passwords, TooManyWaitingError
 from actio.identity.sessions import ACCOUNT_IDLE_LIFETIME
 
 pytestmark = pytest.mark.anyio
@@ -168,6 +171,37 @@ async def test_logging_in_upgrades_a_hash_made_with_old_parameters(
     assert await stronger.verify(user.password_hash, PASSWORD)
 
 
+async def test_a_new_hash_nobody_has_a_place_for_waits_for_the_next_login_and_a_new_password_doesnt(
+    db: AsyncSession, passwords: Passwords
+) -> None:
+    """A right password logs in with the hash it has. A new password has no other hash:
+    the change is refused, and the old one stays."""
+
+    class NoPlaceToHash(Passwords):
+        async def hash(self, password: str) -> str:  # noqa: ARG002 - its signature
+            raise TooManyWaitingError
+
+    _, principal = await sign_up(db, passwords)
+    await db.commit()
+    user = await db.get(User, principal.user_id)
+    assert user is not None
+    old_hash = user.password_hash
+    full = NoPlaceToHash(PasswordHasher(time_cost=2, memory_cost=16, parallelism=1))
+
+    assert await accounts.log_in(db, full, email=EMAIL, password=PASSWORD, now=NOON)
+    with pytest.raises(TooManyWaitingError):
+        await accounts.change_password(
+            db,
+            full,
+            user_id=principal.user_id,
+            current_password=PASSWORD,
+            new_password="another long password",
+            now=NOON,
+        )
+
+    assert user.password_hash == old_hash
+
+
 async def test_changing_the_password_logs_every_other_browser_out(
     db: AsyncSession, passwords: Passwords
 ) -> None:
@@ -191,6 +225,51 @@ async def test_changing_the_password_logs_every_other_browser_out(
     assert await accounts.log_in(
         db, passwords, email=EMAIL, password="a brand new long password", now=NOON
     )
+
+
+async def test_a_change_of_the_password_waits_for_a_login_and_ends_its_session(
+    db: AsyncSession, passwords: Passwords, migrated: str
+) -> None:
+    """Whichever is second sees the other: a login whose password was right a moment ago
+    and that isn't committed yet has its session ended with the others."""
+    _, principal = await sign_up(db, passwords)
+    await db.commit()
+    engine = create_engine(migrated)
+    open_session = create_session_factory(engine)
+    try:
+        async with open_session() as theirs, open_session() as watching:
+            logged_in = await accounts.log_in(
+                db, passwords, email=EMAIL, password=PASSWORD, now=NOON
+            )
+            changing = asyncio.create_task(
+                accounts.change_password(
+                    theirs,
+                    passwords,
+                    user_id=principal.user_id,
+                    current_password=PASSWORD,
+                    new_password="a brand new long password",
+                    now=NOON,
+                )
+            )
+            try:
+                await until_waiting_for_a_lock(watching, 1)
+                # What only points at the account, as a new conversation does, doesn't wait.
+                async with asyncio.timeout(PATIENCE_S):
+                    await watching.execute(
+                        select(User.id).with_for_update(read=True, key_share=True)
+                    )
+                await watching.rollback()
+            finally:
+                await db.commit()  # whatever happened: the row is let go
+            new_token, changed = await asyncio.wait_for(changing, PATIENCE_S)
+            await theirs.commit()
+    finally:
+        await engine.dispose()
+
+    assert logged_in is not None
+    assert await sessions.authenticate(db, logged_in[0], now=NOON) is None
+    assert await sessions.authenticate(db, new_token, now=NOON) == changed
+    assert await db.scalar(select(func.count()).select_from(BrowserSession)) == 1
 
 
 async def test_the_password_changes_only_for_who_knows_the_current_one(

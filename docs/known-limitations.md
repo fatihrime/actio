@@ -438,6 +438,7 @@ The page is long. These are the items to know before relying on Actio for someth
 - **Tries of API keys that don't work aren't counted.** A request with a text of a key's form that no key has is refused after a hash and one indexed read, as often as it is sent, from any address ([ADR 0033](adr/0033-api-keys-kept-as-their-hashes.md), revision "making a key asks for the account's password, and the password's attempts pace it").
 - **Revoking a key asks for no password.** Whoever holds a session of an account can revoke its keys, which stops the programs that use them, and list them by their prefixes (ADR 0033, revision "making a key asks for the account's password, and the password's attempts pace it").
 - **Making keys, logging in and changing the password share one allowance.** `ACTIO_LIMIT_LOGINS_PER_EMAIL`, ten an hour by default, counts all three for an account: an owner who makes many keys at once has fewer logins left for the hour, and whoever holds a session can spend them with wrong passwords at the key's form (ADR 0033, revision "making a key asks for the account's password, and the password's attempts pace it").
+- **Many logins at once make the others wait, or be refused for a moment.** Two passwords are checked at once in the whole installation, and 32 may wait: two network addresses that send their 30 logins each at once keep everybody else's login out for a few seconds, with a 503 that says to try again ([ADR 0010](adr/0010-accounts-with-a-password.md), revision of 2026-12-24).
 
 ### The proxy
 

@@ -39,7 +39,7 @@ from actio.chat import conversations
 from actio.core.resources import Resources
 from actio.core.text import MARK
 from actio.identity import accounts, sessions
-from actio.identity.passwords import MAX_LENGTH, MIN_LENGTH
+from actio.identity.passwords import MAX_LENGTH, MIN_LENGTH, TooManyWaitingError
 from actio.identity.sessions import Principal
 from actio.knowledge import documents
 
@@ -50,6 +50,25 @@ TOO_MANY: dict[int | str, dict[str, Any]] = {
     429: {"description": "Too many attempts. `Retry-After` says how long to wait."},
     503: {"description": "Attempts can't be counted right now, so this one is refused."},
 }
+
+TOO_MANY_PASSWORDS: dict[int | str, dict[str, Any]] = {
+    **TOO_MANY,
+    503: {
+        "description": "Attempts can't be counted right now, or too many passwords wait to be"
+        " checked, and `Retry-After` says when to try again. This one is refused."
+    },
+}
+"""`TOO_MANY`, for a route that checks a password or hashes a new one."""
+
+
+def too_many_waiting() -> Problem:
+    """Why a password isn't checked or hashed for now (`TooManyWaitingError`): so many
+    wait already. The attempt was counted, as any other."""
+    return Problem(
+        503,
+        "Too many people are logging in right now. Try again in a moment.",
+        headers={"Retry-After": "1"},
+    )
 
 
 class Me(Described):
@@ -142,7 +161,7 @@ async def _delete_expired(resources: Resources, now: datetime) -> None:
     status_code=201,
     responses={
         409: {"description": "The email address has an account, or you are logged in to one."},
-        **TOO_MANY,
+        **TOO_MANY_PASSWORDS,
     },
 )
 async def sign_up(
@@ -170,6 +189,8 @@ async def sign_up(
         raise Problem(409, "An account with this email address already exists.") from None
     except accounts.NotAGuestError:
         raise Problem(409, "You already have an account. Log out to create another.") from None
+    except TooManyWaitingError:
+        raise too_many_waiting() from None
     await db.commit()
     set_session_cookie(response, settings, token, principal, now=now)
     return Me.of(principal)
@@ -177,7 +198,7 @@ async def sign_up(
 
 @router.post(
     "/api/session",
-    responses={401: {"description": "Wrong email address or password."}, **TOO_MANY},
+    responses={401: {"description": "Wrong email address or password."}, **TOO_MANY_PASSWORDS},
 )
 async def log_in(
     body: LogIn,
@@ -200,9 +221,12 @@ async def log_in(
     at all: the right password gets a 429 too.
     """
     await limits.log_in(body.email)
-    started = await accounts.log_in(
-        db, passwords, email=body.email, password=body.password, now=now
-    )
+    try:
+        started = await accounts.log_in(
+            db, passwords, email=body.email, password=body.password, now=now
+        )
+    except TooManyWaitingError:
+        raise too_many_waiting() from None
     if started is None:
         raise Problem(401, "Wrong email address or password.")
     token, principal = started
@@ -226,7 +250,7 @@ async def log_in(
         **NO_SESSION,
         403: {"description": "The current password is wrong."},
         409: {"description": "A guest has no password to change."},
-        **TOO_MANY,
+        **TOO_MANY_PASSWORDS,
     },
 )
 async def change_password(
@@ -258,6 +282,8 @@ async def change_password(
         )
     except accounts.WrongPasswordError:
         raise Problem(403, "The current password is wrong.") from None
+    except TooManyWaitingError:
+        raise too_many_waiting() from None
     await db.commit()
     set_session_cookie(response, settings, token, principal, now=now)
 

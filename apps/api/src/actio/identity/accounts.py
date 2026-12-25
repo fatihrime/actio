@@ -4,20 +4,22 @@ changing the password, and the plan an account is on of its own.
 There is no email sending here, so no "confirm your address" and no "forgot my
 password" link: whoever knows the password owns the account.
 
-Like `sessions`, these functions never commit, and take the time as `now`.
+Like `sessions`, these functions never commit, but to end a read that wrote nothing
+before a password is checked (`_held_with_password`), and take the time as `now`.
 """
 
 import uuid
+from collections.abc import Callable
 from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from actio.core.ids import new_id
 from actio.identity import sessions
 from actio.identity.models import User
-from actio.identity.passwords import Passwords
+from actio.identity.passwords import Passwords, TooManyWaitingError
 from actio.identity.sessions import Principal
 
 _UNIQUE_VIOLATION = "23505"  # Postgres's code for "this value is already taken"
@@ -88,12 +90,16 @@ async def log_in(
 
     An unknown address and a wrong password give the same answer, after the same work.
     """
-    user = await db.scalar(select(User).where(User.email == normalize_email(email)))
-    known_hash = user.password_hash if user is not None else None
-    if not await passwords.verify(known_hash, password) or user is None or known_hash is None:
+    user = await _held_with_password(
+        db,
+        passwords,
+        User.email == normalize_email(email),
+        password,
+        # The same password, hashed with today's parameters.
+        replaced_by=lambda known_hash: password if passwords.needs_rehash(known_hash) else None,
+    )
+    if user is None:
         return None
-    if passwords.needs_rehash(known_hash):
-        user.password_hash = await passwords.hash(password)
     return await sessions.start_session(db, user, now=now)
 
 
@@ -105,10 +111,9 @@ async def has_password(
 
     An account that is gone, and a guest, which has no password, are told no after the
     same work. Nothing is written: a hash made with weaker parameters is replaced when
-    its owner logs in (`log_in`), not here."""
-    user = await db.get(User, user_id)
-    known_hash = user.password_hash if user is not None else None
-    return await passwords.verify(known_hash, password)
+    its owner logs in (`log_in`), not here. After a yes the account's row is held until
+    the transaction ends, so that the password is still the account's by then."""
+    return await _held_with_password(db, passwords, User.id == user_id, password) is not None
 
 
 async def change_password(
@@ -123,16 +128,72 @@ async def change_password(
     """Replace an account's password. Returns a new session's token.
 
     Every other session ends too: if the old password had leaked, whoever used it is
-    logged out by the change.
+    logged out by the change, a login that is under way among them.
     """
-    user = await db.get(User, user_id)
-    known_hash = user.password_hash if user is not None else None
-    if not await passwords.verify(known_hash, current_password) or user is None:
+    user = await _held_with_password(
+        db,
+        passwords,
+        User.id == user_id,
+        current_password,
+        replaced_by=lambda _: new_password,
+    )
+    if user is None:
         raise WrongPasswordError
-    user.password_hash = await passwords.hash(new_password)
     await db.flush()
     await sessions.end_all_sessions(db, user.id)
     return await sessions.start_session(db, user, now=now)
+
+
+async def _held_with_password(
+    db: AsyncSession,
+    passwords: Passwords,
+    whose: ColumnElement[bool],
+    password: str,
+    *,
+    replaced_by: Callable[[str], str | None] = lambda _: None,
+) -> User | None:
+    """The account that `whose` finds, its row held until the transaction ends, if
+    `password` is its password, or `None`, after the same work whether there is such an
+    account or not. `replaced_by` is given the hash that matched, and says which password
+    is kept in its place, if any: that one's hash is the row's then, not flushed yet.
+
+    A password waits for the ones before it and takes long by itself, so none is checked
+    or hashed with a database connection held: the read that comes before is ended by a
+    commit, and wrote nothing. The account may change meanwhile, so it is read again and
+    held, `FOR NO KEY UPDATE`, as a change of its hash holds it: a login, a change of the
+    password and the making of a key each see what the one before them did, and nothing
+    that only points at the account waits for it. It is the first row the transaction holds, so
+    that no two of them wait for each other. A hash that is another one by then is
+    checked too, once: a login may have replaced it, for the same password."""
+    known_hash = await db.scalar(select(User.password_hash).where(whose))
+    for _ in range(2):
+        await db.commit()
+        if not await passwords.verify(known_hash, password) or known_hash is None:
+            return None
+        kept = replaced_by(known_hash)
+        new_hash = None
+        if kept is not None:
+            try:
+                new_hash = await passwords.hash(kept)
+            except TooManyWaitingError:
+                if kept != password:
+                    raise
+                # The same password under another hash: its next login makes it.
+        user = await db.scalar(
+            select(User)
+            .where(whose)
+            .with_for_update(key_share=True)
+            # Not as the session has it from the request's cookie.
+            .execution_options(populate_existing=True)
+        )
+        if user is None:
+            return None
+        if user.password_hash == known_hash:
+            if new_hash is not None:
+                user.password_hash = new_hash
+            return user
+        known_hash = user.password_hash
+    return None
 
 
 async def own_plan(db: AsyncSession, *, email: str) -> str | None:

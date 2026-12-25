@@ -786,6 +786,9 @@ Everyone behind one router shares an address. With Docker Desktop, every browser
 **Logging in answers 503, "This can't be done right now"**
 :   The API can't reach Valkey, so it can't count attempts, and refuses them instead of letting them through uncounted. `/api/readyz` and `docker compose ps` show what is down. People who are already logged in are not affected.
 
+**"Too many people are logging in right now"**
+:   The API checks two passwords at once, each of which takes 64 MB, and lets 32 more wait their turn. One more, at a login, a sign-up, a change of the password or the making of an API key, is refused for now, with a 503. Try again in a moment. The attempt was counted, as any other ([ADR 0010](adr/0010-accounts-with-a-password.md), revision of 2026-12-24).
+
 **Postgres rejects its password after you recreated `.env`**
 :   Postgres keeps the password it was first started with. Delete the local data with `docker compose down --volumes`, then start again.
 
