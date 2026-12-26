@@ -138,3 +138,17 @@ The run of `69ae48e`, the commit of this record, the same day: **5 minutes 10 se
 - **A job's set-up took 18 to 26 seconds,** its caches found in each of the six, and the run had no warning.
 - **The parts are a little uneven on a runner:** pytest took 211, 224, 239 and 274 s, where even would be 237. The table was recorded on a laptop.
 - **Four parts are enough:** the longest part and the end-to-end job ended five seconds apart, so a fifth part would not end the run sooner.
+
+### 2026-12-26: the property tests are random on a runner too
+
+What no longer holds: under "Decision", "Not changed here: on a runner, where `CI` is set, the three profiles run the same examples at every run, the nightly's too".
+
+Where the environment has `CI`, with any value, an empty one too, or `GITHUB_ACTIONS` as `true`, Hypothesis (6.170.15) puts a profile of its own in force as it is imported, with `derandomize=True`, no deadline and no database of the examples that failed, and a profile registered after that takes from it whatever it doesn't say itself. The repository's three said nothing of it. Printed on 2026-12-26 on the development machine: random and with a database without those variables, and `derandomize=True` for each of the three with either of them. Its examples then come from the test itself, so of a test that nobody changed every push tried the 200 the push before it had tried, and the nightly's 5,000 of the usage-limits engine were the same every night: on the same code, a night's run could find nothing that the night before hadn't.
+
+**Decided:** the three profiles in the root `conftest.py` are registered with `derandomize=False`. Nothing else of them changes. Where those variables are set they still have no deadline and no database: a runner starts empty, so one would hold nothing, and `ci` and `nightly` print with a failure the line that runs it again (`print_blob`).
+
+**Held by** a test in `scripts/tests/test_test_parts.py`: a process of its own, with both variables set, imports the root `conftest.py` and says of each of the three whether it is random. So a profile that loses the word fails on a laptop too, where it would be random all the same.
+
+**What it costs:** a push's run, or a night's, can fail on an example that no run before it tried, also when nothing of the change is about it, and running the job again may well pass. That is what the examples are for. The failure's own output has the line that brings it back, `@reproduce_failure(…)`, put above the test.
+
+**Why only now:** the profiles were the quota engine's alone until 2026-12-25, and that Hypothesis has a profile of its own on a runner was read that day, when they moved to the root `conftest.py`.

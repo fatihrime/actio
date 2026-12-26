@@ -41,9 +41,11 @@ from valkey.exceptions import TimeoutError as ValkeyTimeoutError
 COMPOSE = Path(__file__).resolve().parent / "compose.yaml"
 TEST_SECONDS = Path(__file__).resolve().parent / "scripts" / "test_seconds.json"
 
-settings.register_profile("dev", max_examples=100)
-settings.register_profile("ci", max_examples=200, print_blob=True)
-settings.register_profile("nightly", max_examples=5_000, print_blob=True)
+# Random on a runner too, said of each: where `CI` is set, a profile takes what it doesn't
+# say from Hypothesis's own for CI, which tries the same examples at every run.
+settings.register_profile("dev", max_examples=100, derandomize=False)
+settings.register_profile("ci", max_examples=200, print_blob=True, derandomize=False)
+settings.register_profile("nightly", max_examples=5_000, print_blob=True, derandomize=False)
 settings.load_profile(os.environ.get("HYPOTHESIS_PROFILE", "dev"))
 
 

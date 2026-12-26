@@ -6,7 +6,7 @@ Five things hold that, each tested here:
   repository, to the files pytest itself finds, and run on a tree made up under the
   test's own folder;
 - the profiles of Hypothesis in the root conftest.py, which a part's property tests run
-  by: read in the very run this file is in;
+  by: read in the very run this file is in, and in a process with a runner's variables;
 - the recorder there too, which writes the seconds the files are dealt by: pytest is run
   on such a tree, with that conftest.py at its root;
 - the Makefile's targets, run with stand-ins for `uv` and `pnpm` first on the PATH, which
@@ -117,6 +117,30 @@ def test_a_part_runs_its_property_tests_by_the_repositorys_profiles() -> None:
     assert examples == {"dev": 100, "ci": 200, "nightly": 5_000}
     assert in_force == os.environ.get("HYPOTHESIS_PROFILE", "dev")
     assert settings().max_examples == examples[in_force]
+
+
+# Imports the root conftest.py, as pytest does, and says which of its profiles are random.
+WHICH_ARE_RANDOM = """\
+import json
+
+import conftest
+from hypothesis import settings
+
+profiles = ("dev", "ci", "nightly")
+print(json.dumps({name: not settings.get_profile(name).derandomize for name in profiles}))
+"""
+
+
+def test_the_profiles_are_random_on_a_runner_too() -> None:
+    """In a process of its own, since Hypothesis looks for a runner's variables once, as it
+    is imported. Where it finds one, a profile that doesn't say it is random isn't, and
+    nothing says so: each night's 5,000 examples would be the last night's."""
+    runner = {"CI": "true", "GITHUB_ACTIONS": "true"}
+
+    said = run(sys.executable, "-c", WHICH_ARE_RANDOM, cwd=ROOT, environ=runner)
+
+    assert said.returncode == 0, said.stderr
+    assert json.loads(said.stdout) == {"dev": True, "ci": True, "nightly": True}
 
 
 # --- The script, on a made-up tree ------------------------------------------------------
