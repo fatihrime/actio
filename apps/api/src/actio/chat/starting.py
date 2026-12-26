@@ -351,7 +351,8 @@ async def begin(
     base's `ready` ones (`base.searched`, ADR 0080), searched together, with no outline
     of the knowledge base's: a channel's turn, never a page's. `chat`: the turn is a
     channel's chat's, and its model is told so (`context.CHAT`, `CHAT_PASSAGES`, ADR
-    0081); a page's turn never.
+    0081), and, where the question speaks of a person, what to do when one is wanted
+    (`CHAT_PERSON`, ADR 0090); a page's turn never.
 
     Nothing of the turn is committed: its caller commits it, and gives `reserved` back
     when it can't. The one commit here ends the session's first transaction, of reads

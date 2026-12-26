@@ -1,9 +1,10 @@
 """Whether a chat's message asks for a person, by rules (`actio.channels.person`, ADR
-0082): the examples below are what the rules are held to, each list a test, with the
-language a request was made in; the folding the words are compared by; and, with
-Hypothesis, that a request recased and typed without Turkish letters is the same
-request, that any text is answered without an error, and that the folding is done once
-and for all. A word added to the rules comes with an example on each side.
+0082), and whether one speaks of a person at all, by a word alone (ADR 0090): the examples
+below are what the two are held to, each list a test, with the language a request was made
+in; the folding the words are compared by; and, with Hypothesis, that a message recased
+and typed without Turkish letters asks for a person, or speaks of one, as it did, that any
+text is answered without an error, and that the folding is done once and for all. A word
+added to the rules comes with an example on each side.
 
 The examples are made up."""
 
@@ -14,7 +15,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from actio.channels import person
-from actio.channels.person import asked_for, folded
+from actio.channels.person import asked_for, folded, spoken_of
 
 IN_ENGLISH = [
     "I want a person",
@@ -307,6 +308,125 @@ NOT_ASKING = [
 question of how a company is reached or of what the assistant is, the commands, and the
 empty text, white space and punctuation alone."""
 
+UNRECOGNISED = [
+    "Is there someone at Velora who can take over this chat?",
+    "I'd rather have a member of your team answer this, my order is late.",
+    "a human please, my order 4471 never arrived",
+    "Can someone take this to a human?",
+    "I need a real person’s help",  # noqa: RUF001 - as typed
+    "Velora'dan biri bu sohbeti devralabilir mi?",
+    "Bu konuya ekibinizden birinin bakmasını tercih ederim, siparişim gecikti.",
+    "Gerçek bir rep ile iletişime geçmek istiyorum",
+    "Neden insanla iletişim kuramıyorum?",
+    "Bot yardımcı değil, insanla iletişim kur",
+]
+"""Requests for a person that the rules don't recognise, so that a model answers them: the
+ten whose answers were measured (ADR 0090)."""
+
+SPEAKING_OF_ONE = [
+    *UNRECOGNISED,
+    "Am I talking to a real person?",
+    "Gerçek bir insanla mı konuşuyorum?",
+    "How many people work at Velora Cycles?",
+    # Each word of the two lists has an example that speaks of a person by it alone, but
+    # for `operator`, which is in both: these are of the words the ones above don't hold
+    # alone.
+    "Do humans read these messages?",
+    "Would somebody else read this, please?",
+    "Is anyone reading this?",
+    "Is anybody there?",
+    "Is there nobody who can answer me?",
+    "Which agent has my order?",
+    "Do your agents work at weekends?",
+    "Does Velora have a representative in Izmir?",
+    "Where are your representatives?",
+    "Are your reps back on Monday?",
+    "Is your staff away today?",
+    "Can an employee confirm that?",
+    "Do your employees read this?",
+    "Could your team look into my order?",
+    "I want your team's answer, not the bot's.",
+    "Could a member of your crew call me?",
+    "Could one of your crew members look at my order?",
+    # An apostrophe is taken out of a word: these hold `nobodys`, `someones` and the like.
+    "Nobody's answering me",
+    "Someone's supposed to call me back",
+    "Somebody's got to read this",
+    "Is it anyone's job to read these?",
+    "Is it anybody's job to answer?",
+    "Is there a colleague of yours I could ask?",
+    "Could one of your colleagues look at this instead?",
+    "I want to speak to a manager",
+    "Does one of your managers read this?",
+    "Put your supervisor on.",
+    "Do your supervisors know about this?",
+    "Bu sohbeti kaç kişi okuyor?",
+    "Orada kimse yok mu?",
+    "Temsilciniz nerede?",
+    "Yetkiliniz yok mu?",
+    "Görevli arkadaş nerede?",
+    "Çalışanlarınız bugün izinli mi?",
+    "Ekipten yanıt bekliyorum",
+    "Ekibiniz siparişime baksın",
+    "Personeliniz nerede?",
+    "Müdürünüz nerede?",
+    "Yöneticinizle görüşmek istiyorum",
+    "Operatörünüz nerede?",
+    "Destekçiniz yok mu?",
+    "Canlı destek var mı?",
+]
+"""Messages that speak of a person, whom they may want to talk to: requests the rules don't
+recognise, questions of what the assistant is, and mentions."""
+
+LOOKING_LIKE_ONE = [
+    "Bisiklet ekipmanı satıyor musunuz?",
+    "Kişisel verilerimi siler misiniz?",
+    "Canlı renkli bir kadro var mı?",
+    "Birim fiyatı nedir?",
+]
+"""Messages that speak of nobody and are taken to, by a Turkish word that only begins as a
+word for a person does, `ekip`, `kişi`, `canlı` and `biri`: no fault, but the price of
+reading words by their beginnings, which a miss would cost more than."""
+
+ANOTHER_WORD = [
+    "Kışın lastik basıncı ne olmalı?",
+    "Bataryayı kışın nasıl saklamalıyım?",
+    "Ücretsiz kargo mümkün müdür?",
+    "Vitesi birinci konuma nasıl alırım?",
+    "Düzgün çalışan bir fren ses çıkarır mı?",
+]
+"""Messages that speak of nobody, by a Turkish word that begins as a word for a person
+does, or is one, and that a chat about bicycles writes all the time for something else:
+`kışın`, `müdür`, `birinci` and `çalışan`, each taken for no person where it stands whole
+(`_TR_ANOTHER_WORD`), while "Müdürünüz nerede?" and "Çalışanlarınız bugün izinli mi?",
+above, still speak of one."""
+
+SPEAKING_OF_NOBODY = [
+    "How long do I have to return a bike?",
+    "What does that one cost?",
+    "How do I contact customer service?",
+    "Müşteri hizmetlerine nasıl ulaşırım?",
+    "Bisikleti ne kadar süre içinde iade edebilirim?",
+    "Which is the longest river in the world?",
+    "When is the first service due?",
+    "Who are you?",
+    "Do you offer support at weekends?",
+    "Destek saatleriniz nedir?",
+    "Bir bisiklet kaç kilo taşır?",
+    # An English word is read whole: these only begin as `rep`, `person`, `human` and
+    # `member` do.
+    "Does the repair take long, or is a replacement quicker?",
+    "Can I personalise the frame?",
+    "Is there a more humane saddle?",
+    "What does the membership cost?",
+    "/start",
+    "",
+    " \n\t ",
+    "?!… --- (*)",
+]
+"""Messages that speak of nobody, how a company is reached and a bike's service among
+them."""
+
 
 # --- The examples ---------------------------------------------------------------------
 
@@ -334,6 +454,28 @@ def test_a_request_in_both_languages_is_in_the_language_of_the_one_that_begins_f
     assert asked_for("Talk to a human please (Türkçe: bir insana bağlayın)") == "en"
     assert asked_for("operatör") == asked_for("OPERATÖR") == asked_for("Operator lütfen") == "tr"
     assert asked_for("operator") == asked_for("Operator please") == "en"
+
+
+@pytest.mark.parametrize("text", SPEAKING_OF_ONE)
+def test_a_message_that_speaks_of_a_person_is_told_to(text: str) -> None:
+    assert spoken_of(text)
+
+
+@pytest.mark.parametrize("text", LOOKING_LIKE_ONE)
+def test_a_turkish_word_that_only_begins_as_a_persons_does_is_taken_for_one(text: str) -> None:
+    assert spoken_of(text)
+
+
+@pytest.mark.parametrize("text", SPEAKING_OF_NOBODY + ANOTHER_WORD)
+def test_a_message_that_speaks_of_nobody_isnt_told_to(text: str) -> None:
+    assert not spoken_of(text)
+
+
+@pytest.mark.parametrize("text", UNRECOGNISED)
+def test_a_request_the_rules_dont_recognise_is_a_models_to_answer(text: str) -> None:
+    """Were it recognised one day, it would be answered by Actio, and what a model is told
+    of a person would be measured on others."""
+    assert asked_for(text) is None
 
 
 # --- Folding --------------------------------------------------------------------------
@@ -442,6 +584,24 @@ def test_a_request_recased_and_typed_without_turkish_letters_is_the_same_request
     assert asked_for(text) == language
 
 
+SPEAKING = [
+    *((True, text) for text in SPEAKING_OF_ONE + LOOKING_LIKE_ONE),
+    *((False, text) for text in SPEAKING_OF_NOBODY + ANOTHER_WORD),
+]
+"""Each example of a message that speaks of a person, or of nobody, and which it does."""
+
+
+@settings(max_examples=500)
+@given(data=st.data(), case=st.sampled_from(SPEAKING))
+def test_a_message_recased_and_typed_without_turkish_letters_speaks_of_a_person_as_it_did(
+    data: st.DataObject, case: tuple[bool, str]
+) -> None:
+    speaks, text = case
+    typed = "".join(data.draw(st.sampled_from(_recasings(character))) for character in text)
+
+    assert spoken_of(typed) is speaks
+
+
 WORDS = st.sampled_from(
     sorted(
         {
@@ -463,6 +623,14 @@ which reach every window's end."""
 @given(text=TEXTS)
 def test_any_text_is_answered_none_english_or_turkish_without_an_error(text: str) -> None:
     assert asked_for(text) in (None, "en", "tr")
+
+
+@settings(max_examples=500)
+@given(text=TEXTS, more=TEXTS)
+def test_two_texts_together_speak_of_a_person_where_either_does(text: str, more: str) -> None:
+    """Any two, without an error: each word speaks for itself, wherever it stands, and none
+    takes another back."""
+    assert spoken_of(f"{text} {more}") is (spoken_of(text) or spoken_of(more))
 
 
 @settings(max_examples=500)
@@ -511,6 +679,28 @@ def test_a_long_text_of_one_word_repeated_is_read_a_bounded_number_of_times_a_wo
 
     assert asked_for(text) in (None, "en", "tr")
     assert reads <= READS_A_WORD_AT_MOST * len(folded(text))
+
+
+@pytest.mark.parametrize("length", [4_096, 40_960], ids=["a message", "ten messages"])
+def test_each_word_of_a_long_text_is_looked_at_once_for_whether_it_speaks_of_a_person(
+    length: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """All of them, where none does; and none past the first that does."""
+    looked: list[str] = []
+    looks = person._may_be_one
+
+    def counting(word: str) -> bool:
+        looked.append(word)
+        return looks(word)
+
+    monkeypatch.setattr(person, "_may_be_one", counting)
+    text = ("the brakes squeak " * length)[:length]
+
+    assert not spoken_of(text)
+    assert looked == folded(text)
+    looked.clear()
+    assert spoken_of(f"a human {text}")
+    assert looked == ["a", "human"]
 
 
 def test_a_word_that_asks_is_read_only_so_far_before_a_word_for_a_person() -> None:

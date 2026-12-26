@@ -41,7 +41,7 @@ No account sees the knowledge base: no list of documents in the page shows it, a
 
 ## What it doesn't do yet
 
-- **hand a chat to a person** who asks for one;
+- **hand a chat to a person by itself:** a chat that asks for one is told whether someone may take it over, and a person of the installation takes it in [the inbox](telegram.md#the-inbox-the-chats-that-asked-for-a-person), which nothing tells anybody to look at;
 - **send its sources:** the model is told to name no passage and no number, and nothing says which page an answer came from;
 - **call its documents anything but help pages:** a chat's model is told they are help pages, whatever they are;
 - **load only what changed:** every load reads and embeds every file again;

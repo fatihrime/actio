@@ -1,10 +1,11 @@
 """A channel's parts that need no channel: an answer cut into the parts a channel takes,
 and into those it draws, how long a chat is waited for to fall quiet and which of its
 messages are answered as one, what a turn that ended is answered with, the greeting, the
-sentence a request for a person is answered with, the number of an answer's drafts, and
-the inbox, against a real Postgres, with the guest a chat is, the guests' sweep, and what
-is kept of a chat that asked for a person, and of one that a person has taken over. The whole of it, through the app and a stand-in
-for Telegram, is in `test_channels_api.py`, and what the inbox's routes read of it in
+two sentences a request for a person is answered with, the number of an answer's drafts,
+and the inbox, against a real Postgres, with the guest a chat is, the guests' sweep, what
+is kept of a chat that asked for a person, and of one that a person has taken over, and
+whether an account may take one over. The whole of it, through the app and a stand-in for
+Telegram, is in `test_channels_api.py`, and what the inbox's routes read of it in
 `test_handover.py`."""
 
 import asyncio
@@ -19,6 +20,7 @@ from hypothesis import strategies as st
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from actio.api.dependencies import inbox_allowed
 from actio.channels import handover, inbox
 from actio.channels.inbox import KEPT_FOR, Incoming, TooManyNewError, Waiting
 from actio.channels.models import ChannelChat, ChannelLine, ChannelMessage
@@ -29,8 +31,11 @@ from actio.channels.replies import (
     GREETING_FOR,
     HANDED_BACK,
     HELD_AT_MOST_S,
+    JOINED_BY,
     NO_PERSON,
     NO_WORDS,
+    PART_AT_MOST,
+    PERSON_MAY,
     PERSON_READ_AT_MOST,
     QUIET_S,
     START_ANEW,
@@ -45,6 +50,7 @@ from actio.channels.replies import (
     quiet,
     quiet_left,
     said_of,
+    speaks_of_a_person,
     units,
 )
 from actio.chat import conversations, tree, turns
@@ -53,7 +59,7 @@ from actio.chat.models import Conversation
 from actio.chat.parts import Part, ReasoningPart, TextPart
 from actio.core.database import create_engine, create_session_factory
 from actio.core.ids import new_id
-from actio.identity import sessions
+from actio.identity import accounts, sessions
 from actio.identity.models import User
 
 pytestmark = pytest.mark.anyio
@@ -226,6 +232,16 @@ def test_the_rules_for_a_person_are_given_a_messages_first_4096_characters_alone
     assert burst_of([late, question, asking]) == [late, question]
 
 
+def test_a_question_is_looked_through_for_a_person_in_its_first_4096_characters_alone() -> None:
+    """The same bound, for the same reason, on what decides whether a model is told of a
+    person (ADR 0090): on the question whole, however many messages it is made of."""
+    padding = ("My brakes squeak. " * 228)[: PERSON_READ_AT_MOST - len("someone")]
+
+    assert speaks_of_a_person(f"{padding}someone")
+    assert not speaks_of_a_person(f"{padding} someone")
+    assert not speaks_of_a_person(f"{padding}{JOINED_BY}some{JOINED_BY}someone")
+
+
 # --- An answer drawn, a part a message ----------------------------------------------
 
 
@@ -355,9 +371,12 @@ def test_the_greeting_names_whom_the_installation_answers_for_and_otherwise_is_a
     assert greeting(None) == greeting("") == GREETING
 
 
-def test_a_request_for_a_person_is_answered_that_none_can_take_the_chat_over() -> None:
-    """In the language it asked in, to the character (ADR 0082): that the chat can't be
-    passed on, and that the bot goes on answering. It promises nothing more."""
+def test_a_request_for_a_person_is_answered_that_none_can_take_the_chat_over_or_one_may() -> None:
+    """In the language it asked in, to the character. Where no account may open the inbox
+    (ADR 0082): that the chat can't be passed on, and that the bot goes on answering. Where
+    one may (ADR 0090): that the request was noted, that someone may take the chat over, of
+    which it is told, and that neither a time nor a person is promised. Each is one message
+    of either channel."""
     assert NO_PERSON == {
         "en": (
             "I can't pass this chat on to a person: I'm an AI assistant, and nobody else"
@@ -369,6 +388,21 @@ def test_a_request_for_a_person_is_answered_that_none_can_take_the_chat_over() -
             " devam edeceğim."
         ),
     }
+    assert PERSON_MAY == {
+        "en": (
+            "I've noted that you'd like a person. Someone may take over this chat, and you'll be"
+            " told here if they do; I can't say when, or promise that anyone will. Until then,"
+            " I'll go on answering your questions as well as I can."
+        ),
+        "tr": (
+            "Bir kişiyle görüşmek istediğinizi not ettim. Birisi bu sohbeti devralabilir;"
+            " devralırsa size buradan haber verilecek. Bunun ne zaman olacağını söyleyemem,"
+            " birinin devralacağına da söz veremem. O zamana kadar sorularınızı elimden"
+            " geldiğince yanıtlamaya devam edeceğim."
+        ),
+    }
+    for said in (*NO_PERSON.values(), *PERSON_MAY.values()):
+        assert units(said) <= PART_AT_MOST
 
 
 def test_a_chat_taken_over_or_handed_back_is_told_who_answers_it_and_who_doesnt() -> None:
@@ -640,18 +674,72 @@ async def test_a_request_for_a_person_answered_again_is_one_line_still(db: Async
     assert await person_asked_at(db, chat_id) == NOON
 
 
-# --- What a chat writes while a person has it -----------------------------------------
-
-
-async def an_account(db: AsyncSession, email: str = "emre@example.com") -> uuid.UUID:
-    """A lasting account, as one of the people who answer the chats has. Committed. Its
-    id."""
+async def an_account(
+    db: AsyncSession, email: str = "emre@example.com", *, plan: str | None = None
+) -> uuid.UUID:
+    """A lasting account, as one of the people who answer the chats has, put on `plan` of
+    its own as `actio plan` puts one, or on none. Committed. Its id."""
     account = User(
         id=new_id(), is_guest=False, created_at=NOON, email=email, password_hash="a hash"
     )
     db.add(account)
+    await db.flush()
+    if plan is not None:
+        await accounts.put_on_plan(db, email=email, plan=plan)
     await db.commit()
     return account.id
+
+
+EVERY_PLAN = ("guest", "member", "bench", "desk")
+"""The plans of a file: the guests', the accounts' and two that an account is put on."""
+
+
+@pytest.mark.parametrize(
+    ("guests", "own_plans", "opening", "may"),
+    [
+        pytest.param(0, [], EVERY_PLAN, False, id="nobody at all"),
+        pytest.param(2, [], EVERY_PLAN, False, id="guests alone, their plan opening it"),
+        pytest.param(1, ["bench"], ("guest", "member", "desk"), False, id="its own plan doesn't"),
+        pytest.param(1, ["desk"], ("desk",), True, id="its own plan does"),
+        pytest.param(1, [None], ("member",), True, id="none of its own, the accounts' does"),
+        pytest.param(1, [None], ("guest", "desk"), False, id="none of its own, theirs doesn't"),
+        pytest.param(1, ["gone"], ("member",), True, id="one the file hasn't, the accounts' does"),
+        pytest.param(1, ["gone"], ("guest", "desk"), False, id="one the file hasn't, theirs not"),
+        pytest.param(
+            1, [None, "bench", "bench", "gone", "desk"], ("desk",), True, id="one of several"
+        ),
+    ],
+)
+async def test_a_chat_may_be_taken_over_where_an_account_may_open_the_inbox_as_its_routes_say(
+    db: AsyncSession,
+    plans_with: Any,
+    guests: int,
+    own_plans: list[str | None],
+    opening: tuple[str, ...],
+    may: bool,
+) -> None:
+    """By the plan each account has, of its own or the accounts', and never by a guest
+    (ADR 0090): the same as `inbox_allowed`, by which the routes let one in, says of any
+    of the rows, through `Plans.plan_for`."""
+    plans = plans_with(
+        plans={name: {"title": name.title(), "inbox": name in opening} for name in EVERY_PLAN}
+    )
+    for _ in range(guests):
+        await sessions.new_guest(db, now=NOON, expires_at=NOON + KEPT_FOR)
+    for n, own_plan in enumerate(own_plans):
+        await an_account(db, f"account-{n}@example.com", plan=own_plan)
+
+    asked = await inbox.somebody_may_take_over(db, plans)
+
+    accounts = (await db.scalars(select(User))).all()
+    let_in = [
+        inbox_allowed(plans, is_guest=each.is_guest, own_plan=each.plan)[1] for each in accounts
+    ]
+    assert len(let_in) == guests + len(own_plans)
+    assert asked is any(let_in) is may
+
+
+# --- What a chat writes while a person has it -----------------------------------------
 
 
 async def a_chat_that_asked(db: AsyncSession) -> uuid.UUID:

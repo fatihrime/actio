@@ -21,6 +21,7 @@ import pytest
 from apps.api.tests.test_channels import lines_kept
 from apps.api.tests.test_channels_api import (
     ADA,
+    DESK,
     DONE,
     PATIENCE_S,
     HeldQuiet,
@@ -57,7 +58,7 @@ from sqlalchemy.pool import QueuePool
 from actio.api import inbox as inbox_routes
 from actio.api.dependencies import NEEDS_A_SESSION, inbox_allowed
 from actio.channels.models import ChannelChat
-from actio.channels.replies import HANDED_BACK, NO_PERSON, TAKEN_OVER
+from actio.channels.replies import HANDED_BACK, PERSON_MAY, TAKEN_OVER
 from actio.core.resources import Resources
 from actio.core.settings import Settings
 from actio.identity import accounts
@@ -67,12 +68,8 @@ from actio_llm import User as Asked
 # Each test's app works on a migrated database of its own.
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated")]
 
-DESK = {"desk": {"title": "Desk", "inbox": True}}
-"""A plan beside the tests' two, `guest` and `member`, which don't open the inbox: one for
-the people who answer the chats."""
-
 EMRE = {"email": "emre@example.com", "password": "another long password"}
-"""Another of them."""
+"""Another of the people who answer the chats, beside `DENIZ`."""
 
 NO_SUCH_CHAT = "No chat with this id has asked for a person."
 
@@ -689,7 +686,7 @@ async def test_what_waited_for_its_chat_to_fall_quiet_is_whoever_takes_the_chats
         "Get me a human",
         "My brakes squeak",
     }
-    assert stand_in.messages(ADA) == [("text", NO_PERSON["en"]), ("text", TAKEN_OVER["en"])]
+    assert stand_in.messages(ADA) == [("text", PERSON_MAY["en"]), ("text", TAKEN_OVER["en"])]
     assert model.requests == []
 
 

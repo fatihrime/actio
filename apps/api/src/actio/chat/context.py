@@ -15,14 +15,15 @@ the person's words, and an earlier question goes back as it was asked.
 A turn of a channel's chat (`Chat`) is told who it is in the place of the first sentence,
 the assistant of whom the installation answers for (`CHAT`), and what its passages are
 in a chat's words (`CHAT_PASSAGES`), with no outline: a page's turn is told what it was,
-to the character (ADR 0081).
+to the character (ADR 0081). One whose question speaks of a person is told too that it
+can't bring one into the chat, and how one is asked for (`CHAT_PERSON`, ADR 0090).
 
 How much of the model's context window a conversation takes after a turn follows from
 the same rule, what goes back to a model and what doesn't, and is worked out here
 beside it (`tokens_after`). Change what goes back in `_goes_back`, and both change.
 """
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -280,7 +281,8 @@ after it as they were, with `{name}` the name of whom the installation answers f
 (`Chat.name`), in both places: that it is their AI assistant, not a person, and to say
 so when it is asked who or what it is, and otherwise not. Told nothing of itself, a
 small model says whatever its training says (ADR 0081). Change a word of it only with a
-measurement, on every kind of question, those about who the bot is among them.
+measurement, on every kind of question, those about who the bot is among them. Where the
+turn's question speaks of a person, `CHAT_PERSON` follows it.
 
 Told `HELPFUL`, the shipped model, `qwen3.5:4b-q4_K_M`, asked who or what it is, eight
 questions in English and in Turkish, shown passages of Velora Cycles' help pages, said
@@ -288,6 +290,37 @@ whom it answers for in 5 answers of 16, and named a maker of its own in 5, "I wa
 created by Google" and "I am Qwen3.5" among them. Told this, it said whose assistant it
 is in 16 of 16, twice, and named no maker; and so did three of the cloud example's
 models. ADR 0081, "Measured", has the figures."""
+
+CHAT_PERSON = (
+    "You can't bring a person into this chat yourself, and you don't know whether one "
+    "will come: never say that you have passed the chat on, or that someone will answer "
+    "or get in touch. When someone wants a person to answer in your place, tell them that "
+    'they can ask for one by sending the message "I want to talk to a person", or in '
+    'Turkish "Bir insanla görüşmek istiyorum".'
+)
+"""What a turn of a channel's chat whose question speaks of a person is told after `CHAT`,
+in the same paragraph, a space between, and no other turn is (`Chat.speaks_of_a_person`,
+ADR 0090): that the model can't bring one into the chat, never to promise one, and the
+message that asks for one, in each language the rules for a request know
+(`actio.channels.person`). Change a word of it only with a measurement, on requests for a
+person the rules don't recognise among the questions.
+
+A request the rules don't recognise is a question, which the model answers, and only one
+they do puts the chat in the inbox: so the model names the words, the rules decide what a
+request is, and Actio's own answer to it says whether a person may come. The model marks
+nothing itself: it can be talked into that, and out of it (ADR 0082). A test holds each of
+the two messages, between double quotes here, to be a request by the rules.
+
+Measured on the shipped model, `qwen3.5:4b-q4_K_M`. Told nothing of a person, it said that
+one could take the chat over, or that it would connect one, in 8 of 48 answers to twelve
+requests, 5 of them to three of the four the rules don't recognise (ADR 0082). Told this,
+of 20 answers a run to ten such requests, 19 and 18 named a message that asks for one,
+where told nothing none of 20 did, twice; and 1 and 2 still said that a person can or will
+take the chat over, each with the message, where told nothing 2 and 3 said so. Told it at
+every turn, whatever was asked, it answered 59 and 60 of 64 questions the help pages
+answer right, where it answered 63 without it on the same day, and brought up a person
+nobody had asked for in 4 answers of 232: so it is told only where the question speaks of
+one. ADR 0090, "Measured", has every figure."""
 
 CHAT_PASSAGES = (
     "Passages found in the help pages of {name} for the question stand before the "
@@ -328,13 +361,23 @@ NOBODY = "this service"
 installation named nobody that its channels answer for (`Chat.name`)."""
 
 
+def _of_nobody(question: str) -> bool:  # noqa: ARG001 - what is asked of any question
+    """Whether `question` speaks of a person, where nobody said how to tell: no."""
+    return False
+
+
 @dataclass(frozen=True)
 class Chat:
-    """A turn of a channel's chat, and whom its installation answers for there, if it said."""
+    """A turn of a channel's chat, whom its installation answers for there, if it said, and
+    how to tell whether its question speaks of a person."""
 
     answers_for: str | None = None
     """Whom the installation's channels answer for, as it stands in a sentence
     (`Settings.channels_answer_for`): `None` where it named nobody."""
+    speaks_of_a_person: Callable[[str], bool] = _of_nobody
+    """Asked of the turn's question, its own words alone, whether its model is told
+    `CHAT_PERSON`: the channels' to say, whose rules for a person stand above this module
+    (`actio.channels.replies.speaks_of_a_person`). No question's does, unless given."""
 
     @property
     def name(self) -> str:
@@ -349,6 +392,7 @@ def instructions(
     outline: bool = False,
     tools: bool = False,
     chat: Chat | None = None,
+    of_a_person: bool = False,
 ) -> str:
     """The instructions for a turn that starts at `now`, and with `passages` for one that
     is shown passages of documents (`PASSAGES`), or with `outline` too for one that is
@@ -360,7 +404,9 @@ def instructions(
     With `chat`, for a turn of a channel's chat, the first sentence is `CHAT` in the place
     of `HELPFUL`, and the paragraph about passages `CHAT_PASSAGES`, whatever `outline`
     says, each with `chat.name` in each place of `{name}`, as it is, a brace in it a
-    brace; the rest is as for a page's turn.
+    brace; the rest is as for a page's turn. With `of_a_person` too, for one whose question
+    speaks of a person, `CHAT_PERSON` follows `CHAT`, a space between: a page's turn is
+    never told it, whatever `of_a_person` says.
 
     - They give the day, not the time: the same instructions all day let the model's
       server reuse what it has already read.
@@ -370,7 +416,8 @@ def instructions(
     """
     told = INSTRUCTIONS.format(day=f"{now:%A}, {now.day} {now:%B %Y}")
     if chat is not None:
-        told = f"{_named(CHAT, chat)}{told.removeprefix(HELPFUL)}"
+        who = f"{_named(CHAT, chat)} {CHAT_PERSON}" if of_a_person else _named(CHAT, chat)
+        told = f"{who}{told.removeprefix(HELPFUL)}"
     if tools:
         told = f"{told.removesuffix(NO_TOOLS)}{TOOLS}\n\n{FROM_THE_WEB}"
     if not passages:
@@ -423,7 +470,10 @@ def for_model(
 
     `chat`: the messages of a turn of a channel's chat, whose instructions are a chat's
     (`CHAT`, `CHAT_PASSAGES`), and which is shown no outline, whatever `outlines` holds;
-    its passages stand as a page's turn's do.
+    its passages stand as a page's turn's do. Where the question, the branch's last
+    message, speaks of a person by its own words (`Chat.speaks_of_a_person`), never by its
+    passages' or an earlier message's, the instructions say what to do when one is wanted
+    (`CHAT_PERSON`).
 
     `found` are the passages a search found for the question, the branch's last message,
     best first: they stand in its message, before its words, as marked blocks and a blank
@@ -438,7 +488,14 @@ def for_model(
     told what it is without them.
     """
     outline = outlined(outlines) if found and chat is None else ""
-    told = instructions(now, passages=bool(found), outline=bool(outline), tools=tools, chat=chat)
+    told = instructions(
+        now,
+        passages=bool(found),
+        outline=bool(outline),
+        tools=tools,
+        chat=chat,
+        of_a_person=chat is not None and chat.speaks_of_a_person(_question_of(history)),
+    )
     said: list[ModelMessage] = [System(told)]
     last = len(history) - 1
     for at, message in enumerate(history):
@@ -566,6 +623,14 @@ def asked_in(parts: Sequence[Part]) -> str:
     """A question's words: its text parts joined, as they go back to a model
     (`_goes_back`). What a turn's search asks with is made of them."""
     return "".join(part.text for part in parts if isinstance(part, TextPart))
+
+
+def _question_of(history: Sequence[Message]) -> str:
+    """The words of the question a turn answers (`asked_in`), the last message of its
+    branch, `history`: none where the branch is empty, or ends at an answer."""
+    if not history or history[-1].role != "user":
+        return ""
+    return asked_in(from_stored(history[-1].parts))
 
 
 def tokens_after(

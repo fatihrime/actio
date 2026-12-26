@@ -19,7 +19,9 @@ a later request leaves as it was, and each request whole, as a line of the chat,
 question holds its text once it is settled. While a person of the installation has taken
 the chat over, every text it writes is kept so, and settled, unanswered
 (`keep_if_taken`, ADR 0087). The inbox reads the mark and the lines, and is where a chat
-is taken over and handed back (`actio.channels.handover`, ADR 0086).
+is taken over and handed back (`actio.channels.handover`, ADR 0086). What a request is
+answered with goes by whether any account may open it (`somebody_may_take_over`, ADR
+0090).
 
 Of the guests' sweep: `take_in` holds the guest's row while it keeps it
 (`sessions.keep_guest`), and the sweep takes its batch `FOR UPDATE SKIP LOCKED` and
@@ -36,7 +38,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from sqlalchemy import select, update
+from sqlalchemy import not_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -44,6 +46,8 @@ from actio.channels.models import Channel, ChannelChat, ChannelLine, ChannelMess
 from actio.chat.models import Conversation, Message
 from actio.core.text import in_words, storable
 from actio.identity import sessions
+from actio.identity.models import User
+from actio.usage.plans import Plans
 
 KEPT_FOR = timedelta(days=30)
 """How long a chat's guest, and all it has, is kept after the chat's last message."""
@@ -256,6 +260,19 @@ async def person_asked(db: AsyncSession, requests: Sequence[Waiting]) -> None:
         .values(person_asked_at=first.received_at)
     )
     await _keep_as_lines(db, requests)
+
+
+async def somebody_may_take_over(db: AsyncSession, plans: Plans) -> bool:
+    """Whether an account exists that may open the inbox, where a chat that asked for a
+    person is taken over: what a request is answered with goes by it (ADR 0090). By the
+    plan each account is on, as `Plans.plan_for` says it, the one of its own or the
+    accounts', so exactly as the inbox's routes let one in; and never by a guest,
+    whatever the guests' plan says. It says nothing of whether anybody looks there.
+
+    One statement, which gives each plan of an account's own once, and that some have
+    none. It reads past every guest's row, with no index for it: a request is rare."""
+    own_plans = await db.scalars(select(User.plan).where(not_(User.is_guest)).distinct())
+    return any(plans.plan_for(is_guest=False, own_plan=own_plan).inbox for own_plan in own_plans)
 
 
 async def keep_if_taken(db: AsyncSession, texts: Sequence[Waiting], *, now: datetime) -> bool:

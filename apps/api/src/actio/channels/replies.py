@@ -19,14 +19,16 @@ from then on.
 A text is a question, but for two commands, `/start`, which is greeted, and `/new`, which
 lets go of the chat's conversation, and but for a request for a person in the assistant's
 place, in English or in Turkish, as the rules of `actio.channels.person` recognise one:
-it is answered with a sentence of Actio's own, in its language, that nobody can take the
-chat over (`NO_PERSON`), and the chat keeps when it first asked, and each request whole,
-as a line of the chat for the inbox to show (`inbox.person_asked`, ADR 0082, ADR 0086).
-None of the three asks a model or is counted against the pace, and the chat's
-next messages are answered as before, until a person of the installation takes the chat
-over (`actio.channels.handover`, ADR 0087). While one has it, every text that waits, a
-command and a request for a person among them, is kept as a line of the chat for them,
-and settled, with no answer and no wait for the chat to fall quiet
+it is answered with a sentence of Actio's own, in its language, that someone may take
+the chat over, where an account may open the inbox (`PERSON_MAY`), or that nobody can,
+where none may (`NO_PERSON`), which is asked at every request
+(`inbox.somebody_may_take_over`, ADR 0090); and the chat keeps when it first asked, and
+each request whole, as a line of the chat for the inbox to show (`inbox.person_asked`,
+ADR 0082, ADR 0086). None of the three asks a model or is counted against the pace, and
+the chat's next messages are answered as before, until a person of the installation takes
+the chat over (`actio.channels.handover`, ADR 0087). While one has it, every text that
+waits, a command and a request for a person among them, is kept as a line of the chat for
+them, and settled, with no answer and no wait for the chat to fall quiet
 (`inbox.keep_if_taken`), which is asked at each read of the chat, and before a question
 that is looked at again is asked (`_asked`): a turn that was begun before ends as it
 would have, and its answer is sent. A message that can't be read is
@@ -37,8 +39,10 @@ its guest's pace, as the page's are (`TURNS_USER`), and begun as the page's are,
 `actio.chat.starting`: the default model, no thinking, no tools, and no title, and
 answered from the installation's knowledge base, where it has one (ADR 0080). Its model
 is told that it is the AI assistant of whom the installation answers for, and what the
-knowledge base's passages are, in a chat's words (`context.Chat`, ADR 0081). Its parent
-is the answer its chat's conversation ends at. It runs in the app's `TurnRunner`, so that
+knowledge base's passages are, in a chat's words (`context.Chat`, ADR 0081); and, where
+the question speaks of a person (`speaks_of_a_person`), that it can't bring one into the
+chat, with the message that asks for one (ADR 0090). Its parent is the answer its chat's
+conversation ends at. It runs in the app's `TurnRunner`, so that
 a stop halts it and the shutdown waits for it, and nothing of it goes to the stream of
 events the page reads along with: nobody follows it there. While it runs, the channel
 shows that an answer is being written (`Sender.typing`), and, where it shows drafts, what
@@ -155,7 +159,8 @@ as much as Telegram's longest message, of which the costliest took them 12 to 13
 run in the API's process, once for each message of a burst and once more for the first,
 and their time grows with the text: 2,000,000 characters, as much as a WhatsApp delivery
 may hold, took them 6.3 s, measured (ADR 0085). A request for a person that begins after
-that many characters is a question's part."""
+that many characters is a question's part. A question is looked through as far too, for a
+word that speaks of one (`speaks_of_a_person`)."""
 
 AGAIN_AFTER_S = (1.0, 2.0, 5.0, 15.0, 30.0, 60.0)
 """The pauses before a message is tried again, when a send failed for now or Valkey or
@@ -205,8 +210,28 @@ NO_PERSON: dict[person.Language, str] = {
     ),
 }
 """What a message that asks for a person in the assistant's place is answered with, in
-the language it asked in (`person.asked_for`, ADR 0082): that nobody can take the chat
-over, and that the bot goes on answering. It promises nothing more."""
+the language it asked in (`person.asked_for`, ADR 0082), where no account may open the
+inbox: that nobody can take the chat over, and that the bot goes on answering. It
+promises nothing more. Where an account may, it is answered `PERSON_MAY`."""
+
+PERSON_MAY: dict[person.Language, str] = {
+    "en": (
+        "I've noted that you'd like a person. Someone may take over this chat, and you'll"
+        " be told here if they do; I can't say when, or promise that anyone will. Until"
+        " then, I'll go on answering your questions as well as I can."
+    ),
+    "tr": (
+        "Bir kişiyle görüşmek istediğinizi not ettim. Birisi bu sohbeti devralabilir;"
+        " devralırsa size buradan haber verilecek. Bunun ne zaman olacağını söyleyemem,"
+        " birinin devralacağına da söz veremem. O zamana kadar sorularınızı elimden"
+        " geldiğince yanıtlamaya devam edeceğim."
+    ),
+}
+"""What such a message is answered with, in its language, where an account may open the
+inbox, and so may take the chat over (`inbox.somebody_may_take_over`, ADR 0090): that the
+request was noted, that someone may take the chat over, that the chat is told if they do
+(`TAKEN_OVER`), and that the bot goes on answering until then. It promises no person and
+no time, and says so: nothing tells the bot whether anybody looks at the inbox."""
 
 TAKEN_OVER: dict[person.Language, str] = {
     "en": (
@@ -673,12 +698,15 @@ class Replies:
             # No model, no turn and no pace: the chat keeps when it first asked, which is
             # when the message came, not when it is answered, and what was written, all of
             # the burst being requests, as lines of its own, and its conversation is left
-            # as it was (ADR 0082, ADR 0086).
+            # as it was (ADR 0082, ADR 0086). Whether an account may take it over is asked
+            # at each request, so that the answer follows the accounts and their plans
+            # (ADR 0090).
             async with self._database() as db:
+                somebody_may = await inbox.somebody_may_take_over(db, self._usage.plans)
                 await inbox.person_asked(db, burst)
                 await db.commit()
             logger.info("chat %s: a person was asked for", first.chat_id)
-            return [NO_PERSON[language]]
+            return [(PERSON_MAY if somebody_may else NO_PERSON)[language]]
         return await self._asked(burst)
 
     async def _asked(self, burst: list[Waiting]) -> list[Said] | None:
@@ -769,9 +797,10 @@ class Replies:
                     with_title=False,
                     # Answered from the installation's knowledge base, where it has one
                     # (ADR 0080), as the assistant of whom the installation answers for
-                    # (ADR 0081).
+                    # (ADR 0081), told of a person where its question speaks of one (ADR
+                    # 0090).
                     knowledge=True,
-                    chat=context.Chat(self._answers_for),
+                    chat=context.Chat(self._answers_for, speaks_of_a_person),
                 )
             except turns.StillAnsweringError:
                 # A turn of a process that is gone: given up on once silent long enough.
@@ -1060,6 +1089,15 @@ def asks_for_a_person(text: str) -> person.Language | None:
     be, what it is answered by, and the language its chat is told in who answers from
     then on (`actio.channels.handover`) never differ."""
     return person.asked_for(text[:PERSON_READ_AT_MOST])
+
+
+def speaks_of_a_person(text: str) -> bool:
+    """Whether `text`, a question as its model is shown it, holds a word that may mean a
+    person to talk to (`person.spoken_of`), in its first `PERSON_READ_AT_MOST` characters,
+    since the time that takes grows with the text too: what a chat's turn is told of a
+    person goes by it (`context.Chat`, ADR 0090), and nothing else. The texts of a burst
+    are one question's, and the bound is on them together."""
+    return person.spoken_of(text[:PERSON_READ_AT_MOST])
 
 
 def _kind_of(message: Waiting) -> _Kind:

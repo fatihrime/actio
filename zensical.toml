@@ -123,6 +123,7 @@ nav = [
     { "0087. A chat that asked for a person is taken over by an account of the inbox, which answers in it and hands it back" = "adr/0087-a-chat-that-asked-for-a-person-is-taken-over-by-an-account-of-the-inbox-which-answers-in-it-and-hands-it-back.md" },
     { "0088. The inbox has a page that is read again every five seconds and shows what was written as plain text" = "adr/0088-the-inbox-has-a-page-that-is-read-again-every-five-seconds-and-shows-what-was-written-as-plain-text.md" },
     { "0089. CI runs the Python tests in four parts, side by side" = "adr/0089-ci-runs-the-python-tests-in-four-parts-side-by-side.md" },
+    { "0090. A chat that asks for a person is told whether one may take it over, and its model is told the words that ask for one" = "adr/0090-a-chat-that-asks-for-a-person-is-told-whether-one-may-take-it-over-and-its-model-is-told-the-words-that-ask-for-one.md" },
     { "Template" = "adr/0000-template.md" },
   ] },
 ]

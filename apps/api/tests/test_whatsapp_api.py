@@ -22,11 +22,13 @@ from typing import Any
 
 import httpx
 import pytest
-from apps.api.tests.test_channels import admitted, lines_kept
+from apps.api.tests.test_channels import admitted, an_account, lines_kept
 from apps.api.tests.test_channels_api import (
     AS_ONE,
     BURST,
+    DESK,
     DONE,
+    OF_A_PERSON,
     PATIENCE_S,
     ByQuestion,
     HeldQuiet,
@@ -46,7 +48,7 @@ from apps.api.tests.test_channels_api import (
     waits,  # noqa: F401 - as `held_quiet`
 )
 from apps.api.tests.test_documents_api import Sent
-from apps.api.tests.test_inbox_api import DESK, sign_up
+from apps.api.tests.test_inbox_api import sign_up
 from apps.api.tests.test_telegram import TOKEN as TELEGRAM_TOKEN
 from apps.api.tests.test_telegram import StandIn as TelegramStandIn
 from apps.api.tests.test_telegram import client_of as telegram_client_of
@@ -85,6 +87,7 @@ from actio.channels.replies import (
     HANDED_BACK,
     NEW_CONVERSATION,
     NO_PERSON,
+    PERSON_MAY,
     TAKEN_OVER,
     UNREADABLE,
     Replies,
@@ -97,13 +100,14 @@ from actio.channels.whatsapp import (
     WhatsApp,
     WhatsAppNumber,
 )
+from actio.chat import context
 from actio.chat.answering import EXPLANATIONS
 from actio.chat.models import Conversation, Message, Turn
 from actio.core.ids import new_id
 from actio.core.rate_limit import Rate
 from actio.core.settings import Settings
 from actio.identity.models import User
-from actio_llm import ProviderUnavailableError, TextDelta
+from actio_llm import ProviderUnavailableError, System, TextDelta
 from actio_llm import User as Asked
 
 # Each test's app works on a migrated database of its own.
@@ -1368,13 +1372,26 @@ async def test_a_picture_is_answered_that_only_text_can_be_read(
     assert model.requests == []
 
 
-async def test_a_request_for_a_person_is_answered_that_none_can_take_the_chat_over(
-    number: Any, meta: StandIn, lineup: Any, db: AsyncSession, clock: Any
+@pytest.mark.parametrize(
+    ("plan", "sentence"),
+    [(None, NO_PERSON["en"]), ("desk", PERSON_MAY["en"])],
+    ids=["no account may take the chat over", "an account may"],
+)
+async def test_a_request_for_a_person_is_answered_by_whether_an_account_may_take_the_chat_over(
+    number: Any,
+    meta: StandIn,
+    lineup: Any,
+    plans_with: Any,
+    db: AsyncSession,
+    clock: Any,
+    plan: str | None,
+    sentence: str,
 ) -> None:
     """By `replies`' rules, as in a Telegram chat: no model asked, and what was written
     kept as a line of the chat."""
     model = lineup.add("standard", TextDelta("Never."), DONE)
-    browser = await number()
+    browser = await number(plans=plans_with(plans=DESK))
+    await an_account(db, plan=plan)
 
     await deliver(
         browser, delivery(text_message("I want to talk to a human, please.", message_id="wamid.1"))
@@ -1382,12 +1399,31 @@ async def test_a_request_for_a_person_is_answered_that_none_can_take_the_chat_ov
     await until(lambda: len(meta.texts(PHONE)) == 1)
     await settled(db)
 
-    assert meta.texts(PHONE) == [NO_PERSON["en"]]
+    assert meta.texts(PHONE) == [sentence]
     assert model.requests == []
     [message] = await message_ids(db)
     chat_id = await db.scalar(select(ChannelChat.id))
     assert await lines_kept(db) == [
         (message, chat_id, "I want to talk to a human, please.", clock.now)
+    ]
+
+
+async def test_a_question_that_speaks_of_a_person_has_its_model_told_of_one(
+    number: Any, meta: StandIn, lineup: Any, clock: Any
+) -> None:
+    """As in a Telegram chat (ADR 0090): no request by the rules, it is a model's to
+    answer, which is told what to do when a person is wanted."""
+    model = lineup.add("standard", TextDelta("You can ask for one."), DONE)
+    browser = await number()
+
+    await deliver(browser, delivery(text_message(OF_A_PERSON, message_id="wamid.1")))
+    await until(lambda: len(meta.texts(PHONE)) == 1)
+
+    assert meta.texts(PHONE) == ["You can ask for one."]
+    [request] = model.requests
+    assert request.messages == [
+        System(context.instructions(clock.now, chat=context.Chat(), of_a_person=True)),
+        Asked(OF_A_PERSON),
     ]
 
 
@@ -1418,7 +1454,7 @@ async def test_a_chat_taken_over_is_told_answered_and_handed_back_by_texts_to_th
     assert [each.status_code for each in (taken, answered, late, handed)] == [200, 201, 409, 200]
     assert (taken.json()["told"], handed.json()["told"]) == (True, True)
     assert meta.texts() == [
-        NO_PERSON["tr"],
+        PERSON_MAY["tr"],
         TAKEN_OVER["tr"],
         "Günaydın, *buradayım*.",
         "Hâlâ orada mısınız?",

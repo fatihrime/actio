@@ -88,7 +88,10 @@ cached_input = 25_000
 #                  may take one over from the bot, answer in it and hand it back. So
 #                  give it to the people who answer those chats, and on a plan of their
 #                  own where they need nothing else of dev, below. A guest never may,
-#                  whatever its plan says.
+#                  whatever its plan says. While any account is on such a plan, the bot
+#                  tells a chat that asks for a person that someone may take it over,
+#                  and while none is, that nobody can: so give it to nobody who won't
+#                  look at the inbox.
 #
 # Leave session_credits, week_credits, answers_at_once, key_requests_a_minute or
 # key_answers_at_once out and that has no limit: a plan with none of the five limits

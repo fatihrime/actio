@@ -24,6 +24,7 @@ from typing import Any
 import pytest
 from apps.api.tests.test_channels import admitted, an_account, lines_kept
 from apps.api.tests.test_documents import NOON
+from apps.api.tests.test_keys_api import DENIZ
 from apps.api.tests.test_search import a_document
 from apps.api.tests.test_telegram import SECRET, TOKEN, StandIn, client_of, refusal
 from apps.api.tests.test_turns_documents_api import (
@@ -38,7 +39,7 @@ from apps.api.tests.test_turns_documents_api import (
     recorded_of,
 )
 from pydantic import SecretStr
-from sqlalchemy import func, select, text, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 from valkey.asyncio import Valkey
@@ -56,6 +57,7 @@ from actio.core.database import create_engine, create_session_factory
 from actio.core.ids import new_id
 from actio.core.rate_limit import Rate
 from actio.core.settings import Settings
+from actio.identity import accounts
 from actio.identity.models import User
 from actio.knowledge import base
 from actio.usage.limits import UsageLimits
@@ -88,6 +90,10 @@ ADA = 734_219_865_311
 stand in the log by chance."""
 
 BOB = 734_219_865_377
+
+DESK = {"desk": {"title": "Desk", "inbox": True}}
+"""A plan beside the tests' two, `guest` and `member`, which don't open the inbox: one for
+the people who answer the chats."""
 
 
 async def until(done: Callable[[], bool], *, within: float = PATIENCE_S) -> None:
@@ -362,6 +368,48 @@ async def test_a_chats_model_is_told_it_is_the_assistant_of_whom_the_installatio
     ]
     assert context.HELPFUL not in request.messages[0].content
     assert (name or context.NOBODY) in request.messages[0].content
+
+
+OF_A_PERSON = "Is there someone at Velora who can take over this chat?"
+"""A question that speaks of a person, and is no request by the rules: a model answers it."""
+
+
+@pytest.mark.parametrize(
+    "said",
+    [(OF_A_PERSON,), ("My order is late.", OF_A_PERSON)],
+    ids=["one message", "a burst whose second message does"],
+)
+async def test_a_question_that_speaks_of_a_person_has_its_model_told_of_one_and_the_next_not(
+    bot: Any,
+    stand_in: StandIn,
+    lineup: Any,
+    db: AsyncSession,
+    clock: Any,
+    held_quiet: HeldQuiet,
+    said: tuple[str, ...],
+) -> None:
+    """`CHAT_PERSON` after who it is (ADR 0090), by the whole question, whatever number of
+    messages it is made of. The chat's next question speaks of nobody, and its model is
+    told what a chat's is otherwise, though the one before is in its history. Neither is a
+    request: Actio says nothing itself, and the chat has asked for nobody."""
+    model = lineup.add("standard", TextDelta("You can ask for one."), DONE)
+    await bot()
+    await sent_in_a_burst(stand_in, *said)
+    held_quiet.over.set()
+    await until(lambda: len(stand_in.drawn(ADA)) == 1)
+    stand_in.message(ADA, "What does that one cost?")
+    await until(lambda: len(stand_in.drawn(ADA)) == 2)
+
+    questions = [history(request)[-1] for request in model.requests]
+    assert questions == [Asked("\n".join(said)), Asked("What does that one cost?")]
+    of_one, of_nobody = [request.messages[0] for request in model.requests]
+    chat = context.Chat()
+    assert of_one == System(context.instructions(clock.now, chat=chat, of_a_person=True))
+    assert context.CHAT_PERSON in of_one.content
+    assert of_nobody == System(context.instructions(clock.now, chat=chat))
+    assert context.CHAT_PERSON not in of_nobody.content
+    assert stand_in.sent(ADA) == []
+    assert await persons_asked_at(db) == [None]
 
 
 class ByQuestion:
@@ -667,28 +715,43 @@ async def persons_asked_at(db: AsyncSession) -> list[Any]:
     return found
 
 
+ONE_MAY_OR_NONE = pytest.mark.parametrize(
+    ("plan", "sentences"),
+    [(None, replies.NO_PERSON), ("desk", replies.PERSON_MAY)],
+    ids=["no account may take the chat over", "an account may"],
+)
+"""An account of the installation's on the accounts' plan, which doesn't open the inbox, or
+on `DESK`'s, which does; and what a request for a person is answered with then, by its
+language."""
+
+
 @pytest.mark.parametrize(
     ("asked", "language"),
     [("I want to talk to a human, please.", "en"), ("BIR INSANLA GORUSMEK ISTIYORUM", "tr")],
     ids=["in English", "in Turkish, in capitals and without its letters"],
 )
+@ONE_MAY_OR_NONE
 async def test_a_request_for_a_person_is_answered_in_its_language_and_asks_no_model(
     bot: Any,
     stand_in: StandIn,
     lineup: Any,
+    plans_with: Any,
     db: AsyncSession,
     with_bot: Settings,
     clock: Any,
     monkeypatch: pytest.MonkeyPatch,
     asked: str,
     language: person.Language,
+    plan: str | None,
+    sentences: dict[person.Language, str],
 ) -> None:
-    """Recognised by rules (ADR 0082): Actio's own sentence, in the request's language,
-    plain and with no preview, no draft before it, and the message settled. No model is
-    asked, no turn begun, nothing kept of a conversation or in the usage ledger, nothing
-    held, and nothing counted against the pace: the one question an hour it allows is the
-    next message's, answered by the model. The chat keeps when it asked, and what it wrote
-    to ask as a line of its own (ADR 0086), which the message, settled, holds no more."""
+    """Recognised by rules (ADR 0082): Actio's own sentence, in the request's language, by
+    whether an account may take the chat over (ADR 0090), sent once, plain and with no
+    preview, no draft before it, and the message settled. No model is asked, no turn begun,
+    nothing kept of a conversation or in the usage ledger, nothing held, and nothing counted
+    against the pace: the one question an hour it allows is the next message's, answered by
+    the model. The chat keeps when it asked, and what it wrote to ask as a line of its own
+    (ADR 0086), which the message, settled, holds no more."""
     reserved: list[Any] = []
     reserving = UsageLimits.reserve
 
@@ -698,7 +761,11 @@ async def test_a_request_for_a_person_is_answered_in_its_language_and_asks_no_mo
 
     monkeypatch.setattr(UsageLimits, "reserve", noting)
     model = lineup.add("standard", TextDelta("A saddle."), DONE)
-    await bot(settings=with_bot.model_copy(update={"limit_turns_per_user": Rate.parse("1/hour")}))
+    await bot(
+        settings=with_bot.model_copy(update={"limit_turns_per_user": Rate.parse("1/hour")}),
+        plans=plans_with(plans=DESK),
+    )
+    await an_account(db, plan=plan)
     stand_in.message(ADA, asked)
 
     await until(lambda: len(stand_in.sent(ADA)) == 1)
@@ -707,7 +774,7 @@ async def test_a_request_for_a_person_is_answered_in_its_language_and_asks_no_mo
     assert stand_in.sent(ADA) == [
         {
             "chat_id": ADA,
-            "text": replies.NO_PERSON[language],
+            "text": sentences[language],
             "link_preview_options": {"is_disabled": True},
         }
     ]
@@ -754,6 +821,54 @@ async def test_a_second_request_for_a_person_is_answered_again_and_keeps_the_fir
 
     assert stand_in.texts(ADA) == [replies.NO_PERSON["en"], replies.NO_PERSON["tr"]]
     assert await persons_asked_at(db) == [first]
+    assert model.requests == []
+
+
+async def test_what_a_request_for_a_person_is_answered_follows_the_accounts_from_one_to_the_next(
+    bot: Any, stand_in: StandIn, lineup: Any, plans_with: Any, db: AsyncSession
+) -> None:
+    """Asked at every request, and never kept (ADR 0090): nobody has an account; one signs
+    up, on the accounts' plan, which doesn't open the inbox; is put on one that does, and
+    taken off it again; is put on it once more, and deleted. Each change holds from the
+    chat's next request, in the same process."""
+    model = lineup.add("standard", TextDelta("Never."), DONE)
+    browser = await bot(plans=plans_with(plans=DESK))
+
+    async def answered() -> str:
+        """What the chat's next request is answered with."""
+        already = len(stand_in.sent(ADA))
+        stand_in.message(ADA, "Get me a human")
+        await until(lambda: len(stand_in.sent(ADA)) > already)
+        await settled(db)
+        [sentence] = stand_in.texts(ADA)[already:]
+        return sentence
+
+    async def put_on(plan: str | None) -> None:
+        await accounts.put_on_plan(db, email=DENIZ["email"], plan=plan)
+        await db.commit()
+
+    nobody = await answered()
+    assert (await browser.post("/api/account", json=DENIZ)).status_code == 201
+    signed_up = await answered()
+    await put_on("desk")
+    on_the_desk = await answered()
+    await put_on(None)
+    off_it = await answered()
+    await put_on("desk")
+    on_it_again = await answered()
+    await db.execute(delete(User).where(User.email == DENIZ["email"]))
+    await db.commit()
+    deleted = await answered()
+
+    nobody_can, someone_may = replies.NO_PERSON["en"], replies.PERSON_MAY["en"]
+    assert [nobody, signed_up, on_the_desk, off_it, on_it_again, deleted] == [
+        nobody_can,
+        nobody_can,
+        someone_may,
+        nobody_can,
+        someone_may,
+        nobody_can,
+    ]
     assert model.requests == []
 
 
@@ -866,18 +981,29 @@ async def test_a_request_kept_by_a_process_that_died_is_answered_and_is_one_line
     assert await persons_asked_at(db) == [asked_at]
 
 
+@ONE_MAY_OR_NONE
 async def test_a_request_for_a_person_is_one_line_with_the_chats_id_of_actios_alone(
-    bot: Any, stand_in: StandIn, lineup: Any, db: AsyncSession, caplog: pytest.LogCaptureFixture
+    bot: Any,
+    stand_in: StandIn,
+    lineup: Any,
+    plans_with: Any,
+    db: AsyncSession,
+    caplog: pytest.LogCaptureFixture,
+    plan: str | None,
+    sentences: dict[person.Language, str],
 ) -> None:
-    """At `info`; the message's text in no line at any level, and the chat's id on
-    Telegram neither, which the fixture of every test here holds."""
+    """At `info`, whichever sentence it is answered with; the message's text in no line at
+    any level, and the chat's id on Telegram neither, which the fixture of every test here
+    holds."""
     lineup.add("standard", TextDelta("Never."), DONE)
-    await bot()
+    await bot(plans=plans_with(plans=DESK))
+    await an_account(db, plan=plan)
     stand_in.message(ADA, "Please connect me with a staff member.")
 
     await until(lambda: len(stand_in.sent(ADA)) == 1)
     await settled(db)
 
+    assert stand_in.texts(ADA) == [sentences["en"]]
     chat_id = await db.scalar(select(ChannelChat.id))
     [record] = [record for record in caplog.records if record.name == replies.__name__]
     assert (record.levelno, record.getMessage()) == (
@@ -2656,6 +2782,27 @@ async def test_a_question_asked_again_at_the_next_start_is_searched_in_the_knowl
     assert await shown_on_its_row(db) == [recorded_of(found), recorded_of(found)]
 
 
+async def test_a_question_that_speaks_of_a_person_asked_again_is_asked_as_it_was(
+    open_app: Any, with_bot: Settings, stand_in: StandIn, lineup: Any, clock: Any
+) -> None:
+    """Its model is told of a person at the next start as it was the first time (ADR
+    0090)."""
+    hold = asyncio.Event()
+    model = lineup.add("standard", TextDelta("You can"), hold, TextDelta(" ask."), DONE)
+    async with open_app(with_bot, catalog=lineup.catalog(), telegram=client_of(stand_in)):
+        stand_in.message(ADA, OF_A_PERSON)
+        await asyncio.wait_for(model.waiting.wait(), PATIENCE_S)
+    hold.set()
+
+    async with open_app(with_bot, catalog=lineup.catalog(), telegram=client_of(stand_in)):
+        await until(lambda: len(stand_in.drawn(ADA)) == 1)
+
+    told = context.instructions(clock.now, chat=context.Chat(), of_a_person=True)
+    assert [request.messages for request in model.requests] == [
+        [System(told), Asked(OF_A_PERSON)]
+    ] * 2
+
+
 async def test_an_answer_recorded_and_never_sent_is_sent_at_the_next_start(
     open_app: Any,
     with_bot: Settings,
@@ -3074,20 +3221,25 @@ async def test_a_question_and_a_request_for_a_person_that_wait_together_are_two_
     assert [history(request) for request in model.requests] == [[Asked(AS_ONE)]]
 
 
+@ONE_MAY_OR_NONE
 async def test_two_requests_for_a_person_are_answered_once_and_the_mark_is_the_firsts_time(
     bot: Any,
     stand_in: StandIn,
     lineup: Any,
+    plans_with: Any,
     db: AsyncSession,
     clock: Any,
     held_quiet: HeldQuiet,
     caplog: pytest.LogCaptureFixture,
+    plan: str | None,
+    sentences: dict[person.Language, str],
 ) -> None:
-    """In the first one's language; the chat keeps when the first came, not when it was
-    answered, and each of the two as a line, by when it came; and the request is said in
-    the log once."""
+    """In the first one's language, with the sentence that holds; the chat keeps when the
+    first came, not when it was answered, and each of the two as a line, by when it came;
+    and the request is said in the log once."""
     model = lineup.add("standard", TextDelta("Never."), DONE)
-    await bot()
+    await bot(plans=plans_with(plans=DESK))
+    await an_account(db, plan=plan)
     first = clock.now
     stand_in.message(ADA, "I need a real person")
     await until(lambda: len(held_quiet.asked) == 1)
@@ -3101,7 +3253,7 @@ async def test_two_requests_for_a_person_are_answered_once_and_the_mark_is_the_f
     await until(lambda: len(stand_in.sent(ADA)) == 1)
     await settled(db)
 
-    assert stand_in.texts(ADA) == [replies.NO_PERSON["en"]]
+    assert stand_in.texts(ADA) == [sentences["en"]]
     assert await persons_asked_at(db) == [first]
     chat_id = await db.scalar(select(ChannelChat.id))
     one, other = await message_ids(db)

@@ -24,6 +24,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from valkey.asyncio import Valkey
 
+from actio.channels import person
 from actio.chat import answering, context, tools, turns
 from actio.chat.answering import (
     Answer,
@@ -1828,6 +1829,27 @@ def test_a_chats_model_is_told_who_it_is_in_the_words_measured() -> None:
     )
 
 
+def test_a_model_whose_question_speaks_of_a_person_is_told_of_one_in_the_words_measured() -> None:
+    """To the character (ADR 0090): the one test that holds these words, which every other
+    test takes from the constant."""
+    assert context.CHAT_PERSON == (
+        "You can't bring a person into this chat yourself, and you don't know whether one"
+        " will come: never say that you have passed the chat on, or that someone will answer"
+        " or get in touch. When someone wants a person to answer in your place, tell them"
+        ' that they can ask for one by sending the message "I want to talk to a person", or'
+        ' in Turkish "Bir insanla görüşmek istiyorum".'
+    )
+
+
+def test_the_two_messages_a_chats_model_is_told_to_name_are_requests_for_a_person() -> None:
+    """Found in `CHAT_PERSON` itself, each between double quotes, whatever words stand around
+    them: the rules recognise each, in its language (ADR 0090). A person who sends what the
+    model told them to send would otherwise be answered by the model again."""
+    named_to_send = re.findall(r'"([^"]*)"', context.CHAT_PERSON)
+
+    assert [person.asked_for(message) for message in named_to_send] == ["en", "tr"]
+
+
 def test_a_chats_model_shown_passages_is_told_what_they_are_in_the_words_measured() -> None:
     """To the character (ADR 0081): the one test that holds these words, which every other
     test takes from the constant."""
@@ -1948,6 +1970,71 @@ def test_a_chats_turn_is_shown_its_passages_as_a_pages_is_and_no_outline() -> No
     assert none_found[0] == System(context.instructions(NOON, chat=VELORA))
     offered = context.for_model(history, now=NOON, tools=True, chat=VELORA)
     assert offered[0] == System(context.instructions(NOON, tools=True, chat=VELORA))
+
+
+@pytest.mark.parametrize("passages", [False, True], ids=["no passages", "passages"])
+@pytest.mark.parametrize("tools", [False, True], ids=["no tools", "tools"])
+def test_a_chats_model_is_told_of_a_person_after_who_it_is_and_a_pages_never(
+    passages: bool, tools: bool
+) -> None:
+    """`CHAT_PERSON` after `CHAT`, in the one paragraph, a space between, and nothing else
+    different; not told so, what a chat's turn was before there was such a thing to tell
+    (ADR 0090); and a page's turn, told so, what it is without."""
+
+    def told(chat: context.Chat | None, *, of_a_person: bool) -> str:
+        return context.instructions(
+            NOON, passages=passages, tools=tools, chat=chat, of_a_person=of_a_person
+        )
+
+    who = named(context.CHAT, "Velora Cycles")
+    without = told(VELORA, of_a_person=False)
+
+    assert without == context.instructions(NOON, passages=passages, tools=tools, chat=VELORA)
+    assert without.startswith(f"{who}\n\n")
+    assert context.CHAT_PERSON not in without
+    assert told(VELORA, of_a_person=True) == without.replace(who, f"{who} {context.CHAT_PERSON}")
+    assert told(None, of_a_person=True) == told(None, of_a_person=False)
+
+
+@pytest.mark.parametrize("tools", [False, True], ids=["no tools", "tools"])
+def test_a_chats_model_is_told_of_a_person_by_its_questions_own_words_alone(tools: bool) -> None:
+    """Asked of the question as it was written, all its text, and of nothing else: not of a
+    passage it is shown, nor of an earlier question or answer, so that one that spoke of a
+    person says nothing of the next. A chat that isn't told how to tell is told of none."""
+    asked: list[str] = []
+
+    def speaks(question: str) -> bool:
+        asked.append(question)
+        return "person" in question
+
+    chat = context.Chat("Velora Cycles", speaks)
+    staffed = replace(REFUNDS, text="A person at the workshop pays it.")
+    earlier = [
+        message("user", TextPart(text="Is there a person there?")),
+        message("assistant", TextPart(text="I am an AI, no person.")),
+    ]
+    refund = message("user", TextPart(text="And "), TextPart(text="the refund?"))
+    of_one = message("user", TextPart(text="Can a person "), TextPart(text="look at it?"))
+
+    def told(question: Message, chat: context.Chat, found: list[Found]) -> bool:
+        """Whether the model of a turn that answers `question` is told of a person: else it
+        is told what a chat's is without."""
+        first, *_ = context.for_model(
+            [*earlier, question], now=NOON, found=found, tools=tools, chat=chat
+        )
+        words = {
+            of_a_person: context.instructions(
+                NOON, passages=bool(found), tools=tools, chat=chat, of_a_person=of_a_person
+            )
+            for of_a_person in (True, False)
+        }
+        assert first in [System(said) for said in words.values()]
+        return first == System(words[True])
+
+    assert [told(refund, chat, found) for found in ([], [staffed])] == [False, False]
+    assert [told(of_one, chat, found) for found in ([], [staffed])] == [True, True]
+    assert asked == ["And the refund?"] * 2 + ["Can a person look at it?"] * 2
+    assert not told(of_one, VELORA, [])
 
 
 # --- How much of the window a conversation takes after a turn -------------------------

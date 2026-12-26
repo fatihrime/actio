@@ -1,5 +1,6 @@
 """Whether a chat's message asks for a person in the assistant's place, told by rules
-alone, never by a model, in English and in Turkish (ADR 0082).
+alone, never by a model, in English and in Turkish (ADR 0082); and whether it speaks of
+one at all, by a word alone, which decides what a model is told (`spoken_of`, ADR 0090).
 
 A message is compared by its words, folded (`folded`), so that case, Turkish letters
 typed or not, and punctuation make no difference: `İ`, `I`, `ı` and `i` are one letter,
@@ -15,6 +16,10 @@ konuşuyorum?", ask for nobody here: they are the model's to answer.
 The rules are simple on purpose, and the examples in `apps/api/tests/test_person.py` are
 what they are held to: a word is added to one of the lists below, with an example on
 each side.
+
+A text that is no request may still want a person, in words the rules don't know, and is
+a model's to answer. Whether it speaks of one is told much more loosely, on purpose, by
+two lists of words of its own (`spoken_of`): it never decides what a chat is answered.
 
 Every rule reads a window of a few words at each word, once, and the words are found by
 one pattern that never goes back: the time is linear in the text's length, whatever it
@@ -741,3 +746,61 @@ def asked_for(text: str) -> Language | None:
     if english < turkish:
         return "en"
     return "tr" if any(character in _TURKISH_ALONE for character in text) else "en"
+
+
+# --- Spoken of ------------------------------------------------------------------------
+
+_EN_SPOKEN_OF = frozenset(
+    {
+        *("human", "humans", "person", "persons", "people"),
+        *("someone", "somebody", "anyone", "anybody", "nobody"),
+        *("someones", "somebodys", "anyones", "anybodys", "nobodys"),
+        *("agent", "agents", "representative", "representatives", "rep", "reps", "operator"),
+        *("staff", "employee", "employees", "team", "teams", "member", "members"),
+        *("colleague", "colleagues", "manager", "managers", "supervisor", "supervisors"),
+    }
+)
+"""English words that may mean a person to talk to, each whole: `repair` is no `rep`. An
+apostrophe is taken out of a word, so that `person's` is `persons` and "Nobody's answering
+me" holds `nobodys`: those forms are listed too. Not among them, on purpose, are `service`,
+`support` and `customer`: how a company is reached is a question its help pages answer, and
+"When is the first service due?" is about a bike."""
+
+_TR_SPOKEN_OF = (
+    *("insan", "kisi", "biri", "kimse", "temsilci", "yetkili", "gorevli", "calisan"),
+    *("ekip", "ekib", "personel", "mudur", "yonetici", "operator", "destekci", "canli"),
+)
+"""The beginnings of Turkish words that may mean a person to talk to, since endings are
+attached: `ekibinizden`, `müdürünüzle`, and `canlı`, live, for "canlı destek var mı?". A
+word that only begins as one of them is marked all the same, and that is no fault:
+`ekipman` is equipment, `kişisel` is personal, and `canlı` is a colour's word too. Its
+model is then told of a person nobody asked for, which costs less than a request it isn't
+told about. But for the few such words a chat about bicycles writes all the time
+(`_TR_ANOTHER_WORD`). Not among them, on purpose, are `hizmet` and `destek`, as in
+English."""
+
+_TR_ANOTHER_WORD = frozenset({"kisin", "mudur", "birinci", "calisan"})
+"""Turkish words, each whole, that begin as a word for a person does, or are one, and far
+more often mean something else: `kışın`, in winter, which is when a battery is stored;
+`müdür`, the ending of a question, "mümkün müdür?"; `birinci`, the first; and `çalışan`,
+working, as a brake is. None speaks of a person by itself, and each still does with an
+ending of its own: `müdürünüzle`, `çalışanlarınız`."""
+
+
+def spoken_of(text: str) -> bool:
+    """Whether `text`, a chat's question, holds a word that may mean a person to talk to,
+    in English or in Turkish (`_EN_SPOKEN_OF`, `_TR_SPOKEN_OF`, but for the words of
+    `_TR_ANOTHER_WORD`), each word by itself,
+    wherever it stands: "Is there someone at Velora who can take over this chat?", but
+    also "How many people work at Velora Cycles?". Much looser than `asked_for`: it
+    decides only whether a model is told of a person (`context.CHAT_PERSON`, ADR 0090),
+    never what a chat is answered, and a miss costs more than a hit, since a model that
+    isn't told of one may promise one. Never raises, whatever the text, and looks at each
+    of its words once at the most."""
+    return any(_may_be_one(word) for word in folded(text))
+
+
+def _may_be_one(word: str) -> bool:
+    if word in _EN_SPOKEN_OF:
+        return True
+    return word.startswith(_TR_SPOKEN_OF) and word not in _TR_ANOTHER_WORD
