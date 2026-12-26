@@ -4,6 +4,8 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 
+import type { Locator } from "@playwright/test";
+
 import { expect, test } from "./chat";
 
 test("an answer in markdown is formatted: headings, formulas, a table, coloured code", async ({
@@ -245,6 +247,169 @@ test("a diagram can't fetch, however it is written", async ({
   } finally {
     server.close();
   }
+});
+
+/** A diagram written with a link. */
+interface Linked {
+  /** The diagram without the link. */
+  diagram: string;
+  /** What is written after it to make the link. */
+  link: string;
+  /** The words of what is made a link. */
+  words: string;
+  /** Whether the diagram without the link has those words too: they have to stand at
+   * the same place in both. */
+  twin: boolean;
+}
+
+/** Diagrams of every kind that Mermaid takes a link in, each to `address`. */
+function diagramsThatLink(address: string): Linked[] {
+  const told = (settings: object) =>
+    `\n%%{init: ${JSON.stringify(settings)}}%%`;
+  const flowchart = "flowchart LR\n  A[Before] --> B[Press me]";
+  return [
+    // Mermaid draws a link in each of these.
+    {
+      diagram: flowchart,
+      link: `\n  click B href "${address}"`,
+      words: "Press me",
+      twin: true,
+    },
+    {
+      diagram: flowchart,
+      link: `\n  click B "${address}" _blank`,
+      words: "Press me",
+      twin: true,
+    },
+    {
+      diagram:
+        "swimlane-beta LR\n  subgraph Lane\n    A[Before] --> B[Press me]\n  end",
+      link: `\n  click B "${address}"`,
+      words: "Press me",
+      twin: true,
+    },
+    {
+      diagram: "classDiagram\n  Before --> Pressed",
+      link: `\n  click Pressed href "${address}" "A tip"`,
+      words: "Pressed",
+      twin: true,
+    },
+    {
+      diagram: "stateDiagram-v2\n  Before --> Pressed",
+      link: `\n  click Pressed href "${address}"`,
+      words: "Pressed",
+      twin: true,
+    },
+    {
+      diagram: "kanban\n  todo[To do]\n    one[Press it]@{ ticket: K-1 }",
+      link: told({ kanban: { ticketBaseUrl: `${address}#TICKET#` } }),
+      words: "K-1",
+      twin: true,
+    },
+    // In a menu under the actor, which is in sight only when Mermaid is told so.
+    {
+      diagram: "sequenceDiagram\n  Before->>Alice: Hello",
+      link: `\n  link Alice: Press me @ ${address}${told({ sequence: { forceMenus: true } })}`,
+      words: "Press me",
+      twin: false,
+    },
+    // No link in this drawing, but a function for the page to bind to the task's click.
+    {
+      diagram:
+        "gantt\n  dateFormat YYYY-MM-DD\n  section Work\n  Press me :a, 2026-01-01, 30d",
+      link: `\n  click a href "${address}"`,
+      words: "Press me",
+      twin: false,
+    },
+    // An `a` without its address, which what Mermaid is told takes from a label's HTML.
+    {
+      diagram: "flowchart LR\n  A --> B",
+      link: `\n  C["<a href='${address}'>Press me</a>"]`,
+      words: "Press me",
+      twin: false,
+    },
+  ];
+}
+
+test("a diagram holds no link, whatever kind it is", async ({
+  chat,
+  context,
+  outside,
+}) => {
+  test.slow();
+  const address = "https://evil.example/?said=everything";
+  const linked = diagramsThatLink(address);
+  // Each with its link, and after it its twin, the same diagram without.
+  const drawn = linked.flatMap(({ diagram, link, twin }) =>
+    twin ? [diagram + link, diagram] : [diagram + link],
+  );
+  await chat.open();
+  await chat.ask(
+    [
+      "this:",
+      ...drawn.flatMap((diagram) => ["", "```mermaid", diagram, "```"]),
+    ].join("\n"),
+  );
+  await chat.answered();
+  const blocks = chat.answers.locator('[data-streamdown="mermaid-block"]');
+  await expect(blocks).toHaveCount(drawn.length);
+
+  /** The drawing of a block, and `words` in it. It is drawn once it is in view. */
+  const drawing = async (at: number, words: string) => {
+    const block = blocks.nth(at);
+    await block.scrollIntoViewIfNeeded();
+    const svg = block.locator("[role=img] svg");
+    await expect(svg).toBeVisible();
+    const text = svg.getByText(words, { exact: true });
+    await expect(text).toBeVisible();
+    return { svg, text };
+  };
+  /** Where words stand within their drawing, in pixels. */
+  const place = (text: Locator) =>
+    text.evaluate((element) => {
+      const whole = element.closest("svg")?.getBoundingClientRect();
+      const { x, y } = element.getBoundingClientRect();
+      return { x: x - (whole?.x ?? NaN), y: y - (whole?.y ?? NaN) };
+    });
+
+  let at = 0;
+  for (const { words, twin, link } of linked) {
+    await test.step(link.trim(), async () => {
+      const { svg, text } = await drawing(at, words);
+      await expect(svg.locator("a")).toHaveCount(0);
+      expect(await svg.evaluate((element) => element.outerHTML)).not.toContain(
+        "evil.example",
+      );
+      // Nothing in it can take the keyboard, so Enter has nothing to follow.
+      expect(
+        await svg.evaluate((element) =>
+          [...element.querySelectorAll<HTMLElement | SVGElement>("*")]
+            .filter((inside) => {
+              inside.focus();
+              return document.activeElement === inside;
+            })
+            .map((inside) => inside.outerHTML),
+        ),
+      ).toEqual([]);
+      await text.click();
+      await text.click({ button: "middle" });
+      if (twin) {
+        const here = await place(text);
+        const there = await place((await drawing(at + 1, words)).text);
+        expect(Math.hypot(here.x - there.x, here.y - there.y)).toBeLessThan(1);
+      }
+    });
+    at += twin ? 2 : 1;
+  }
+
+  // A link of the page's own, pressed the same way after them, does open a tab. One of
+  // theirs would have come before it, and `outside` would have noted what it asked.
+  const opening = context.waitForEvent("page");
+  await chat.logInLink.click({ button: "middle" });
+  const opened = await opening;
+  await opened.waitForURL("**/login");
+  expect(context.pages()).toHaveLength(2);
+  expect(outside.asked).toEqual([]);
 });
 
 test("a diagram with a mistake in it is shown as it was written", async ({

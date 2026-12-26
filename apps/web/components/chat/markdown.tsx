@@ -15,6 +15,7 @@ import type {
 } from "streamdown";
 
 import { code } from "@/lib/chat/code-colours";
+import { withoutLinks } from "@/lib/chat/drawings";
 import {
   dollars,
   htmlAsWritten,
@@ -48,6 +49,9 @@ function builtIn(plugins: Record<string, Plugins[number]>, name: string) {
 // - A diagram's source is Mermaid's to read, and none of this looks into it. What
 //   keeps a diagram from fetching is the policy the page was sent with
 //   (next.config.ts), and before it what Mermaid is told (`DRAWN_ONLY`, below).
+// - A diagram holds no link, which would lead to an address with nothing asked first:
+//   of what Mermaid drew, the page is given neither the links nor the function that
+//   binds clicks (`diagrams`, below).
 const CLEANING = builtIn(defaultRehypePlugins, "sanitize");
 const HARDENING: Plugins[number] = [
   harden,
@@ -129,14 +133,29 @@ const OF_FORMULAS = [
  *   address is one. Mermaid's strict mode leaves them in. HTML labels off would do too, but then
  *   Mermaid draws a mindmap's round node with its words outside of it.
  * - `secure` names settings a diagram's source can't change, beside the ones Mermaid
- *   names itself: those it writes into the drawing's styles as they are. */
+ *   names itself: those it writes into the drawing's styles as they are.
+ *
+ * No setting keeps every link out of a drawing: `diagrams`, below, takes them out. */
 const DRAWN_ONLY = {
   dompurifyConfig: { ALLOWED_ATTR: OF_FORMULAS, FORBID_TAGS: ["style"] },
   secure: ["themeCSS", "themeVariables", "fontFamily", "altFontFamily"],
 };
 
+/** What Mermaid gives of a diagram it drew, as far as this file looks at it.
+ * `bindFunctions` has a click on the drawing do what the diagram says, whose types the
+ * library's plugin leaves out. */
+interface Drawn {
+  svg: string;
+  bindFunctions?: unknown;
+}
+
 /** Draws diagrams, in light or dark colours. The library that does it is large, so it
- * is fetched when the first diagram is drawn. */
+ * is fetched when the first diagram is drawn.
+ *
+ * What `render` gives is all that the library puts on the page of a drawing, or into a
+ * file downloaded from it. So the links are taken out of it there (ADR 0016), and
+ * `bindFunctions` is left out, by which a click on a gantt chart's task would open its
+ * address: the library calls it nowhere today, and a later version might. */
 function diagrams(theme: "default" | "dark"): DiagramPlugin {
   return {
     name: "mermaid",
@@ -146,7 +165,12 @@ function diagrams(theme: "default" | "dark"): DiagramPlugin {
       initialize: () => undefined,
       render: async (id, source) => {
         const { mermaid } = await import("@streamdown/mermaid");
-        return mermaid.getMermaid({ ...DRAWN_ONLY, theme }).render(id, source);
+        const drawn: Drawn = await mermaid
+          .getMermaid({ ...DRAWN_ONLY, theme })
+          .render(id, source);
+        const given = { ...drawn, svg: withoutLinks(drawn.svg) };
+        delete given.bindFunctions;
+        return given;
       },
     }),
   };

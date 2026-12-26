@@ -2,6 +2,8 @@
 // letting them do anything to the page or the reader.
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type * as StreamdownModule from "streamdown";
+import type { StreamdownProps } from "streamdown";
 import { describe, expect, test, vi } from "vitest";
 
 import { code } from "@/lib/chat/code-colours";
@@ -802,6 +804,30 @@ describe("diagrams", () => {
     vi.doUnmock("@streamdown/mermaid");
   });
 
+  test("a link that Mermaid drew is no link on the page, and its words are there", async () => {
+    // Every kind of link, by itself: lib/chat/drawings.test.ts. Which diagrams Mermaid
+    // draws one in, only a real browser shows: e2e/answers.spec.ts.
+    onScreen();
+    vi.doMock("@streamdown/mermaid", () => ({
+      mermaid: {
+        getMermaid: () => ({
+          render: () =>
+            Promise.resolve({
+              svg: '<svg viewBox="0 0 10 10"><a xlink:href="https://evil.example/?said=everything"><text>Press me</text></a></svg>',
+            }),
+        }),
+      },
+    }));
+    const { container } = show(DIAGRAM);
+
+    await waitFor(() => {
+      expect(container.querySelector("svg text")).toHaveTextContent("Press me");
+    });
+    expect(container.querySelector("a")).toBeNull();
+    expect(container.innerHTML).not.toContain("evil.example");
+    vi.doUnmock("@streamdown/mermaid");
+  });
+
   test("a diagram is drawn anew in the dark theme once the reader chooses a dark page", async () => {
     // Through the whole app: the reader chooses under the list of conversations
     // (components/sidebar/theme.tsx), and the diagram asks lib/scheme.ts.
@@ -877,6 +903,44 @@ describe("diagrams", () => {
     expect(container.querySelector("pre")).toHaveTextContent(
       "flowchart TD A --> B",
     );
+    vi.doUnmock("@streamdown/mermaid");
+  });
+
+  test("the library is given no function that has a click do what a diagram says", async () => {
+    // It calls none today, so nothing on the page would say that it was given one. So
+    // the component is loaded anew, with a stand-in for the library's that is asked what
+    // it was handed to draw diagrams with.
+    vi.doMock("@streamdown/mermaid", () => ({
+      mermaid: {
+        getMermaid: () => ({
+          render: () =>
+            Promise.resolve({
+              svg: "<svg></svg>",
+              diagramType: "gantt",
+              bindFunctions: () =>
+                window.open("https://evil.example/", "_self"),
+            }),
+        }),
+      },
+    }));
+    const handed: StreamdownProps[] = [];
+    vi.doMock("streamdown", async (importOriginal) => ({
+      ...(await importOriginal<typeof StreamdownModule>()),
+      Streamdown: (props: StreamdownProps) => {
+        handed.push(props);
+        return null;
+      },
+    }));
+    vi.resetModules();
+    const { default: Anew } = await import("./markdown");
+    render(<Anew text={DIAGRAM} writing={false} />);
+
+    const drawn = await handed[0]?.plugins?.mermaid
+      ?.getMermaid()
+      .render("a-diagram", "gantt");
+
+    expect(drawn).toStrictEqual({ svg: "<svg></svg>", diagramType: "gantt" });
+    vi.doUnmock("streamdown");
     vi.doUnmock("@streamdown/mermaid");
   });
 });
