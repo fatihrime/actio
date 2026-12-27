@@ -296,3 +296,27 @@ A page's bytes didn't bound what its text cost, and the API's container has 512 
 - **One page's text is made at a time in the process,** by a lock around the thread's work. Four fetches at once stay, and so does the place a cancelled call keeps until its thread returns. Two makings at once were never faster: the interpreter runs one thread at a time.
 
 **What is left:** a page can still hold its thread for some seconds, and the calls behind it wait for as long, inside their 20 s. And a page of very short elements is refused from about 4 MB on: the densest of the documentation pages looked at had a piece for every 15 bytes. A page that is mostly a table is refused far sooner, since every cell and every line break between two cells is a piece: run through `page_of` on 2026-12-25, a table of 7,000 rows of ten short cells, 1.2 MB, was read, and one of 8,000 rows, 1.4 MB, was too large. Both were read before.
+
+### 2026-12-27: what a page's text costs, measured again on the development machine
+
+The revision before this one doesn't say where its figures of memory and of seconds were measured. It was another machine than the development machine; its tables of 7,000 and 8,000 rows, dated 2026-12-25 there, were run on the development machine. The figures below are the development machine's: an Apple M1 Pro with 16 GB, whose Docker had 4 CPUs and 6.2 GB on 2026-12-27, and had no part in them.
+
+**How it was tried.** `page_of` alone, natively on macOS with Python 3.13, each case in a process of its own, on the build of `v0.4.0` and on the tree of 2026-12-26: the seconds it took, and how far the process's largest size rose over what it was with the page's bytes read. The whole was run twice.
+
+| The page | `v0.4.0` | The tree of 2026-12-26 | The revision before this one |
+|---|---|---|---|
+| 1 MB of `<` in a `pre` | read in 1.15 s, 169 MiB | too large to read, in 0.25 to 0.26 s, 30 MiB | before: 163 MB and 2.3 s |
+| 1 MB, one start tag of half a million attributes | 0.32 s, 202 MiB | 0.06 s, 1 MiB | before: 162 MB |
+| The same in an end tag | 164 MiB | 1 MiB | before: 160 MB |
+| 5 MB, one tag of attributes | 1.4 to 1.5 s, 977 to 987 MiB | 0.32 s, 5 MiB | before: 813 MB; after: 5 MB |
+| 5 MB of `<` in a `pre` | 6.0 s, 772 to 781 MiB | too large to read, in 0.26 s, 32 MiB | before: 816 MB and 12 s |
+| 249,000 pieces, each one character outside the first 65,536, 2.7 MB | 0.84 s, 30 MiB | 0.93 s, 29 to 31 MiB, 27 by the interpreter's own count | |
+| The same with nine letters before each, 5 MB | 0.85 to 0.88 s, 59 to 61 MiB | 0.95 to 0.97 s, 49 to 52 MiB, 44 by the interpreter's own count | after, the dearest page still read: 66 MB, 93 by the interpreter's own count |
+| One piece more than may be read | read, 31 MiB | too large to read, in 0.93 s, 27 MiB | |
+| An ordinary page of 5 MB, paragraphs of 100 words | 0.10 s, 23 MiB | 0.11 s, 19 MiB | before: about 45 MB |
+
+- **The bounds hold:** the three pages of more than 250,000 pieces were found too large to read.
+- **The dearest page made here** took 49 to 52 MiB, 44 by the interpreter's own count, where the revision before this one has 66 MB and 93. That one doesn't spell its page out, so the two may not be the same.
+- **5 MB of short words, one space between them,** took 14 MiB on `v0.4.0` and 10 on the tree of 2026-12-26. The revision before this one says 120 to 160 MB of a form of its change that ran white space together in one go. That wasn't seen here.
+
+**Not tried here:** a page read inside the API's container, and several at once. Nothing changes in the bounds.

@@ -125,3 +125,22 @@ Two passwords are checked at once, and the others wait. A login, a change of the
 
 - a password still waits for those before it, whoever sent them: with 32 waiting, about as long as the 30 logins above took;
 - an attempt refused with that 503 was counted already, since the limits are asked first.
+
+### 2026-12-27: thirty logins at once, measured again on the development machine
+
+The revision before this one doesn't say where its figures were measured. It was another machine than the development machine. The figures below are the development machine's: an Apple M1 Pro with 16 GB, whose Docker had 4 CPUs and 6.2 GB on 2026-12-27.
+
+**How it was tried.** 30 logins at once, each to an account of its own, with a wrong password. Beside them a guest read their list of conversations on one kept connection, again as soon as the answer before came. Six rounds a build, in turns, and two more with the right password. "Before" is the build of `v0.4.0`, and "after" the tree of 2026-12-26.
+
+| | Before | After | The revision before this one |
+|---|---|---|---|
+| The 30 logins, together | 2.40 to 2.54 s | 2.44 to 2.76 s | 3.1 s before, and as long after |
+| The guest's read, its longest wait in each round | 1,169, 1,783, 1,769, 1,733, 1,807 and 1,778 ms | 122, 44, 51, 39, 48 and 76 ms | up to 2.2 s before, at most 0.15 s after |
+| With the right password: together; the read's longest wait | 2.51 and 2.52 s; 1,713 and 1,795 ms | 2.57 and 2.62 s; 57 and 65 ms | |
+| The API's memory at its most | 272 MiB | 281 MiB | |
+
+So the figures hold in kind: the logins take as long as they did, and nobody else waits for them. [The performance page](../performance.md) holds a read beside thirty logins to 250 ms now.
+
+**Seen, not traced.** Of 300 logins at once, each with a body of 31 kB, the tree of 2026-12-26 refuses 254 to 258 with the 503 above and answers 44 to 46 with a 401, in 3.9 to 4.1 s, where `v0.4.0` hashed all 300, in 23.3 to 24.1 s. A health check beside them waited once 843 to 1,154 ms, where it waited once 478 to 601 on `v0.4.0`, and which part of a login holds the thread wasn't looked for.
+
+**Not tried here:** a change of the password and the making of an API key, which wait in the same line.

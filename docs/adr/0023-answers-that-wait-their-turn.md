@@ -602,3 +602,33 @@ The framework reads a request's body whole and parses it before any dependency r
 - the JSON that an earlier call's `arguments` hold, in a chat completion or a response, is text, which is counted as one value: 2 MB of it, with an API key, takes the thread for about 0.7 s;
 - somebody who keeps 24 MB of large bodies open, never sent to their end, makes everybody else's large requests a 503 for as long, while the small ones go on;
 - the framework keeps a parsed body until its route has returned, which the two places don't count: a program with an API key can have as many of them held as its plan lets it have answers under way (`key_answers_at_once`). A question can't be made to: one with a member the API doesn't know is refused.
+
+### 2026-12-27: the long bodies, sent again on the development machine
+
+The revision before this one doesn't say where its figures were measured. It was another machine than the development machine. The figures below are the development machine's: an Apple M1 Pro with 16 GB, whose Docker had 4 CPUs and 6.2 GB on 2026-12-27.
+
+**How it was tried.** Each trial ran on the build of `v0.4.0` and on the tree of 2026-12-26, but for the one that says it wasn't. The API's container was started anew before each, so that its memory at its most is the trial's: it is at 94 to 97 MiB at rest, and at 149 to 152 after a first few requests. Beside each trial a health check was asked on one kept connection (`GET /api/healthz`, again 10 ms after the answer before): its longest wait, "waited" below, says how long the API's one thread was held.
+
+| Trial | `v0.4.0` | The tree of 2026-12-26 | The revision before this one |
+|---|---|---|---|
+| A guest's question of 2 MB of unknown members | 422 in 801 ms; waited 459 ms; 312 MiB | 422 in 73 ms; waited 52 ms; no rise | before: 0.9 s, 375 MB, waited 0.6 s |
+| Twelve of them at once | **the kernel killed the API's container** (exit 137) | 12 times 422, in 0.93 s together; waited 188 ms; 175 MiB | after: 1.2 s, 188 MB, waited 0.15 s; before: three killed it |
+| Twelve bodies of 2 MB of `{"":0}` at once, no session | 12 times 401, in 2.0 s together; waited 1,162 ms; **512 MiB, its limit, and it lived, this once** | 12 times 401, in 0.76 s together; waited 105 ms; 226 MiB | before: killed; after: 248 MB |
+| Sixty of them | not tried | 13 times 401 and 47 times 503, in 1.2 s; waited 233 ms; 227 MiB | 12 and 48 |
+| 300 bodies of 31 kB at once to the login | 300 times 401, in 23.3 to 24.1 s; 272 MiB | 44 to 46 times 401 and 254 to 258 times the 503 of too many waiting, in 3.9 to 4.1 s; 243 to 246 MiB | "The container lived" |
+| A guest's question whose one text is 1.9 MB | 422 in 47 to 54 ms; waited 14 to 22 ms | 422 in 46 to 54 ms; waited 13 to 19 ms | "What is left": 50 to 120 ms |
+| A chat completion of one message of 1.9 MB | 200 in 6.2 to 6.6 s; waited 62 to 64 ms | 200 in 6.2 to 6.7 s; waited 62 to 69 ms | |
+| ... of 16,000 messages, 49,000 values, 653 kB | 200 in 143 and 148 ms; waited 38 and 44 ms | 200 in 147 and 162 ms; waited 43 and 50 ms | |
+| ... of 49,990 wrong messages | 400 in 103 and 117 ms; waited 84 and 86 ms | 400 in 102 and 114 ms; waited 81 and 89 ms; 2 to 9 MiB more | after: 0.2 s and 78 MB |
+| ... of 49,990 messages that each lack two members | 400 in 115 and 163 ms; waited 86 and 148 ms | 400 in 120 and 166 ms; waited 91 and 152 ms; 8 to 16 MiB more | after: 0.3 s and 114 MB |
+| ... of 2 MB, 990,000 wrong messages | **killed,** after 9 s | 400 in 75 and 82 ms; waited 39 ms; no rise | before: 5.3 s and 1.6 GB |
+| ... with an earlier call's arguments, 1.5 MB of JSON written as text, 215,000 objects | 200 in 429 to 475 ms; waited 196 to 239 ms, then 107 to 115 | 200 in 422 to 473 ms; waited 200 to 216 ms, then 106 to 112; 180 to 183 MiB on both | "What is left": 2 MB, about 0.7 s |
+
+**What holds:**
+
+- every "after" of the revision before this one, in kind: nothing sent here ended the container of the tree of 2026-12-26. The twelve questions had a health check wait for 188 ms, where that revision says none waited longer than 0.15 s;
+- its "before"s, not each as it has them. That revision has the kernel kill the container at twelve bodies without a session, and at three of a guest's questions of unknown members at once. Here the twelve bodies without a session took `v0.4.0`'s API to its limit, and it lived, that once. Twelve of the guest's questions at once killed it, and it stayed down; three at once weren't tried, and one alone, at 312 MiB, didn't. And a chat completion of a million wrong messages, of which that revision says 5.3 s and 1.6 GB, killed it after 9 s.
+
+**Of "What is left",** the first two figures are measured here, and the build of `v0.4.0` has both. A body of 1.9 MB had the health check wait for 13 to 22 ms where it was a question, and for 62 to 69 where it was a chat completion. The arguments of an earlier call hold the thread for some 0.2 s and then for 0.1 s, at 1.5 MB here, since the proxy refuses a body over 2 MB.
+
+**Not tried here:** three of a guest's questions at once, and everything at its most at once, which that revision says wasn't tried either. Nothing changes in the bounds.

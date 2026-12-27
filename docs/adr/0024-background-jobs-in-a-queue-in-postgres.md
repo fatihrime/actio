@@ -705,3 +705,13 @@ The worker has a ninth job, `clear-away-documents` (`worker.CLEAR_AWAY`), the si
 - Docker starts again what ended, not what hangs. A container that is unhealthy is only said to be.
 - The files in `config/` are read from the working tree at each start. After `git pull` without `make up`, a start by itself reads the new files with the old code, and a member it doesn't know keeps the API from starting. With a mistake in the models file `make up` failed after 12 s, as it does without the overlay, and Docker went on starting the API, which came up by itself once the file was right.
 - Containers that `make up` made and never started, as after a migration that failed, aren't started by a reboot either.
+
+### 2026-12-27: each service killed again, on the development machine
+
+The revision before this one doesn't say where its figures were measured. It was another machine than the development machine. The figures below are the development machine's: an Apple M1 Pro with 16 GB, whose Docker had 4 CPUs and 6.2 GB on 2026-12-27.
+
+**How it was tried.** On the tree of 2026-12-26, the stack started with `compose.demo.yaml`, the main process of each of the seven services was killed from outside, one after the other, in two rounds: by its process id in Docker's VM, since `docker kill` counts as a stop by hand. The build of `v0.4.0` has no such overlay, so there is no figure of it.
+
+**Each was started again after 0.1 to 0.3 s, and healthy after 5.2 to 5.5 s,** which is its first health check, where the revision before this one says within 6 s. The stack was ready through the proxy as soon. After the API was killed, 11 looks at `/api/readyz` weren't 200, in each round; after Postgres and after Valkey one, and after the others none.
+
+**Not tried here:** Docker stopped and started, and Docker killed with every container. The 3.9 s and the 4.5 s of the revision before this one stay the other machine's.

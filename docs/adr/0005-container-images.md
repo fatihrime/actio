@@ -133,3 +133,27 @@ Caddy bounds no number of connections. It ends a request of which nothing comes 
 **A request that is cut off is answered 504 by the proxy itself,** in the three forms of its 502 ([ADR 0004](0004-local-development-stack.md), revision of 2026-12-03). Caddy says so only about three times in four: the read that fails also tells it that the client has gone, and when it hears that first it answers 499, with no body and past every error route. An `intercept` on the API's routes made that the 504 too, and was left out: Caddy calls it experimental, and every answer, a stream's included, would have gone through it for the words of a rare failure.
 
 **What is left:** whoever keeps opening more connections than that keeps everybody else out for as long as they do. A CDN or a tunnel in front takes that away.
+
+### 2026-12-27: the proxy under slow connections, measured again on the development machine
+
+The revision before this one doesn't say where its figures were measured. It was another machine than the development machine. The figures below are the development machine's: an Apple M1 Pro with 16 GB, whose Docker had 4 CPUs and 6.2 GB on 2026-12-27.
+
+What no longer holds: in that revision, "with 2,048 and 512 MB it was at 433 MB at the most, whichever were sent". Here the proxy holds 425 to 455 MiB while 6,000 connections of the longest header it takes are open, in three trials, and is at its limit of 512 MiB at the moment it ends them, at two minutes, in each of the three. So 433 MB is what it holds while such connections are open, and not its most, and the margin that sentence states isn't there. The proxy lived all the same.
+
+**How it was tried.** One container on the `edge` network opened the connections, so that none went through Docker's forwarding of a port: each a POST to a question's path that says 1.9 MB, sends 20 kB of it, then a byte every 5 s, held for 150 s. The proxy's container was started anew before each trial. A visitor was asked for every 2 s from the machine (`GET /api/healthz` and `GET /`, with 3 s to answer). "Before" is the proxy of `v0.4.0`, and "after" that of the tree of 2026-12-26.
+
+| | While they are open | At its most | The revision before this one |
+|---|---|---|---|
+| Before, 3,500 with an ordinary header | 125 MiB at 5 s, from 16 at rest | killed for memory by 7 s (exit 137), the connections reset or closed, and the site with it | killed within 6 s |
+| After, 6,000 with an ordinary header | 155 to 174 MiB | 260 MiB, as it ended them | 175 MB |
+| After, 6,000 with 480 header lines of 30 characters | 431 to 451 MiB | 512 MiB, its limit, as it ended them | 431 MB |
+| ... the same again | 449 to 455 MiB | 512 MiB | |
+| ... and with no swap for its container | 425 to 449 MiB | 16 kB under its limit | |
+
+"While they are open" is the proxy's memory as it was read every 2 to 8 s; "at its most" is the kernel's own count of the container's most.
+
+- **It was killed in none of the three.** Twice the kernel moved some of it to swap, 9 and 13 MiB, and its container's own count (`memory.events`) says that the limit was met 50 and 60 times. With no swap it stayed 16 kB under the limit, which it met once.
+- **What became of the 6,000.** With an ordinary header, 3,909 were answered 502, 742 were answered 504 and 276 were answered 499, 544 were reset, and 529 were held to their end. With the long one, in the first trial, 3,163 were answered 502, 861 were answered 504 and 157 were answered 499, 509 were reset, 44 never connected, and 1,266 were held to their end. Of those cut off, 742 were answered 504 and 276 were answered 499 with an ordinary header, which is the "about three times in four" of the revision before this one; with the long one the 504 came more often, 861 and 157.
+- **How long a visitor wasn't taken.** With an ordinary header, at the looks from 9 s to 123 s, and they were answered again by themselves at the next. With the long one, until 147 s in the first trial, and answered at 152, and until 122 s in the second, and answered at 126.
+
+**Not tried here:** shorter header lines, other counts than 6,000, and what the memory at the limit is made of. No setting changes.
