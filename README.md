@@ -95,8 +95,8 @@ Actio tackles these problems end to end on a 16 GB laptop and free tiers.
   - [The fetcher (ADR 0067)](docs/adr/0067-what-actio-reads-from-the-web-is-fetched-by-one-function-which-connects-only-to-public-addresses.md) · [the chat's tools (ADR 0068)](docs/adr/0068-a-turns-model-may-call-the-chats-tools-which-actio-runs.md) · [the blocks (ADR 0073)](docs/adr/0073-what-actio-didnt-write-is-shown-to-a-model-in-blocks-that-no-text-can-close.md) · [the addresses (ADR 0074)](docs/adr/0074-once-something-from-the-web-was-read-read-page-reads-only-an-address-that-was-given.md) · [the red-team and its results](https://fatihrime.github.io/actio/guides/red-team/)
 
 - **A page whose speed is measured, in three browser engines.**
-  - Every phase ends with a performance run in Chromium, Firefox and WebKit, against numbers the project holds itself to: no frame longer than 50 ms while an answer of 4,000 words arrives at 300 words a second, and a box that can be typed into within 0.3 s of a first visit on a desktop. In the run before `v0.4.0` that took 95 and 114 ms in Chromium, the middle of eight visits, twice. A phone profile, which is a CPU slowed four times on slow 4G, is held to 2.0 s in the middle of ten visits, and missed it by 4 and 2 ms in two groups of ten out of four.
-  - The runs found what using the page had not: frames of 0.8 and 0.6 s at the first block of TypeScript in Safari's engine, a long conversation that opened as one uninterrupted render, a query that read a conversation again at every step of walking it, 360,000 rows for 600 messages, and a search of documents that took some ten seconds on a database connection in use, where a fresh one took under one.
+  - Every phase ends with a performance run in Chromium, Firefox and WebKit, against numbers the project holds itself to: no frame longer than 50 ms while an answer of 4,000 words arrives at 300 words a second, and a box that can be typed into within 0.3 s of a first visit on a desktop. In the run before `v0.5.0` that took 111 and 113 ms in Chromium, the middle of eight visits, twice. A phone profile, which is a CPU slowed four times on slow 4G, is held to 2.0 s in the middle of ten visits, and the build of `v0.5.0` misses it: it was over by 1 to 21 ms in each of six groups of ten.
+  - The runs found what using the page had not: frames of 0.8 and 0.6 s at the first block of TypeScript in Safari's engine, a long conversation that opened as one uninterrupted render, a query that read a conversation again at every step of walking it, 360,000 rows for 600 messages, a search of documents that took some ten seconds on a database connection in use, where a fresh one took under one, a try that the page's policy refused, which cost a first visit some 40 ms of script on a CPU slowed four times, and a chat of 200 lines in the inbox that stopped Safari's engine for a frame of 0.1 s or more.
   - The run at the end of Phase 2 asked the gateway too, without a browser: 200 answers at once, in each of its three forms, and the API's own counts at `/metrics` agreed with the probe's tally to the request.
   - A run can mislead too. One reported a click as slow that was slow only in the test's own driver, and the page on performance says so.
   - [How a run is made, the numbers, and what the runs found](https://fatihrime.github.io/actio/performance/)
@@ -105,21 +105,22 @@ _More are added as each piece ships, with links to the design records (ADRs), te
 
 ## The numbers so far
 
-Measured on 2026-12-16 and -17, in the run before `v0.4.0`, on an Apple M1 Pro with 16 GB: the production build in containers, with a fake model that answers at a set speed, so that the page and the API are measured and not a model. [How they are measured, and the rest of them](https://fatihrime.github.io/actio/performance/). The gateway's row is of the run at the end of Phase 2, on 2026-12-09, and the coding agents' row is the eval's, with real models: [its results](https://fatihrime.github.io/actio/guides/coding-agent-eval/).
+Measured on 2026-12-26 and -27, in the run before `v0.5.0`, on an Apple M1 Pro with 16 GB: the production build in containers, with a fake model that answers at a set speed, so that the page and the API are measured and not a model. Docker's VM had 4 CPUs and 6.2 GB in this run, and 10 CPUs and 8 GB in those before. [How they are measured, and the rest of them](https://fatihrime.github.io/actio/performance/). The gateway's row is of the run at the end of Phase 2, on 2026-12-09, and the coding agents' row is the eval's, with real models: [its results](https://fatihrime.github.io/actio/guides/coding-agent-eval/).
 
 | | |
 |---|---|
-| A first visit on a desktop, until the box can be typed into | 95 and 114 ms in Chromium, 87 and 147 ms in Firefox, 98 and 107 ms in WebKit: the middle of eight visits, twice |
-| The same on a phone profile: the CPU slowed four times, on slow 4G | 1,997 ms in the middle of 40 visits; in two of four groups of ten the middle was over the 2.0 s held, by 4 and 2 ms, and none of the 40 was over the 2.2 s every visit is held to |
+| A first visit on a desktop, until the box can be typed into | 111 and 113 ms in Chromium, 100 and 101 ms in Firefox, 102 and 115 ms in WebKit: the middle of eight visits, twice |
+| The same on a phone profile: the CPU slowed four times, on slow 4G | 2,009 ms in the middle of 60 visits; in each of six groups of ten the middle was over the 2.0 s held, by 1 to 21 ms, and none of the 60 was over the 2.2 s every visit is held to |
 | Transferred on a first visit | 0.53 MB, in the document and 19 requests after it, 20 in Firefox |
-| The longest frame while 4,000 words arrive at 300 a second | 17 ms in Chromium, 18 and 42 ms in Firefox, 33 to 47 ms in WebKit |
-| A key typed beside an arriving answer, until it is shown, 95 times of 100 | within 18.8 and 21.9 ms in Chromium, 7 and 6 ms in Firefox, 17 ms in WebKit |
-| The API's routes, 95 calls of 100 | within 3.9 to 10.7 ms, over four routes |
-| 50 answers started at once: the first word of each | within 0.71 to 0.73 s for 95 of 100, none refused or lost |
+| The longest frame while 4,000 words arrive at 300 a second | 16.8 ms in Chromium, 32.8 and 33.3 ms in Firefox, 31 to 44 ms in WebKit |
+| A key typed beside an arriving answer, until it is shown, 95 times of 100 | within 18.8 to 23.2 ms in Chromium, 5 to 10 ms in Firefox, 18 to 20 ms in WebKit, in four tries |
+| The API's routes, 95 calls of 100 | within 5.2 to 13.8 ms, over four routes |
+| 50 answers started at once: the first word of each | within 0.78 to 0.79 s for 95 of 100, none refused or lost; within 0.78 to 0.83 s on the build of `v0.4.0` beside it |
 | 200 answers of the gateway at once, a short answer each, in each of its three forms | on 2026-12-09: all over within 1.37 to 1.55 s, none refused or lost |
-| A conversation of 600 messages, read whole | 40 to 42 ms in the middle of twenty reads; in forty more, 49 ms, and 67 ms where every question brought a document |
-| The first word of a question with documents, by Actio alone | 29 to 33 ms among 488 passages, where 16 to 17 ms without in the same probe |
-| Memory of the stack's containers at rest, without a model's server | 491 to 496 MiB in its seven, the web search's 109 MiB among them |
+| A conversation of 600 messages, read whole | 43 to 44 ms in the middle of twenty reads; in forty more, 47 ms, and 62.5 ms where every question brought a document |
+| The first word of a question with documents, by Actio alone | among 488 passages, 33 ms for a conversation's first question and 36 ms for its second, where 18 and 15 ms without |
+| A chat on WhatsApp or Telegram, with the fake model and a stand-in for Meta's and Telegram's servers | a WhatsApp delivery answered in 6 to 11 ms; on either channel, an answer on its way 58 to 104 ms after the 2.5 s that Actio waits for a chat to go on |
+| Memory of the stack's containers at rest, without a model's server | 463 MiB in its seven, both channels on, the web search's 106 MiB among them |
 | Five coding agents through the gateway, on eight small tasks each | 8 of 8 each on Gemini 3.5 Flash-Lite; 4 to 7 of 8 on the shipped local model |
 | Tests, counted on 2026-12-17 | 7,435 in Python, 1,474 of the web app, 156 end to end in a real browser |
 
