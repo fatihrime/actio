@@ -149,6 +149,18 @@ interface Drawn {
   bindFunctions?: unknown;
 }
 
+/** The drawing asked for before this one, once it was drawn or had failed: the next
+ * one waits for it, whichever theme either is drawn in.
+ *
+ * Mermaid keeps one configuration for the whole page, and being told its settings makes
+ * that anew. A diagram may keep something of its own there for as long as it is drawn,
+ * as a swimlane keeps the name of its layout: told again in the middle of that, for
+ * another diagram that came into view, Mermaid laid the swimlane out by one layout's
+ * rules, drew its edges by another's, and threw. Mermaid draws one diagram at a time
+ * by itself; this has it told one at a time too (ADR 0016, revision "one diagram is
+ * told and drawn at a time"). */
+let before: Promise<unknown> = Promise.resolve();
+
 /** Draws diagrams, in light or dark colours. The library that does it is large, so it
  * is fetched when the first diagram is drawn.
  *
@@ -163,14 +175,19 @@ function diagrams(theme: "default" | "dark"): DiagramPlugin {
     language: "mermaid",
     getMermaid: () => ({
       initialize: () => undefined,
-      render: async (id, source) => {
-        const { mermaid } = await import("@streamdown/mermaid");
-        const drawn: Drawn = await mermaid
-          .getMermaid({ ...DRAWN_ONLY, theme })
-          .render(id, source);
-        const given = { ...drawn, svg: withoutLinks(drawn.svg) };
-        delete given.bindFunctions;
-        return given;
+      render: (id, source) => {
+        const drawing = before.then(async () => {
+          const { mermaid } = await import("@streamdown/mermaid");
+          const drawn: Drawn = await mermaid
+            .getMermaid({ ...DRAWN_ONLY, theme })
+            .render(id, source);
+          const given = { ...drawn, svg: withoutLinks(drawn.svg) };
+          delete given.bindFunctions;
+          return given;
+        });
+        // One that failed is shown as written, and holds up none after it.
+        before = drawing.catch(() => undefined);
+        return drawing;
       },
     }),
   };

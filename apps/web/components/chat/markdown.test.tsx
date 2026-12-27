@@ -906,6 +906,81 @@ describe("diagrams", () => {
     vi.doUnmock("@streamdown/mermaid");
   });
 
+  const OTHER = ["```mermaid", "flowchart LR", "  C --> D", "```"].join("\n");
+
+  test("a diagram is told to Mermaid, and drawn, only once the one before it was drawn", async () => {
+    // Mermaid keeps one configuration for the whole page, and telling it again makes
+    // that anew: in the middle of a drawing that keeps something there, as a swimlane
+    // keeps its layout, the drawing failed (ADR 0016, revision "one diagram is told and
+    // drawn at a time"). What Mermaid itself makes of two diagrams in view together,
+    // only a real browser shows: e2e/answers.spec.ts.
+    onScreen();
+    const happened: string[] = [];
+    const finish: (() => void)[] = [];
+    vi.doMock("@streamdown/mermaid", () => ({
+      mermaid: {
+        getMermaid: () => {
+          happened.push("told");
+          return {
+            render: (_id: string, source: string) =>
+              new Promise<{ svg: string }>((resolve) => {
+                happened.push("drawing");
+                finish.push(() => {
+                  resolve({ svg: `<svg><title>${source}</title></svg>` });
+                });
+              }),
+          };
+        },
+      },
+    }));
+    const { container } = show([DIAGRAM, "", OTHER].join("\n"));
+
+    await waitFor(() => {
+      expect(happened).toEqual(["told", "drawing"]);
+    });
+    // Both are in view, and the second waits: nothing of it is told meanwhile.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(happened).toEqual(["told", "drawing"]);
+
+    finish[0]?.();
+
+    await waitFor(() => {
+      expect(happened).toEqual(["told", "drawing", "told", "drawing"]);
+    });
+    finish[1]?.();
+    await waitFor(() => {
+      expect(container.querySelectorAll("svg title")).toHaveLength(2);
+    });
+    vi.doUnmock("@streamdown/mermaid");
+  });
+
+  test("a diagram that can't be drawn doesn't keep the next one from being drawn", async () => {
+    onScreen();
+    vi.doMock("@streamdown/mermaid", () => ({
+      mermaid: {
+        getMermaid: () => ({
+          render: (_id: string, source: string) =>
+            source.includes("flowchart TD")
+              ? Promise.reject(new Error("Parse error on line 2"))
+              : Promise.resolve({
+                  svg: `<svg><title>${source}</title></svg>`,
+                }),
+        }),
+      },
+    }));
+    const { container } = show([DIAGRAM, "", OTHER].join("\n"));
+
+    expect(
+      await screen.findByText("This diagram can't be drawn as it was written."),
+    ).toBeVisible();
+    await waitFor(() => {
+      expect(container.querySelector("svg title")).toHaveTextContent(
+        "flowchart LR C --> D",
+      );
+    });
+    vi.doUnmock("@streamdown/mermaid");
+  });
+
   test("the library is given no function that has a click do what a diagram says", async () => {
     // It calls none today, so nothing on the page would say that it was given one. So
     // the component is loaded anew, with a stand-in for the library's that is asked what

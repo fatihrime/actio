@@ -875,3 +875,36 @@ The chat library validates with Zod, which compiles a parser of its own for an o
 - **in Playwright's Chromium, Firefox and WebKit,** a new visitor at `/`, `/login` and `/inbox`: nothing refused and nothing in a console, where the build before had one `eval` refused at each page in all three, and Firefox's console its line of error.
 
 **Mistakes planted,** in a scratch copy, never the tree: four (the setting off; in `lib/chat/turns.ts`, the library imported before the module; in `components/chat/chat.tsx`, the module not imported, and imported second), each caught by `lib/chat/validator.test.ts`.
+
+### 2026-12-27: one diagram is told and drawn at a time
+
+What no longer holds: nothing above. This is a fault of the page's own that the revisions above didn't see, since no test before 2026-12-26 drew a swimlane.
+
+A diagram that Mermaid can draw was now and then shown as written, "This diagram can't be drawn as it was written.", and stayed so: a swimlane (`swimlane-beta`) with another diagram near it in the same answer. The end-to-end test of the revision "a diagram's drawing holds no link" found it, which draws a swimlane and its twin among fifteen diagrams: on 2026-12-27 it failed on a runner, in the third run it ever had there, at a push that changed documents alone.
+
+**Why.** Mermaid 11.17.2 keeps one configuration for the whole page. Its `initialize` makes that anew from what it is told, and the page's wrapper (`diagrams` in `components/chat/markdown.tsx`) called it before every drawing, to say the theme and what `DRAWN_ONLY` holds. A swimlane keeps the name of its layout in the same configuration for as long as it is drawn (`setConfig({ layout })`, `chunk-6HLVECFW.mjs:2591`), and the function that draws an edge asks the configuration for that name (`insertEdge`, `chunk-YD6RSKXN.mjs:761` and `:773`). Mermaid draws one diagram at a time, by a queue of its own; the call that tells it waited in no queue. So when a second diagram came into view while a swimlane was being drawn, and the first swimlane of a page fetches its layout's code in the middle of that, the name was gone: the edge of two points that the swimlane's layout had made was cut as another layout's edges are, and Mermaid threw `Cannot read properties of undefined (reading 'x')`. The chat library shows a drawing that failed as written, and doesn't try it again.
+
+**Decided:** the wrapper has a diagram told and drawn only once the one before it was drawn, or failed: one chain for the page, both themes in it (`before` in `components/chat/markdown.tsx`). Since Mermaid draws one at a time already, no diagram is on the page later for it.
+
+**Considered:**
+
+- **Telling Mermaid once, at the first drawing,** as the library's own plugin does where it is given no settings. The theme changes with the page's scheme, so it would be told again then, in the middle of whatever is being drawn at that moment.
+- **Telling it only when the theme changed.** The same call in the middle of a drawing, more rarely: a fault that is seen less often is found later.
+- **Drawing a failed diagram once more.** It would hide this fault and any other of the kind, and draw twice every diagram a model wrote wrongly, which is the usual reason one fails.
+- **Saying the settings in the diagram's own source,** as a directive, which Mermaid keeps for as long as that diagram is drawn. A directive can't say the settings that `secure` names, by Mermaid's own rule, and the page would write into a model's text.
+
+**Measured** on 2026-12-27, on the development machine, against the end-to-end stack with its fake model, in Playwright's Chromium 158:
+
+| | Before | After |
+|---|---|---|
+| The test "a diagram holds no link, whatever kind it is", 40 times, five at once | 4 failed, each at the swimlane or its twin | 0 of 80, in two such runs |
+| The test's question asked by a probe, four pages at once, 14 times each | of 54 that were read, 3 had one of the two swimlanes shown as written | all fifteen diagrams drawn in 56 of 56 |
+
+In each of the probe's three, the error above was thrown from `intersectRect`, under `insertEdge`: read through the browser's debugger, since the page shows nothing of it. Two of the first 56 tries read the page before its answer had a block, the probe's own fault. On a runner the test had passed twice before it failed.
+
+**Tests:** two in `components/chat/markdown.test.tsx`. With two diagrams in view, the second is told to Mermaid only once the first was drawn; and a diagram that can't be drawn doesn't keep the next one from being drawn. Without the chain the first fails; with a failed drawing kept in it, both do. What Mermaid itself makes of two diagrams in view together only a real browser shows, and there the fault came in one run of ten: the end-to-end test above stays the one that draws a swimlane beside other diagrams.
+
+**What is left:**
+
+- **A drawing that never ends would hold up every diagram after it,** on that page, until it is loaded again. Mermaid's own queue has the same end, and none was seen.
+- **Whatever else a diagram keeps in Mermaid's configuration while it is drawn is safe only while this holds.** In 11.17.2 that is the swimlane's layout, and two settings that are the same as what `initialize` gives (`flowchart.arrowMarkerAbsolute`, `sequence.wrap`). An upgrade of Mermaid doesn't change that the page tells it one diagram at a time.
