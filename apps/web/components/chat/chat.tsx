@@ -1,5 +1,8 @@
 "use client";
 
+// First, before the chat library is evaluated.
+import "@/lib/chat/validator";
+
 import { useChat } from "@ai-sdk/react";
 import {
   startTransition,

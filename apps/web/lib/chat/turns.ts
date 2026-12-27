@@ -4,6 +4,10 @@
 // The chat library (`ai`) would post the whole conversation to a route of its own
 // shape. Actio's API keeps the conversation itself, so the page sends only what is
 // new: the question, and the message it follows. See ADR 0014.
+
+// First, before the chat library is evaluated.
+import "./validator";
+
 import { DefaultChatTransport } from "ai";
 
 import {

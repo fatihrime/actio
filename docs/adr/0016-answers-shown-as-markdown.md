@@ -837,3 +837,41 @@ C4's `$link` drew no `a`. Neither did an `<a href="…">` in the words of a pie 
 - while Mermaid draws, it keeps the drawing at the end of the page itself, link and all, and takes it away when it is done (`mermaid.core.mjs:1308` to `:1310`, `:1373`). Read, and not seen.
 
 **Why only now:** the first form of this record took "strict mode" to mean that a diagram has no clicks, and its tests drew no diagram with a link. The review of 2026-12-25 looked for what the policy, new then, doesn't stop, and found it.
+
+### 2026-12-27: the chat library's validator is told not to try to compile
+
+What no longer holds: in the revision "a page asks no other site for anything", that one thing was refused on every page, with the validator's try and Firefox's error that it tells of, and the second item of its "What is left", that error again; and its sentence that the validator, refused, "validates each piece of an answer's stream the slower way". The library asks Zod through `safeParseAsync`, and Zod takes a compiled parser for a synchronous parse alone (`ctx.async === false`, `v4/core/schemas.js`): each piece was validated the same way before the policy and under it, and is now. That is why an answer took the same script time there with the policy and without, and what was measured of it still holds.
+
+The chat library validates with Zod, which compiles a parser of its own for an object's shape where a page may make code of text. Whether it may, it learns by one try, `new Function("")`, made when the first such shape is (`v4/core/schemas.js` and `v4/core/util.js` of Zod 4.6.7), which is while the library's own modules are evaluated. So at every page's load the policy refused it once, the browser reported the refusal, and Zod took it for its answer. Nothing was wrong on the page, but the try wasn't free: on a first visit some 40 ms of script with the CPU slowed four times.
+
+**Decided:**
+
+- **The validator is told not to try,** by Zod's own setting for it, `config({ jitless: true })`, in a module that does nothing else (`lib/chat/validator.ts`). Told so, Zod never asks whether it may, and nothing is refused.
+- **Every module that imports `ai` or `@ai-sdk/react` at run time imports that one first,** before anything else: `components/chat/chat.tsx` and `lib/chat/turns.ts` today. The try comes with the library's own evaluation, so a setting made after that is made too late.
+- **`zod` is the web app's own dependency, pinned,** at 4.6.7. `ai` names no version of it: it asks to be given one of a range (`^3.25.76 || ^4.1.8`), and was given 4.6.7 before too, without the app naming it. Named, the app's copy is the one `ai` is given, so the setting reaches the copy that validates. The app imports it as the library does, from `zod/v4`.
+
+**Held by** `e2e/policy.spec.ts`, which opens a new conversation, a stored one, the login and the inbox in a real browser and has nothing refused at any of them, where the page before this change had an `eval` refused at the first; and `lib/chat/validator.test.ts`, that the setting is on, and that whatever imports the library imports the module first, read from the app's own files.
+
+**Considered:**
+
+- **The setting written by the page's first inline script** (`lib/frame.ts`), under the global name Zod keeps it by. It needs no order of imports. But `__zod_globalConfig` is a name Zod doesn't publish, where `config` is its own way, and it is one more thing in the script that every page begins with.
+- **`'unsafe-eval'` in the policy.** Never: it would let any script on the page make code of text.
+- **Leaving it,** at some 40 ms of a phone's first visit, and a line of error in Firefox's console at every page.
+
+**What it costs:** one more pinned dependency, to hold against the range `ai` asks for when either is upgraded. Nothing changes in how anything is validated, on the built page, under `next dev` or in the component tests: only the try is gone.
+
+**Why only now:** the revision of 2026-12-24 measured an answer as it arrives, 0.183 s of script with the policy and 0.185 s with its header taken off, and found no cost. The phase's performance run of 2026-12-26 was the first to measure a first visit under the policy, with its header taken off beside it, and found the cost at the load.
+
+**Measured** on 2026-12-26, in Chromium, before anything was built:
+
+- **With the policy and with its header taken off,** twelve visits each, in turns, in four runs, the CPU at a quarter of its speed and the connection not slowed: the box could be typed into after 453 to 468 ms and after 412 to 425, with 278 to 285 ms of script and 235 to 242.
+- **On the phone profile,** the CPU at a quarter and slow 4G, in the middle of ten visits: after 2,059 to 2,071 ms as the page was, and after 1,990 to 2,009 on the build of `v0.4.0`, which has no policy. [The performance page](../performance.md) holds 2.0 s.
+- **There too, with the validator told not to try,** by a script before the page's own and no new build: after 2,027 to 2,028 ms, the policy kept and nothing refused. So this is a part of what the first visit has become slower by, and not all of it.
+
+**On the build as committed,** on 2026-12-27, on the phone profile, ten visits a leg and three turns, two builds in turns on one stack:
+
+- **beside the build before it** (`954f8fb`): the box after 2,038 to 2,059 ms in the middle of ten before, and after 2,001 to 2,013 now; the largest paint after 2,048 to 2,072 ms and after 2,016 to 2,028. Nothing is refused where one `eval` was, with 181 bytes more of script before the largest paint. `e2e/policy.spec.ts`, run against that stack, failed on the build before and passed on this one;
+- **beside the build of `v0.4.0`:** the box after 1,975 to 1,999 ms there and after 2,009 to 2,021 now. What is left is the page's scripts: 268,591 bytes before the largest paint where 264,821, the last of them in after 1,694 to 1,701 ms where 1,661 to 1,670;
+- **in Playwright's Chromium, Firefox and WebKit,** a new visitor at `/`, `/login` and `/inbox`: nothing refused and nothing in a console, where the build before had one `eval` refused at each page in all three, and Firefox's console its line of error.
+
+**Mistakes planted,** in a scratch copy, never the tree: four (the setting off; in `lib/chat/turns.ts`, the library imported before the module; in `components/chat/chat.tsx`, the module not imported, and imported second), each caught by `lib/chat/validator.test.ts`.
