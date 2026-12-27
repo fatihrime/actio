@@ -16,7 +16,7 @@ An installation can have a Telegram bot: each private text message the bot is se
 
 **Whoever has the token is the bot:** they can read what people write to it, and answer in its name. Keep it in `.env` alone, which is never committed. If it got out, write `/revoke` to @BotFather: it makes a new token, and the old one stops working. Then put the new one in `.env`, and start the stack again.
 
-Only one installation may use a token at a time: when two ask Telegram for the bot's messages, Telegram answers the newest alone, and the other one says so in its log.
+Only one installation may use a token at a time: when two ask Telegram for the bot's messages, Telegram answers the newest request alone, and the one it refused says so in its log and asks again 30 seconds later: by the code the two then take turns, and a chat's messages are split between them, which was never run.
 
 ## Say whom the bot answers for
 

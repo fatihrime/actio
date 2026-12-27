@@ -99,3 +99,12 @@ On 2026-12-22, on an M1 Pro with 16 GB.
 ### 2026-12-22: a chat a person has taken over is not waited for
 
 Since [ADR 0087](0087-a-chat-that-asked-for-a-person-is-taken-over-by-an-account-of-the-inbox-which-answers-in-it-and-hands-it-back.md), a chat's task asks, at each read of the chat's waiting messages and before any wait, whether a person of the installation has taken the chat over. While one has, the texts that wait are no burst: each is kept as a line of the chat and settled at once, whatever its kind, and nothing is answered. A take-over ends the wait as a message does, so that what a chat was waited for is kept for whoever took it. A picture is waited for and answered as before. The rest of this record stands, for a chat nobody has.
+
+### 2026-12-27: a burst was seen in a Telegram chat, on a phone
+
+What no longer holds: under "Measured", of what was not seen, a Telegram chat, and a phone for Telegram. On 2026-12-22, after this record was written, a burst was typed in Telegram's app on a phone, to a bot of the stack as `make up` runs it:
+
+- **three texts, 1.9 s and 2.2 s apart, were one question:** its turn began 2.5 s after the third, it was answered once, 11.7 s later, and the log said that the first of three messages of its chat are answered as one;
+- **an album of two pictures came as two messages, 10 ms apart,** and was answered that only text can be read, once, 2.7 s later.
+
+Still not seen: a long text that a person pastes, which Telegram's app cuts past 4,096 characters, and anything of a burst on WhatsApp, where the stand-in for Meta is all that was typed at. The look said nothing of the answer's drafts or of their Stop, which the tests hold against a stand-in.
