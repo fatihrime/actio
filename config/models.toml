@@ -215,7 +215,15 @@ provider = "ollama"
 # reason, is read on from where it stopped. See
 # docs/adr/0007-local-models-through-ollamas-native-api.md, revision of 2026-12-04.
 model = "qwen3.5:4b-q4_K_M"
-# Ollama sizes the model's memory by this: 3.3 GB here, 4.2 GB at 32768.
+# Ollama sizes the model's memory by this: 3.3 GB here, 4.2 GB at 32768. Beside the
+# model its server keeps earlier prompts, so that a conversation it has read needn't be
+# read again: up to 8,192 MiB by its own default on Ollama 0.40.16, whatever the model
+# and its window. On a day of 821 requests to this model it held 8,190.6 MiB of them on
+# a MacBook Pro (M1 Pro, 16 GB). No key of this file sets that: on a machine short of
+# memory, start Ollama with LLAMA_ARG_CACHE_RAM=1024 in its environment, in MiB, and
+# not with 0, which keeps nothing. What was measured of both is in
+# docs/getting-started.md, under "Models", and in
+# docs/adr/0007-local-models-through-ollamas-native-api.md, revision of 2026-12-27.
 context_window = 8192
 # Its thought counts too, when a turn asks it to reason, and a thought is long: about
 # 900 tokens before a plain question's answer, and more than 2,048 at four of thirty
