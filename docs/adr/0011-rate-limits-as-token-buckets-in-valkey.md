@@ -274,3 +274,12 @@ What the API is told, asked from outside Caddy's container, on the pinned 2.11.9
 - behind a proxy that appends to the header in the place of writing it, a visitor whom that proxy sees at a private address can choose the address they are counted under, as the table's last row says: an address in a trusted range is taken for one more proxy. So the guide has the outermost proxy write it.
 
 **Tests:** `deploy/tests/test_proxy.py` holds the table but for its last row, and `deploy/tests/test_compose_policy.py` that the lines stay together.
+
+### 2026-12-27: the setting was seen behind a quick tunnel of Cloudflare's
+
+What the revision above says of the setting was asked through a real proxy on 2026-12-26: a quick tunnel, `cloudflared` 2026.11.2, in front of a stack with `ACTIO_TRUSTED_PROXIES=private_ranges`. The visitor was the machine the stack ran on, asking through the tunnel's public name: its public address is the one Cloudflare's own trace page, `/cdn-cgi/trace`, named for it.
+
+- **The API was told the visitor's own public address,** for a plain request and for requests that claimed another in `X-Forwarded-For`: `6.6.6.6`, `10.9.8.7`, and `6.6.6.6, 7.7.7.7`. Cloudflare appends the address it saw the visitor at, and the proxy takes the last. So behind such a tunnel `private_ranges` is all that the setting needs.
+- **A new quick tunnel's name took about half a minute to exist.** It didn't resolve at the machine's own resolver within a minute, and at 1.1.1.1 only 32 s after the start: a resolver that is asked for it before it exists remembers it as missing.
+
+"Configuration" in [Getting started](../getting-started.md#configuration) says both. Only a quick tunnel was tried.

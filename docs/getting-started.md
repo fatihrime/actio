@@ -568,6 +568,41 @@ print(response.output_text)
 
 A call of a Gemini model's carries the signature of the model's thought beside it, `"extra_content": {"google": {"thought_signature": "…"}}`, which the SDK keeps and sends back with the item, as above. A program that drops a member it doesn't know, as Codex does, sends the call back without it, and the model is sent Google's stand-in in its place (ADR 0038).
 
+## Channels
+
+A channel is another service's chat that this installation answers in: a Telegram bot, or a WhatsApp number. Whoever writes there needs no account of Actio's: each chat is a guest of its own, with a conversation of its own, answered by the default model of `config/models.toml` under the usage limits of a guest of the page ([ADR 0077](adr/0077-a-telegram-chat-is-a-guest-whose-messages-are-fetched-by-the-apis-process.md)).
+
+**A Telegram bot** needs its token, which Telegram's @BotFather gives, in `.env`, and then `make up` or `make dev` again:
+
+```sh
+TELEGRAM_BOT_TOKEN=1234567890:AA…
+```
+
+It answers the private text messages it is sent, also from a laptop behind a router, since Actio asks Telegram for them. Anyone who finds the bot can write to it. See [A Telegram bot](guides/telegram.md).
+
+**A WhatsApp number** on Meta's WhatsApp Business Platform needs four settings in `.env`, which `.env.example` explains: `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_APP_SECRET` and `WHATSAPP_VERIFY_TOKEN`. Meta delivers the messages to a webhook of the API's, so it needs a public address with TLS too, and what stands in front of the installation should let that address lead to the webhook alone: otherwise the page, the API and the gateway are reachable from the internet with it.
+
+Without Meta, the channel can be tried on your machine: with the four made up and `WHATSAPP_API_URL` naming its port in `.env`, and the stack started again, `make whatsapp-stand-in`, which needs uv, as `make dev` does, delivers each line you type as a person's text, and prints what the API sends back. That is also the only place where a reply was seen so far: none has reached a phone through Meta. See [A WhatsApp number](guides/whatsapp.md).
+
+**The knowledge base** is what the chats on both are answered from: the PDF, Word and text files of a folder. A load replaces all that it held before:
+
+```sh
+make knowledge dir=evals/retrieval/kb/velora   # the help pages of a made-up bike shop
+make knowledge                                 # say what it holds
+```
+
+It needs the model that embeds, `ollama pull bge-m3` (see [Models](#models)). Whom the channels answer for, as `ACTIO_CHANNELS_ANSWER_FOR="Velora Cycles"`, is a line of `.env`, read when the stack is started again: the model is told that it is their AI assistant. See [The knowledge base](guides/knowledge-base.md).
+
+**The inbox** is where a person takes over a chat that asked for one. An account opens it on a plan with `inbox = true` in `config/plans.toml`, which in the shipped file is `dev` alone:
+
+```sh
+make plan email=ada@example.com plan=dev
+```
+
+At <http://localhost:8080/inbox> it then reads the chats that asked, takes one over, answers in it and hands it back. As long as an account may, a chat that asks for a person is told that someone may take it over, whether or not anybody looks there; where none may, it is told that nobody can. See [The inbox](guides/telegram.md#the-inbox-the-chats-that-asked-for-a-person).
+
+What a chat there does badly or not at all, and what running one asks of you, is on the page of known limitations: [A chat in Telegram or WhatsApp](known-limitations.md#a-chat-in-telegram-or-whatsapp), and [Running a Telegram bot or a WhatsApp number](known-limitations.md#running-a-telegram-bot-or-a-whatsapp-number). How many new people each channel takes, `ACTIO_LIMIT_GUESTS_PER_CHANNEL`, is under [Configuration](#configuration), below.
+
 ## What the API counts
 
 The API counts, in its own process, every request it answers and every request it refuses, and says the counts at `GET /metrics`, in Prometheus's text format ([ADR 0051](adr/0051-the-api-counts-what-it-answers-and-says-it-at-metrics.md)). The proxy doesn't hand them out: at <http://localhost:8080/metrics> the web app answers 404. They are read at the API's own port, with no session and no key:
@@ -657,6 +692,8 @@ The answer streams to your terminal, followed by its token counts and speed. `uv
 | `make smoke` | Check a running stack: the web page, the API's health and its docs, a guest session, the models and the usage limits, and that the gateway refuses a request without an API key |
 | `make down` | Stop all containers; their data is kept |
 | `make plan` | Say which plan an account is on, or put it on another: see [Usage limits](#usage-limits) |
+| `make knowledge` | Say what the knowledge base holds, which the channels answer from, or load a folder's files into it: see [Channels](#channels) |
+| `make whatsapp-stand-in` | Try the WhatsApp channel without Meta: type a person's texts, and read what the stack sends back: see [Channels](#channels) |
 | `make check` | Run in one go what CI shares out among several jobs: static checks, tests and builds |
 | `make e2e` | Run the end-to-end tests: a stack of its own with a fake model and a web search cut off from the web, driven in a real browser |
 | `make docs` | Preview this documentation site at <http://localhost:8001> |
@@ -692,6 +729,8 @@ Without it every visitor comes from that proxy's one address, and the limits per
 
 The proxy must itself write the visitor's address into the header `X-Forwarded-For`, in the place of whatever the visitor sent there. nginx does when it is told `proxy_set_header X-Forwarded-For $remote_addr;`. Behind one that only passes the header on, visitors choose the address they are counted under.
 
+A quick tunnel of Cloudflare's appends the address it saw the visitor at, and Actio's proxy takes the last one, so behind it `private_ranges` is all that this setting needs: tried on 2026-12-26 with `cloudflared` 2026.11.2, the API was told the visitor's own public address, also for requests that claimed another. The name of a new quick tunnel took about half a minute to exist, and a resolver that is asked for it sooner remembers it as missing: wait a minute before you open the address anywhere.
+
 With a CDN in front of that proxy, name the CDN's addresses too, `"private_ranges 198.51.100.0/24"`, and have the proxy append to the header the CDN wrote: in nginx, `$proxy_add_x_forwarded_for` in the place of `$remote_addr`. Several ranges are one value, with spaces between them and quotes around it. Without the quotes `make up` reads the line all the same, but `make dev` reads `.env` through the shell, which takes the second range for a command, and stops. With a comma between two ranges, or a word that is no address, the proxy doesn't start, and the whole site is away: `docker compose logs caddy` names what it couldn't read.
 
 Check it after `make up`, by claiming a false address from another network than the server's:
@@ -707,7 +746,7 @@ The line names the address you asked from, the public one of your network. If it
 - a private address, such as `172.18.0.1`: the setting is missing, or the proxy sends no address;
 - another public address: a CDN's, which isn't named.
 
-See [ADR 0011](adr/0011-rate-limits-as-token-buckets-in-valkey.md), revision of 2026-12-24.
+See [ADR 0011](adr/0011-rate-limits-as-token-buckets-in-valkey.md), revisions of 2026-12-24 and 2026-12-27.
 
 A public installation should also come back by itself, which a stack on your own machine doesn't. Add this line to `.env`, and run `make up` again:
 

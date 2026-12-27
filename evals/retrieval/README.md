@@ -53,7 +53,7 @@ Without `--postgres`, the throwaway container is of the Postgres image `compose.
 
 ## The knowledge base
 
-`kb/velora/` is the help pages of Velora Cycles, a fictional maker of bicycles with three shops and a web shop, written from scratch for the eval and for the support bot that will answer from the same files. Each document says, in a line under its title, that the company is fictional and that everything in it is made up.
+`kb/velora/` is the help pages of Velora Cycles, a fictional maker of bicycles with three shops and a web shop, written from scratch for the eval and for the support bot, which answers from the same files where they are loaded as its knowledge base ([the knowledge base](https://fatihrime.github.io/actio/guides/knowledge-base/)). Each document says, in a line under its title, that the company is fictional and that everything in it is made up.
 
 - **Five documents a language,** in `en/` and `tr/`, the Turkish one the twin of the English one: the same sections in the same order, with the same facts and figures, written as each language writes them. A twin has the same number at the start of its file's name:
     1. the models, eight bicycles, each a section with the same four under it, the frame and sizes, the gears and brakes, the weight and load, and the price and colours, so that each is a near twin of the other models' same section;
