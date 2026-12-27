@@ -130,3 +130,35 @@ On 2026-12-22, on an M1 Pro with 16 GB. No end-to-end test has a chat, so the pa
 - **The first run, of 32,** caught 28. Four failed nothing, each a hole in a test: the usage route asking the accounts' plan for a guest, which has no inbox in the test's plans; an Enter with `isComposing` that sends, since the real Enter after it found an empty box; and a reading every 4 s and every 6 s, since the tests waited by the constant's name. Each got a test, or a number.
 - **After the review's fixes, 43,** all caught, eleven of them new, for what the review had found.
 - **On the tree as it is committed, 48,** all caught: the last five are the list forgotten at a take-over, and four in the helper the tests move SWR's timers by, which had no test of its own until one of them failed nothing (`tests/clock.test.ts`).
+
+## Revisions
+
+### 2026-12-27: a time's formatters are kept
+
+Every line of a chat says when it was written, through `atTime` (`lib/time.ts`), which made two `Intl.DateTimeFormat` objects at each call: one of the reader's language, to learn whether its clocks count twelve hours or twenty-four, and the page's own. The lines, 200 at the most, are drawn again when one arrives, when an answer is sent, and each minute, as the place reads its clock. So a chat of 200 lines made 400 of them each time, and a browser takes long to make one: the page stood still for a frame of 100 to 160 ms in Safari's engine and of 40 to 90 in Firefox.
+
+**Decided:**
+
+- **Each formatter is made once, and kept:** the hour cycle of a language, the page's formatter of a time for each hour cycle, with the day and without, and `onDay`'s of a day. Every time is said in the words it was said in before, and nothing that says one changes.
+- **They are made anew once the browser's offset from UTC is another** (`getTimezoneOffset`). A formatter writes in the time zone the browser had when it was made, seen in Node 24, while a `Date`, by which `atTime` decides what is today, is read in the zone the browser has now. So on a machine taken to another zone with the page open, a kept one would have said the old zone's hour. The offset is a number, read without a formatter, where the zone's name takes making one.
+
+**Held by** `lib/time.test.ts`: 200 more calls make no formatter, and once the zone is another, each time said is the new zone's.
+
+**What is left:** a change to a zone that has the same offset at that moment isn't seen. The two say the same time of a moment near now, and may differ by an hour for one months away, where only one of them keeps summer time.
+
+**Why only now:** the phase's performance run of 2026-12-26 was the first to measure a chat of 200 lines in the three engines. The page was looked at in them with short chats ("Measured", above).
+
+**Measured** on 2026-12-26, with a chat of 200 lines, before the change:
+
+- **the longest frame when a line arrives:** 101 to 114 ms in WebKit, 83 to 92 in Firefox and 16.8 in Chromium; when an answer is sent, 150 to 160 ms in WebKit and 66.5 to 83.3 in Firefox. The same change made to the document by hand costs one ordinary frame, so the frame is the script's;
+- **200 calls of `atTime`:** 66 ms in WebKit (60 to 73), 44 in Firefox (40 to 56) and 11.3 in Chromium; with the two formatters kept, 0, 0 and 0.3 ms, the words the same in all 200.
+
+**On the build as committed,** on 2026-12-27, with the build before it on the same stack, a chat of 200 lines, three tries an engine and build:
+
+- **the frame a line that arrives is made in:** 86 to 104 ms before and 15 to 24 now in WebKit, 65.6 to 74.1 and 8.2 to 9.1 in Firefox;
+- **the longest frame as an answer is sent:** 119 to 127 ms before and 18 to 27 now in WebKit, 49.6 to 65.6 and 9.9 to 15.3 in Firefox;
+- **the longest frame as the chat is opened from the list:** 85 to 93 ms before and 25 to 28 now in WebKit, 41.4 to 58.1 and 10.6 to 15.6 in Firefox.
+
+The build before read lower that day than in the run above, on a machine less busy. One frame of 64.7 ms fell in one of Firefox's three windows of typing on the new build, in which no key of a hundred was shown later than 13 ms after it; its cause wasn't looked for.
+
+**Mistakes planted,** in a scratch copy, never the tree: six in `lib/time.ts` (a language's hour cycle asked at every call, the page's formatter made at every call, nothing made anew at another offset, one formatter for both hour cycles, one for today and another day, `onDay`'s under another's name), each caught by `lib/time.test.ts`.

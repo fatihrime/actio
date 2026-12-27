@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   atTime,
@@ -64,6 +64,68 @@ describe("onDay", () => {
     expect(onDay(new Date("2025-03-02T08:00:00Z"), NOON, "tr-TR")).toBe(
       "on Mar 2, 2025",
     );
+  });
+});
+
+// What is kept is the module's, for as long as this file runs: each test here names a
+// language that no other test does, whose hours nothing has asked for yet.
+describe("the formatters", () => {
+  const LATER = new Date("2026-11-10T16:30:00Z");
+  const TOMORROW = new Date("2026-11-11T09:05:00Z");
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("are made once, however many times are said", () => {
+    const made = vi.spyOn(Intl, "DateTimeFormat");
+    const say = () => [
+      atTime(LATER, NOON, "fr-FR"),
+      atTime(TOMORROW, NOON, "fr-FR"),
+      onDay(TOMORROW, NOON, "fr-FR"),
+    ];
+    const first = say();
+    expect(first).toEqual([
+      "at 16:30",
+      "on Wed, Nov 11, 09:05",
+      "on Nov 11, 2026",
+    ]);
+    // The control: one that is made is counted.
+    expect(made).toHaveBeenCalled();
+    made.mockClear();
+
+    for (let time = 0; time < 200; time += 1) {
+      expect(say()).toEqual(first);
+    }
+
+    expect(made).not.toHaveBeenCalled();
+  });
+
+  it("are made anew when the browser's time zone is another", () => {
+    const say = () => [
+      atTime(NOON, NOON, "es-ES"),
+      atTime(LATER, NOON, "es-ES"),
+      onDay(LATER, NOON, "es-ES"),
+    ];
+    const inUtc = ["at 12:00", "at 16:30", "today at 16:30"];
+    expect(say()).toEqual(inUtc);
+    // Kept from here on, for another day too.
+    expect(atTime(TOMORROW, NOON, "es-ES")).toBe("on Wed, Nov 11, 09:05");
+    expect(onDay(TOMORROW, NOON, "es-ES")).toBe("on Nov 11, 2026");
+
+    vi.stubEnv("TZ", "Asia/Tokyo");
+    // The control: the zone is Tokyo's now, nine hours ahead.
+    expect(NOON.getTimezoneOffset()).toBe(-9 * 60);
+
+    // Half past four in the afternoon is after midnight there: another day.
+    expect(say()).toEqual([
+      "at 21:00",
+      "on Wed, Nov 11, 01:30",
+      "on Nov 11, 2026",
+    ]);
+
+    vi.unstubAllEnvs();
+    expect(say()).toEqual(inUtc);
   });
 });
 

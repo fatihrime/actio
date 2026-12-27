@@ -1,6 +1,57 @@
 // Moments and lengths of time, in words for a person.
 import { useEffect, useState } from "react";
 
+// A formatter takes a browser long to make, and next to nothing to use: made anew for
+// every time that is said, they stopped Safari's engine for one frame of 100 to 160 ms
+// whenever an inbox chat's 200 lines were drawn (ADR 0088, revision "a time's formatters
+// are kept"). So each is made once, and kept.
+
+/** The hour cycle of each language asked for so far. */
+const hourCycles = new Map<string, Intl.DateTimeFormatOptions["hourCycle"]>();
+
+/** The page's own formatters made so far, by what each writes. */
+const formatters = new Map<string, Intl.DateTimeFormat>();
+
+/** The browser's offset from UTC, in minutes, when they were made. */
+let madeAtOffset: number | undefined;
+
+/** The hours a language's clocks count: twelve or twenty-four. */
+function hourCycleOf(
+  language: string,
+): Intl.DateTimeFormatOptions["hourCycle"] {
+  if (!hourCycles.has(language)) {
+    const { hourCycle } = new Intl.DateTimeFormat(language, {
+      hour: "numeric",
+    }).resolvedOptions();
+    hourCycles.set(language, hourCycle);
+  }
+  return hourCycles.get(language);
+}
+
+/** The page's formatter that `writes` names, made with `options` the first time.
+ *
+ * A formatter writes in the time zone the browser had when it was made, while a `Date`
+ * is read in the one it has now. So all of them are made anew once the browser's offset
+ * from UTC is another. A change to a zone with the same offset isn't seen: the two say
+ * the same time of a moment near now. */
+function formatter(
+  writes: string,
+  now: Date,
+  options: Intl.DateTimeFormatOptions,
+): Intl.DateTimeFormat {
+  const offset = now.getTimezoneOffset();
+  if (offset !== madeAtOffset) {
+    formatters.clear();
+    madeAtOffset = offset;
+  }
+  let kept = formatters.get(writes);
+  if (kept === undefined) {
+    kept = new Intl.DateTimeFormat("en", options);
+    formatters.set(writes, kept);
+  }
+  return kept;
+}
+
 /** When a moment is, as its reader's clock shows it: "at 2:30 PM" or "at 14:30" when
  * it is today, and with the day when it is another one, "on Mon, Nov 16, 00:00".
  *
@@ -12,14 +63,17 @@ export function atTime(
   language: string = navigator.language,
 ): string {
   const today = moment.toDateString() === now.toDateString();
-  const said = new Intl.DateTimeFormat("en", {
-    ...(today ? {} : { weekday: "short", month: "short", day: "numeric" }),
-    hour: "numeric",
-    minute: "2-digit",
-    hourCycle: new Intl.DateTimeFormat(language, {
+  const hourCycle = hourCycleOf(language);
+  const said = formatter(
+    `${today ? "time" : "day and time"}, ${String(hourCycle)}`,
+    now,
+    {
+      ...(today ? {} : { weekday: "short", month: "short", day: "numeric" }),
       hour: "numeric",
-    }).resolvedOptions().hourCycle,
-  }).format(moment);
+      minute: "2-digit",
+      hourCycle,
+    },
+  ).format(moment);
   return today ? `at ${said}` : `on ${said}`;
 }
 
@@ -35,7 +89,7 @@ export function onDay(
   if (moment.toDateString() === now.toDateString()) {
     return `today ${atTime(moment, now, language)}`;
   }
-  const day = new Intl.DateTimeFormat("en", {
+  const day = formatter("day and year", now, {
     month: "short",
     day: "numeric",
     year: "numeric",
