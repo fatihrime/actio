@@ -267,6 +267,23 @@ export async function getConversation(id: string): Promise<Conversation> {
   );
 }
 
+/** Show another branch of a conversation: the one that passes through `messageId`,
+ * another version of a question or of an answer, and what followed it. Where that branch
+ * forks again further down, the newest version is followed. The server keeps which branch
+ * is shown. Answers the conversation as `getConversation` does, with that branch's
+ * messages. Refused 404 for a message the conversation hasn't got. */
+export async function showBranch(
+  conversationId: string,
+  messageId: string,
+): Promise<Conversation> {
+  return answered(
+    await api().PUT("/api/conversations/{conversation_id}/branch", {
+      params: { path: { conversation_id: conversationId } },
+      body: { message_id: messageId },
+    }),
+  );
+}
+
 /** One page of the caller's conversations, most recently active first. Without a
  * `cursor` it is the first page; each page's `next_cursor` asks for the one after. */
 export async function listConversations(

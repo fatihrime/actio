@@ -779,8 +779,18 @@ describe("a passage under an answer", () => {
   });
 
   it("keeps its text, open, when the conversation is read again, as after a question the server refused", async () => {
+    // Read again, it says one version more of the answer, as when another window asked for
+    // one: said the same of, the answer would be the page's own still, and nothing of it
+    // drawn again.
+    const grown = withDocuments();
+    const answered = grown.messages.at(-1);
+    answered?.metadata.versions.push("01900000-0000-7000-8000-000000000003");
     const api = fakeApi()
-      .on(CONVERSATION, () => json(200, withDocuments()))
+      .on(
+        CONVERSATION,
+        () => json(200, withDocuments()),
+        () => json(200, grown),
+      )
       .on(PASSAGE, readAs(CHAIN_CARE))
       .on(TURNS, () =>
         problem(
@@ -798,12 +808,13 @@ describe("a passage under an answer", () => {
       expect(underLine(first)?.textContent).toBe(CHAIN_CARE);
     });
 
-    // A question that isn't taken: the page reads the conversation again, and every
-    // message of it is the read's anew.
+    // A question that isn't taken: the page reads the conversation again, and its answer
+    // is the read's anew.
     await ask(user, "And how tight is the saddle clamp?");
     await waitFor(() => {
       expect(api.to(CONVERSATION)).toHaveLength(2);
     });
+    expect(await screen.findByText("1 of 2")).toBeVisible();
     await afterAMoment();
 
     expect(items()[0]).toBe(first);

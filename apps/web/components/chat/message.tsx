@@ -36,6 +36,7 @@ import type Markdown from "./markdown";
 import { usePaced } from "./paced";
 import { Passage } from "./passage";
 import { useSettled } from "./settled";
+import { Versions } from "./versions";
 
 // What turns markdown into headings, tables, code and formulas is large, so it is a
 // piece apart from the page: the renderer. A page fetches it once: ahead, once it knows
@@ -194,7 +195,8 @@ export const ModelsOnOffer = createContext<readonly ModelTitle[] | null>(null);
  * Drawn again only when its message or `writing` changed (`memo`): not at each step of
  * a long conversation coming onto the page, each key pressed in the box, or each piece
  * of an answer arriving below it. So nothing that is made anew at every render may be
- * passed to it. */
+ * passed to it. What the control under it that goes between its versions needs of the
+ * conversation, `Versions` reads by itself (ADR 0091). */
 export const Message = memo(function Message({
   message,
   writing = false,
@@ -206,8 +208,9 @@ export const Message = memo(function Message({
   if (message.role === "user") {
     // A question is shown as it was typed: someone who types a star means a star. Its
     // id is how the page finds it again, as the place where a reader left the
-    // conversation (follow.ts). The documents it brought stand after it, and the
-    // article stays the question's words (ADR 0062).
+    // conversation (follow.ts). The documents it brought stand after it, and after them
+    // which of its versions it is, where it has more than one, and the article stays the
+    // question's words (ADR 0062, ADR 0091).
     const documents = documentsOf(message);
     return (
       <>
@@ -225,6 +228,7 @@ export const Message = memo(function Message({
           </div>
         </article>
         {documents.length > 0 && <Brought documents={documents} />}
+        <Versions message={message} />
       </>
     );
   }
@@ -270,7 +274,7 @@ function Brought({ documents }: { documents: readonly UploadedDocument[] }) {
 }
 
 /** A model's answer: what it thought, its words, what its tools did, the passages it was
- * shown, and what it took.
+ * shown, what it took, and which of its question's answers it is, where there are more.
  *
  * Until something of it is drawn, it says that it waits for the model, or, while its
  * stream says so, behind how many other answers it waits at its model's gate
@@ -286,11 +290,11 @@ function Brought({ documents }: { documents: readonly UploadedDocument[] }) {
  * or as written when the wait ran out. It asks for the renderer as soon as it is on the
  * page, before its first word.
  *
- * What its tools did, the passages of documents its model was shown, and what the answer
- * took come under it, after its article and in that order, once its words are shown and
- * its turn has ended, as its parts and its record say (`Took`, `Calls`, `Passages`,
- * `Figures`): nothing of them while the answer arrives, and for an answer that arrived
- * here, a frame after its last words.
+ * What its tools did, the passages of documents its model was shown, what the answer
+ * took, and which of its versions it is come under it, after its article and in that
+ * order, once its words are shown and its turn has ended, as its parts and its record say
+ * (`Took`, `Calls`, `Passages`, `Figures`, `Versions`): nothing of them while the answer
+ * arrives, and for an answer that arrived here, a frame after its last words.
  *
  * Where its words name one of those passages by its number, `[3]`, the number is a
  * button that leads to it, once its turn has ended and its words no longer arrive, and
@@ -423,7 +427,7 @@ function Answer({
       </article>
       <Took
         turn={turn}
-        parts={message.parts}
+        message={message}
         writing={writing}
         waits={waits}
         lead={lead}
@@ -522,10 +526,11 @@ function toThePassageOf(line: HTMLDetailsElement, passage: number): void {
   item.scrollIntoView({ block: "center" });
 }
 
-/** What an answer's tools did, the passages its model was shown, and what the answer
- * took, once they are to be said: its words are shown, its turn has ended, and, for an
- * answer that arrived on this page, the frame with its last words has been painted
- * (`useSettled`, which says why). All by that one wait, so that they come in the same
+/** What an answer's tools did, the passages its model was shown, what the answer took, and
+ * which of its versions it is, with the way to the others (`Versions`), last, once they
+ * are to be said: its words are shown, its turn has ended, and, for an answer that
+ * arrived on this page, the frame with its last words has been painted (`useSettled`,
+ * which says why). All by that one wait, so that they come in the same
  * frame, and none waits for another: a turn shown passages with no figure to say says
  * the passages all the same. That wait is kept here, and not in `Answer`: a frame later
  * this is drawn again, and the answer's words are not. So are the models on offer, which
@@ -533,7 +538,7 @@ function toThePassageOf(line: HTMLDetailsElement, passage: number): void {
  * again when they change, as when the list of models takes the place of a stored
  * conversation's own, and nothing else of the answer.
  *
- * What the tools did is said from the answer's `parts`, the message's own, and how fast
+ * What the tools did is said from the answer's parts, the message's own, and how fast
  * its model wrote is said of an answer that called a tool by its server's time alone
  * (`figuresOf`). A turn shown passages is offered no tool (ADR 0068, decision 3), so the
  * two lines never stand together, and the passages' line, which reads the answer's
@@ -549,13 +554,13 @@ function toThePassageOf(line: HTMLDetailsElement, passage: number): void {
  * is on the page: what a press on a number in the answer calls. */
 function Took({
   turn,
-  parts,
+  message,
   writing,
   waits,
   lead,
 }: {
   turn: Turn | null;
-  parts: ChatMessage["parts"];
+  message: ChatMessage;
   writing: boolean;
   waits: boolean;
   lead: Ref<Lead>;
@@ -566,15 +571,22 @@ function Took({
   // Of a turn that has ended, as the passages and the figures are: a call that has its
   // input and no end is then one that didn't finish.
   const called =
-    ended === null || ended.status === "running" ? null : callsOf(parts);
+    ended === null || ended.status === "running"
+      ? null
+      : callsOf(message.parts);
   const shown = ended === null ? null : passagesOf(ended);
   const figures =
     ended === null ? [] : figuresOf(ended, models, called !== null);
+  // An answer whose turn the page last heard of as running, as one it stopped reading
+  // and hasn't asked the server about yet, may still be written: nothing is said of its
+  // versions either.
+  const over = settled && !waits && turn?.status !== "running";
   return (
     <>
       {called !== null && <Calls said={called} />}
       {shown !== null && <Passages said={shown} lead={lead} />}
       {figures.length > 0 && <Figures figures={figures} />}
+      {over && <Versions message={message} />}
     </>
   );
 }

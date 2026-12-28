@@ -132,3 +132,7 @@ The two values of the longest conversation are the planner's two ways through th
 - **The walk down, to show another branch, is still the database's** (`tree.show_branch_through`): each step asks for the newest message that follows one, by the conversation and the parent, which one index holds together. Down a branch of 600 it took 1 to 2 ms. Nothing in the page asks for it yet.
 
 **Why now, and not at the start:** the query was written against a few messages and tested for what it finds, which was right at every size: a differential test plays random questions, answers and branch changes against a tree in plain Python. Nothing timed it against a long conversation among many, and the one timing that existed came out well or badly by the state of the database's statistics. The phase-end run is where the figure was seen to have two values.
+
+### 2026-12-28: the page asks for another branch
+
+"Nothing in the page asks for it yet", of the walk down that shows another branch, no longer holds: since [ADR 0091](0091-the-page-goes-between-the-versions-of-a-question-and-of-an-answer.md) the page shows "2 of 3" under a message that has versions, and a press there asks for the branch of the version before or after.

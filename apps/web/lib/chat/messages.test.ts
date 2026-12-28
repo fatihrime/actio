@@ -3,8 +3,15 @@ import { describe, expect, it } from "vitest";
 import type { Conversation } from "@/lib/api/client";
 import { recorded } from "@/tests/recorded";
 
-import { fromStored, hasContent, hasWords, isBlank } from "./messages";
-import type { ChatMessage } from "./messages";
+import {
+  fromStored,
+  hasContent,
+  hasWords,
+  isBlank,
+  keepUnchanged,
+  versionsOf,
+} from "./messages";
+import type { ChatMessage, ChatMetadata } from "./messages";
 
 /** The recorded conversation whose answer called the chat's tools twice, and answered in
  * words after them (ADR 0068). */
@@ -41,6 +48,71 @@ describe("fromStored", () => {
       "dynamic-tool",
       "text",
     ]);
+  });
+});
+
+describe("versionsOf", () => {
+  const asked = (metadata?: ChatMetadata): ChatMessage => ({
+    id: "q2",
+    role: "user",
+    metadata,
+    parts: [{ type: "text", text: "Which tyre?" }],
+  });
+
+  it("is the ids of the message's versions, as its metadata has them, oldest first", () => {
+    expect(versionsOf(asked({ versions: ["q1", "q2", "q3"] }))).toEqual([
+      "q1",
+      "q2",
+      "q3",
+    ]);
+  });
+
+  it("is the message alone where the page knows none", () => {
+    expect(versionsOf(asked())).toEqual(["q2"]);
+    // As of a question just sent that follows an answer.
+    expect(versionsOf(asked({ documents: [] }))).toEqual(["q2"]);
+  });
+
+  it("is the message alone where the list doesn't hold the message itself", () => {
+    // As an answer's stream says of a turn that kept nothing of it: the answers the
+    // question had before.
+    expect(versionsOf(asked({ versions: ["q1", "q3"] }))).toEqual(["q2"]);
+    expect(versionsOf(asked({ versions: [] }))).toEqual(["q2"]);
+  });
+});
+
+describe("keepUnchanged", () => {
+  it("keeps the page's own object for a message the read says the same of, and takes the read's for any other", () => {
+    const shown = fromStored(withTools().messages);
+    const [question, answered] = shown;
+    // Read again: one version more of the answer, and a question after it.
+    const stored = withTools().messages;
+    stored[1]?.metadata.versions.push("01900000-0000-7000-8000-000000000009");
+    const read = [
+      ...fromStored(stored),
+      { id: "q2", role: "user" as const, parts: [] },
+    ];
+
+    const kept = keepUnchanged(shown, read);
+
+    expect(kept).toEqual(read);
+    expect(kept[0]).toBe(question);
+    expect(kept[1]).toBe(read[1]);
+    expect(kept[1]).not.toBe(answered);
+    expect(kept[2]).toBe(read[2]);
+  });
+
+  it("takes the read's where the words are others, and leaves out what the read hasn't got", () => {
+    const shown = [
+      answer({ type: "text", text: "It is noon." }),
+      { id: "q9", role: "user" as const, parts: [] },
+    ];
+    const read = [answer({ type: "text", text: "It is one o'clock." })];
+
+    const kept = keepUnchanged(shown, read);
+
+    expect(kept).toHaveLength(1);
+    expect(kept[0]).toBe(read[0]);
   });
 });
 

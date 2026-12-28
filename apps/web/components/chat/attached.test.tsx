@@ -24,6 +24,7 @@ import { NOT_KEPT } from "@/lib/chat/outcomes";
 import { GIVEN_UP_AFTER_MS } from "@/lib/chat/turns";
 import { SECOND } from "@/tests/clock";
 import {
+  amongVersions,
   conversation,
   documentList,
   fakeApi,
@@ -940,6 +941,38 @@ describe("a question with files", () => {
       parent_id: null,
       thinking: false,
     });
+  });
+
+  it("not sent yet keeps them in the box when another version of a message is shown", async () => {
+    const reworded = (id: string, text: string) =>
+      conversation(
+        RECORDED.conversation,
+        [amongVersions(question(id, text), ["q1", "q2"])],
+        turn({ status: "stopped", finish_reason: null }),
+      );
+    const { api, user } = await bothReady(
+      () => streamed("answer.sse"),
+      () => json(200, reworded("q2", "Which tyre fits?")),
+      `/c/${RECORDED.conversation}`,
+    );
+    api
+      .on("PUT /api/conversations/*/branch", () =>
+        json(200, reworded("q1", "Which tyre?")),
+      )
+      // As the page leaves, once the test is over: they were never sent.
+      .on(DELETE, () => nothing());
+
+    await user.click(screen.getByRole("button", { name: "Previous version" }));
+
+    expect(await screen.findByText("Which tyre?")).toBeVisible();
+    await settled();
+    expect(deleted(api)).toEqual([]);
+    expect(rows()).toEqual([
+      ["a.md", "Ready"],
+      ["b.md", "Ready"],
+    ]);
+    await user.type(box(), QUESTION);
+    expect(send()).toBeEnabled();
   });
 
   it("refused comes back with its files, ready, once the server is read not to have it", async () => {

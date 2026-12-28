@@ -23,13 +23,16 @@ export interface ChatData extends Record<string, unknown> {
 }
 
 /** What the page reads of a message's metadata: for an answer the turn that wrote it,
- * for a question the documents it brought (ADR 0062). A stored message's metadata, as
- * the API says it, is one: it says more, the message it follows, its versions and when
- * it was written, which the page doesn't read. And so is a question made on the page,
- * with the documents it brings alone: the page makes up nothing that the server alone
- * knows of a message, until the next read of the conversation replaces it with the
+ * for a question the documents it brought (ADR 0062), and for both their versions, the
+ * messages that follow the same one (ADR 0091). A stored message's metadata, as the API
+ * says it, is one: it says more, the message it follows and when it was written, which
+ * the page doesn't read. And so is a question made on the page, with the documents it
+ * brings, and, where it takes the place of another, that one's versions and itself: what
+ * the page's own request makes of it. The page makes up nothing else that the server
+ * alone knows of a message, until the next read of the conversation replaces it with the
  * server's. */
-export type ChatMetadata = Pick<MessageMetadata, "turn" | "documents">;
+export type ChatMetadata = Pick<MessageMetadata, "turn" | "documents"> &
+  Partial<Pick<MessageMetadata, "versions">>;
 
 /** A message as the `ai` library holds it. Everything of Actio's own is under
  * `metadata` (`ChatMetadata`). The API stores messages in this shape and streams answers
@@ -51,6 +54,26 @@ export function fromStored(messages: StoredMessage[]): ChatMessage[] {
         : { type: part.type, text: part.text },
     ),
   }));
+}
+
+/** The messages `read` says, each that the page already holds, among `shown`, and says the
+ * same of, as the page's own object: the same id, and the same in everything else,
+ * compared as JSON. What the page draws of a message it draws again only for another
+ * object (`Message` in `components/chat/message.tsx`), so a read, or a press that shows
+ * another version, doesn't draw again what it says as the page holds it. A message that
+ * arrived on this page is the read's the first time all the same: an answer read from its
+ * stream holds more than its stored form says, and a question made here less. */
+export function keepUnchanged(
+  shown: readonly ChatMessage[],
+  read: readonly ChatMessage[],
+): ChatMessage[] {
+  const held = new Map(shown.map((message) => [message.id, message]));
+  return read.map((message) => {
+    const own = held.get(message.id);
+    return own !== undefined && JSON.stringify(own) === JSON.stringify(message)
+      ? own
+      : message;
+  });
 }
 
 /** The text a message says, without its reasoning. */
@@ -95,4 +118,15 @@ export function turnOf(message: ChatMessage): Turn | null {
  * none. */
 export function documentsOf(message: ChatMessage): readonly UploadedDocument[] {
   return message.metadata?.documents ?? [];
+}
+
+/** The versions of a message, the messages that follow the same one, itself included, by
+ * their ids, oldest first, as far as the page knows: as the conversation's read says
+ * them, or an answer's stream, or, for a question just sent in another's place, as `send`
+ * worked them out (ADR 0091). The message alone where the page knows none, as of a
+ * question just sent that follows an answer, and where the list doesn't hold the message
+ * itself, as of an answer of which nothing was kept. */
+export function versionsOf(message: ChatMessage): readonly string[] {
+  const versions = message.metadata?.versions;
+  return versions?.includes(message.id) === true ? versions : [message.id];
 }

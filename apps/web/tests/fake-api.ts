@@ -602,6 +602,16 @@ export function answer(
   };
 }
 
+/** `message` as one of several versions, the messages that follow the same one: `versions`,
+ * by their ids, oldest first, its own among them, as the API says them with each message
+ * that is shown. */
+export function amongVersions(
+  message: StoredMessage,
+  versions: string[],
+): StoredMessage {
+  return { ...message, metadata: { ...message.metadata, versions } };
+}
+
 /** A conversation as the list has it. Its title is on its way only when `changes`
  * says so (`title_pending`). */
 export function summary(

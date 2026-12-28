@@ -331,6 +331,60 @@ function conversation(
         }
       });
     },
+    /** Older messages `added` pixels tall come in above, with nothing said of it: what
+     * `showAbove` does when the hook asks for them. */
+    comeInAbove(added: number) {
+      above += added;
+      tall += added;
+    },
+    /** The reader presses something `from` pixels down what is shown, and what is shown
+     * changes around it, as when the page shows another version of a message: the hook is
+     * asked where it is just before, and told just after, when `to` pixels down another
+     * stands in its place, or nothing does (`null`), and the conversation is `height`
+     * pixels tall. A browser moves a reader who is past the new end up to it. It says that
+     * they scrolled, if they were moved, and then that the size changed, which it does
+     * once it has laid the page out, before it paints. Hands back how far below the top of
+     * the screen the one that was pressed was, and the one in its place is. */
+    changeAround({
+      from,
+      to,
+      height: high,
+    }: {
+      from: number;
+      to: number | null;
+      height: number;
+    }) {
+      const { holding, changedAround } = hook();
+      const standsAt = (down: number) => {
+        const element = document.createElement("div");
+        Object.defineProperty(element, "getBoundingClientRect", {
+          value: () => new DOMRect(0, above + down - top, 800, 24),
+        });
+        scroller.append(element);
+        return element;
+      };
+      const pressed = standsAt(from);
+      const was = pressed.getBoundingClientRect().top;
+      const before = top;
+      let now: number | null = null;
+      act(() => {
+        const held = holding(pressed);
+        pressed.remove();
+        tall = high;
+        top = Math.max(0, Math.min(top, end()));
+        const next = to === null ? null : standsAt(to);
+        if (held !== null) {
+          changedAround(held, next);
+        }
+        if (top !== before) {
+          fireEvent.scroll(scroller);
+        }
+        resized();
+        now = next?.getBoundingClientRect().top ?? null;
+        next?.remove();
+      });
+      return { was, now };
+    },
   };
 }
 
@@ -754,6 +808,151 @@ test("a scroll up told of only after messages were shown above is a scroll up", 
   expect(page.at()).toBe(1800);
 });
 
+// A press on the control under a message shows another of its versions (ADR 0091): the
+// message changes, above what was pressed, and all that follows it, below. What was
+// pressed stays where it was on the screen, or what stands in its place then.
+
+test.each([
+  { how: "longer", to: 1700, height: 3500, at: 1500 },
+  { how: "shorter", to: 1100, height: 2900, at: 900 },
+  { how: "as long as it was", to: 1200, height: 5000, at: 1000 },
+])(
+  "what was pressed stays where it was when the message above it is $how, and the end isn't followed from there",
+  ({ to, height, at }) => {
+    const page = conversation(3000);
+    page.scroll(1000);
+
+    const place = page.changeAround({ from: 1200, to, height });
+
+    expect(place).toEqual({ was: 200, now: 200 });
+    expect(page.at()).toBe(at);
+    expect(screen.getByRole("button", { name: "Newest" })).toBeVisible();
+    page.resize(height + 500);
+    expect(page.at()).toBe(at);
+  },
+);
+
+test("a reader at the end who pressed what stands there is at the end of what is shown then, and follows it", () => {
+  const page = conversation(2000);
+
+  const place = page.changeAround({ from: 1950, to: 2450, height: 2500 });
+
+  expect(place).toEqual({ was: 450, now: 450 });
+  expect(page.at()).toBe(page.end());
+  expect(screen.queryByRole("button")).not.toBeInTheDocument();
+  page.resize(2600);
+  expect(page.at()).toBe(2100);
+});
+
+test("a longer branch below doesn't pull a reader who was at the end to its own", () => {
+  const page = conversation(2000);
+
+  const place = page.changeAround({ from: 1700, to: 1700, height: 4000 });
+
+  expect(place).toEqual({ was: 200, now: 200 });
+  expect(page.at()).toBe(1500);
+  expect(screen.getByRole("button", { name: "Newest" })).toBeVisible();
+  page.resize(4100);
+  expect(page.at()).toBe(1500);
+});
+
+test("a reader who is near the end after it follows it from the next change on, and isn't moved by this one", () => {
+  const page = conversation(3000);
+  page.scroll(700);
+
+  const place = page.changeAround({ from: 900, to: 900, height: 1230 });
+
+  // Thirty pixels from the end: close enough to follow it.
+  expect(place).toEqual({ was: 200, now: 200 });
+  expect(page.at()).toBe(700);
+  expect(screen.queryByRole("button")).not.toBeInTheDocument();
+  page.resize(1400);
+  expect(page.at()).toBe(900);
+});
+
+test("a branch too short for it leaves the reader at its end", () => {
+  const page = conversation(3000);
+  page.scroll(1000);
+
+  const place = page.changeAround({ from: 1100, to: 1100, height: 1200 });
+
+  expect(place).toEqual({ was: 100, now: 400 });
+  expect(page.at()).toBe(page.end());
+  expect(screen.queryByRole("button")).not.toBeInTheDocument();
+});
+
+test("messages held back above are shown when only they can bring what was pressed down to its place, and no more of them than that", () => {
+  let asked = 0;
+  const page = conversation(600, {
+    given: {
+      heldAbove: true,
+      showAbove: () => {
+        asked += 1;
+        page.comeInAbove(200);
+      },
+    },
+  });
+
+  // The message got so short that all of it stands above that place.
+  const place = page.changeAround({ from: 500, to: 100, height: 700 });
+
+  expect(place).toEqual({ was: 400, now: 400 });
+  expect(asked).toBe(2);
+});
+
+test("with nothing in the place of what was pressed, the reader stays, and follows the end if they are at it", () => {
+  const page = conversation(2000);
+
+  page.changeAround({ from: 1950, to: null, height: 800 });
+
+  expect(page.at()).toBe(300);
+  expect(screen.queryByRole("button")).not.toBeInTheDocument();
+  page.resize(900);
+  expect(page.at()).toBe(400);
+});
+
+test("a scroll told of only after it is the reader's all the same", () => {
+  clockAt();
+  const page = conversation(3000);
+  page.scroll(1800, { told: false }); // 700 up from the end
+
+  page.changeAround({ from: 2000, to: 2600, height: 3600 });
+
+  // Told of with the page's own move, and still told apart from it.
+  expect(page.at()).toBe(2400);
+  expect(page.untilStill()).toBe(150);
+});
+
+test("a scroll down after it is the reader's, wherever a browser had moved them from before", () => {
+  const page = conversation(2000);
+  fireEvent.wheel(page.scroller, { deltaY: -6 });
+  page.scroll(1494);
+  page.resize(1980); // moved up to 1480, from 1494
+  page.changeAround({ from: 1600, to: 1200, height: 1900 });
+  expect(page.at()).toBe(1080);
+
+  page.scroll(1390); // ten from the end
+  page.resize(2100);
+
+  expect(page.at()).toBe(1600);
+});
+
+test("where the reader is, is said once it is done: the message at the top of the screen may be another", () => {
+  const frame = holdFrames();
+  const told: (Spot | null)[] = [];
+  const page = conversation(2000, {
+    messages: ids(20),
+    given: { remember: (spot) => told.push(spot) },
+  });
+  page.scroll(640);
+  act(frame);
+  expect(told).toEqual([{ message: "m6", path: [], offset: 40 }]);
+
+  page.changeAround({ from: 700, to: 900, height: 2200 });
+
+  expect(told.slice(1)).toEqual([{ message: "m8", path: [], offset: 40 }]);
+});
+
 // Older messages are shown only while the reader is still: in Firefox and WebKit a
 // change above the reader overrides a scroll that is under way.
 
@@ -818,6 +1017,12 @@ test.each<{
     what: "the page showing older messages above",
     does: (page) => {
       page.addAbove(1000);
+    },
+  },
+  {
+    what: "the page showing another version of a message",
+    does: (page) => {
+      page.changeAround({ from: 1700, to: 2700, height: 4000 });
     },
   },
   {

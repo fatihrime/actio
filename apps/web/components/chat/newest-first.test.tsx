@@ -32,6 +32,7 @@ import type * as Places from "@/lib/chat/places";
 import { clockAt } from "@/tests/clock";
 import {
   account,
+  amongVersions,
   answer,
   conversation,
   fakeApi,
@@ -52,6 +53,7 @@ import { RECORDED } from "@/tests/recorded";
 import { STILL_AFTER_MS } from "./follow";
 
 const CONVERSATION = "GET /api/conversations/*";
+const BRANCH = "PUT /api/conversations/*/branch";
 const TURNS = "POST /api/conversations/*/turns";
 const STREAM = "GET /api/conversations/*/turns/*/stream";
 const SIGN_UP = "POST /api/account";
@@ -655,6 +657,61 @@ describe("a long stored conversation", () => {
     expect(await screen.findByText(ECHO)).toBeInTheDocument();
     expect(onThePage()).toEqual([ASKED, ECHO]);
     expect(screen.queryByText(SUSPENDED)).not.toBeInTheDocument();
+  });
+});
+
+// The versions of a message are gone between by the control under it (ADR 0091), whose
+// tests are versions.test.tsx's. What is drawn for it is known here.
+describe("a stored conversation whose last answer has versions", () => {
+  /** Six exchanges, the last answered twice, with its answer `text`, `id`, shown. */
+  function answeredTwice(id: string, text: string): StoredMessage[] {
+    return [
+      ...exchanges(6).slice(0, -1),
+      amongVersions(answer(id, text, "q5"), ["a5", "a6"]),
+    ];
+  }
+
+  it("draws the version that is gone to, and no answer before it again", async () => {
+    const messages = answeredTwice("a5", "Answer 5");
+    const other = answeredTwice("a6", "Answer 5, again");
+    const api = fakeApi().on(BRANCH, stored(other));
+    const { user } = await openStored(api, messages);
+    await waitFor(() => {
+      expect(onThePage()).toEqual(textsOf(messages));
+    });
+    await afterAMoment();
+    expect(drawnAnswers()).toHaveLength(6);
+
+    await user.click(screen.getByRole("button", { name: "Next version" }));
+
+    await waitFor(() => {
+      expect(onThePage()).toEqual(textsOf(other));
+    });
+    await afterAMoment();
+    expect(drawnAnswers().slice(6)).toEqual(["Answer 5, again"]);
+  });
+
+  it("draws no answer again when the control under one can no longer be used, nor when it can again", async () => {
+    const messages = answeredTwice("a5", "Answer 5");
+    const writing = sentByHand("answer.sse");
+    const api = fakeApi().on(TURNS, writing.answer);
+    const { ask, user } = await openStored(api, messages);
+    await waitFor(() => {
+      expect(onThePage()).toEqual(textsOf(messages));
+    });
+    await afterAMoment();
+    const next = screen.getByRole("button", { name: "Next version" });
+    expect(next).toBeEnabled();
+
+    await ask(user, ASKED);
+    expect(next).toBeDisabled();
+    writing.end();
+
+    expect(await screen.findByText(ECHO)).toBeInTheDocument();
+    await waitFor(() => {
+      expect(next).toBeEnabled();
+    });
+    expect(drawnAnswers()).toHaveLength(6);
   });
 });
 
