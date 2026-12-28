@@ -105,7 +105,11 @@ test("Stop pressed before the server has answered a question stops it there, its
   await expect(chat.questions).toContainText("How often must I oil the chain?");
   await expect(chat.answers).toHaveCount(0);
   await expect(chat.box).toHaveValue("");
-  await expect(files).toHaveCount(0);
+  // The file is that question's from now on: the one row of the box, which says so, and
+  // none that came back (ADR 0094).
+  await expect(files).toHaveText([
+    /^Velora chain\.mdFrom your last question, which got no answer/,
+  ]);
   // As the API says it: the question's turn stopped, no answer, the file kept.
   const conversation = await stored(page);
   expect(conversation.unanswered?.status).toBe("stopped");

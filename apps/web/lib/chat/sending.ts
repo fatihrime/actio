@@ -1,5 +1,6 @@
 // Where a question that is sent goes in its conversation: which messages it follows, and
-// whose place it takes, if it takes one's (ADR 0093).
+// whose place it takes, if it takes one's (ADR 0093). And before it is sent, whose place it
+// would take, whose files are rows of the box until then (ADR 0094).
 import { hasContent } from "./messages";
 import type { ChatMessage } from "./messages";
 
@@ -58,4 +59,30 @@ export function placeOf(
   return last?.role === "user"
     ? { before: before.slice(0, -1), replaced: last }
     : { before, replaced: null };
+}
+
+/** The question whose place the box's question would take if it were sent while the page
+ * shows `messages`, as far as the page knows. Whose place that is, is `placeOf`'s to say, as
+ * when the question is sent:
+ *
+ * - `edited`, the question that is being edited, by its id, whatever else is going on;
+ * - else the one at the end, while the page goes by it (`known`): while nobody is answering
+ *   it, as far as the page knows, no read that says so is under way, and the box's question
+ *   doesn't wait to follow an answer. And where it has no answers already, as far as the
+ *   server said: `answers`, their ids. A question sent there follows the newest of those,
+ *   and takes no place (ADR 0093).
+ *
+ * `null` where there is none, and while the page doesn't go by the one at the end. */
+export function earlierQuestion(
+  messages: ChatMessage[],
+  {
+    edited = null,
+    known,
+    answers,
+  }: { edited?: string | null; known: boolean; answers: readonly string[] },
+): ChatMessage | null {
+  const { replaced } = placeOf(messages, { edited });
+  return replaced?.id === edited || (known && answers.length === 0)
+    ? replaced
+    : null;
 }

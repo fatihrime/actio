@@ -1,17 +1,19 @@
 import { conditionOf, saidOf } from "@/lib/chat/attached";
-import type { Attached } from "@/lib/chat/attached";
+import type { Row } from "@/lib/chat/attached";
 
-/** The files attached to the question in the box, in the order they were chosen: each
- * by its name, cut where it is long and whole in its `title`, with what is becoming of
- * it, in the page's words (`saidOf`), and a button that takes it off. On the page from
- * the box's first render, and `hidden` while there is none. Its rows are said to a
- * screen reader as any list is, and change nothing that is read out: what is told as it
- * happens, a file that became ready or can't be sent, is the box's status line's. */
+/** The files the question in the box brings: first those of the question whose place it
+ * takes, where it takes one's (ADR 0094), and then those attached to it, in the order they
+ * were chosen. Each by its name, cut where it is long and whole in its `title`, with what
+ * is becoming of it, or which question it is from, in the page's words (`saidOf`), and a
+ * button that takes it off. On the page from the box's first render, and `hidden` while
+ * there is none. Its rows are said to a screen reader as any list is, and change nothing
+ * that is read out: what is told as it happens, a file that became ready or can't be sent,
+ * or files that come along, is the box's status lines'. */
 export function AttachedFiles({
   rows,
   onRemove,
 }: {
-  rows: readonly Attached[];
+  rows: readonly Row[];
   onRemove: (key: string) => void;
 }) {
   return (

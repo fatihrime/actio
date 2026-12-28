@@ -13,6 +13,12 @@
 // Handed back from a question the server was not heard to refuse, they are shown and can
 // be sent again, and the page deletes none of them: the server may store that question
 // yet (`maybeSent`).
+//
+// Before them in the box's list stand the documents of the earlier question, the one whose
+// place the box's question would take, which the new question names again (ADR 0094). They
+// are that question's, and the server's: nothing holds them here (`useAttached`), each draw
+// works their rows out anew (`boxRows`), and the page deletes none. Taken off, one of them
+// is left out of the new question, and nothing else becomes of it.
 import {
   useCallback,
   useEffect,
@@ -63,14 +69,26 @@ export type Stage =
   | { is: "gone" }
   | { is: "refused"; refusal: Refusal };
 
-/** A file attached to the question in the box: a row of its own, one for each choice
- * of it. */
-export interface Attached {
+/** Which question the earlier one is, the one whose place the box's question would take:
+ * the one that is being edited, or the conversation's last one, which got no answer. */
+export type Earlier = "edited" | "unanswered";
+
+/** A document of the earlier question's, which the new one names again unless it is taken
+ * off. It was ready when that question was sent. */
+export interface Again {
+  is: "again";
+  document: UploadedDocument;
+  of: Earlier;
+}
+
+/** A row of the box's list: a file attached to the question in the box (`Attached`), or a
+ * document of the earlier question's (`Again`). */
+export interface Row {
   /** The row's own, on the page: the same file chosen twice is two rows. */
   key: string;
   /** The file's name, as it was chosen. */
   name: string;
-  stage: Stage;
+  stage: Stage | Again;
   /** Whether the server may hold it for a question: it came back from a question that
    * the server was not heard to refuse, one whose request got no answer, none at all, a
    * 500, a proxy's 502, or none within `GIVEN_UP_AFTER_MS` of a Stop
@@ -80,12 +98,20 @@ export interface Attached {
   maybeSent?: boolean;
 }
 
+/** A file attached to the question in the box: a row of its own, one for each choice
+ * of it. */
+export interface Attached extends Row {
+  stage: Stage;
+}
+
 /** Where a file stands for its question: still coming, ready to be sent, or never
  * to be sent, which keeps the question from being sent until it is taken off. */
 export type Condition = "coming" | "ready" | "stuck";
 
-export function conditionOf({ stage }: Attached): Condition {
+export function conditionOf({ stage }: Row): Condition {
   switch (stage.is) {
+    case "again":
+      return "ready";
     case "queued":
     case "uploading":
       return "coming";
@@ -128,9 +154,17 @@ const MEGABYTES = new Intl.NumberFormat("en-US", {
   maximumSignificantDigits: 3,
 });
 
+/** Where a document of the earlier question's is from. */
+const FROM: Record<Earlier, string> = {
+  edited: "From the question you’re editing",
+  unanswered: "From your last question, which got no answer",
+};
+
 /** What a row says of its file. */
-export function saidOf({ stage }: Attached): string {
+export function saidOf({ stage }: Row): string {
   switch (stage.is) {
+    case "again":
+      return FROM[stage.of];
     case "queued":
       return "Waiting to upload…";
     case "uploading":
@@ -173,9 +207,10 @@ function refusalInWords(refusal: Refusal): string {
   }
 }
 
-/** Why the question can't be sent for its files, if it can't: one is still coming, or
- * one will never be sent. Nothing when every file is ready, or there is none. */
-export function blockedBy(rows: readonly Attached[]): string | null {
+/** Why the question can't be sent for its files, `rows`, all those of the box's list, if
+ * it can't: one is still coming, one will never be sent, or they are more than a question
+ * brings. Nothing when every file is ready, or there is none. */
+export function blockedBy(rows: readonly Row[]): string | null {
   const conditions = rows.map(conditionOf);
   if (conditions.includes("coming")) {
     return "Your files are still being read.";
@@ -184,7 +219,8 @@ export function blockedBy(rows: readonly Attached[]): string | null {
     return "Take off the file that can’t be sent.";
   }
   // More than a question brings, each ready: a refused question's files that came back
-  // beside those attached since. Sent so, the question would be refused for its form.
+  // beside those attached since, or the earlier question's beside the box's own. Sent so,
+  // the question would be refused for its form.
   if (rows.length > ATTACHED_AT_MOST) {
     return `A question brings ${String(ATTACHED_AT_MOST)} files at the most: take some off.`;
   }
@@ -192,8 +228,9 @@ export function blockedBy(rows: readonly Attached[]): string | null {
 }
 
 /** The id of the document the page may delete for a row, if it may: one the server
- * keeps, of a file that no question the server may hold brought (`maybeSent`). */
-export function deletable({ stage, maybeSent }: Attached): string | null {
+ * keeps, of a file that no question the server may hold brought (`maybeSent`). So none for
+ * a row of the earlier question's. */
+export function deletable({ stage, maybeSent }: Row): string | null {
   return stage.is === "kept" && maybeSent !== true ? stage.document.id : null;
 }
 
@@ -214,37 +251,125 @@ export function returned(
   });
 }
 
-/** The ids of the rows' documents, in the rows' order: those of a question's own files.
- * What a question names is `brought`'s, which may add an earlier question's to them. */
-export function idsOf(rows: readonly Attached[]): string[] {
+/** The ids of the rows' documents, in the rows' order. */
+export function idsOf(rows: readonly Row[]): string[] {
   return rows.flatMap(({ stage }) =>
-    stage.is === "kept" ? [stage.document.id] : [],
+    stage.is === "kept" || stage.is === "again" ? [stage.document.id] : [],
   );
 }
 
-/** The documents a question brings, in order: those of its own rows, in the rows' order,
- * then those of the question it takes the place of, `replaced`, which got no answer or
- * was edited, that it doesn't name yet, in their order, until there are
- * `ATTACHED_AT_MOST`. The API answers a question from the documents attached on its own
- * branch alone, and the new question begins a branch beside the one it takes the place
- * of: named again, the earlier question's documents go on with it (ADR 0062, ADR 0093).
- * Past `ATTACHED_AT_MOST`, the last of those are left out. A question that follows an
- * answer, or begins a conversation, takes no question's place, and brings its own files'
- * alone. */
-export function brought(
-  rows: readonly Attached[],
-  replaced: readonly UploadedDocument[] = [],
-): UploadedDocument[] {
+/** What was taken off an earlier question's documents, so that the new question doesn't
+ * name them again. */
+export interface TakenOff {
+  /** That question, by its id: what was taken off it counts only while it is the earlier
+   * one. */
+  question: string;
+  /** Those documents, by their ids. */
+  documents: readonly string[];
+}
+
+/** What of `off` was taken off `question`'s documents, by their ids: nothing where it was
+ * taken off another's. */
+export function offOf(
+  question: ChatMessage,
+  off: TakenOff | null,
+): readonly string[] {
+  return off?.question === question.id ? off.documents : [];
+}
+
+/** What is taken off once a question that was sent, `sent`, turns out not to have arrived:
+ * what was when it was sent (`sent.off`), unless something was taken off since, `now`, as
+ * in an edit begun meanwhile, which keeps its own. Where that was taken off the very
+ * question that didn't arrive, it goes on with it: that question is once more one in the
+ * place of the other, whose documents both are taken off then. An own file of that question
+ * is no document of the other's, and its id says nothing there: it is the box's own again,
+ * and taken off as one (`resync` in `components/chat/chat.tsx`). */
+export function offAgain(
+  now: TakenOff | null,
+  sent: { id: string; off: TakenOff | null },
+): TakenOff | null {
+  if (now === null) {
+    return sent.off;
+  }
+  return now.question === sent.id && sent.off !== null
+    ? {
+        question: sent.off.question,
+        documents: [...sent.off.documents, ...now.documents],
+      }
+    : now;
+}
+
+/** The rows of the box's list: first the documents of the earlier question, `question`, in
+ * the order it named them, but for those taken off it (`off`), and for one that a file of
+ * the box's own has, which is that file's row alone; and then the box's own files, `own`.
+ * `null` where the box's question takes no question's place, or while the page doesn't go by
+ * one (`earlierQuestion` in `./sending.ts`): then the box's own alone. A question is sent
+ * by this list too, and names what is on it (`brought`). */
+export function boxRows(
+  question: ChatMessage | null,
+  of: Earlier,
+  off: TakenOff | null,
+  own: readonly Attached[],
+): readonly Row[] {
+  if (question === null) {
+    return own;
+  }
+  const without = [...offOf(question, off), ...idsOf(own)];
+  return [
+    ...documentsOf(question)
+      .filter(({ id }) => !without.includes(id))
+      .map((document): Row => ({
+        key: document.id,
+        name: document.name,
+        stage: { is: "again", document, of },
+      })),
+    ...own,
+  ];
+}
+
+/** The documents a question that is sent with `rows`, the box's list, brings, in the rows'
+ * order: the earlier question's, and then its own files'. The API answers a question from
+ * the documents attached on its own branch alone, and one that takes another's place begins
+ * a branch beside that one's: named again, that one's documents go on with it (ADR 0062,
+ * ADR 0093).
+ *
+ * Never more than `ATTACHED_AT_MOST`: past that, the last of the earlier question's are left
+ * out. Send waits before it comes to that (`blockedBy`), but for the one moment in which a
+ * question can be sent and those rows aren't shown, since the page is still to hear how the
+ * conversation stands (ADR 0094). */
+export function brought(rows: readonly Row[]): UploadedDocument[] {
   const own = rows.flatMap(({ stage }) =>
     stage.is === "kept" ? [stage.document] : [],
   );
-  const carried = replaced.filter(
-    ({ id }) => !own.some((mine) => mine.id === id),
+  const again = rows.flatMap(({ stage }) =>
+    stage.is === "again" ? [stage.document] : [],
   );
   return [
+    ...again.slice(0, Math.max(0, ATTACHED_AT_MOST - own.length)),
     ...own,
-    ...carried.slice(0, Math.max(0, ATTACHED_AT_MOST - own.length)),
   ];
+}
+
+/** The earlier question, as a sentence says it. */
+const OF_IT: Record<Earlier, string> = {
+  edited: "of the question you’re editing",
+  unanswered: "of your last question, which got no answer,",
+};
+
+/** What a screen reader is told of the earlier question's documents among `rows`, the box's
+ * list: how many come along, and with which question they came. Nothing where there is
+ * none. */
+export function comingAlong(rows: readonly Row[]): string {
+  const from = rows.flatMap(({ stage }) =>
+    stage.is === "again" ? [stage.of] : [],
+  );
+  const [first] = from;
+  if (first === undefined) {
+    return "";
+  }
+  return from.length === 1
+    ? `1 file ${OF_IT[first]} comes along.`
+    : `${String(from.length)} files ${OF_IT[first]} come along.`;
 }
 
 /** Whether the conversation has documents, as far as the page knows: a question of
@@ -266,14 +391,17 @@ export function hasDocuments(
 /** `rows`, and after them a row for each of `files`, in their order, each made with a
  * key of `key`'s: queued for its upload, or refused at once, never to be sent, when it
  * is longer than the API takes (`read.bytes_at_most`), or when the question has its
- * `ATTACHED_AT_MOST` rows already that are sendable or may still become so. */
+ * `ATTACHED_AT_MOST` rows already that are sendable or may still become so, the `along`
+ * rows of the earlier question's that stand before these among them. */
 export function withChosen(
   rows: readonly Attached[],
   files: readonly File[],
   read: DocumentList,
   key: () => string,
+  along = 0,
 ): readonly Attached[] {
-  let coming = rows.filter((row) => conditionOf(row) !== "stuck").length;
+  let coming =
+    along + rows.filter((row) => conditionOf(row) !== "stuck").length;
   const added = files.map((file): Attached => {
     const made = { key: key(), name: file.name };
     if (file.size > read.bytes_at_most) {
@@ -385,6 +513,24 @@ function letGo(id: string, outlives = false): void {
 
 const NONE: readonly Attached[] = [];
 
+/** What the box shows of the files of its question, and what can be done with them. */
+export interface BoxFiles {
+  /** Its list (`boxRows`). */
+  rows: readonly Row[];
+  /** What a screen reader was told last: a file that became ready, or can't be sent. */
+  told: string;
+  /** What a screen reader is told of the earlier question's documents among the rows, or
+   * nothing (`comingAlong`). */
+  along: string;
+  /** Whether files can be attached: the documents are read, and the account's plan
+   * lets it keep some. */
+  can: boolean;
+  /** Attach the files chosen. */
+  choose: (files: readonly File[]) => void;
+  /** Take a row off, of either kind, by its key: the question won't bring its file. */
+  remove: (key: string) => void;
+}
+
 /** The files attached to the question in one conversation's box, and what can be done
  * with them. */
 export interface Attaching {
@@ -395,10 +541,10 @@ export interface Attaching {
   /** Whether files can be attached: the documents are read, and the account's plan
    * lets it keep some. */
   can: boolean;
-  /** Why the question can't be sent for its files, if it can't. */
-  blocked: string | null;
-  /** Attach the files chosen, and upload them, one at a time. */
-  choose: (files: readonly File[]) => void;
+  /** Attach the files chosen, and upload them, one at a time. `along` says how many rows of
+   * the earlier question's the box's list holds, which count among those a question
+   * brings. */
+  choose: (files: readonly File[], along: number) => void;
   /** Take a row off: its file won't be sent. Its document is deleted, its upload given
    * up, or never begun, and the next file's upload begins. */
   remove: (key: string) => void;
@@ -518,11 +664,11 @@ export function useAttached({
   );
 
   const choose = useCallback(
-    (files: readonly File[]) => {
+    (files: readonly File[], along: number) => {
       if (read === null || read.at_most === 0) {
         return;
       }
-      change((rows) => withChosen(rows, files, read, newId));
+      change((rows) => withChosen(rows, files, read, newId, along));
       upload();
     },
     [read, change, upload],
@@ -661,7 +807,6 @@ export function useAttached({
     rows,
     told,
     can: read !== null && read.at_most > 0,
-    blocked: blockedBy(rows),
     choose,
     remove,
     take,

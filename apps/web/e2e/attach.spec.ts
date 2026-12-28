@@ -12,8 +12,9 @@
 // until the file is deleted (ADR 0063); a passage's number in the answer, which the
 // keyboard presses to open that passage under it, named there (ADR 0064); and a
 // question that takes the place of one stopped before its first word, or of one that was
-// answered and is edited (ADR 0093), which names that one's file again. The other cases
-// of those are components/chat/attached.test.tsx's,
+// answered and is edited (ADR 0093), whose box has that one's files as rows, and which
+// names those that weren't taken off again (ADR 0094): the server keeps the others with
+// the earlier question. The other cases of those are components/chat/attached.test.tsx's,
 // components/chat/passages.test.tsx's and components/chat/markdown.test.tsx's.
 // Each test is a guest of its own, whom the stack lets keep 3 documents.
 import type { Locator } from "@playwright/test";
@@ -214,7 +215,7 @@ test("a passage's number in an answer is a button, which the keyboard presses to
   );
 });
 
-test("a question with a file stopped before its first word keeps the file under it, and the question that takes its place names it again, and is answered from it", async ({
+test("a question with a file stopped before its first word keeps the file under it, which is a row of the box then, and the question that takes its place names it again, and is answered from it", async ({
   chat,
   page,
 }) => {
@@ -238,8 +239,12 @@ test("a question with a file stopped before its first word keeps the file under 
   await expect(chat.answers).toHaveCount(0);
   await expect(chat.questions).toHaveCount(1);
   await expect(brought(chat)).toHaveText(["Velora Tern care.md"]);
-  // The file is the stopped question's: nothing came back into the box.
-  await expect(page.getByRole("list", { name: "Files attached" })).toBeHidden();
+  // The file is the stopped question's, and the one row of the box, which says so: it comes
+  // along with the question that takes that one's place.
+  await expect(row(chat, "")).toHaveCount(1);
+  await expect(row(chat, "Velora Tern care.md")).toContainText(
+    "From your last question, which got no answer",
+  );
 
   // Nothing attached: the question takes the other's place, and brings its file.
   await chat.ask("How often must I oil my chain?");
@@ -258,26 +263,36 @@ test("a question with a file stopped before its first word keeps the file under 
   await expect(brought(chat)).toHaveText(["Velora Tern care.md"]);
 });
 
-test("a question that brought a file, edited once it was answered, names the file again, and is answered from it", async ({
+test("a question that brought two files, edited once it was answered, has them as rows of the box, names the one that wasn't taken off, and is answered from it alone, and the earlier question keeps both", async ({
   chat,
   page,
 }) => {
+  const both = ["Velora Tern care.md", "Velora bell.md"];
+  const bell = "Strike the bell of the Tern with your thumb.";
   await chat.open();
   await attach(chat, "Velora Tern care.md", CARE);
-  await expect(row(chat, "Velora Tern care.md")).toContainText(
-    "Ready",
-    READ_WITHIN,
-  );
+  await attach(chat, "Velora bell.md", Buffer.from(`# Bell\n\n${bell}\n`));
+  for (const name of both) {
+    await expect(row(chat, name)).toContainText("Ready", READ_WITHIN);
+  }
   await chat.ask("How often must I oil my chain?");
+  // The fake model echoes the passages it was shown, and then the question.
   await expect(chat.answers).toContainText("How often must I oil my chain?");
+  await expect(chat.answers).toContainText(bell);
   await chat.answered();
 
   await page.getByRole("button", { name: "Edit this question" }).click();
-  // The file is the question's: it is no row of the box.
-  await expect(page.getByRole("list", { name: "Files attached" })).toBeHidden();
+  await expect(row(chat, "")).toHaveCount(2);
+  for (const name of both) {
+    await expect(row(chat, name)).toContainText(
+      "From the question you’re editing",
+    );
+  }
+  await page.getByRole("button", { name: "Remove Velora bell.md" }).click();
+  await expect(row(chat, "")).toHaveCount(1);
+  await expect(chat.box).toBeFocused();
   await chat.ask("How tight must I set my saddle clamp?");
 
-  // The fake model echoes the passages it was shown, and then the question.
   await expect(chat.answers).toContainText(
     "How tight must I set my saddle clamp?",
   );
@@ -285,7 +300,11 @@ test("a question that brought a file, edited once it was answered, names the fil
     "The saddle clamp of the Tern takes five newton metres.",
   );
   await chat.answered();
-  // By the server's word too, which attached the file to the new question.
+  await expect(chat.answers).not.toContainText(bell);
+  const versions = page.getByRole("group", {
+    name: "Versions of this question",
+  });
+  // By the server's word too, which attached that one file to the new question.
   for (const reloaded of [false, true]) {
     if (reloaded) {
       await page.reload();
@@ -294,9 +313,18 @@ test("a question that brought a file, edited once it was answered, names the fil
       "How tight must I set my saddle clamp?",
     ]);
     await expect(brought(chat)).toHaveText(["Velora Tern care.md"]);
-    await expect(
-      page.getByRole("group", { name: "Versions of this question" }),
-    ).toContainText("2 of 2");
+    await expect(versions).toContainText("2 of 2");
+  }
+
+  // And the earlier question has both: the one that was taken off is the server's still.
+  await versions.getByRole("button", { name: "Previous version" }).click();
+  for (const reloaded of [false, true]) {
+    if (reloaded) {
+      await page.reload();
+    }
+    await expect(chat.questions).toHaveText(["How often must I oil my chain?"]);
+    await expect(brought(chat)).toHaveText(both);
+    await expect(versions).toContainText("1 of 2");
   }
 });
 

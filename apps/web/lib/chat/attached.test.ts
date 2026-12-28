@@ -1,7 +1,9 @@
 // The files attached to a question, as plain values: what each row says, which keep the
 // question from being sent, what a choice and a look make of the rows, what a screen
-// reader is told, and whether the conversation has documents. What the page does with
-// them is components/chat/attached.test.tsx's.
+// reader is told, and whether the conversation has documents. And the documents of the
+// question whose place it takes (ADR 0094): the rows of the box's list with them, what was
+// taken off, and what the question then names. What the page does with them is
+// components/chat/attached.test.tsx's.
 import { describe, expect, it } from "vitest";
 
 import { ApiProblem } from "@/lib/api/client";
@@ -12,19 +14,22 @@ import {
   announced,
   ATTACHED_AT_MOST,
   blockedBy,
+  boxRows,
   brought,
+  comingAlong,
   conditionOf,
   deletable,
   followed,
   hasDocuments,
   idsOf,
   LOOK_EVERY_MS,
+  offAgain,
   refusalOf,
   returned,
   saidOf,
   withChosen,
 } from "./attached";
-import type { Attached, Refusal, Stage } from "./attached";
+import type { Attached, Earlier, Refusal, Row, Stage } from "./attached";
 import type { ChatMessage } from "./messages";
 
 const A = "01900000-0000-7000-8000-0000000000d1";
@@ -59,6 +64,36 @@ function file(name: string, length = 10): File {
 function keys(): () => string {
   let made = 0;
   return () => `k${String(++made)}`;
+}
+
+/** The question whose place the box's question takes, `e1`, with `count` documents, by
+ * their ids `D1`, `D2`… and their names `earlier 1.md`, `earlier 2.md`…, as the
+ * conversation's read says them. */
+function earlier(count: number): ChatMessage {
+  return {
+    id: "e1",
+    role: "user",
+    parts: [{ type: "text", text: "How often?" }],
+    metadata: {
+      documents: Array.from({ length: count }, (_, at) =>
+        uploaded(`D${String(at + 1)}`, `earlier ${String(at + 1)}.md`, {
+          state: "ready",
+        }),
+      ),
+    },
+  };
+}
+
+/** The rows of that question's documents alone, of which none was taken off. */
+function along(count: number, of: Earlier = "edited"): readonly Row[] {
+  return boxRows(earlier(count), of, null, []);
+}
+
+/** `count` files of the box's own, each ready, by their documents' ids `F0`, `F1`… */
+function ownReady(count: number): Attached[] {
+  return Array.from({ length: count }, (_, at) =>
+    kept(`f${String(at)}`, `F${String(at)}`, { state: "ready" }),
+  );
 }
 
 describe("what a row says", () => {
@@ -144,6 +179,16 @@ describe("what a row says", () => {
       saidOf(refused("a", { why: "said", words: "This file is empty." })),
     ).toBe("This file is empty.");
   });
+
+  it.each([
+    ["edited", "From the question you’re editing"],
+    ["unanswered", "From your last question, which got no answer"],
+  ] as const)(
+    "of a document of the question whose place this one takes, which question it is from: one that is %s",
+    (of, words) => {
+      expect(along(1, of).map(saidOf)).toEqual([words]);
+    },
+  );
 });
 
 describe("blockedBy", () => {
@@ -197,6 +242,21 @@ describe("blockedBy", () => {
     );
     expect(blockedBy(ready.slice(1))).toBeNull();
   });
+
+  it("counts the documents of the question whose place this one takes among them, after the reasons before", () => {
+    const eleven = boxRows(earlier(3), "edited", null, ownReady(8));
+
+    expect(blockedBy(eleven)).toBe(
+      "A question brings 10 files at the most: take some off.",
+    );
+    expect(blockedBy(eleven.slice(1))).toBeNull();
+    expect(blockedBy([...eleven, kept("w", A, { state: "waiting" })])).toBe(
+      "Your files are still being read.",
+    );
+    expect(blockedBy([...eleven, refused("x", { why: "no-answer" })])).toBe(
+      "Take off the file that can’t be sent.",
+    );
+  });
 });
 
 describe("returned, and deletable", () => {
@@ -238,6 +298,11 @@ describe("returned, and deletable", () => {
         refused("x", { why: "no-answer" }),
       ].map(deletable),
     ).toEqual([null, null, A, B, null, null]);
+  });
+
+  it("lets it delete none of the question's whose place this one takes, whichever that is", () => {
+    expect(along(2, "edited").map(deletable)).toEqual([null, null]);
+    expect(along(2, "unanswered").map(deletable)).toEqual([null, null]);
   });
 });
 
@@ -309,6 +374,23 @@ describe("withChosen", () => {
     expect(saidOf(rows.at(-1) ?? row("none", { is: "gone" }))).toBe(
       "Not uploaded: a question brings 10 files at the most.",
     );
+  });
+
+  it("counts the rows of the question's whose place this one takes among them", () => {
+    const rows = withChosen(
+      [...ownReady(6), row("g", { is: "gone" })],
+      [file("tenth.md"), file("eleventh.md")],
+      documentList(),
+      keys(),
+      3,
+    );
+
+    expect(rows.slice(-2).map(({ name, stage }) => [name, stage.is])).toEqual([
+      ["tenth.md", "queued"],
+      ["eleventh.md", "refused"],
+    ]);
+    // They are the list's, and none of the box's own.
+    expect(rows).toHaveLength(9);
   });
 });
 
@@ -417,70 +499,204 @@ describe("refusalOf", () => {
   });
 });
 
+describe("the rows of the box's list", () => {
+  /** What each row says it is, and where from, from the top. */
+  function said(rows: readonly Row[]): string[][] {
+    return rows.map((each) => [each.name, saidOf(each)]);
+  }
+
+  it("are the box's own alone, the very same, where its question takes no question's place", () => {
+    const own = [
+      kept("b", B, { state: "waiting" }),
+      refused("x", { why: "no-answer" }),
+    ];
+
+    expect(boxRows(null, "unanswered", null, own)).toBe(own);
+    // What was taken off a question is nothing to it.
+    expect(
+      boxRows(
+        null,
+        "unanswered",
+        { question: "e1", documents: ["D1", B] },
+        own,
+      ),
+    ).toBe(own);
+  });
+
+  it("begin with the documents of the question whose place it takes, in their order, each by its name and where it is from, and then the box's own, as they are", () => {
+    const own = [
+      kept("a", A, { state: "waiting" }),
+      row("q", { is: "queued", file: file("q.md") }),
+    ];
+    const rows = boxRows(earlier(2), "edited", null, own);
+
+    expect(said(rows)).toEqual([
+      ["earlier 1.md", "From the question you’re editing"],
+      ["earlier 2.md", "From the question you’re editing"],
+      ["a.md", "Reading…"],
+      ["q.md", "Waiting to upload…"],
+    ]);
+    expect(rows.slice(2)).toEqual(own);
+    // Each has a key of its own.
+    expect(new Set(rows.map(({ key }) => key)).size).toBe(4);
+    expect(rows.slice(0, 2).map(conditionOf)).toEqual(["ready", "ready"]);
+  });
+
+  it("leave out what was taken off that very question, and nothing for what was taken off another", () => {
+    expect(
+      idsOf(
+        boxRows(
+          earlier(3),
+          "edited",
+          { question: "e1", documents: ["D3", "D1"] },
+          [kept("a", A, { state: "ready" })],
+        ),
+      ),
+    ).toEqual(["D2", A]);
+    expect(
+      idsOf(
+        boxRows(
+          earlier(3),
+          "edited",
+          { question: "e2", documents: ["D3", "D1"] },
+          [],
+        ),
+      ),
+    ).toEqual(["D1", "D2", "D3"]);
+  });
+
+  it("have a document that a file of the box's own has too once, as that file's row", () => {
+    const both = row("b", {
+      is: "kept",
+      document: uploaded("D2", "b.md", { state: "ready" }),
+      looksBefore: 0,
+    });
+
+    const rows = boxRows(earlier(3), "unanswered", null, [
+      kept("a", A, { state: "ready" }),
+      both,
+    ]);
+
+    expect(said(rows)).toEqual([
+      ["earlier 1.md", "From your last question, which got no answer"],
+      ["earlier 3.md", "From your last question, which got no answer"],
+      ["a.md", "Ready"],
+      ["b.md", "Ready"],
+    ]);
+    expect(rows.at(-1)).toBe(both);
+  });
+});
+
+describe("offAgain", () => {
+  const sent = { id: "q2", off: { question: "e1", documents: ["D1"] } };
+
+  it("is what was taken off when the question was sent, where nothing was since", () => {
+    expect(offAgain(null, sent)).toEqual({ question: "e1", documents: ["D1"] });
+    // It took no question's place.
+    expect(offAgain(null, { id: "q2", off: null })).toBeNull();
+  });
+
+  it("is what was taken off another question since, as in an edit begun meanwhile, where something was", () => {
+    const since = { question: "e7", documents: ["D8"] };
+
+    expect(offAgain(since, sent)).toBe(since);
+    expect(offAgain(since, { id: "q2", off: null })).toBe(since);
+  });
+
+  it("is both, off the question whose place it took, where something was taken off the very question that was sent", () => {
+    expect(offAgain({ question: "q2", documents: ["D2"] }, sent)).toEqual({
+      question: "e1",
+      documents: ["D1", "D2"],
+    });
+  });
+
+  it("leaves out nothing more for an own file of the question that was sent, which is no document of the other's", () => {
+    const both = offAgain({ question: "q2", documents: ["D2", "F0"] }, sent);
+
+    expect(idsOf(boxRows(earlier(3), "edited", both, ownReady(1)))).toEqual([
+      "D3",
+      // The box's own again: that it is taken off too is the page's to do.
+      "F0",
+    ]);
+  });
+});
+
 describe("brought", () => {
-  /** The documents of a question that got no answer, as the conversation's read says
-   * them, by their ids alone: `D1`, `D2`… */
-  function earlier(count: number): UploadedDocument[] {
-    return Array.from({ length: count }, (_, at) =>
-      uploaded(`D${String(at + 1)}`, `earlier ${String(at + 1)}.md`, {
-        state: "ready",
-      }),
-    );
+  /** The ids of what a question sent with `rows` names. */
+  function named(rows: readonly Row[]): string[] {
+    return brought(rows).map(({ id }) => id);
   }
 
-  /** The ids of what a question brings. */
-  function ids(documents: readonly UploadedDocument[]): string[] {
-    return documents.map(({ id }) => id);
-  }
-
-  it("is a question's own files' documents, in the rows' order, where it takes no question's place", () => {
-    const rows = [
+  it("is the documents of the rows, whole, in the rows' order: the earlier question's, then the box's own files'", () => {
+    const own = [
       kept("b", B, { state: "ready" }),
       kept("a", A, { state: "ready" }),
     ];
 
-    expect(brought(rows)).toEqual([
+    expect(brought(own)).toEqual([
       uploaded(B, "b.md", { state: "ready" }),
       uploaded(A, "a.md", { state: "ready" }),
     ]);
     expect(brought([])).toEqual([]);
+    const rows = boxRows(earlier(2), "edited", null, own);
+    expect(brought(rows).slice(0, 2)).toEqual(
+      earlier(2).metadata?.documents ?? [],
+    );
+    expect(named(rows)).toEqual(["D1", "D2", B, A]);
+    expect(named(rows)).toEqual(idsOf(rows));
   });
 
-  it("names again those of the question it takes the place of, in their order, after its own", () => {
-    expect(ids(brought([], earlier(2)))).toEqual(["D1", "D2"]);
+  it("is no more than a question brings, where a question is sent with more: every one of its own, and the last of the earlier question's left out", () => {
+    expect(named(boxRows(earlier(3), "unanswered", null, ownReady(8)))).toEqual(
+      ["D1", "D2", ...idsOf(ownReady(8))],
+    );
     expect(
-      ids(brought([kept("a", A, { state: "ready" })], earlier(2))),
-    ).toEqual([A, "D1", "D2"]);
+      named(
+        boxRows(earlier(2), "unanswered", null, ownReady(ATTACHED_AT_MOST)),
+      ),
+    ).toEqual(idsOf(ownReady(ATTACHED_AT_MOST)));
+    expect(named(along(12))).toHaveLength(ATTACHED_AT_MOST);
   });
+});
 
-  it("names a document that is both its own and the earlier question's once, where its own row has it", () => {
-    const both = uploaded("D2", "b.md", { state: "ready" });
+describe("comingAlong", () => {
+  it.each([
+    ["edited", 1, "1 file of the question you’re editing comes along."],
+    ["edited", 2, "2 files of the question you’re editing come along."],
+    [
+      "unanswered",
+      1,
+      "1 file of your last question, which got no answer, comes along.",
+    ],
+    [
+      "unanswered",
+      2,
+      "2 files of your last question, which got no answer, come along.",
+    ],
+  ] as const)(
+    "tells a screen reader of the documents of a question that is %s, %d of them, whatever files the box has",
+    (of, count, words) => {
+      expect(comingAlong(along(count, of))).toBe(words);
+      expect(comingAlong(boxRows(earlier(count), of, null, ownReady(3)))).toBe(
+        words,
+      );
+    },
+  );
 
+  it("says nothing where there is none: no question whose place is taken, one that brought none, and one whose every document was taken off", () => {
+    expect(comingAlong([])).toBe("");
+    expect(comingAlong(ownReady(2))).toBe("");
+    expect(comingAlong(along(0))).toBe("");
     expect(
-      ids(
-        brought(
-          [
-            kept("a", A, { state: "ready" }),
-            row("b", { is: "kept", document: both, looksBefore: 0 }),
-          ],
-          earlier(3),
+      comingAlong(
+        boxRows(
+          earlier(1),
+          "edited",
+          { question: "e1", documents: ["D1"] },
+          ownReady(2),
         ),
       ),
-    ).toEqual([A, "D2", "D1", "D3"]);
-  });
-
-  it("names no more than a question brings: its own first, and of the earlier question's as many as there is room for", () => {
-    const own = Array.from({ length: ATTACHED_AT_MOST }, (_, at) =>
-      kept(`f${String(at)}`, `F${String(at)}`, { state: "ready" }),
-    );
-
-    expect(ids(brought(own, earlier(2)))).toEqual(idsOf(own));
-    expect(ids(brought(own.slice(0, 8), earlier(3)))).toEqual([
-      ...idsOf(own.slice(0, 8)),
-      "D1",
-      "D2",
-    ]);
-    expect(brought([], earlier(12))).toHaveLength(ATTACHED_AT_MOST);
+    ).toBe("");
   });
 });
 
@@ -552,6 +768,7 @@ describe("idsOf and conditionOf", () => {
         kept("f", A, { state: "failed", failed_for: "error" }),
         row("g", { is: "gone" }),
         refused("x", { why: "no-answer" }),
+        ...along(1),
       ].map(conditionOf),
     ).toEqual([
       "coming",
@@ -561,6 +778,7 @@ describe("idsOf and conditionOf", () => {
       "stuck",
       "stuck",
       "stuck",
+      "ready",
     ]);
   });
 });

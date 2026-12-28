@@ -121,3 +121,9 @@ On 2026-12-28, on the stack of `make e2e`, whose model is the fake one, in Playw
 **Through the real model,** on the stack of `make up` with the shipped model, Qwen 3.5 4B on this machine's Ollama, in Chromium: a question was answered 3.7 s after it was asked, edited in the box, and answered again 1.2 s after the send. "2 of 2" stood under it with no reload, "Previous version" showed the first exchange, and a reload the version shown last.
 
 **The end-to-end tests** hold the four flows in Chromium (`e2e/versions.spec.ts`, `e2e/attach.spec.ts`); Firefox and WebKit were looked at by hand, as above.
+
+## Revisions
+
+### 2026-12-28: the edited question's files are rows of the box
+
+"The edited question's files come along without a word", under "What it leaves", no longer holds, and "it names its own files' documents, then the edited question's" no longer does. Since [ADR 0094](0094-the-files-a-question-brings-again-are-rows-of-its-box.md) that question's documents are rows of the box from the press on "Edit" on, before the box's own files, each of which can be taken off, and the edit names what the rows show, in their order. "Cancel" takes them away with the edit, and the next edit has every one again. An edit that didn't arrive comes back with what had been taken off taken off again.

@@ -1,9 +1,11 @@
 // Where a question that is sent goes (`placeOf`): which messages it follows, and whose
-// place it takes. What the page then asks and shows is components/chat/edit.test.tsx's.
+// place it takes. What the page then asks and shows is components/chat/edit.test.tsx's. And
+// whose place it would take, before it is sent (`earlierQuestion`), whose files the box
+// then shows, which is components/chat/attached.test.tsx's.
 import { describe, expect, it } from "vitest";
 
 import type { ChatMessage } from "./messages";
-import { placeOf } from "./sending";
+import { earlierQuestion, placeOf } from "./sending";
 
 /** A question or an answer that says something, by its id: `q…` or `a…`. */
 function message(id: string): ChatMessage {
@@ -114,4 +116,52 @@ describe("a question that is sent", () => {
     expect(placeOf(ANSWERED).before).toBe(ANSWERED);
     expect(placeOf(ANSWERED, { after: "a2" }).before).toBe(ANSWERED);
   });
+});
+
+describe("the question whose place the box's question would take", () => {
+  const LEFT = [...LEFT_OPEN, EMPTY];
+
+  it.each([
+    // The one at the end that got no answer, while the page goes by it.
+    { messages: LEFT_OPEN, known: true, answers: [], is: "q2" },
+    { messages: LEFT, known: true, answers: [], is: "q2" },
+    { messages: [message("q1")], known: true, answers: [], is: "q1" },
+    // None while it doesn't: one may be answered, or a question waits to follow an answer.
+    { messages: LEFT_OPEN, known: false, answers: [], is: null },
+    { messages: LEFT, known: false, answers: [], is: null },
+    // Nor where it was answered before: a question sent there follows an answer.
+    { messages: LEFT_OPEN, known: true, answers: ["a7"], is: null },
+    { messages: LEFT_OPEN, known: false, answers: ["a7"], is: null },
+    // Nor after an answer, or in a conversation without messages.
+    { messages: ANSWERED, known: true, answers: [], is: null },
+    { messages: [], known: true, answers: [], is: null },
+  ])(
+    "is $is, no edit under way, after $messages.length messages, known: $known, answered before by $answers",
+    ({ messages, known, answers, is }) => {
+      expect(earlierQuestion(messages, { known, answers })?.id ?? null).toBe(
+        is,
+      );
+      expect(
+        earlierQuestion(messages, { edited: null, known, answers })?.id ?? null,
+      ).toBe(is);
+    },
+  );
+
+  it.each([
+    { edited: "q1", messages: ANSWERED },
+    { edited: "q2", messages: ANSWERED },
+    { edited: "q1", messages: LEFT_OPEN },
+    { edited: "q2", messages: LEFT },
+  ])(
+    "is $edited while that one is edited, whatever else is going on",
+    ({ edited, messages }) => {
+      for (const known of [true, false]) {
+        for (const answers of [[], ["a7"]]) {
+          expect(
+            earlierQuestion(messages, { edited, known, answers })?.id,
+          ).toBe(edited);
+        }
+      }
+    },
+  );
 });

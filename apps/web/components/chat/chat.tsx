@@ -26,8 +26,18 @@ import {
   showBranch,
 } from "@/lib/api/client";
 import type { Conversation, Model, ModelTitle, Turn } from "@/lib/api/client";
-import { brought, hasDocuments, useAttached } from "@/lib/chat/attached";
-import type { Attached } from "@/lib/chat/attached";
+import {
+  blockedBy,
+  boxRows,
+  brought,
+  comingAlong,
+  hasDocuments,
+  idsOf,
+  offAgain,
+  offOf,
+  useAttached,
+} from "@/lib/chat/attached";
+import type { Attached, TakenOff } from "@/lib/chat/attached";
 import { contextFill } from "@/lib/chat/context";
 import {
   documentsOf,
@@ -50,7 +60,7 @@ import {
 } from "@/lib/chat/outcomes";
 import { keepPlace, placeLeft } from "@/lib/chat/places";
 import type { Spot } from "@/lib/chat/places";
-import { placeOf } from "@/lib/chat/sending";
+import { earlierQuestion, placeOf } from "@/lib/chat/sending";
 import { turnTransport } from "@/lib/chat/turns";
 import type { JoinOptions, TurnOptions } from "@/lib/chat/turns";
 import { warmUp } from "@/lib/chat/warm-up";
@@ -253,7 +263,9 @@ async function readConversation(id: string): Promise<Conversation | null> {
  * Files are attached to the question in the box (`useAttached`): each is uploaded when
  * it is chosen, and the question waits until every one is ready, and names them. They
  * go with the question, as its words do, and come back with them where the server
- * hasn't got it (ADR 0061).
+ * hasn't got it (ADR 0061). Before them in the box's list stand the files of the question
+ * whose place this one would take, the one that is being edited or one at the end that got
+ * no answer: they come along unless they are taken off (`earlierQuestion`, ADR 0094).
  *
  * A question asks for the chat's tools where the switch in the line under the box says
  * so (`ToolsSwitch`, ADR 0072): there while the model that answers can be asked for
@@ -415,6 +427,12 @@ export function Chat({
   // and over once the question is no longer among the page's messages, as it is from the
   // draw in which its edit is sent (below).
   const [edit, setEdit] = useState<Edit | null>(null);
+  // What was taken off the documents that the box's question would name again, those of the
+  // question whose place it would take, by that one's id (`offOf`). The one thing the page
+  // keeps of them: which question that is, and so which rows are shown, is worked out as
+  // the page is drawn (below). Let go when an edit begins or ends, and when a question is
+  // sent, with which it is kept (`sent`).
+  const [off, setOff] = useState<TakenOff | null>(null);
   const [problem, setProblem] = useState<unknown>(null);
   // A refusal for now, the model it refused, by its id, and when the wait it asks for is
   // over, by this browser's clock. It is said for as long as that refusal is the
@@ -442,11 +460,14 @@ export function Chat({
   // the server was heard to refuse the question (`refused`): one whose request got no
   // answer, none at all, a 500, a proxy's 502, or none within `GIVEN_UP_AFTER_MS` of a
   // Stop (`lib/chat/turns.ts`), the server may store after the page read that it hadn't.
+  // They are the box's own files alone: of those of the question whose place it took, what
+  // had been taken off is kept (`off`, `null` where it took none's), and taken off again.
   const sent = useRef<{
     id: string;
     text: string;
     edited: string | null;
     files: readonly Attached[];
+    off: TakenOff | null;
     gone: string | null;
     refused: boolean;
   } | null>(null);
@@ -457,7 +478,7 @@ export function Chat({
     look: documents.look,
     onSessionEnd: setProblem,
   });
-  const { giveBack } = attaching;
+  const { giveBack, remove } = attaching;
   // Counts what the person did. Something the server said about an earlier state is
   // dropped when it arrives after the next action.
   const actions = useRef(0);
@@ -491,13 +512,21 @@ export function Chat({
   // Each wait is an object of its own, and is let go by whoever began it, and only while it
   // is still the one that waits: a press that was taken over lets go of nothing later.
   const asking = useRef<{ for: "version" | "question" } | null>(null);
+  // Whether a question waits to be sent after an answer that the server is asked to show
+  // (`sendAfter`): from before it is asked until the question is sent, or isn't after all,
+  // or until another question is sent meanwhile (`send`).
+  // It takes no question's place, though the branch that is shown for it may go on from that
+  // answer, and end with a question that got none.
+  const [following, setFollowing] = useState(false);
   // What the newest render does, for what an older one began: the rest of a question that
   // waited for the server to show the answer it follows (`sendAfter`), and a press on
   // "Edit", whose buttons are given one function for as long as the conversation is on the
-  // page. Filled as each render is put on the page (below).
+  // page. And what is taken off by then (`off`), for a read that says that a question didn't
+  // arrive (`resync`). Filled as each render is put on the page (below).
   const latest = useRef<{
     sendOn: (after: string) => void;
     pressEdit: (question: ChatMessage) => void;
+    off: TakenOff | null;
   } | null>(null);
   // Where the reader is in this conversation, as the page last read it, is noted for
   // whoever has the session: it opens there when they come back to it.
@@ -755,12 +784,14 @@ export function Chat({
   // The question that was being edited is no longer among the page's messages: another
   // version was shown, of it or of a message before it, or a read of the conversation no
   // longer has it. There is no place of its to take, so the edit is over. The box keeps its
-  // words, which are a new question's from now on, and what it held before is let go.
+  // words, which are a new question's from now on, and what it held before is let go. So is
+  // what was taken off that question's files.
   if (
     edit !== null &&
     !messages.some((message) => message.id === edit.question)
   ) {
     setEdit(null);
+    setOff(null);
   }
 
   // The first piece of an answer says that the server has the question, and with a
@@ -800,14 +831,19 @@ export function Chat({
    * With `around`, what the reader pressed to have this asked (`showVersion`), what is
    * read is drawn at once and that element stays where it was in the window, as it does
    * when the version it leads to is shown: an answer the server wrote to its end
-   * meanwhile would otherwise take a reader who was at the end along to its own. */
+   * meanwhile would otherwise take a reader who was at the end along to its own.
+   *
+   * `heard` is called where what is read is shown, for what is to change in that very
+   * draw (`findOut`). */
   const resync = useCallback(
     async ({
       stop,
       around,
+      heard,
     }: {
       stop: boolean;
       around?: Element;
+      heard?: () => void;
     }): Promise<boolean | undefined> => {
       const action = actions.current;
       let conversation: Conversation | null;
@@ -841,10 +877,17 @@ export function Chat({
       sent.current = null;
       // The server has said how the conversation stands.
       unsettled.current = false;
+      heard?.();
       const arrived =
         last === null ||
         (conversation?.messages.some((message) => message.id === last.id) ??
           false);
+      // What was taken off this very question's documents since it was sent, by their ids:
+      // in an edit of it, or as the last question, which got no answer. Its own files are
+      // among them.
+      const off = latest.current?.off ?? null;
+      const without =
+        off !== null && off.question === last?.id ? off.documents : [];
       // The words of a question that didn't arrive go back into the box, and only into one
       // that holds nothing, as the box itself says: what was written since, the page may
       // not have heard of yet. As what they were: an edit's words as the edit of its
@@ -855,6 +898,9 @@ export function Chat({
         if (last === null || arrived) {
           return;
         }
+        // And what had been taken off the files of the question whose place it took is off
+        // again, unless something was taken off since.
+        setOff((now) => offAgain(now, last));
         const again: Edit | null =
           last.edited === null ? null : { question: last.edited, held: "" };
         if (box.current?.value === "") {
@@ -917,6 +963,14 @@ export function Chat({
       // files are shown all the same, and the page deletes none of them from then on.
       if (!arrived) {
         giveBack(last.files, last.gone, last.refused);
+        // But for one that was taken off that very question: it is taken off the box as
+        // "Remove" does it, in the draw in which the others are back, and so it is no row,
+        // and is deleted where it is the page's to delete.
+        for (const file of last.files) {
+          if (idsOf([file]).some((its) => without.includes(its))) {
+            remove(file.key);
+          }
+        }
       }
       return conversation?.unanswered?.status === "running";
     },
@@ -929,19 +983,28 @@ export function Chat({
       onActivity,
       writeBox,
       giveBack,
+      remove,
       holding,
       changedAround,
     ],
   );
 
   /** Ask the server how the turn stands whose reading ended in any way but well, and show
-   * that (`resync`), and keep the page unsure of it until then. */
+   * that (`resync`), and keep the page unsure of it until then: until the draw that shows
+   * what was read, in which what waits for the server's word is there too, as the files of
+   * a question that got no answer are in the box (below); or until the read is over, where
+   * nothing of it is shown. */
   function findOut(how: { stop: boolean }): void {
     unsettled.current = true;
     setUnsure((reads) => reads + 1);
-    void resync(how).finally(() => {
-      setUnsure((reads) => reads - 1);
-    });
+    let waits = true;
+    const heard = () => {
+      if (waits) {
+        waits = false;
+        setUnsure((reads) => reads - 1);
+      }
+    };
+    void resync({ ...how, heard }).finally(heard);
   }
 
   /** Ask the server to show the branch of `version`, a message by its id, and hand back the
@@ -1154,6 +1217,10 @@ export function Chat({
       text: words,
       edited: edit?.question ?? null,
       files,
+      off:
+        replaced === null
+          ? null
+          : { question: replaced.id, documents: offOf(replaced, off) },
       gone: null,
       refused: false,
     };
@@ -1162,19 +1229,24 @@ export function Chat({
     // page.
     toTheEnd(before);
     writeBox("");
+    setOff(null);
+    // Whatever waited to follow an answer no longer does, for the rows: this is that
+    // question, sent, or another that the reader sent meanwhile, as an edit, while the
+    // server was still asked (`sendAfter`).
+    setFollowing(false);
     setProblem(null);
     setOpen(null);
     usage.dismiss(); // a warning was read, or not: the next one is the API's to send
-    // The documents it brings: its own files', and after them those of the question it
-    // takes the place of that it doesn't name yet. The server answers a question from
-    // the documents attached on its own branch alone, and the old question's stay on
-    // the old one's (ADR 0062). Its files are still the box's rows alone, which come back
-    // with its words (`sent`): the others are that question's, the server's. The list is
-    // what the question names, and what stands under it from its first draw, until the
-    // conversation is read again and the server's word replaces it.
+    // The documents it brings: those of the question it takes the place of, but for the
+    // ones that were taken off, and after them its own files'. The rows of the box, by the
+    // function that makes them there (below), so that what is sent is what was shown. The
+    // server answers a question from the documents attached on its own branch alone, and
+    // the old question's stay on the old one's (ADR 0062). Its files are the box's own
+    // alone, which come back with its words (`sent`): the others are that question's, the
+    // server's. The list is what the question names, and what stands under it from its
+    // first draw, until the conversation is read again and the server's word replaces it.
     const documents = brought(
-      files,
-      replaced === null ? [] : documentsOf(replaced),
+      boxRows(replaced, edit === null ? "unanswered" : "edited", off, files),
     );
     const body: TurnOptions = {
       ...options(),
@@ -1198,7 +1270,12 @@ export function Chat({
    * asks nothing. A press that shows a version and still waits for its answer gives way:
    * the question was sent since, and what the reader did meanwhile wins (ADR 0091), so
    * that answer changes nothing when it comes. Where the server can't show the answer,
-   * that is said (`branchOf`), and nothing is sent. */
+   * that is said (`branchOf`), and nothing is sent.
+   *
+   * The branch may go on from that answer, and end with a question that got none. For as
+   * long as this one waits, no question's files are rows of the box for it (`following`):
+   * they aren't its to bring, and mustn't hold it as too many. Where it isn't sent after
+   * all, they are rows from then on. */
   async function sendAfter(answer: string) {
     if (asking.current?.for === "question") {
       return;
@@ -1206,6 +1283,7 @@ export function Chat({
     const wait = { for: "question" as const };
     asking.current = wait;
     actions.current++;
+    setFollowing(true);
     try {
       const conversation = await branchOf(answer);
       if (conversation === null || conversation === undefined) {
@@ -1223,6 +1301,7 @@ export function Chat({
       if (asking.current === wait) {
         asking.current = null;
       }
+      setFollowing(false);
     }
   }
 
@@ -1253,7 +1332,8 @@ export function Chat({
 
   /** A press on "Edit" under `question` (`EditQuestion`): its words are put into the box,
    * where they are edited, and what the box held is kept, as it was before the first of
-   * several such presses. Under the question that is being edited, it ends the edit. */
+   * several such presses. Its files are rows of the box with it, every one of them. Under
+   * the question that is being edited, it ends the edit. */
   function pressEdit(question: ChatMessage) {
     if (edit?.question === question.id) {
       endEdit();
@@ -1266,6 +1346,7 @@ export function Chat({
         question: question.id,
         held: edit?.held ?? box.current?.value ?? "",
       });
+      setOff(null);
     });
     aboutToAsk();
     goOnWith(textOf(question));
@@ -1274,11 +1355,13 @@ export function Chat({
   /** End the edit that is under way, and send nothing: the box holds again what it held
    * when the edit began, or the words of a question that didn't arrive meanwhile where
    * that was nothing (`Edit.held`), and is no longer described as an edit when the
-   * keyboard goes on it. */
+   * keyboard goes on it. What was taken off the question's files is let go: the next edit
+   * of it has them all. */
   function endEdit() {
     if (edit !== null) {
       flushSync(() => {
         setEdit(null);
+        setOff(null);
       });
       goOnWith(edit.held);
     }
@@ -1433,10 +1516,55 @@ export function Chat({
         : unready !== null
           ? "The model can't answer right now."
           : null;
-  // Why a question can't be sent: after the reasons above, the files: one still coming, or
-  // one that will never be sent. They keep the question alone from being sent: "Try again"
-  // asks for another answer to a question already sent, which brings none.
-  const held = blocked ?? attaching.blocked;
+  // The rows of the box's files: the documents of the question whose place the box's
+  // question would take now, which it names again but for those taken off, and then its own
+  // files (ADR 0094). Whose they are is worked out anew at each draw, from the messages, the
+  // edit and what the page knows of an answer under way, and never kept. The question at the
+  // end is asked for them only while a version can be gone to: so not for a question that was
+  // just sent, nor while a read that says how its turn stands is under way. Once such a read
+  // couldn't be made, the page goes by the question it has, whatever the server has of it.
+  // Nor is it asked while the box's question waits to follow an answer (`following`).
+  const inPlaceOf = earlierQuestion(messages, {
+    edited: edit?.question,
+    known: canShowVersion && !following,
+    answers: open?.earlier ?? [],
+  });
+  const rows = boxRows(
+    inPlaceOf,
+    edit === null ? "unanswered" : "edited",
+    off,
+    attaching.rows,
+  );
+
+  /** Take a row off the box's list, by its key. A file of the box's own won't be sent, and
+   * is let go (`Attaching.remove`). A document of the earlier question's is taken off the
+   * new question, and nothing is asked: it stays that question's. One that both have is
+   * taken off both, so that no row of it is left. */
+  function takeOff(key: string) {
+    const row = rows.find((each) => each.key === key);
+    if (row === undefined) {
+      return;
+    }
+    const [taken] = idsOf([row]);
+    if (
+      inPlaceOf !== null &&
+      taken !== undefined &&
+      documentsOf(inPlaceOf).some(({ id }) => id === taken)
+    ) {
+      setOff((now) => ({
+        question: inPlaceOf.id,
+        documents: [...offOf(inPlaceOf, now), taken],
+      }));
+    }
+    if (row.stage.is !== "again") {
+      remove(key);
+    }
+  }
+
+  // Why a question can't be sent: after the reasons above, the files: one still coming, one
+  // that will never be sent, or too many in all. They keep the question alone from being
+  // sent: "Try again" asks for another answer to a question already sent, which brings none.
+  const held = blocked ?? blockedBy(rows);
   useLayoutEffect(() => {
     latest.current = {
       // What the reader did while the server was asked holds it as it holds Send, a file
@@ -1448,6 +1576,7 @@ export function Chat({
         }
       },
       pressEdit,
+      off,
     };
   });
   // The edit under way, for the buttons under the questions: another value only when an
@@ -1781,7 +1910,17 @@ export function Chat({
                 : null
             }
             picker={picker}
-            files={attaching}
+            files={{
+              rows,
+              told: attaching.told,
+              along: comingAlong(rows),
+              can: attaching.can,
+              // With how many of the rows are the earlier question's.
+              choose: (files) => {
+                attaching.choose(files, rows.length - attaching.rows.length);
+              },
+              remove: takeOff,
+            }}
           />
           {/* Under the box, and not in its row, which a narrow window leaves no room
               in: one line, one line high from the first render, with a figure or

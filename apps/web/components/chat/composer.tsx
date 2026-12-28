@@ -7,7 +7,7 @@ import type {
 } from "react";
 
 import { PaperclipIcon } from "@/components/icons";
-import type { Attaching } from "@/lib/chat/attached";
+import type { BoxFiles } from "@/lib/chat/attached";
 import { isInputMethods } from "@/lib/keyboard";
 
 import { AttachedFiles } from "./attached";
@@ -54,8 +54,9 @@ export function Composer({
    * with the switch for reasoning to its right, so that the switch, which comes and
    * goes with the model, never moves it. */
   picker?: ReactElement | null;
-  /** The files attached to the question, and what can be done with them. */
-  files: Attaching;
+  /** The files the question brings, those of the question whose place it takes among them,
+   * and what can be done with them. */
+  files: BoxFiles;
 }) {
   const sendable = !answering && blocked === null && written;
   // The browser's own file chooser, which "Attach files" opens: it has no place on the
@@ -153,6 +154,12 @@ export function Composer({
           it is said; the rows themselves are said only when they are read. */}
       <p role="status" className="sr-only">
         {files.told}
+      </p>
+      {/* And of the files that come along from the question whose place this one takes:
+          how many, as they come and as one is taken off (ADR 0094). A line of its own, so
+          that neither word takes the place of the other. */}
+      <p role="status" className="sr-only">
+        {files.along}
       </p>
       <AttachedFiles
         rows={files.rows}
