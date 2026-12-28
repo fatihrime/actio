@@ -1,13 +1,14 @@
 // The versions of a message, and the way between them (ADR 0091), through the whole
-// stack, in the two ways the page makes them: a question that takes the place of one that
-// got no answer, and "Try again" under an answer that was stopped with words kept. What
-// only the stack or a real browser shows: that the server keeps which version is shown,
-// also over a reload; that an answer just written says its versions by its own stream's
-// word, which no recorded turn does for an answer of two; and that what was pressed stays
-// where it was in the window, at every frame, though the message above it became longer
-// or shorter. The cases of a press, of its failures and of when none can be made are
-// components/chat/versions.test.tsx's, and the rules of the place, with sizes made up,
-// components/chat/follow.test.tsx's.
+// stack, in the ways the page makes them: a question that takes the place of one that got
+// no answer, and "Try again" under an answer, one that was stopped with words kept and a
+// good one (ADR 0092). What only the stack or a real browser shows: that the server keeps
+// which version is shown, also over a reload; that an answer just written says its versions
+// by its own stream's word; that a question left at the end by a try that wrote nothing
+// says the answer it has, as the server knows it, and leads back to it; and that what was
+// pressed stays where it was in the window, at every frame, though the message above it
+// became longer or shorter. The cases of a press, of its failures and of when none can be
+// made are components/chat/versions.test.tsx's and components/chat/try-again.test.tsx's,
+// and the rules of the place, with sizes made up, components/chat/follow.test.tsx's.
 import type { Locator, Page } from "@playwright/test";
 
 import { expect, test } from "./chat";
@@ -34,6 +35,11 @@ function next(control: Locator): Locator {
 /** What the page says under an answer, or a question, that was stopped. */
 function stopped(page: Page): Locator {
   return page.getByText("This answer was stopped before it was finished.");
+}
+
+/** The page's ways to ask for another answer: never more than one. */
+function tryAgain(page: Page): Locator {
+  return page.getByRole("button", { name: "Try again" });
 }
 
 test("a question that takes another's place is the second of two, and the server keeps which of them is shown", async ({
@@ -136,7 +142,7 @@ test("an answer asked for again is the second of two once it has ended, by its s
   expect(kept).not.toContain("twelve");
   await expect(ofTheAnswer(page)).toHaveCount(0);
 
-  await page.getByRole("button", { name: "Try again" }).click();
+  await tryAgain(page).click();
 
   // The new answer stands where the stopped one stood, and arrives.
   await expect(stopped(page)).toBeHidden();
@@ -170,6 +176,98 @@ test("an answer asked for again is the second of two once it has ended, by its s
 
   await expect(chat.answers).toHaveText(`Echo: ${words}`);
   await expect(stopped(page)).toBeHidden();
+});
+
+test("another answer to a good one is the second of two, the first a press away, each asked again from under it, and the server keeps which is shown", async ({
+  chat,
+  page,
+}) => {
+  await chat.open();
+  const question = "Which tyre fits the Tern 3?";
+  await chat.ask(question);
+  await expect(chat.answers).toHaveText(`Echo: ${question}`);
+  await chat.answered();
+  await expect(tryAgain(page)).toHaveCount(1);
+  await expect(ofTheAnswer(page)).toHaveCount(0);
+  // The two answers say the same, as the fake writes them: each is told by its id.
+  const shown = () => chat.answers.getAttribute("data-message-id");
+  const first = await shown();
+
+  await tryAgain(page).click();
+
+  await expect(ofTheAnswer(page)).toContainText("2 of 2");
+  await expect(chat.box).toBeFocused();
+  await expect(chat.questions).toHaveText([question]);
+  await expect(chat.answers).toHaveText(`Echo: ${question}`);
+  expect(await shown()).not.toBe(first);
+  await expect(tryAgain(page)).toHaveCount(1);
+
+  await previous(ofTheAnswer(page)).click();
+
+  await expect(ofTheAnswer(page)).toContainText("1 of 2");
+  expect(await shown()).toBe(first);
+  // The last message of its branch, as the other was of its own: under it the one way to
+  // ask again, below the control of its versions.
+  await expect(tryAgain(page)).toHaveCount(1);
+  const control = await ofTheAnswer(page).boundingBox();
+  const again = await tryAgain(page).boundingBox();
+  expect(again?.y).toBeGreaterThanOrEqual(
+    (control?.y ?? NaN) + (control?.height ?? NaN),
+  );
+
+  await page.reload();
+
+  await expect(ofTheAnswer(page)).toContainText("1 of 2");
+  expect(await shown()).toBe(first);
+  await expect(tryAgain(page)).toHaveCount(1);
+});
+
+test("another answer stopped before its first word leaves the question at the end, with the way back to the answer it had, also after a reload", async ({
+  chat,
+  page,
+}) => {
+  await chat.open();
+  // The model waits five seconds before it writes, each time it is asked: the stop below
+  // reaches the second turn first. Kept to the model asked, as in the first test.
+  const question = "Which tyre fits?";
+  await chat.ask(`[[only: fake-chat]] [[delay: 5]] ${question}`);
+  await expect(chat.answers).toHaveText(`Echo: ${question}`, {
+    timeout: 20_000,
+  });
+  await chat.answered();
+  const back = page.getByRole("button", { name: "Earlier answer" });
+  await expect(back).toHaveCount(0);
+
+  await tryAgain(page).click();
+  await chat.stop.click();
+
+  await expect(stopped(page)).toBeVisible();
+  await expect(chat.answers).toHaveCount(0);
+  await expect(tryAgain(page)).toBeVisible();
+  await expect(back).toBeVisible();
+
+  // By the server's word, and not the page's memory of the answer.
+  await page.reload();
+  await expect(stopped(page)).toBeVisible();
+  await expect(chat.questions).toHaveCount(1);
+  await expect(chat.answers).toHaveCount(0);
+  await expect(tryAgain(page)).toBeVisible();
+
+  await back.click();
+
+  await expect(chat.answers).toHaveText(`Echo: ${question}`);
+  await expect(stopped(page)).toBeHidden();
+  await expect(back).toHaveCount(0);
+  await expect(tryAgain(page)).toHaveCount(1);
+  // The question has one answer, and so no control to go on to: the keyboard is on the
+  // box.
+  await expect(ofTheAnswer(page)).toHaveCount(0);
+  await expect(chat.box).toBeFocused();
+
+  // The server shows it again, not the page alone.
+  await page.reload();
+  await expect(chat.answers).toHaveText(`Echo: ${question}`);
+  await expect(tryAgain(page)).toHaveCount(1);
 });
 
 /** Lines enough to fill the window, in a question and in the answer that echoes it. */

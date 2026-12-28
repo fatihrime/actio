@@ -889,11 +889,7 @@ async def _begin(
         )
     else:
         documents = await attachments.of_branch(db, history)
-    earlier_answers = await db.scalars(
-        select(Message.id)
-        .where(Message.conversation_id == conversation.id, Message.parent_id == question.id)
-        .order_by(Message.created_at, Message.id)
-    )
+    earlier_answers = await tree.answers_to(db, conversation, question.id)
     turn = Turn(
         id=turn_id,
         conversation_id=conversation.id,
@@ -906,4 +902,4 @@ async def _begin(
     )
     db.add(turn)
     await db.flush()
-    return Begun(conversation, turn, history, list(earlier_answers.all()), documents)
+    return Begun(conversation, turn, history, earlier_answers, documents)

@@ -53,6 +53,8 @@ export const RECORDED = {
   question: "01900000-0000-7000-8000-0000000000a1",
   turn: "01900000-0000-7000-8000-000000000001",
   answer: "01900000-0000-7000-8000-000000000002",
+  // The question's second answer, that of `again.sse`, beside the one above.
+  secondAnswer: "01900000-0000-7000-8000-000000000004",
   // The documents the question of `passages.sse` and `with_documents.json` brought.
   manual: "01900000-0000-7000-8000-0000000000d1",
   notes: "01900000-0000-7000-8000-0000000000d2",

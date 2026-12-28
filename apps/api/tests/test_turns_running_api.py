@@ -573,6 +573,36 @@ async def test_a_conversation_can_go_on_after_its_answer_was_stopped(scripted: A
     assert len(conversation["messages"][1]["metadata"]["versions"]) == 2  # the half, and this one
 
 
+async def test_a_question_asked_again_names_its_earlier_answer_while_the_new_one_is_written(
+    scripted: Any,
+) -> None:
+    """The question is the end of the branch from the new turn's start on: the read says
+    the answers it has then too, and once the turn was stopped before a word of it."""
+    model, browser = await scripted(TextDelta("A whole answer."), DONE)
+    chat = Chat(browser)
+    [first] = await ended(chat.asking())
+    first_id = chunk(first, "start")["messageId"]
+    never = asyncio.Event()
+    model.script = [never, TextDelta("Too late."), DONE]
+
+    again = asyncio.create_task(
+        browser.post(f"{chat.path}/turns", json={"answer_to": str(chat.question)})
+    )
+    await held(model)
+    while_written = await chat.read()
+    await chat.stop(while_written["unanswered"]["id"])
+    [reader] = await ended(again)
+    once_stopped = await chat.read()
+
+    assert while_written["unanswered"]["status"] == "running"
+    assert once_stopped["unanswered"]["status"] == "stopped"
+    for read in (while_written, once_stopped):
+        assert [message["id"] for message in read["messages"]] == [str(chat.question)]
+        assert read["earlier_answers"] == [first_id]
+    # As the turn's own stream says the question's answers, when it wrote none.
+    assert chunk(reader, "finish")["messageMetadata"]["versions"] == [first_id]
+
+
 async def test_stopping_a_turn_that_has_ended_changes_nothing(scripted: Any) -> None:
     _, browser = await scripted(TextDelta("An answer."), DONE)
     chat = Chat(browser)

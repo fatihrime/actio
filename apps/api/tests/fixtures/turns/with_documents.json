@@ -115,6 +115,7 @@
     }
   ],
   "unanswered": null,
+  "earlier_answers": [],
   "models": [
     {
       "id": "standard",

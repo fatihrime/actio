@@ -303,6 +303,10 @@ class ConversationOut(ConversationSummary):
     unanswered: TurnOut | None
     """When the branch ends with a question: the last turn that tried to answer it. It
     says whether an answer is still being written, or why none came. Otherwise empty."""
+    earlier_answers: list[uuid.UUID]
+    """When the branch ends with a question: the answers that question has already, by
+    their ids, oldest first. None of them is shown, since the branch ends at the
+    question: `PUT …/branch` with one of them shows it. Otherwise empty."""
     models: list[ModelTitle]
     """The models on offer, in the order `GET /api/models` lists them: each by the `id`
     that a turn's `model` and `answered_by` name it by, and its title. Here so that the
@@ -425,8 +429,12 @@ async def _with_messages(
     answers = [message.id for message in branch if message.role == "assistant"]
     wrote = await turns.that_wrote(db, conversation, answers)
     unanswered = None
+    earlier_answers: list[uuid.UUID] = []
     if branch and branch[-1].role == "user":
         unanswered = await turns.latest_for(db, conversation, branch[-1].id)
+        # A question asked again stands at the end until its new answer is stored, and
+        # stays there when none comes: the answers it had are on no branch that is shown.
+        earlier_answers = await tree.answers_to(db, conversation, branch[-1].id)
     return ConversationOut(
         id=conversation.id,
         title=conversation.title,
@@ -441,6 +449,7 @@ async def _with_messages(
         # A turn that wrote an answer put it after the question, at the end of the branch
         # (`tree.append`): one that leaves the question at the end wrote none.
         unanswered=TurnOut.of(unanswered, answer=None) if unanswered else None,
+        earlier_answers=earlier_answers,
         # The models file's, as the catalog holds it: no server is asked, and nothing
         # is waited for. A model is on offer whether or not it can answer now.
         models=[ModelTitle(id=offered.name, title=offered.title) for offered in catalog],

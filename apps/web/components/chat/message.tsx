@@ -178,6 +178,25 @@ export function useWaitsForRenderer(words: boolean): boolean {
   return waits;
 }
 
+/** Whether an answer that has words still waits for the renderer with them, for what
+ * stands beside the answers and must not come before an answer's words: the button that
+ * asks for another answer (`Chat`, ADR 0092). As `useWaitsForRenderer` says it of an
+ * answer with words, but this asks for no renderer and begins no wait: the answer on the
+ * page has done both. So a new chat, which has no answer yet, fetches nothing for it. */
+export function useAnswersWaitForRenderer(): boolean {
+  const renderer = useSyncExternalStore(
+    listen,
+    () => fetched,
+    () => null,
+  );
+  const over = useSyncExternalStore(
+    listen,
+    () => waitedOut,
+    () => false,
+  );
+  return (renderer === null || renderer.state === "fetching") && !over;
+}
+
 /** The models on offer, by their ids and titles alone: the list of models as the page
  * last read it, and until it has, a stored conversation's own read of them (ADR 0032,
  * revision "a conversation's read names the models on offer, and an answer's line names

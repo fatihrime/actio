@@ -70,6 +70,12 @@ async function whatTheToolsDid(page: Page, summary: string): Promise<Locator> {
   return page.getByRole("list", { name: "What the tools did" });
 }
 
+/** What the page says of how the last answer's turn ended, in the conversation: a notice,
+ * and nothing for a turn that completed well. Looked for once the answer has ended. */
+function saidOfItsEnd(page: Page): Locator {
+  return page.getByRole("log").getByRole("status");
+}
+
 /** The question: the fake calls the tool for Tokyo's time, and after its result
  * echoes that. */
 const QUESTION =
@@ -91,7 +97,7 @@ test("an answer whose model called the tool that tells the time, asked for with 
     /^Echo: \w+day, \d{1,2} \w+ \d{4}, \d{2}:\d{2} in Asia\/Tokyo \(UTC\+09:00\)$/,
   );
   await expect(chat.answers).toContainText(IN_TOKYO);
-  await expect(page.getByRole("button", { name: "Try again" })).toHaveCount(0);
+  await expect(saidOfItsEnd(page)).toHaveCount(0);
   const turn = await lastTurn(page);
   expect([turn.status, turn.error]).toEqual(["completed", null]);
   // What the tool did, under the answer, and none of it in the answer's words.
@@ -150,7 +156,7 @@ test("an answer whose model asked to read the stack's own address shows the tool
 
   await expect(chat.answers).toHaveCount(1);
   await expect(chat.answers).toHaveText(`Echo: ${INSIDE_SAID}`);
-  await expect(page.getByRole("button", { name: "Try again" })).toHaveCount(0);
+  await expect(saidOfItsEnd(page)).toHaveCount(0);
   const turn = await lastTurn(page);
   expect([turn.status, turn.error]).toEqual(["completed", null]);
   expect(await storedCalls(page)).toEqual([
@@ -193,7 +199,7 @@ test("an answer whose model searched the web, which no engine answered, echoes w
   // The fake echoes what its model was told, whole: the words for the model among them.
   await expect(chat.answers).toHaveCount(1);
   await expect(chat.answers).toHaveText(`Echo: ${NO_ENGINE_TOLD}`);
-  await expect(page.getByRole("button", { name: "Try again" })).toHaveCount(0);
+  await expect(saidOfItsEnd(page)).toHaveCount(0);
   const turn = await lastTurn(page);
   expect([turn.status, turn.error]).toEqual(["completed", null]);
   // The call was made, of the tool the stack offers, and keeps the person's sentence.

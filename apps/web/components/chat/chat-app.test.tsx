@@ -563,15 +563,13 @@ describe("an answer that doesn't arrive whole", () => {
       answer_to: sentQuestion(api),
       thinking: false,
     });
-    // An answer that has words says nothing of the sort, and isn't asked for again:
-    // looked at once it is over, since nothing of the kind is said while one arrives,
-    // and a moment after that, since how a turn ended is said a frame after its end.
+    // An answer that has words says nothing of the sort: looked at once it is over, since
+    // nothing of the kind is said while one arrives, and a moment after that, since how a
+    // turn ended is said a frame after its end. It can be asked for again all the same.
     expect(await screen.findByRole("button", { name: "Send" })).toBeVisible();
     await afterAMoment();
     expect(screen.queryByText(NO_ANSWER)).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", { name: "Try again" }),
-    ).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
   });
 
   it("says the same of a stored question whose turn completed without an answer", async () => {
@@ -661,8 +659,8 @@ describe("an answer that doesn't arrive whole", () => {
 
   // Three limits can end an answer, and the turn's record says which: the end of the
   // model's context window, the longest a single answer may be, or the longest it may
-  // take. Another try helps only where no words came, and never at the window's end,
-  // which it meets again.
+  // take. Another try is offered whether or not words came, and never at the window's
+  // end, which it meets again.
   it.each([
     {
       ending: "the end of the context window, after words",
@@ -719,7 +717,7 @@ describe("an answer that doesn't arrive whole", () => {
       by: { finish_reason: "length" },
       left: "words",
       said: "The answer reached the longest a single answer may be, and stops here.",
-      again: false,
+      again: true,
     },
     {
       ending: "the longest an answer may be, before a word",
@@ -740,7 +738,7 @@ describe("an answer that doesn't arrive whole", () => {
       by: { finish_reason: "length", capped_by_usage: true },
       left: "words",
       said: "This answer stops here: your usage limit left no room for more of it.",
-      again: false,
+      again: true,
     },
     {
       ending: "what a usage limit left it, before a word",
@@ -757,7 +755,7 @@ describe("an answer that doesn't arrive whole", () => {
       by: { finish_reason: "time_limit" },
       left: "words",
       said: "The answer took the longest a single answer may take, and stops here.",
-      again: false,
+      again: true,
     },
     {
       ending: "the longest an answer may take, while it was asked to think",
@@ -782,7 +780,7 @@ describe("an answer that doesn't arrive whole", () => {
       by: { finish_reason: "length", answered_by: "second" },
       left: "words",
       said: "Another model answered in place of the one you asked, and reached the longest an answer of its own may be: the answer stops here.",
-      again: false,
+      again: true,
     },
     {
       ending:
@@ -793,7 +791,7 @@ describe("an answer that doesn't arrive whole", () => {
       again: true,
     },
   ] as const)(
-    "says when a stored answer ended at $ending, and offers another try only where one helps",
+    "says when a stored answer ended at $ending, and offers another try but at the window's end",
     async ({ by, left, said, again }) => {
       const ended = turn(by);
       const asked = question(RECORDED.question, "Count to a hundred.");
@@ -1006,9 +1004,9 @@ describe("an answer that doesn't arrive whole", () => {
       ),
     ).toBeInTheDocument();
     expect(screen.getByText("One, two, three")).toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", { name: "Try again" }),
-    ).not.toBeInTheDocument();
+    // Another may do better: the one way to ask for it, and none under the answer beside.
+    await afterAMoment();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
   });
 
   it("says when an answer took the longest a single answer may take", async () => {
@@ -1026,9 +1024,7 @@ describe("an answer that doesn't arrive whole", () => {
     ).toBeVisible();
     expect(screen.getByText("One, two, three")).toBeInTheDocument();
     expect(screen.queryByText(NO_ANSWER)).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", { name: "Try again" }),
-    ).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
   });
 
   it("says when the model took too long and wrote nothing, and offers another try", async () => {

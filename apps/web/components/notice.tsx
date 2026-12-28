@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { MouseEvent, ReactNode } from "react";
 
 const TONES = {
   plain: "border-border bg-sidebar text-foreground",
@@ -34,12 +34,13 @@ export function Notice({
   );
 }
 
-/** A button for inside a notice. */
+/** A button for inside a notice. `onClick` is handed the press, for a caller that asks
+ * later about the button that was pressed. */
 export function NoticeButton({
   onClick,
   children,
 }: {
-  onClick: () => void;
+  onClick: (event: MouseEvent<HTMLButtonElement>) => void;
   children: ReactNode;
 }) {
   return (

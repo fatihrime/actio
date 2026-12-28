@@ -140,6 +140,23 @@ async def test_a_turn_streams_what_was_recorded(
     as_recorded(f"{name}.sse", response.text)
 
 
+async def test_another_answer_to_a_question_streams_what_was_recorded(
+    api: httpx.AsyncClient,
+) -> None:
+    """The question of `answer.sse`, answered there, asked again: the stream of its second
+    answer, under a turn and an answer of their own, …003 and …004, whose first chunk and
+    last say the question's two answers, the first one's id and then its own. For the web
+    app, which says under the answer that it is the second of two, by this stream alone."""
+    await turn(api, "Why is the sky blue?")
+
+    again = await api.post(
+        f"/api/conversations/{CONVERSATION}/turns", json={"answer_to": str(QUESTION)}
+    )
+
+    assert again.status_code == 200, again.text
+    as_recorded("again.sse", again.text)
+
+
 async def test_an_answer_cut_off_at_the_limit_streams_what_was_recorded(scripted: Any) -> None:
     _, browser = await scripted(
         TextDelta("One, two, "),
@@ -156,7 +173,7 @@ async def test_an_answer_cut_at_its_servers_time_streams_what_was_recorded(scrip
     """Its model was still writing when its server's time for a whole answer was over:
     the turn completes at a limit of its own, which the library's words can't say, and
     is counted by guess, with none of a model's counts. For the web app, which says so,
-    and offers no other try."""
+    and offers another try."""
     _, browser = await scripted(
         TextDelta("One, two, "), TextDelta("three"), TookTooLongError("still answering")
     )

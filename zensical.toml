@@ -125,6 +125,7 @@ nav = [
     { "0089. CI runs the Python tests in four parts, side by side" = "adr/0089-ci-runs-the-python-tests-in-four-parts-side-by-side.md" },
     { "0090. A chat that asks for a person is told whether one may take it over, and its model is told the words that ask for one" = "adr/0090-a-chat-that-asks-for-a-person-is-told-whether-one-may-take-it-over-and-its-model-is-told-the-words-that-ask-for-one.md" },
     { "0091. The page goes between the versions of a question and of an answer" = "adr/0091-the-page-goes-between-the-versions-of-a-question-and-of-an-answer.md" },
+    { "0092. Another answer is asked for under the conversation's last answer" = "adr/0092-another-answer-is-asked-for-under-the-conversations-last-answer.md" },
     { "Template" = "adr/0000-template.md" },
   ] },
 ]

@@ -326,6 +326,7 @@ async def test_a_conversation_comes_with_the_branch_that_is_shown(
             },
         ],
         "unanswered": None,
+        "earlier_answers": [],  # it ends with an answer
         # The one model the tests offer, by its name and its title.
         "models": [{"id": "standard", "title": "Qwen 3.5 4B"}],
     }
@@ -413,6 +414,32 @@ async def test_only_one_branch_is_shown_and_each_message_names_its_versions(
     assert texts(body) == ["Name a bike part.", "The chain."]
     assert body["current_leaf_id"] == str(bike.chain.id)
     assert body["messages"][1]["metadata"]["versions"] == [str(bike.saddle.id), str(bike.chain.id)]
+    assert body["earlier_answers"] == []  # the answer that is shown says them, as its versions
+
+
+async def test_a_branch_that_ends_with_a_question_names_the_answers_it_has_oldest_first(
+    api: httpx.AsyncClient, db: AsyncSession
+) -> None:
+    """As a question asked again leaves the conversation until its new answer is stored,
+    and for good when none comes. By when each was written, not by when it was stored: an
+    answer kept from a process that died is dated at its last beat (ADR 0012, revision of
+    2026-11-19). And nothing of what follows an answer."""
+    bike = await BikeParts.of(db, await guest(api))
+    bell = await said(db, bike.conversation, "assistant", "The bell.", bike.question, at=later(1.5))
+    bike.conversation.current_leaf_id = bike.question.id
+    await db.commit()
+    path = f"/api/conversations/{bike.conversation.id}"
+
+    body = (await api.get(path)).json()
+    shown = (await api.put(f"{path}/branch", json={"message_id": str(bike.chain.id)})).json()
+
+    assert texts(body) == ["Name a bike part."]
+    oldest_first = [str(answer.id) for answer in (bell, bike.saddle, bike.chain)]
+    assert body["earlier_answers"] == oldest_first
+    # Shown, one of them is the branch's end, and says the others as its versions.
+    assert texts(shown) == ["Name a bike part.", "The chain."]
+    assert shown["messages"][1]["metadata"]["versions"] == oldest_first
+    assert shown["earlier_answers"] == []
 
 
 # --- Renaming -------------------------------------------------------------------------

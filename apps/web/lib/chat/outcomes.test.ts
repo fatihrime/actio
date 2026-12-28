@@ -311,7 +311,7 @@ describe("outcomeOf, of a turn that failed", () => {
 
       expect(free.credits).toBeNull();
       expect(outcomeOf(free, answered)).toBe(NO_TOOLS);
-      expect(canRetry(free, answered)).toBe(true);
+      expect(canRetry(free)).toBe(true);
     },
   );
 
@@ -325,7 +325,7 @@ describe("outcomeOf, of a turn that failed", () => {
       });
 
       expect(outcomeOf(counted, answered)).toBe(`${NO_TOOLS} ${COUNTED}`);
-      expect(canRetry(counted, answered)).toBe(true);
+      expect(canRetry(counted)).toBe(true);
     },
   );
 
@@ -351,7 +351,7 @@ describe("outcomeOf, of a turn that failed", () => {
       expect(
         outcomeOf(turn({ status: "failed", error, credits: 140 }), true),
       ).toBe(`${words} ${COUNTED}`);
-      expect(canRetry(turn({ status: "failed", error }), true)).toBe(true);
+      expect(canRetry(turn({ status: "failed", error }))).toBe(true);
     },
   );
 
@@ -363,7 +363,7 @@ describe("outcomeOf, of a turn that failed", () => {
     expect(outcomeOf(brokeOff, true)).toBe(
       "The answer broke off: nothing more of it came from the model's server. Try again in a moment.",
     );
-    expect(canRetry(brokeOff, true)).toBe(true);
+    expect(canRetry(brokeOff)).toBe(true);
   });
 
   it("says that it was counted of any failed turn the server counted, and of none other", () => {
@@ -391,73 +391,108 @@ describe("outcomeOf, of a turn that failed", () => {
   });
 });
 
+// Another try is offered by the turn's record alone, whatever the turn left: what the
+// page says of one with words and of one without is `outcomeOf`'s.
+describe("canRetry", () => {
+  it.each<[string, Partial<Turn>, boolean]>([
+    ["is still running", { status: "running", finish_reason: null }, false],
+    ["completed", { status: "completed" }, true],
+    ["was stopped", { status: "stopped", finish_reason: null }, true],
+    [
+      "failed",
+      { status: "failed", finish_reason: null, error: "model_error" },
+      true,
+    ],
+    ["was interrupted", { status: "interrupted", finish_reason: null }, true],
+    [
+      "ended at the longest an answer may be",
+      { finish_reason: "length" },
+      true,
+    ],
+    [
+      "ended at what a usage limit left it",
+      { finish_reason: "length", capped_by_usage: true },
+      true,
+    ],
+    [
+      "ended at the longest an answer may take",
+      { finish_reason: "time_limit" },
+      true,
+    ],
+    // Another try of the same question meets the window's end again.
+    [
+      "ended at the end of the context window",
+      { finish_reason: "context_window" },
+      false,
+    ],
+    [
+      "ended at the end of the context window, its record naming no model that answered",
+      { finish_reason: "context_window", answered_by: null },
+      false,
+    ],
+    // The model asked may have a larger one.
+    [
+      "ended at the end of the window of a model that stood in",
+      { finish_reason: "context_window", answered_by: "second" },
+      true,
+    ],
+    ["was completed by a model that stood in", { answered_by: "second" }, true],
+  ])("says of a turn that %s: %s", (_, changes, again) => {
+    expect(canRetry(turn(changes))).toBe(again);
+  });
+});
+
 describe("outcomeOf, of a limit that ended an answer", () => {
-  /** What the page says of a turn asked of the default model, and its other try. */
-  function said(
-    changes: Partial<Turn>,
-    answered: boolean,
-  ): { words: string | null; again: boolean } {
-    const ended = turn(changes);
-    return {
-      words: outcomeOf(ended, answered),
-      again: canRetry(ended, answered),
-    };
+  /** What the page says of a turn asked of the default model, which left an answer with
+   * words in it or didn't. */
+  function said(changes: Partial<Turn>, answered: boolean): string | null {
+    return outcomeOf(turn(changes), answered);
   }
 
   const ASKED_TO_THINK =
     " Try again, or turn off “Think before answering” first.";
 
   // A model asked in the place of the one asked reached a limit of its own: the model
-  // asked may write longer, or be given longer. Another try only where no words came,
-  // as for the model asked.
-  it.each<[string, Partial<Turn>, boolean, string, boolean]>([
+  // asked may write longer, or be given longer.
+  it.each<[string, Partial<Turn>, boolean, string]>([
     [
       "the longest answer of a model that stood in, after words",
       { finish_reason: "length" },
       true,
       "Another model answered in place of the one you asked, and reached the longest an answer of its own may be: the answer stops here.",
-      false,
     ],
     [
       "the longest answer of a model that stood in, while it was asked to think",
       { finish_reason: "length", thinking: true },
       false,
       `Another model answered in place of the one you asked, and was still thinking when it reached the longest an answer of its own may be: it wrote no answer.${ASKED_TO_THINK}`,
-      true,
     ],
     [
       "the longest answer of a model that stood in, before a word",
       { finish_reason: "length" },
       false,
       "Another model answered in place of the one you asked, and reached the longest an answer of its own may be: it wrote no answer.",
-      true,
     ],
     [
       "the time of a model that stood in, after words",
       { finish_reason: "time_limit" },
       true,
       "Another model answered in place of the one you asked, and took the longest an answer of its own may take: the answer stops here.",
-      false,
     ],
     [
       "the time of a model that stood in, while it was asked to think",
       { finish_reason: "time_limit", thinking: true },
       false,
       `Another model answered in place of the one you asked, and was still thinking after the longest an answer of its own may take: it wrote no answer.${ASKED_TO_THINK}`,
-      true,
     ],
     [
       "the time of a model that stood in, before a word",
       { finish_reason: "time_limit" },
       false,
       "Another model answered in place of the one you asked, and took the longest an answer of its own may take: it wrote no answer.",
-      true,
     ],
-  ])("says %s", (_, changes, answered, words, again) => {
-    expect(said({ ...changes, answered_by: "second" }, answered)).toEqual({
-      words,
-      again,
-    });
+  ])("says %s", (_, changes, answered, words) => {
+    expect(said({ ...changes, answered_by: "second" }, answered)).toBe(words);
   });
 
   it.each([true, false])(
@@ -471,11 +506,8 @@ describe("outcomeOf, of a limit that ended an answer", () => {
       const words =
         "This answer stops here: your usage limit left no room for more of it.";
 
-      expect(said({ ...capped, answered_by: "second" }, answered)).toEqual({
-        words,
-        again: !answered,
-      });
-      expect(said(capped, answered)).toEqual({ words, again: !answered });
+      expect(said({ ...capped, answered_by: "second" }, answered)).toBe(words);
+      expect(said(capped, answered)).toBe(words);
     },
   );
 
@@ -485,38 +517,28 @@ describe("outcomeOf, of a limit that ended an answer", () => {
   ])(
     "says the limits of a turn whose record %s in the words of the model asked",
     (_, whose) => {
-      expect(said({ finish_reason: "length", ...whose }, true)).toEqual({
-        words:
-          "The answer reached the longest a single answer may be, and stops here.",
-        again: false,
-      });
+      expect(said({ finish_reason: "length", ...whose }, true)).toBe(
+        "The answer reached the longest a single answer may be, and stops here.",
+      );
       expect(
         said({ finish_reason: "length", thinking: true, ...whose }, false),
-      ).toEqual({
-        words: `The model was still thinking when it reached the longest a single answer may be, and wrote no answer.${ASKED_TO_THINK}`,
-        again: true,
-      });
-      expect(said({ finish_reason: "length", ...whose }, false)).toEqual({
-        words:
-          "The model reached the longest a single answer may be, and wrote no answer.",
-        again: true,
-      });
-      expect(said({ finish_reason: "time_limit", ...whose }, true)).toEqual({
-        words:
-          "The answer took the longest a single answer may take, and stops here.",
-        again: false,
-      });
+      ).toBe(
+        `The model was still thinking when it reached the longest a single answer may be, and wrote no answer.${ASKED_TO_THINK}`,
+      );
+      expect(said({ finish_reason: "length", ...whose }, false)).toBe(
+        "The model reached the longest a single answer may be, and wrote no answer.",
+      );
+      expect(said({ finish_reason: "time_limit", ...whose }, true)).toBe(
+        "The answer took the longest a single answer may take, and stops here.",
+      );
       expect(
         said({ finish_reason: "time_limit", thinking: true, ...whose }, false),
-      ).toEqual({
-        words: `The model was still thinking after the longest a single answer may take, and wrote no answer.${ASKED_TO_THINK}`,
-        again: true,
-      });
-      expect(said({ finish_reason: "time_limit", ...whose }, false)).toEqual({
-        words:
-          "The model took the longest a single answer may take, and wrote no answer.",
-        again: true,
-      });
+      ).toBe(
+        `The model was still thinking after the longest a single answer may take, and wrote no answer.${ASKED_TO_THINK}`,
+      );
+      expect(said({ finish_reason: "time_limit", ...whose }, false)).toBe(
+        "The model took the longest a single answer may take, and wrote no answer.",
+      );
     },
   );
 });

@@ -1185,7 +1185,7 @@ describe("an element that holds much is never the last in its parent", () => {
     },
   );
 
-  it("ends the log with that element from the first, also while messages are still held back below what is shown", async () => {
+  it("ends the log with that element from the first, also while messages are still held back below what is shown, and offers another answer before it only once the last message is shown", async () => {
     layOut();
     const messages = exchanges(40);
     const { user } = await openAndGoToThePlace(fakeApi(), messages, {
@@ -1193,13 +1193,16 @@ describe("an element that holds much is never the last in its parent", () => {
     });
     await leave(user);
     // At each change of the page while the conversation comes in around the place: how
-    // many of its messages are shown, and what its log ends with.
+    // many of its messages are shown, whether its last one is, and whether another answer
+    // can be asked for, which is said at the log's end, and what the log ends with.
     const ends = watch(() => {
       const end = document.querySelector('[role="log"]')?.lastElementChild;
       return end === null || end === undefined || shownMessages().length === 0
         ? null
         : {
             shown: shownMessages().length,
+            whole: shownMessages().at(-1)?.textContent === "Answer 39",
+            again: screen.queryByRole("button", { name: "Try again" }) !== null,
             end:
               end instanceof HTMLElement && end.hidden && end.textContent === ""
                 ? "not displayed, and empty"
@@ -1218,6 +1221,11 @@ describe("an element that holds much is never the last in its parent", () => {
     expect(
       ends.filter(({ end }) => end !== "not displayed, and empty"),
     ).toEqual([]);
+    // "Try again" is about the conversation's last answer: it comes with that one, and
+    // never stands under another while that one is held back.
+    expect(ends[0]?.whole).toBe(false);
+    expect(ends.at(-1)?.whole).toBe(true);
+    expect(ends.filter(({ whole, again }) => again !== whole)).toEqual([]);
   });
 });
 

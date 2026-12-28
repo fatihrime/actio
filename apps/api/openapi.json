@@ -4751,6 +4751,15 @@
             ],
             "description": "When the branch ends with a question: the last turn that tried to answer it. It\nsays whether an answer is still being written, or why none came. Otherwise empty."
           },
+          "earlier_answers": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "title": "Earlier Answers",
+            "description": "When the branch ends with a question: the answers that question has already, by\ntheir ids, oldest first. None of them is shown, since the branch ends at the\nquestion: `PUT …/branch` with one of them shows it. Otherwise empty."
+          },
           "models": {
             "items": {
               "$ref": "#/components/schemas/ModelTitle"
@@ -4770,6 +4779,7 @@
           "current_leaf_id",
           "messages",
           "unanswered",
+          "earlier_answers",
           "models"
         ],
         "title": "ConversationOut"

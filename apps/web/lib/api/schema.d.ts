@@ -2275,6 +2275,13 @@ export interface components {
              */
             unanswered: components["schemas"]["TurnOut"] | null;
             /**
+             * Earlier Answers
+             * @description When the branch ends with a question: the answers that question has already, by
+             *     their ids, oldest first. None of them is shown, since the branch ends at the
+             *     question: `PUT …/branch` with one of them shows it. Otherwise empty.
+             */
+            earlier_answers: string[];
+            /**
              * Models
              * @description The models on offer, in the order `GET /api/models` lists them: each by the `id`
              *     that a turn's `model` and `answered_by` name it by, and its title. Here so that the

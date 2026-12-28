@@ -615,6 +615,56 @@ async def test_an_earlier_question_can_be_answered_again_from_any_branch(chat: C
     assert (await chat.read())["current_leaf_id"] == chunk(again, "start")["messageId"]
 
 
+async def test_a_question_asked_again_in_vain_names_the_answer_it_has_whose_branch_can_be_shown(
+    scripted: Any,
+) -> None:
+    """The model fails before its first word, the second time: the question stands at the
+    end of the branch, with the turn that failed, and the first answer is on none that is
+    shown. The conversation's read says it, so that whoever reads it can go back."""
+    model, browser = await scripted(TextDelta("The saddle."), Finish(FinishReason.STOP, None))
+    chat = Chat(browser)
+    question = asking("Name a bike part.")
+    first_id = chunk(await chat.turn(question), "start")["messageId"]
+    after_the_first = await chat.read()
+    model.script = [ProviderError("no more")]
+
+    failed = await chat.turn({"answer_to": question["message"]["id"]})
+    in_vain = await chat.read()
+    back = await browser.put(f"{chat.path}/branch", json={"message_id": first_id})
+
+    # Until then the conversation ended with the answer, whose versions say it.
+    assert after_the_first["earlier_answers"] == []
+    second_turn = chunk(failed, "message-metadata")["messageMetadata"]["turn"]
+    assert (second_turn["status"], second_turn["error"]) == ("failed", "model_error")
+    assert [message["id"] for message in in_vain["messages"]] == [question["message"]["id"]]
+    assert in_vain["unanswered"] == second_turn
+    assert in_vain["earlier_answers"] == [first_id]
+    assert back.status_code == 200, back.text
+    assert [message["id"] for message in back.json()["messages"]] == [
+        question["message"]["id"],
+        first_id,
+    ]
+    assert (back.json()["unanswered"], back.json()["earlier_answers"]) == (None, [])
+
+
+async def test_a_question_that_was_never_answered_names_no_earlier_answer(chat: Chat) -> None:
+    """Also one that was asked twice, and one that follows an answer, which is another
+    question's."""
+    unanswered = asking("[[fail: 503]] Hello?")
+    await chat.turn(unanswered)
+    once = await chat.read()
+    await chat.turn({"answer_to": unanswered["message"]["id"]})
+    twice = await chat.read()
+    answered = await chat.ask("Hello?")
+    await chat.ask("[[fail: 503]] And then?", after=answered)
+    after_an_answer = await chat.read()
+
+    assert [len(read["messages"]) for read in (once, twice, after_an_answer)] == [1, 1, 3]
+    for read in (once, twice, after_an_answer):
+        assert read["unanswered"]["status"] == "failed"
+        assert read["earlier_answers"] == []
+
+
 # --- When the model fails -------------------------------------------------------------
 
 

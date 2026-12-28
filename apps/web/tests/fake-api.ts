@@ -661,8 +661,21 @@ export function conversation(
     current_leaf_id: messages.at(-1)?.id ?? null,
     messages,
     unanswered,
+    // The question it may end with has no answer yet: a test of one that has says so
+    // (`answeredBefore`).
+    earlier_answers: [],
     models: onOffer,
   };
+}
+
+/** `stored`, a conversation that ends with a question, whose question has the answers
+ * `earlier` already, by their ids, oldest first: as one asked again leaves it, until its
+ * new answer is stored, and for good where none comes. */
+export function answeredBefore(
+  stored: Conversation,
+  earlier: string[],
+): Conversation {
+  return { ...stored, earlier_answers: earlier };
 }
 
 /** What an API key is made of: digits and ASCII letters (ADR 0033). */

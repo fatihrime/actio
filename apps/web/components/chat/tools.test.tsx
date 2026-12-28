@@ -214,11 +214,18 @@ describe("what an answer's tools did", () => {
     );
     // The log says what is added to it, and this is no news.
     expect(line).toHaveAttribute("aria-live", "off");
-    // The turn completed: nothing is said of how it ended, and no other try is offered.
+    // The turn completed: nothing is said of how it ended, and another try is offered
+    // after everything that is said of the answer.
     expect(
       screen.queryByText("The model gave no answer."),
     ).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(
+      screen
+        .getByRole("list", { name: TOOK })
+        .compareDocumentPosition(
+          screen.getByRole("button", { name: "Try again" }),
+        ),
+    ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
 
     await user.click(screen.getByText(TIME_LINE));
 

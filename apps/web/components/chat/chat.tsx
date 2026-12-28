@@ -62,10 +62,17 @@ import type { UsageLimits } from "@/lib/usage";
 import { Composer } from "./composer";
 import { ContextMeter } from "./context-meter";
 import { useFollow } from "./follow";
-import { fetchRenderer, Message, ModelsOnOffer, Waiting } from "./message";
+import {
+  fetchRenderer,
+  Message,
+  ModelsOnOffer,
+  useAnswersWaitForRenderer,
+  Waiting,
+} from "./message";
 import { RefusedForNow } from "./refused-for-now";
 import { useSettled } from "./settled";
 import { ToolsSwitch } from "./tools-switch";
+import { TryAgain } from "./try-again";
 import { buttonAfter, ShowsVersion, versionsUnder } from "./versions";
 import type { ShowVersion } from "./versions";
 
@@ -159,6 +166,24 @@ function joinFor(unanswered: Turn | null, tried: Join | null): Join | null {
     : tried;
 }
 
+/** What the server last said of the question that the conversation ends with. */
+interface Open {
+  /** The last turn that tried to answer it. */
+  turn: Turn;
+  /** The answers it has already, by their ids, oldest first. The conversation ends at the
+   * question, so none of them is on the page (ADR 0092). */
+  earlier: readonly string[];
+}
+
+/** What `conversation`, as the server answered it, says of the question it ends with:
+ * nothing where it ends with an answer. */
+function openIn(conversation: Conversation | null): Open | null {
+  const turn = conversation?.unanswered ?? null;
+  return conversation === null || turn === null
+    ? null
+    : { turn, earlier: conversation.earlier_answers };
+}
+
 /** The conversation as the server has it, or nothing when it has none: its first
  * question never arrived. */
 async function readConversation(id: string): Promise<Conversation | null> {
@@ -216,6 +241,13 @@ async function readConversation(id: string): Promise<Conversation | null> {
  * press asks the server to show that version's branch, and the page shows what the server
  * then says of the conversation, as after any read of it. Never while an answer is being
  * written: once stored, it shows its own branch again.
+ *
+ * Another answer to the conversation's last question is asked for by "Try again", however
+ * the one before it ended (ADR 0092): in the notice of how its turn ended, where the page
+ * says that, and otherwise in a quiet button under the answer (`TryAgain`). The question
+ * is then the conversation's end until the new answer is stored, and stays so where none
+ * comes. The server says which answers the question has already, and the notice leads back
+ * to the newest of them, by the way a version is shown.
  */
 export function Chat({
   id,
@@ -334,9 +366,10 @@ export function Chat({
   // is said under it, and what came after them is drawn after them, only then.
   const endShown = to === steps.length;
   // When the conversation ends with a question: the last turn that tried to answer
-  // it, as the server reports it. Nothing once the library has read an answer: what
-  // it read says how its turn stands, until the server is asked again.
-  const [open, setOpen] = useState<Turn | null>(stored?.unanswered ?? null);
+  // it, as the server reports it, and the answers the question has already. Nothing once
+  // the library has read an answer: what it read says how its turn stands, until the
+  // server is asked again.
+  const [open, setOpen] = useState<Open | null>(() => openIn(stored));
   // The last turn this page tried to read along with, or is trying to.
   const [join, setJoin] = useState(() =>
     joinFor(stored?.unanswered ?? null, null),
@@ -676,18 +709,18 @@ export function Chat({
   }, [arriving, onActivity]);
 
   /** Show the conversation as the server says it: its messages, the turn that left its last
-   * question open, and the join of an answer that is being written there. What a read of
-   * the conversation answered, and what the server answered a press that shows another
-   * version, come onto the page here alone. A message the page has already as the server
-   * says it isn't drawn again (`keepUnchanged`). */
+   * question open with the answers that question has, and the join of an answer that is
+   * being written there. What a read of the conversation answered, and what the server
+   * answered a press that shows another version, come onto the page here alone. A message
+   * the page has already as the server says it isn't drawn again (`keepUnchanged`). */
   const showStored = useCallback(
     (conversation: Conversation) => {
-      const unanswered = conversation.unanswered ?? null;
+      const left = openIn(conversation);
       setMessages((shown) =>
         keepUnchanged(shown, fromStored(conversation.messages)),
       );
-      setOpen(unanswered);
-      setJoin((tried) => joinFor(unanswered, tried));
+      setOpen(left);
+      setJoin((tried) => joinFor(left?.turn ?? null, tried));
       setExists(true);
     },
     [setMessages],
@@ -812,10 +845,11 @@ export function Chat({
     });
   }
 
-  // A press on the control under a message that has versions (`Versions`): the server is
-  // asked to show the branch of the version before or after, and the page shows what it
-  // answers, nothing before that but what a read made first says (below). One request at
-  // a time: a press meanwhile asks nothing.
+  // A press on the control under a message that has versions (`Versions`), or on the way
+  // back to a question's earlier answers (below): the server is asked to show the branch of
+  // the version before or after, or of that answer, and the page shows what it answers,
+  // nothing before that but what a read made first says (below). One request at a time: a
+  // press meanwhile asks nothing.
   const showVersion = useCallback<ShowVersion>(
     (version, pressed) => {
       if (asking.current) {
@@ -1024,8 +1058,8 @@ export function Chat({
     follow();
     setProblem(null);
     setOpen(null);
-    // The button goes with the notice of how the turn ended: the keyboard goes on the
-    // box, where the next question is written.
+    // The button goes with the notice of how the turn ended, or with the answer it stands
+    // under: the keyboard goes on the box, where the next question is written.
     box.current?.focus();
     void regenerate({ body: options() });
   }
@@ -1069,7 +1103,8 @@ export function Chat({
 
   // An answer that is being written, as the server last said, and that the library
   // isn't reading.
-  const unread = !answering && open?.status === "running" ? open : null;
+  const unread =
+    !answering && open?.turn.status === "running" ? open.turn : null;
   // While the page tries to read along with it, it shows what it shows right after a
   // question was sent. Stop comes once the library reads: before that there is
   // nothing of its own to stop.
@@ -1146,7 +1181,7 @@ export function Chat({
   }, [elsewhere, open, resync, refreshUsage, onActivity]);
 
   const last = messages.at(-1);
-  const turn = last?.role === "assistant" ? turnOf(last) : open;
+  const turn = last?.role === "assistant" ? turnOf(last) : (open?.turn ?? null);
   // Whether that turn left an answer that says anything. A question that stands open
   // has none, and neither has an answer of which nothing arrived, or only thoughts:
   // a turn can complete that way, and the page says so (`outcomeOf`).
@@ -1167,6 +1202,20 @@ export function Chat({
         : unready !== null
           ? "The model can't answer right now."
           : null;
+  // Whether another answer can be asked for: by the one button "Try again", in the notice
+  // of how the turn ended, or under the answer where there is none.
+  const again = turn !== null && canRetry(turn) && blocked === null;
+  // Not while the last answer's words still wait for the code that draws them: the quiet
+  // button comes with what the answer took, which waits for its words too (`Took`).
+  const wordsWait = useAnswersWaitForRenderer();
+  // The answers that the question at the conversation's end has already, none of which is
+  // on the page: the newest is where the notice of how its turn ended leads back to. `open`
+  // is there only while the conversation ends with a question: whatever puts an answer
+  // after it lets it go, at the latest when that answer's reading ends. As the ways
+  // between versions are, the way back is there whether or not a question can be asked: it
+  // asks no model.
+  const earlier = open?.earlier ?? [];
+  const newest = canShowVersion ? earlier.at(-1) : undefined;
   // The wait of the refusal for now that is the problem on the page, if it is one. A
   // wait whose refusal another problem, or none, has taken the place of is no longer
   // said, and its end changes nothing.
@@ -1277,15 +1326,36 @@ export function Chat({
             {endShown && outcome !== null && turn !== null && (
               <Notice
                 actions={
-                  canRetry(turn, saidSomething) &&
-                  blocked === null && (
-                    <NoticeButton onClick={retry}>Try again</NoticeButton>
-                  )
+                  <>
+                    {again && (
+                      <NoticeButton onClick={retry}>Try again</NoticeButton>
+                    )}
+                    {newest !== undefined && (
+                      <NoticeButton
+                        onClick={(event) => {
+                          showVersion(newest, event.currentTarget);
+                        }}
+                      >
+                        {earlier.length > 1
+                          ? "Earlier answers"
+                          : "Earlier answer"}
+                      </NoticeButton>
+                    )}
+                  </>
                 }
               >
                 {outcome}
               </Notice>
             )}
+            {/* Where nothing is said of how the last answer's turn ended, in the frame in
+                which that would be, and once the answer's words are shown: another answer
+                can be asked for all the same. */}
+            {endShown &&
+              settled &&
+              !wordsWait &&
+              outcome === null &&
+              again &&
+              canShowVersion && <TryAgain onClick={retry} />}
             {/* The log's last element from its first render, never displayed: whatever
                 the conversation gets comes before it, so that nothing in the log
                 stops being its last element, or starts. Without it, a question asked
@@ -1467,7 +1537,9 @@ export function Chat({
               gives way. Nothing else on the page moves when it comes or goes. */}
           <div className="flex h-4 items-center gap-3">
             <div className="min-w-0 flex-1">
-              <ContextMeter fill={contextFill(messages, open, model, models)} />
+              <ContextMeter
+                fill={contextFill(messages, open?.turn ?? null, model, models)}
+              />
             </div>
             {model?.tools === true && (
               <ToolsSwitch

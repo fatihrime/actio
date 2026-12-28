@@ -45,7 +45,7 @@ const WORDS = [
   "kickstand",
 ];
 
-test("an answer still being written when its server's time is over stops there, says so and what it cost, also after a reload, with no other try", async ({
+test("an answer still being written when its server's time is over stops there, says so and what it cost, also after a reload, and offers another try", async ({
   chat,
   page,
 }) => {
@@ -83,7 +83,7 @@ test("an answer still being written when its server's time is over stops there, 
   await expect(chat.answers).toHaveCount(1);
   await expect(chat.answers).toContainText(`Echo: ${WORDS[0] ?? ""}`);
   await expect(chat.answers).not.toContainText(WORDS.at(-1) ?? "");
-  await expect(tryAgain).toHaveCount(0);
+  await expect(tryAgain).toHaveCount(1);
   // Counted by the API's guess: a stream that was closed sends no count.
   await expect(cost).toHaveText(/^\d[\d,]* credits?$/);
   const answer = await chat.answers.textContent();
@@ -95,5 +95,5 @@ test("an answer still being written when its server's time is over stops there, 
   await expect(chat.answers).toHaveText(answer ?? "");
   await expect(page.getByText(SAID)).toBeVisible();
   await expect(cost).toHaveText(credits ?? "");
-  await expect(tryAgain).toHaveCount(0);
+  await expect(tryAgain).toHaveCount(1);
 });

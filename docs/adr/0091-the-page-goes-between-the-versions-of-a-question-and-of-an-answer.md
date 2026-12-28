@@ -124,3 +124,9 @@ On 2026-12-28, on the stack of `make e2e`, whose model is the fake one, in Playw
 **The read made first.** With the stack's proxy stopped while an answer arrived, the page said that the server couldn't be reached, and the API wrote the answer to its end. With the proxy back, a press under an earlier answer read the conversation and then asked for the branch, in that order, in the three engines, and nothing came back into the box. On a build that didn't hold the place through that read, Chromium showed the pressed group 504 px from its place for one frame of 36; Firefox and WebKit showed it in none of their frames in that run. With the place held, no engine showed it anywhere else, in 37 to 72 frames.
 
 **The end-to-end tests** hold the place at every frame in Chromium (`e2e/versions.spec.ts`); Firefox and WebKit were looked at by hand, as above.
+
+## Revisions
+
+### 2026-12-28: a question at the end of its branch leads to the answers it had
+
+"A question that stands at the end of its branch shows nothing of the answers it had", under "What it leaves", no longer holds. Since [ADR 0092](0092-another-answer-is-asked-for-under-the-conversations-last-answer.md) another answer is asked for under a good answer too, and a try that wrote nothing would have taken that answer off the page with no way back to it. So a conversation's read says the answers of the question its branch ends at, and the notice of how the try ended has a button that shows the newest of them, "Earlier answer", by the function a press on the control goes by, which didn't change for it. "Try again" is offered under any last answer now, but at the end of its model's context window, and no longer only under one that was stopped or whose turn failed.

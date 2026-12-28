@@ -134,6 +134,19 @@ async def versions(
     return {message.id: by_parent[message.parent_id] for message in messages}
 
 
+async def answers_to(
+    db: AsyncSession, conversation: Conversation, question_id: uuid.UUID
+) -> list[uuid.UUID]:
+    """The ids of the answers the question has, oldest first: the messages that follow it,
+    whether or not one of them is on the branch that is shown. Empty while it has none."""
+    found = await db.scalars(
+        select(Message.id)
+        .where(Message.conversation_id == conversation.id, Message.parent_id == question_id)
+        .order_by(Message.created_at, Message.id)
+    )
+    return list(found.all())
+
+
 async def show_branch_through(
     db: AsyncSession, conversation: Conversation, message_id: uuid.UUID
 ) -> None:

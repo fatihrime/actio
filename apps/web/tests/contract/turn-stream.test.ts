@@ -194,6 +194,24 @@ describe("a recorded turn, read by the ai package", () => {
     });
   });
 
+  it("says the question's answers in the metadata of a second one, the first's id and then its own, from its first chunk to its last", async () => {
+    // The question of `answer.sse`, answered there, asked again.
+    const { states, errors } = await replay("again.sse");
+
+    expect(errors).toEqual([]);
+    const message = last(states);
+    expect(message.id).toBe(RECORDED.secondAnswer);
+    expect(message.metadata?.parent_id).toBe(QUESTION_ID);
+    for (const state of [states[0], message]) {
+      expect(state?.metadata?.versions).toEqual([
+        ANSWER_ID,
+        RECORDED.secondAnswer,
+      ]);
+    }
+    expect(states[0]?.metadata?.turn.status).toBe("running");
+    expect(message.metadata?.turn.status).toBe("completed");
+  });
+
   it("keeps reasoning apart from the answer", async () => {
     const { states, errors } = await replay("reasoning.sse");
 

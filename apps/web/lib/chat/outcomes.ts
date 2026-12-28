@@ -74,10 +74,9 @@ const COUNTED = "What the model wrote was counted against your usage.";
  * The limit that was reached is the one of the model that answered. When that was a
  * model asked in the place of the one asked, the page says so: the model asked may
  * have more room, or be given longer (ADR 0028, revision "a turn says which model
- * answered, and the page says so"). At the end of its window another try is offered,
- * which the model asked may answer; at the other two limits, as for an answer of the
- * model asked: only where no words came. A usage limit that left an answer no more
- * room is said as it is, whoever answered. */
+ * answered, and the page says so"). At the end of its window too another try is offered,
+ * which the model asked may answer (`canRetry`). A usage limit that left an answer no
+ * more room is said as it is, whoever answered. */
 export function outcomeOf(turn: Turn, answered: boolean): string | null {
   switch (turn.status) {
     case "failed": {
@@ -160,19 +159,19 @@ function completedWith(turn: Turn, answered: boolean): string | null {
     : "The model reached the longest a single answer may be, and wrote no answer.";
 }
 
-/** Whether a turn left its question open for another try: it ended any other way than
- * completed, or it completed and left no answer with words in it (`answered`, as for
- * `outcomeOf`). Not at the end of the context window: another try of the same
- * question meets it again. But for the window of a model asked in the place of the
- * one asked: the one asked may answer another try. */
-export function canRetry(turn: Turn, answered: boolean): boolean {
+/** Whether another try of a turn's question can be offered, once the turn is over,
+ * however it ended and whatever it left: a good answer can be asked for again as well
+ * as one that broke off (ADR 0092). Not at the end of the context window: another try of
+ * the same question meets it again. But for the window of a model asked in the place of
+ * the one asked: the one asked may answer another try. */
+export function canRetry(turn: Turn): boolean {
   if (turn.status === "running") {
     return false;
   }
   if (turn.status === "completed" && turn.finish_reason === "context_window") {
     return answeredInPlace(turn);
   }
-  return turn.status !== "completed" || !answered;
+  return true;
 }
 
 /** What went wrong with a request, as far as the page can tell. */

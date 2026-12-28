@@ -5,9 +5,9 @@
 //
 // The simulated page lays nothing out: that what was pressed stays where it was in the
 // window is components/chat/follow.test.tsx's, with sizes made up, and
-// e2e/versions.spec.ts's, in a real browser. Nor does any recorded turn say an answer of
-// two versions: that an answer just written says its own, by its stream's word, is that
-// spec's too. That a press draws no other message again is
+// e2e/versions.spec.ts's, in a real browser. That an answer just written says its own
+// versions, by its stream's word, is components/chat/try-again.test.tsx's, with the
+// recorded stream of a second answer. That a press draws no other message again is
 // components/chat/newest-first.test.tsx's, which knows what was drawn.
 import {
   act,

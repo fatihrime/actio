@@ -136,3 +136,7 @@ The two values of the longest conversation are the planner's two ways through th
 ### 2026-12-28: the page asks for another branch
 
 "Nothing in the page asks for it yet", of the walk down that shows another branch, no longer holds: since [ADR 0091](0091-the-page-goes-between-the-versions-of-a-question-and-of-an-answer.md) the page shows "2 of 3" under a message that has versions, and a press there asks for the branch of the version before or after.
+
+### 2026-12-28: a read says the answers of a question its branch ends at
+
+"The API lists their ids with each message, oldest first" said the versions of the messages that are shown, and nothing of the answers to a question that stands at the end of the branch, since none of them is shown. A conversation's read says them too now, `earlier_answers`, by the conversation and the parent, in the versions' order (`tree.answers_to`), so that a page can lead back to them ([ADR 0092](0092-another-answer-is-asked-for-under-the-conversations-last-answer.md)).

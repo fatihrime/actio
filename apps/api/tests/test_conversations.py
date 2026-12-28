@@ -791,6 +791,9 @@ async def play(
             assert await tree.versions(db, conversation, branch) == {
                 message.id: plain.followers(message.parent_id) for message in branch
             }
+            if questions:  # one of those there were, on the branch that is shown or not
+                asked = questions[pick % len(questions)]
+                assert await tree.answers_to(db, conversation, asked) == plain.followers(asked)
         await db.rollback()  # leave nothing behind for the next example
 
 

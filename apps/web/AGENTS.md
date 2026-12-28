@@ -6,7 +6,7 @@ Every rule of the web app is below, in the order they were written in, which "ab
 
 The files, and what the rules in each are about:
 
-- `conversation.md`: a conversation on the page: its messages newest first, the place its reader left it at, what may be added after an element that holds much, its address, the box a question is written in, and the way between the versions of a question and of an answer.
+- `conversation.md`: a conversation on the page: its messages newest first, the place its reader left it at, what may be added after an element that holds much, its address, the box a question is written in, the way between the versions of a question and of an answer, and another answer asked for under the conversation's last one, with the way back to the answers of a question left at its end.
 - `interface.md`: the interface: where the keyboard is and where it is put after an action, the page's frame and what arrives with the session, links and buttons with a name, the colours' names and what stands apart where colours are forced, and light or dark.
 - `answers.md`: what the page says of an answer: a question refused for now, what an answer took, how full the model's window is, an answer that waits for its model or at its model's gate, how a turn ended, the passages of documents its model was shown, each of which opens to its text, and to which a passage's number in the answer leads, and what its tools did, and a call's under way.
 - `picker.md`: the model that answers: the picker, the model asked to be loaded ahead, and the switch for the chat's tools, which comes and goes with it.
@@ -70,6 +70,7 @@ The files, and what the rules in each are about:
   - light or dark is the reader's choice: System, the default, Light or Dark, under the list of conversations (`components/sidebar/theme.tsx`, ADR 0015, revision "the reader chooses light or dark"). **More in `interface.md`**;
   - the inbox, `/inbox`, and one chat of it, `/inbox/<id>`, are the server's, as the list of conversations is (ADR 0088). **More in `inbox.md`**;
   - a message that has versions, the messages that follow the same one, says under it which one is shown, with a way to the one before and to the one after (ADR 0091). **More in `conversation.md`**;
+  - another answer to the conversation's last question is asked for with "Try again", under its last answer, however that one's turn ended, but at the end of its model's context window (ADR 0092). **More in `conversation.md`**;
   - component tests drive the page as a person would, against `tests/fake-api.ts`. **More in `tests.md`**;
   - a component test that shows a time of day, or waits for a moment, sets the clock with `clockAt()` from `tests/clock.ts`. **More in `tests.md`**;
   - end-to-end tests live in `apps/web/e2e` and drive the real stack ([ADR 0017](../../docs/adr/0017-end-to-end-tests-on-the-real-stack.md)):
