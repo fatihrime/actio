@@ -31,6 +31,7 @@ import { namedInTheAnswer, numbersOf, passagesOf } from "@/lib/chat/passages";
 import type { PassagesSaid } from "@/lib/chat/passages";
 import { waitingBehind, waitsBehind } from "@/lib/chat/waits";
 
+import { EditQuestion } from "./edit";
 // Its type alone: the code comes apart from the page, below.
 import type Markdown from "./markdown";
 import { usePaced } from "./paced";
@@ -215,7 +216,8 @@ export const ModelsOnOffer = createContext<readonly ModelTitle[] | null>(null);
  * a long conversation coming onto the page, each key pressed in the box, or each piece
  * of an answer arriving below it. So nothing that is made anew at every render may be
  * passed to it. What the control under it that goes between its versions needs of the
- * conversation, `Versions` reads by itself (ADR 0091). */
+ * conversation, `Versions` reads by itself (ADR 0091), and what the button that edits a
+ * question needs of it, `EditQuestion` does (ADR 0093). */
 export const Message = memo(function Message({
   message,
   writing = false,
@@ -227,9 +229,11 @@ export const Message = memo(function Message({
   if (message.role === "user") {
     // A question is shown as it was typed: someone who types a star means a star. Its
     // id is how the page finds it again, as the place where a reader left the
-    // conversation (follow.ts). The documents it brought stand after it, and after them
-    // which of its versions it is, where it has more than one, and the article stays the
-    // question's words (ADR 0062, ADR 0091).
+    // conversation (follow.ts). The documents it brought stand after it, and after them,
+    // in one line at the right, the button that edits it and which of its versions it is,
+    // where it has more than one, and the article stays the question's words (ADR 0062,
+    // ADR 0091, ADR 0093). The line is brought close under what stands above it, as the
+    // files are under the question.
     const documents = documentsOf(message);
     return (
       <>
@@ -247,7 +251,10 @@ export const Message = memo(function Message({
           </div>
         </article>
         {documents.length > 0 && <Brought documents={documents} />}
-        <Versions message={message} />
+        <div className="-mt-4 ml-auto flex w-fit items-center gap-1.5">
+          <EditQuestion question={message} />
+          <Versions message={message} />
+        </div>
       </>
     );
   }

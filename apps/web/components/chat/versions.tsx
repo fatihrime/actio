@@ -20,11 +20,13 @@ export const ShowsVersion = createContext<ShowVersion | null>(null);
  * branch once the server does (`Chat`).
  *
  * It stands under its message, never in its article, which is the message's words alone:
- * under a question after the files it brought, at the right as they are, and under an
+ * under a question after the files it brought, at the right as they are, the last thing in
+ * the line it shares with the button that edits the question (`Message`), and under an
  * answer after what the page says of it, last, at the left. Quiet, and brought close under
  * its message as those lines are, by a margin of less than nothing in the log's gap
- * (`Figures` in message.tsx). Its two buttons have no ground of their own, so nothing here
- * is told apart by one alone where a system's colours take the place of the page's.
+ * (`Figures` in message.tsx), which under a question is that line's. Its two buttons have
+ * no ground of their own, so nothing here is told apart by one alone where a system's
+ * colours take the place of the page's.
  *
  * The group carries its message's id, by which the page finds it again under the version
  * it then shows (`versionsUnder`): an attribute, and nothing that is said. */
@@ -46,7 +48,7 @@ export function Versions({ message }: { message: ChatMessage }) {
       aria-live="off"
       data-versions-of={message.id}
       // The gap leaves the words clear of the outline of a button that has the keyboard.
-      className={`-mt-4 flex w-fit items-center gap-1.5 text-xs text-muted-foreground ${asked ? "ml-auto" : ""}`}
+      className={`flex w-fit items-center gap-1.5 text-xs text-muted-foreground ${asked ? "" : "-mt-4"}`}
     >
       <ToVersion name="Previous version" mark="‹" version={versions[at - 1]} />
       <span>{`${String(at + 1)} of ${String(versions.length)}`}</span>

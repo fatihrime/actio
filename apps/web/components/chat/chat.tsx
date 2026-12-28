@@ -32,9 +32,9 @@ import { contextFill } from "@/lib/chat/context";
 import {
   documentsOf,
   fromStored,
-  hasContent,
   hasWords,
   keepUnchanged,
+  textOf,
   turnOf,
   versionsOf,
 } from "@/lib/chat/messages";
@@ -50,6 +50,7 @@ import {
 } from "@/lib/chat/outcomes";
 import { keepPlace, placeLeft } from "@/lib/chat/places";
 import type { Spot } from "@/lib/chat/places";
+import { placeOf } from "@/lib/chat/sending";
 import { turnTransport } from "@/lib/chat/turns";
 import type { JoinOptions, TurnOptions } from "@/lib/chat/turns";
 import { warmUp } from "@/lib/chat/warm-up";
@@ -61,6 +62,8 @@ import type { UsageLimits } from "@/lib/usage";
 
 import { Composer } from "./composer";
 import { ContextMeter } from "./context-meter";
+import { Edits } from "./edit";
+import type { Editing } from "./edit";
 import { useFollow } from "./follow";
 import {
   fetchRenderer,
@@ -147,6 +150,17 @@ function withStep(drawn: readonly boolean[], step: number): readonly boolean[] {
     : drawn.map((already, each) => already || each === step);
 }
 
+/** `drawn`, with step `step` and every step after it drawn too: the same list when they
+ * were. */
+function withStepsFrom(
+  drawn: readonly boolean[],
+  step: number,
+): readonly boolean[] {
+  return drawn.slice(step).every(Boolean)
+    ? drawn
+    : drawn.map((already, each) => already || each >= step);
+}
+
 /** A turn that is being written, and that this page isn't reading: it tries once to
  * read along with it. */
 interface Join {
@@ -182,6 +196,16 @@ function openIn(conversation: Conversation | null): Open | null {
   return conversation === null || turn === null
     ? null
     : { turn, earlier: conversation.earlier_answers };
+}
+
+/** The edit of a question on the page, in the box. */
+interface Edit {
+  /** The question that is being edited, by its id. */
+  question: string;
+  /** What "Cancel" puts back into the box: what it held when the edit began, its words
+   * alone. Or, where that was nothing, the words of a question that didn't arrive while
+   * the edit held the box (`resync`). */
+  held: string;
 }
 
 /** The conversation as the server has it, or nothing when it has none: its first
@@ -247,7 +271,14 @@ async function readConversation(id: string): Promise<Conversation | null> {
  * says that, and otherwise in a quiet button under the answer (`TryAgain`). The question
  * is then the conversation's end until the new answer is stored, and stays so where none
  * comes. The server says which answers the question has already, and the notice leads back
- * to the newest of them, by the way a version is shown.
+ * to the newest of them, by the way a version is shown. A question sent there follows that
+ * answer, which the server is asked to show first (`sendAfter`, ADR 0093).
+ *
+ * A question on the page is edited in the box: "Edit" under it (`EditQuestion`) puts its
+ * words there, and the box says so until the edit is sent or cancelled (ADR 0093). Sent,
+ * the new question takes the edited one's place: it follows what that one followed, what
+ * came after that one leaves the page with it, and the control under the new one leads
+ * back.
  */
 export function Chat({
   id,
@@ -379,6 +410,11 @@ export function Chat({
   // it holds is the browser's own, and read from the box when a question is sent
   // (`writeBox`).
   const [written, setWritten] = useState(false);
+  // The question that is being edited in the box, if one is: what the box holds takes its
+  // place when it is sent. Set with what the page writes into the box, let go at "Cancel",
+  // and over once the question is no longer among the page's messages, as it is from the
+  // draw in which its edit is sent (below).
+  const [edit, setEdit] = useState<Edit | null>(null);
   const [problem, setProblem] = useState<unknown>(null);
   // A refusal for now, the model it refused, by its id, and when the wait it asks for is
   // over, by this browser's clock. It is said for as long as that refusal is the
@@ -399,7 +435,8 @@ export function Chat({
 
   // The question last sent, until the server is known to have it, by a read of the
   // conversation or by an answer read to its end: a refused question's words go back into
-  // the box, and its files with them. Of those, the one the refusal said the server no
+  // the box, and its files with them, as the edit of a question where they were one
+  // (`edited`, that question's id). Of the files, the one the refusal said the server no
   // longer has, by its document's id (`gone`). From the send on, the files are the
   // server's: the page deletes none of them, unless they come back, and then only where
   // the server was heard to refuse the question (`refused`): one whose request got no
@@ -408,6 +445,7 @@ export function Chat({
   const sent = useRef<{
     id: string;
     text: string;
+    edited: string | null;
     files: readonly Attached[];
     gone: string | null;
     refused: boolean;
@@ -446,8 +484,21 @@ export function Chat({
   // conversation is shown (`resync`). Where that read couldn't be made it stays so, and a
   // press that shows another version asks first (`showVersion`).
   const unsettled = useRef(false);
-  // Whether a press that shows another version of a message waits for the server.
-  const asking = useRef(false);
+  // What the server is being asked to show another branch for, while it hasn't answered: a
+  // press that shows another version of a message, or a question that follows an answer
+  // which isn't on the page (`sendAfter`). A press asks nothing while either waits. A
+  // question takes the wait over from a press, whose late answer then changes nothing.
+  // Each wait is an object of its own, and is let go by whoever began it, and only while it
+  // is still the one that waits: a press that was taken over lets go of nothing later.
+  const asking = useRef<{ for: "version" | "question" } | null>(null);
+  // What the newest render does, for what an older one began: the rest of a question that
+  // waited for the server to show the answer it follows (`sendAfter`), and a press on
+  // "Edit", whose buttons are given one function for as long as the conversation is on the
+  // page. Filled as each render is put on the page (below).
+  const latest = useRef<{
+    sendOn: (after: string) => void;
+    pressEdit: (question: ChatMessage) => void;
+  } | null>(null);
   // Where the reader is in this conversation, as the page last read it, is noted for
   // whoever has the session: it opens there when they come back to it.
   const remember = useCallback(
@@ -485,12 +536,14 @@ export function Chat({
   });
   const box = useRef<HTMLTextAreaElement>(null);
   // The box's text is the browser's own, and no draw writes it (`Composer`). The page
-  // writes it here, by hand, and nowhere else, in two places: emptied when a question is
-  // sent, and a question that didn't arrive put back. Through the element's own `value`,
-  // by which React notes what the box holds: written past that note, the same words
-  // put into the box again in one go, as a paste puts them, would be no change for
-  // React to report, and Send would stay disabled. Whether the box holds words is set
-  // with it. A box that is gone, with its conversation, is left be.
+  // writes it here, by hand, and nowhere else, in four places: emptied when a question is
+  // sent, a question that didn't arrive put back, the words of a question that is to be
+  // edited put in, and what the box held before that put back when the edit is cancelled.
+  // Through the element's own `value`, by which React notes what the box holds: written
+  // past that note, the same words put into the box again in one go, as a paste puts
+  // them, would be no change for React to report, and Send would stay disabled. Whether
+  // the box holds words is set with it. A box that is gone, with its conversation, is
+  // left be.
   const writeBox = useCallback((text: string) => {
     const element = box.current;
     if (element === null) {
@@ -699,6 +752,17 @@ export function Chat({
     setBrokeOff(null);
   }
 
+  // The question that was being edited is no longer among the page's messages: another
+  // version was shown, of it or of a message before it, or a read of the conversation no
+  // longer has it. There is no place of its to take, so the edit is over. The box keeps its
+  // words, which are a new question's from now on, and what it held before is let go.
+  if (
+    edit !== null &&
+    !messages.some((message) => message.id === edit.question)
+  ) {
+    setEdit(null);
+  }
+
   // The first piece of an answer says that the server has the question, and with a
   // first question the conversation.
   const arriving = status === "streaming";
@@ -777,8 +841,52 @@ export function Chat({
       sent.current = null;
       // The server has said how the conversation stands.
       unsettled.current = false;
+      const arrived =
+        last === null ||
+        (conversation?.messages.some((message) => message.id === last.id) ??
+          false);
+      // The words of a question that didn't arrive go back into the box, and only into one
+      // that holds nothing, as the box itself says: what was written since, the page may
+      // not have heard of yet. As what they were: an edit's words as the edit of its
+      // question again, with nothing that the box held before, and any other question's
+      // as its own. An edit of a question that the conversation no longer has is over as
+      // soon as that is drawn (above).
+      const back = () => {
+        if (last === null || arrived) {
+          return;
+        }
+        const again: Edit | null =
+          last.edited === null ? null : { question: last.edited, held: "" };
+        if (box.current?.value === "") {
+          writeBox(last.text);
+          setEdit(again);
+        } else {
+          // The box holds other words. Where they are an edit begun since, which kept
+          // nothing, these are what "Cancel" puts back: before there was an edit, only
+          // what the reader wrote could stand in their way. And where they are the edit of
+          // this very question, which the server doesn't have, they go on as what this
+          // question was: the edit of the one whose place it took, or a question of their
+          // own.
+          setEdit((now) =>
+            now === null
+              ? null
+              : now.question === last.id
+                ? again === null
+                  ? null
+                  : { ...again, held: now.held }
+                : now.held === ""
+                  ? { ...now, held: last.text }
+                  : now,
+          );
+        }
+      };
       const read = conversation;
+      // The conversation as read, and what the box holds for it, in one draw: a draw of the
+      // messages alone, as where what was pressed is held in its place (below), would end
+      // the edit of a question that didn't arrive before it is said what that edit goes on
+      // as.
       const show = () => {
+        back();
         if (read === null) {
           // The conversation is gone, and with it whatever of it was still to be drawn
           // or shown. A question asked now is the first message of a new one, at the
@@ -802,15 +910,6 @@ export function Chat({
         if (before !== null) {
           changedAround(before, around.isConnected ? around : null);
         }
-      }
-      const arrived =
-        last === null ||
-        (conversation?.messages.some((message) => message.id === last.id) ??
-          false);
-      // Back into the box, and only into one that holds nothing, as the box itself says:
-      // what was written since, the page may not have heard of yet.
-      if (!arrived && box.current?.value === "") {
-        writeBox(last.text);
       }
       // Its files come back whatever the box holds, before any attached since: left
       // out, each would hold a place of the plan's number for an hour. Where the server
@@ -845,6 +944,44 @@ export function Chat({
     });
   }
 
+  /** Ask the server to show the branch of `version`, a message by its id, and hand back the
+   * conversation as it says it then, for the page to show. Where it can't, the page says
+   * why, with what there is of the conversation where that message, or all of it, is gone,
+   * and `null` is handed back once that is drawn. Nothing where there is nothing to do with
+   * its answer, a refusal too: what the reader did since, a question sent or another try,
+   * comes first, or the conversation couldn't be read either, which `resync` says. */
+  const branchOf = useCallback(
+    async (version: string): Promise<Conversation | null | undefined> => {
+      const action = actions.current;
+      let conversation: Conversation;
+      try {
+        conversation = await showBranch(id, version);
+      } catch (error) {
+        if (action !== actions.current) {
+          return undefined;
+        }
+        // The conversation is gone, or the message is: what there is, is read, and said
+        // with the problem. What keeps it from being read is said by `resync`.
+        if (
+          error instanceof ApiProblem &&
+          error.status === 404 &&
+          (await resync({ stop: false })) === undefined
+        ) {
+          return undefined;
+        }
+        // Drawn at once, with what was read, so that a button that was pressed is asked for
+        // as it is now.
+        flushSync(() => {
+          setProblem(error);
+        });
+        return null;
+      }
+      // What the reader did since comes first: a question sent, or another try.
+      return action === actions.current ? conversation : undefined;
+    },
+    [id, resync],
+  );
+
   // A press on the control under a message that has versions (`Versions`), or on the way
   // back to a question's earlier answers (below): the server is asked to show the branch of
   // the version before or after, or of that answer, and the page shows what it answers,
@@ -852,10 +989,11 @@ export function Chat({
   // press meanwhile asks nothing.
   const showVersion = useCallback<ShowVersion>(
     (version, pressed) => {
-      if (asking.current) {
+      if (asking.current !== null) {
         return;
       }
-      asking.current = true;
+      const wait = { for: "version" as const };
+      asking.current = wait;
       const action = actions.current;
       // Whether the keyboard is still where the press left it, on the button, or on
       // nothing, as Safari leaves it at a click, and as the button's going does: somewhere
@@ -890,34 +1028,14 @@ export function Chat({
           refreshUsage();
           onActivity();
         }
-        let conversation: Conversation;
-        try {
-          conversation = await showBranch(id, version);
-        } catch (error) {
-          if (action !== actions.current) {
-            return;
-          }
-          // The conversation is gone, or the message is: what there is, is read, and said
-          // with the problem. What keeps it from being read is said by `resync`.
-          if (
-            error instanceof ApiProblem &&
-            error.status === 404 &&
-            (await resync({ stop: false })) === undefined
-          ) {
-            return;
-          }
-          // Drawn at once, with what was read, so that the button is asked for as it is
-          // now.
-          flushSync(() => {
-            setProblem(error);
-          });
+        const conversation = await branchOf(version);
+        if (conversation === undefined) {
+          return;
+        }
+        if (conversation === null) {
           if (keyboardIsOurs() && (!pressed.isConnected || pressed.disabled)) {
             box.current?.focus();
           }
-          return;
-        }
-        // What the reader did since comes first: a question sent, or another try.
-        if (action !== actions.current) {
           return;
         }
         // One task, before the browser paints: where what was pressed is, the version,
@@ -940,11 +1058,15 @@ export function Chat({
         }
       };
       void show().finally(() => {
-        asking.current = false;
+        // Unless a question that was sent meanwhile has taken the wait over (`sendAfter`):
+        // what waits then, or since, isn't this press's.
+        if (asking.current === wait) {
+          asking.current = null;
+        }
       });
     },
     [
-      id,
+      branchOf,
       resync,
       showStored,
       refreshUsage,
@@ -962,27 +1084,62 @@ export function Chat({
    * a step at a time while the reader is still, as a conversation's older messages do.
    * Shown at once up to the end instead, a conversation of 300 exchanges came back to
    * near its top, with 558 to 580 of its 600 messages held back, took one frame of 400
-   * to 417 ms, in Chromium. */
-  function toTheEnd() {
-    if (!endShown) {
-      const last = steps.length - 1;
-      flushSync(() => {
-        setDrawn((now) => withStep(now, last));
-        // The one place where `from` goes back down the conversation: the reader's
-        // decision, which an update decided before it, and applied after it, leaves be.
-        setFrom(last);
-        setTo(steps.length);
-      });
-    }
+   * to 417 ms, in Chromium.
+   *
+   * With `then`, the conversation's messages from now on, where some of them leave the
+   * page at its end: they do in the same draw, and the end is where what comes next will
+   * stand, after the last of `then`. That may be in an early step of a long conversation,
+   * as at the edit of an early question (`send`). */
+  function toTheEnd(then: ChatMessage[] = messages) {
+    // The step the end is in: the last one of those it came with, for what comes after
+    // all of those too.
+    const end = steps.findLastIndex((start) => start <= then.length);
+    // Whether that step is still held back below what is shown. `to` only ever goes down
+    // the conversation, so one that isn't, isn't in any state this is applied to.
+    const heldBack = end >= to;
+    flushSync(() => {
+      if (then !== messages) {
+        setMessages(then);
+      }
+      // The steps after it hold nothing now. They are shown as it is, so that what is
+      // shown reaches the end, and drawn, so that nothing is missing from it where a
+      // longer branch is shown again.
+      setDrawn((now) => withStepsFrom(now, end));
+      // The one place where `from` goes back down the conversation, to an end that was held
+      // back below: the reader's decision, which an update decided before it, and applied
+      // after it, leaves be. To an end that wasn't, it goes only up, where that is above
+      // what is shown: in this draw, where the hook that fills the window would get
+      // there too, a step and a draw at a time (`showAbove`).
+      setFrom((now) => (heldBack ? end : Math.min(now, end)));
+      setTo(steps.length);
+    });
     // What it asks for to fill the window is drawn in this same task too.
     flushSync(follow);
   }
 
-  function send() {
+  /** Send what the box holds, with its files: as the edit of the question that is being
+   * edited, or else after the conversation's last message, or, with `after`, after that
+   * answer, by its id. */
+  function send(after: string | null = null) {
     // What the box holds is what is sent, also where the page has heard of only a part
     // of it.
     const words = box.current?.value.trim() ?? "";
     if (words === "") {
+      return;
+    }
+    // The messages it follows, and the question whose place it takes: the one that is being
+    // edited, or one at the end that got no answer. Both follow the same message, and the
+    // server keeps the old one as an earlier version, which the control under the new one
+    // leads back to.
+    const { before, replaced } = placeOf(messages, {
+      edited: edit?.question,
+      after,
+    });
+    // A question at the end that was answered before, and was left there by a try that
+    // wrote nothing: the new one follows the newest of its answers, once the page has it.
+    const answered = open?.earlier.at(-1);
+    if (edit === null && replaced !== null && answered !== undefined) {
+      void sendAfter(answered);
       return;
     }
     const question = {
@@ -995,38 +1152,19 @@ export function Chat({
     sent.current = {
       id: question.id,
       text: words,
+      edited: edit?.question ?? null,
       files,
       gone: null,
       refused: false,
     };
     actions.current++;
-    // It goes after the conversation's last message.
-    toTheEnd();
+    // It goes after the last of the messages it follows, and those after that one leave the
+    // page.
+    toTheEnd(before);
     writeBox("");
     setProblem(null);
     setOpen(null);
     usage.dismiss(); // a warning was read, or not: the next one is the API's to send
-    // The new question follows the last message the server has. Two kinds of message
-    // at the end of the page are left out on the way there:
-    //
-    // - an answer of which nothing arrived. Its stream began, so the page holds it,
-    //   but the server stores no empty answer. The page learns that when it reads the
-    //   conversation again, and a question can be sent before then;
-    // - a question that got no answer. The new one takes its place: both follow the
-    //   same message, and the server keeps the old one as an earlier version, which the
-    //   control under the new one leads back to.
-    let before = messages;
-    const answer = before.at(-1);
-    if (answer?.role === "assistant" && !hasContent(answer)) {
-      before = before.slice(0, -1);
-    }
-    const replaced = before.at(-1)?.role === "user" ? before.at(-1) : undefined;
-    if (replaced !== undefined) {
-      before = before.slice(0, -1);
-    }
-    if (before !== messages) {
-      setMessages(before);
-    }
     // The documents it brings: its own files', and after them those of the question it
     // takes the place of that it doesn't name yet. The server answers a question from
     // the documents attached on its own branch alone, and the old question's stay on
@@ -1036,7 +1174,7 @@ export function Chat({
     // conversation is read again and the server's word replaces it.
     const documents = brought(
       files,
-      replaced === undefined ? [] : documentsOf(replaced),
+      replaced === null ? [] : documentsOf(replaced),
     );
     const body: TurnOptions = {
       ...options(),
@@ -1047,10 +1185,103 @@ export function Chat({
     // read of the conversation, which a turn that ends well doesn't bring (ADR 0091). A
     // question that takes no place is given none.
     const metadata =
-      replaced === undefined
+      replaced === null
         ? { documents }
         : { documents, versions: [...versionsOf(replaced), question.id] };
     void sendMessage({ ...question, metadata }, { body });
+  }
+
+  /** Send what the box holds after `answer`, an answer the page doesn't have, by its id:
+   * the server is asked to show it first, and the question is sent once the page has the
+   * branch that the server answers with, in one task. Until then nothing is taken from the
+   * box, nothing on the page changes, and another Send, or a press that shows a version,
+   * asks nothing. A press that shows a version and still waits for its answer gives way:
+   * the question was sent since, and what the reader did meanwhile wins (ADR 0091), so
+   * that answer changes nothing when it comes. Where the server can't show the answer,
+   * that is said (`branchOf`), and nothing is sent. */
+  async function sendAfter(answer: string) {
+    if (asking.current?.for === "question") {
+      return;
+    }
+    const wait = { for: "question" as const };
+    asking.current = wait;
+    actions.current++;
+    try {
+      const conversation = await branchOf(answer);
+      if (conversation === null || conversation === undefined) {
+        return;
+      }
+      flushSync(() => {
+        showStored(conversation);
+      });
+      // By the render that has just drawn it, whose messages are the server's: this one's
+      // end with the question still. Drawn at once too, as a press on Send is.
+      flushSync(() => {
+        latest.current?.sendOn(answer);
+      });
+    } finally {
+      if (asking.current === wait) {
+        asking.current = null;
+      }
+    }
+  }
+
+  /** Someone is writing a question, or is about to. The code that will draw its answer is
+   * asked for now, unless the page has asked already: ahead of any answer it asks only
+   * once the list of conversations is on the page, and a question can be written before
+   * that. Asked for only when the answer is on the page, the answer's words would wait for
+   * it there (ADR 0016, revisions of 2026-11-22). And its model is loaded at its server,
+   * unless it was asked for within the last minute: a question written in less than about
+   * four minutes finds it loaded (ADR 0026). */
+  function aboutToAsk() {
+    fetchRenderer();
+    warmUp(holder, model);
+  }
+
+  /** Write `text` into the box, and put the keyboard after its last character, with the
+   * end of a text longer than the box in view: a box that has the keyboard already isn't
+   * brought there by the browser. */
+  function goOnWith(text: string) {
+    writeBox(text);
+    const element = box.current;
+    if (element !== null) {
+      element.setSelectionRange(element.value.length, element.value.length);
+      element.focus();
+      element.scrollTop = element.scrollHeight;
+    }
+  }
+
+  /** A press on "Edit" under `question` (`EditQuestion`): its words are put into the box,
+   * where they are edited, and what the box held is kept, as it was before the first of
+   * several such presses. Under the question that is being edited, it ends the edit. */
+  function pressEdit(question: ChatMessage) {
+    if (edit?.question === question.id) {
+      endEdit();
+      return;
+    }
+    // Drawn before the keyboard goes on the box: the line that says so describes the box by
+    // then, for whoever is told of the box as the keyboard arrives there.
+    flushSync(() => {
+      setEdit({
+        question: question.id,
+        held: edit?.held ?? box.current?.value ?? "",
+      });
+    });
+    aboutToAsk();
+    goOnWith(textOf(question));
+  }
+
+  /** End the edit that is under way, and send nothing: the box holds again what it held
+   * when the edit began, or the words of a question that didn't arrive meanwhile where
+   * that was nothing (`Edit.held`), and is no longer described as an edit when the
+   * keyboard goes on it. */
+  function endEdit() {
+    if (edit !== null) {
+      flushSync(() => {
+        setEdit(null);
+      });
+      goOnWith(edit.held);
+    }
   }
 
   function retry() {
@@ -1202,6 +1433,35 @@ export function Chat({
         : unready !== null
           ? "The model can't answer right now."
           : null;
+  // Why a question can't be sent: after the reasons above, the files: one still coming, or
+  // one that will never be sent. They keep the question alone from being sent: "Try again"
+  // asks for another answer to a question already sent, which brings none.
+  const held = blocked ?? attaching.blocked;
+  useLayoutEffect(() => {
+    latest.current = {
+      // What the reader did while the server was asked holds it as it holds Send, a file
+      // attached that is still being read among it. And an edit begun meanwhile has put
+      // the words aside.
+      sendOn: (after) => {
+        if (!answering && held === null && edit === null) {
+          send(after);
+        }
+      },
+      pressEdit,
+    };
+  });
+  // The edit under way, for the buttons under the questions: another value only when an
+  // edit begins or ends, so that nothing else has them drawn again.
+  const edited = edit?.question ?? null;
+  const edits = useMemo<Editing>(
+    () => ({
+      question: edited,
+      press: (question) => {
+        latest.current?.pressEdit(question);
+      },
+    }),
+    [edited],
+  );
   // Whether another answer can be asked for: by the one button "Try again", in the notice
   // of how the turn ended, or under the answer where there is none.
   const again = turn !== null && canRetry(turn) && blocked === null;
@@ -1265,52 +1525,55 @@ export function Chat({
             )}
             {/* What a press on the controls under the messages does, or nothing while no
                 version can be shown: read by them alone (versions.tsx), so that no
-                message's words are drawn again when an answer begins or ends. */}
+                message's words are drawn again when an answer begins or ends. And the edit
+                under way, read by the buttons that begin one alone (edit.tsx). */}
             <ShowsVersion value={canShowVersion ? showVersion : null}>
-              {steps.map((start, step) => {
-                const its = messages.slice(
-                  start,
-                  steps[step + 1] ?? initial.length,
-                );
-                // Each step's messages have an element of their own, theirs for good:
-                // a message given another parent would be drawn anew. It lays them out
-                // as the log lays out its own, and has a box, whose place says how much
-                // was shown above the reader (`standing`). A step not drawn yet, or of
-                // which nothing is left, has none.
-                return drawn[step] !== true || its.length === 0 ? null : (
-                  <div
-                    key={start}
-                    hidden={step < from || step >= to}
-                    className="flex flex-col gap-6"
-                  >
-                    {its.map((message, index) => (
+              <Edits value={edits}>
+                {steps.map((start, step) => {
+                  const its = messages.slice(
+                    start,
+                    steps[step + 1] ?? initial.length,
+                  );
+                  // Each step's messages have an element of their own, theirs for good:
+                  // a message given another parent would be drawn anew. It lays them out
+                  // as the log lays out its own, and has a box, whose place says how much
+                  // was shown above the reader (`standing`). A step not drawn yet, or of
+                  // which nothing is left, has none.
+                  return drawn[step] !== true || its.length === 0 ? null : (
+                    <div
+                      key={start}
+                      hidden={step < from || step >= to}
+                      className="flex flex-col gap-6"
+                    >
+                      {its.map((message, index) => (
+                        <Message
+                          key={message.id}
+                          message={message}
+                          writing={
+                            answering && start + index === messages.length - 1
+                          }
+                        />
+                      ))}
+                    </div>
+                  );
+                })}
+                {/* What came after the messages the conversation came with is drawn after
+                    the last of them, once that is shown: an answer that arrives meanwhile
+                    is read along with, and waits for the steps to reach it. */}
+                {endShown &&
+                  messages
+                    .slice(initial.length)
+                    .map((message, index) => (
                       <Message
                         key={message.id}
                         message={message}
                         writing={
-                          answering && start + index === messages.length - 1
+                          answering &&
+                          initial.length + index === messages.length - 1
                         }
                       />
                     ))}
-                  </div>
-                );
-              })}
-              {/* What came after the messages the conversation came with is drawn after
-                  the last of them, once that is shown: an answer that arrives meanwhile
-                  is read along with, and waits for the steps to reach it. */}
-              {endShown &&
-                messages
-                  .slice(initial.length)
-                  .map((message, index) => (
-                    <Message
-                      key={message.id}
-                      message={message}
-                      writing={
-                        answering &&
-                        initial.length + index === messages.length - 1
-                      }
-                    />
-                  ))}
+              </Edits>
             </ShowsVersion>
             {/* What is said of the conversation's last message stands under it: not
                 under what is shown while that message is held back below. */}
@@ -1378,7 +1641,9 @@ export function Chat({
         <button
           type="button"
           hidden={!away}
-          onClick={toTheEnd}
+          onClick={() => {
+            toTheEnd();
+          }}
           aria-label="Go to the newest message"
           title="Go to the newest message"
           className="absolute bottom-3 left-1/2 flex size-9 -translate-x-1/2 items-center justify-center rounded-full border border-border bg-background text-lg shadow-md hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
@@ -1486,17 +1751,7 @@ export function Chat({
             box={box}
             written={written}
             onText={(text) => {
-              // Someone is writing a question, so the code that will draw its answer is
-              // asked for now, unless the page has asked already: ahead of any answer it
-              // asks only once the list of conversations is on the page, and a question
-              // can be written before that. Asked for only when the answer is on the
-              // page, the answer's words would wait for it there (ADR 0016, revisions of
-              // 2026-11-22).
-              fetchRenderer();
-              // And its model is loaded at its server, unless it was asked for within
-              // the last minute: a question written in less than about four minutes
-              // finds it loaded (ADR 0026).
-              warmUp(holder, model);
+              aboutToAsk();
               setWritten(text.trim() !== "");
             }}
             onSend={send}
@@ -1516,11 +1771,10 @@ export function Chat({
                 setHalting(false);
               });
             }}
+            editing={edit !== null}
+            onCancel={endEdit}
             answering={answering}
-            // After the reasons above, the files: one still coming, or one that will
-            // never be sent. They keep the question alone from being sent: "Try again"
-            // asks for another answer to a question already sent, which brings none.
-            blocked={blocked ?? attaching.blocked}
+            blocked={held}
             thinking={
               model?.thinking === true
                 ? { on: thinking, set: setThinking }

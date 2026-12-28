@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useId, useRef } from "react";
 import type {
   KeyboardEvent,
   ReactElement,
@@ -13,13 +13,16 @@ import { isInputMethods } from "@/lib/keyboard";
 import { AttachedFiles } from "./attached";
 
 /** Where a question is written and sent, or the running answer stopped, and the files
- * it brings are attached. */
+ * it brings are attached. And where a question on the page is edited: the box says so
+ * then, with a way to cancel (ADR 0093). */
 export function Composer({
   box,
   written,
   onText,
   onSend,
   onStop,
+  editing,
+  onCancel,
   answering,
   blocked,
   thinking,
@@ -36,6 +39,11 @@ export function Composer({
   onText: (text: string) => void;
   onSend: () => void;
   onStop: () => void;
+  /** Whether what the box holds is an edit of a question on the page, which it takes the
+   * place of when it is sent. */
+  editing: boolean;
+  /** Ends that edit, and nothing is sent: "Cancel", and Escape in the box. */
+  onCancel: () => void;
   /** Whether an answer is being written: then the button stops it. */
   answering: boolean;
   /** Why nothing can be sent right now, if so. Writing stays possible. */
@@ -53,6 +61,8 @@ export function Composer({
   // The browser's own file chooser, which "Attach files" opens: it has no place on the
   // page, and the keyboard never goes there.
   const chooser = useRef<HTMLInputElement>(null);
+  // The words that say that a question is being edited, which then describe the box.
+  const edited = useId();
 
   // Beside the picker the switch keeps to one line, and says less in little room:
   // "Think" alone, until the room the picker leaves it in the row holds all of its
@@ -98,13 +108,18 @@ export function Composer({
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
     // Enter sends; Shift+Enter starts a new line. While an input method is composing
     // a character (Japanese, Chinese, Korean), Enter belongs to it, the one that ends
-    // the composition too.
-    if (
-      event.key === "Enter" &&
-      !event.shiftKey &&
-      !isInputMethods(event.nativeEvent)
-    ) {
+    // the composition too. So does Escape, which otherwise ends the edit of a question,
+    // and does nothing where none is being edited.
+    if (isInputMethods(event.nativeEvent)) {
+      return;
+    }
+    if (event.key === "Enter" && !event.shiftKey) {
       submit(event);
+    } else if (event.key === "Escape" && editing) {
+      // The edit, and nothing else: the list of conversations that lies over a narrow
+      // window's chat, which Escape puts away (`ChatApp`), stays.
+      event.stopPropagation();
+      onCancel();
     }
   }
 
@@ -113,6 +128,26 @@ export function Composer({
       onSubmit={submit}
       className="rounded-2xl border border-input bg-card p-2 shadow-sm focus-within:border-ring"
     >
+      {/* That the box holds an edit of a question on the page, and the way out of it. In
+          the form from its first render, and `hidden` while no question is being edited,
+          as the files' list is while there is none. Its words fold where the window is
+          narrow, and the button beside them stays whole. */}
+      <div
+        hidden={!editing}
+        className="flex items-center gap-3 px-2 pt-1 pb-2 text-sm text-muted-foreground"
+      >
+        <p id={edited} className="min-w-0 flex-1">
+          Editing your question. The earlier one is kept, with what followed it.
+        </p>
+        <button
+          type="button"
+          aria-label="Cancel the edit"
+          onClick={onCancel}
+          className="shrink-0 rounded-md px-2 py-1 text-xs font-medium hover:bg-current/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+        >
+          Cancel
+        </button>
+      </div>
       {/* What a screen reader is told of the files, once each: one that became ready,
           or can't be sent. In the form from its first render, so that what comes into
           it is said; the rows themselves are said only when they are read. */}
@@ -131,15 +166,16 @@ export function Composer({
       <textarea
         ref={box}
         aria-label="Message"
+        aria-describedby={editing ? edited : undefined}
         placeholder="Ask anything"
         rows={2}
         // Its text is the browser's own: no `value` and no `defaultValue`, so that no
         // draw of the page writes it. A commit that came between the text's arrival in
         // the box and the page's hearing of it wrote the page's older text over it, and
         // React then had no change to report: the question was gone. The page hears of
-        // each change, reads the box when a question is sent, and writes it by hand in
-        // two places (`Chat`; ADR 0015, revision "the box's text is the browser's own,
-        // and no draw writes it").
+        // each change, reads the box when a question is sent, and writes it by hand,
+        // through one function (`writeBox` in `Chat`; ADR 0015, revision "the box's text
+        // is the browser's own, and no draw writes it").
         onChange={(event) => {
           onText(event.target.value);
         }}

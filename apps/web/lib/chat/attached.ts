@@ -223,13 +223,14 @@ export function idsOf(rows: readonly Attached[]): string[] {
 }
 
 /** The documents a question brings, in order: those of its own rows, in the rows' order,
- * then those of the question it takes the place of, `replaced`, which got no answer,
- * that it doesn't name yet, in their order, until there are `ATTACHED_AT_MOST`. The API
- * answers a question from the documents attached on its own branch alone, and the new
- * question begins a branch beside the one it takes the place of: named again, the
- * earlier question's documents go on with it (ADR 0062). Past `ATTACHED_AT_MOST`, the
- * last of those are left out. A question that follows an answer, or begins a
- * conversation, takes no question's place, and brings its own files' alone. */
+ * then those of the question it takes the place of, `replaced`, which got no answer or
+ * was edited, that it doesn't name yet, in their order, until there are
+ * `ATTACHED_AT_MOST`. The API answers a question from the documents attached on its own
+ * branch alone, and the new question begins a branch beside the one it takes the place
+ * of: named again, the earlier question's documents go on with it (ADR 0062, ADR 0093).
+ * Past `ATTACHED_AT_MOST`, the last of those are left out. A question that follows an
+ * answer, or begins a conversation, takes no question's place, and brings its own files'
+ * alone. */
 export function brought(
   rows: readonly Attached[],
   replaced: readonly UploadedDocument[] = [],

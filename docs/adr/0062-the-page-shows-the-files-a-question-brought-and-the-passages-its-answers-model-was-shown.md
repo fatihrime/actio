@@ -197,3 +197,7 @@ The supervisor's, 2026-12-12, on the development machine, a MacBook Pro M1 Pro, 
 ### 2026-12-28: a question that takes another's place holds its versions too
 
 A question made on the page "holds the documents it brings alone", and the page makes up nothing of a message's `versions`, no longer hold: since [ADR 0091](0091-the-page-goes-between-the-versions-of-a-question-and-of-an-answer.md) a question sent in the place of one that got no answer is given, beside its documents, that one's versions and itself, until the next read of the conversation replaces them with the server's.
+
+### 2026-12-28: whose place a question takes
+
+"The question whose place it takes is the last message, a question, once an answer of which nothing arrived is left out" no longer says all of it. Since [ADR 0093](0093-an-answered-question-is-edited-in-the-box.md) a question on the page can be edited, wherever it stands and whether or not it was answered: the new one takes its place, and names its documents again after its own files', by the same function (`brought`). And a last question that has answers already, left at the conversation's end by a try that wrote nothing, no longer gives its place to the next question, which follows the newest of those answers and names its own files' documents alone. Which it is, `placeOf` in `apps/web/lib/chat/sending.ts` says. "Nothing in the box says beforehand that they come along, and none can be taken off there" holds for an edited question's documents too.

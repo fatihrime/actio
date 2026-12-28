@@ -105,3 +105,9 @@ On 2026-12-28, on the stack of `make e2e`, whose model is the fake one, in Playw
 - **a window 390 px wide** held the notice's two buttons side by side under its words, and the page didn't scroll sideways.
 
 **The end-to-end tests** hold the two flows in Chromium (`e2e/versions.spec.ts`); Firefox and WebKit were looked at by hand, as above.
+
+## Revisions
+
+### 2026-12-28: a question sent after a try that wrote nothing follows the earlier answer
+
+"A question sent while a try's question stands at the end takes that question's place", under "What it leaves", no longer holds where the page has read that the question has answers. Since [ADR 0093](0093-an-answered-question-is-edited-in-the-box.md) such a question follows the newest of them: the page asks the server to show that answer first, by the request that "Earlier answer" makes, and sends the question after it. Its model is shown the question and the answer the reader had read. Where the page hasn't read which answers the question has, as after a try that completed with no words, or where the read after a try couldn't be made, the new question takes its place as before. And the third of the three steps is that record: a question on the page is edited in the box.

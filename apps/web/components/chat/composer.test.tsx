@@ -1,10 +1,11 @@
 // The box a question is written in, driven as a person would and as the browser does.
 // Its text is the browser's own: the page hears of typing, reads the box when a question
-// is sent, and writes it in two places alone, emptied at a send and a question that
-// didn't arrive put back, and only into a box that holds nothing (ADR 0015, revision "the
-// box's text is the browser's own, and no draw writes it"). A draw of the page never
-// writes it: a commit between the text's arrival in the box and the page's hearing of it
-// wrote the page's older, empty text over it, and the question was gone.
+// is sent, and writes it in four places alone, emptied at a send, a question that didn't
+// arrive put back, and only into a box that holds nothing, and at the beginning and the
+// cancelling of an edit, whose tests are edit.test.tsx's (ADR 0015, revision "the box's
+// text is the browser's own, and no draw writes it"). A draw of the page never writes it:
+// a commit between the text's arrival in the box and the page's hearing of it wrote the
+// page's older, empty text over it, and the question was gone.
 //
 // Against the fake API (tests/fake-api.ts). Two helpers stand for what the browser does
 // apart from a person's keys: the text's arrival in the box, which tells nobody yet, and

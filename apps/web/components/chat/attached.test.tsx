@@ -4,7 +4,7 @@
 // question, and deleted by the page when they won't be. What each row says, as plain
 // values, is lib/chat/attached.test.ts's. Then, once the question is sent, its files
 // under it, and the documents a question names again in the place of one that got no
-// answer (ADR 0062).
+// answer (ADR 0062), and of one that it edits (ADR 0093).
 //
 // No test here can read a file's bytes from a request: a `File` of the simulated page
 // reaches Node's `Request` as the 13 bytes "[object File]", its headers as they were
@@ -25,6 +25,7 @@ import { GIVEN_UP_AFTER_MS } from "@/lib/chat/turns";
 import { SECOND } from "@/tests/clock";
 import {
   amongVersions,
+  answeredBefore,
   conversation,
   documentList,
   fakeApi,
@@ -1359,7 +1360,7 @@ describe("the files under a question", () => {
     expect(screen.getAllByRole("list", { name: FILES })).toHaveLength(1);
   });
 
-  it("are no list where the question brought none: its next sibling is its answer, as before", async () => {
+  it("are no list where the question brought none: between it and its answer stands the button that edits it alone", async () => {
     fakeApi().on(
       CONVERSATION,
       () =>
@@ -1371,9 +1372,13 @@ describe("the files under a question", () => {
 
     const answered = await screen.findByRole("article", { name: "Actio" });
 
-    expect(
-      screen.getByRole("article", { name: "You" }).nextElementSibling,
-    ).toBe(answered);
+    const after = screen.getByRole("article", {
+      name: "You",
+    }).nextElementSibling;
+    expect([...(after?.children ?? [])]).toEqual([
+      screen.getByRole("button", { name: "Edit this question" }),
+    ]);
+    expect(after?.nextElementSibling).toBe(answered);
     expect(screen.queryByRole("list", { name: FILES })).not.toBeInTheDocument();
   });
 
@@ -1594,6 +1599,193 @@ describe("a question that takes the place of one that got no answer", () => {
     answering.release();
 
     await screen.findByText("Echo: Why is the sky blue?");
+  });
+});
+
+/** Begin the edit of the page's first question, and have `text` in the box in the place of
+ * its words. */
+async function rewordTheFirst(user: UserEvent, text: string): Promise<void> {
+  const [first] = await screen.findAllByRole("button", {
+    name: "Edit this question",
+  });
+  await user.click(first ?? document.body);
+  await user.clear(box());
+  await user.type(box(), text);
+}
+
+// An answered question that is edited gives its place to the new one, as one that got no
+// answer does, and its documents with it (ADR 0093).
+describe("the edit of a question that was answered", () => {
+  it("names its own files' documents first, then those of the edited question, which stand under it at once", async () => {
+    const answering = later(() => streamed("answer.sse"));
+    const { api, user } = await bothReady(
+      answering.answer,
+      () => json(200, withDocuments()),
+      `/c/${RECORDED.conversation}`,
+    );
+
+    await rewordTheFirst(user, "How often is the chain oiled?");
+    // The box's own files stay its rows, and the question's are none.
+    expect(rows()).toEqual([
+      ["a.md", "Ready"],
+      ["b.md", "Ready"],
+    ]);
+    await user.click(send());
+
+    await waitFor(() => {
+      expect(api.to(TURNS)).toHaveLength(1);
+    });
+    expect(api.to(TURNS)[0]?.body).toEqual({
+      message: {
+        id: expect.any(String) as unknown,
+        parts: [{ type: "text", text: "How often is the chain oiled?" }],
+        documents: [A, B, RECORDED.manual, RECORDED.notes],
+      },
+      parent_id: null,
+      thinking: false,
+    });
+    // Before the server has answered.
+    const asked = screen.getByRole("article", { name: "You" });
+    expect(asked).toHaveTextContent("How often is the chain oiled?");
+    const files = screen.getByRole("list", { name: FILES });
+    expect(asked.nextElementSibling).toBe(files);
+    expect(filesIn(files)).toEqual([
+      "a.md",
+      "b.md",
+      "Tern 3 manual.pdf",
+      "notes.md",
+    ]);
+    expect(rows()).toEqual([]);
+
+    answering.release();
+
+    await screen.findByText("Echo: Why is the sky blue?");
+  });
+
+  it("refused comes back as the edit it was, with its own files alone, and is sent as one again", async () => {
+    const { api, user } = await bothReady(
+      () => problem(429, TOO_MANY, { retry_after: 40 }),
+      () => json(200, withDocuments()),
+      `/c/${RECORDED.conversation}`,
+    );
+    // Given back, they are the page's again, to delete when the conversation goes.
+    api.on(DELETE, () => nothing());
+    await rewordTheFirst(user, "How often is the chain oiled?");
+
+    await user.click(send());
+
+    await waitFor(() => {
+      expect(rows()).toEqual([
+        ["a.md", "Ready"],
+        ["b.md", "Ready"],
+      ]);
+    });
+    expect(box()).toHaveValue("How often is the chain oiled?");
+    expect(screen.getByRole("button", { name: "Cancel the edit" })).toBe(
+      within(form()).getByText("Cancel"),
+    );
+    // The edited question is as it was, with its own two.
+    expect(
+      screen.getByRole("article", { name: "You" }).nextElementSibling,
+    ).toBe(screen.getByRole("list", { name: FILES }));
+    expect(filesIn(screen.getByRole("list", { name: FILES }))).toEqual([
+      "Tern 3 manual.pdf",
+      "notes.md",
+    ]);
+
+    await user.click(send());
+
+    await waitFor(() => {
+      expect(api.to(TURNS)).toHaveLength(2);
+    });
+    expect(namedIn(api, 1)).toEqual([A, B, RECORDED.manual, RECORDED.notes]);
+  });
+});
+
+// A question sent where the conversation ends with one that was answered before follows the
+// newest of its answers, which the server is asked to show first (ADR 0093).
+describe("a question that follows an answer the server is asked to show first", () => {
+  const BRANCH = "PUT /api/conversations/*/branch";
+
+  /** The recorded question left at the conversation's end by a try that was stopped, with
+   * the answer it had. */
+  const leftOpen = () =>
+    answeredBefore(
+      leftUnanswered(turn({ status: "stopped", finish_reason: null })),
+      [RECORDED.answer],
+    );
+
+  it("names its own files alone, which stay in the box until that answer is shown", async () => {
+    const showing = later(() => json(200, withDocuments()));
+    const answering = later(() =>
+      streamed("answer.sse", "01900000-0000-7000-8000-000000000004"),
+    );
+    const { api, user } = await bothReady(
+      answering.answer,
+      () => json(200, leftOpen()),
+      `/c/${RECORDED.conversation}`,
+    );
+    api.on(BRANCH, showing.answer);
+
+    await ask(user, "And the saddle?");
+
+    await waitFor(() => {
+      expect(api.to(BRANCH)).toHaveLength(1);
+    });
+    await settled();
+    expect(rows()).toEqual([
+      ["a.md", "Ready"],
+      ["b.md", "Ready"],
+    ]);
+
+    showing.release();
+
+    await waitFor(() => {
+      expect(api.to(TURNS)).toHaveLength(1);
+    });
+    expect(namedIn(api)).toEqual([A, B]);
+    expect(rows()).toEqual([]);
+    // Each question has its own under it.
+    expect(
+      screen.getAllByRole("list", { name: FILES }).map((list) => filesIn(list)),
+    ).toEqual([
+      ["Tern 3 manual.pdf", "notes.md"],
+      ["a.md", "b.md"],
+    ]);
+
+    answering.release();
+
+    await screen.findByText("Echo: Why is the sky blue?");
+  });
+
+  it("isn't sent where a file was attached meanwhile that is still being uploaded, and the box keeps both", async () => {
+    timersMovedByTheTest();
+    const showing = later(() => json(200, withDocuments()));
+    const upload = later(() => json(201, uploaded(A, "a.md")));
+    const api = fakeApi()
+      .on(CONVERSATION, () => json(200, leftOpen()))
+      .on(BRANCH, showing.answer)
+      .on(UPLOAD, upload.answer)
+      // As the page leaves, once the test is over.
+      .on(DELETE, () => nothing());
+    const user = open(`/c/${RECORDED.conversation}`);
+    await screen.findByRole("list", { name: FILES });
+    await ask(user, "And the saddle?");
+    await attach(user, file("a.md"));
+    expect(rows()).toEqual([["a.md", "Uploading…"]]);
+
+    showing.release();
+
+    // The answer is shown, by which the question would have been sent. No turn is set up:
+    // one asked for would fail the test.
+    expect(
+      await screen.findByRole("article", { name: "Actio" }),
+    ).toBeInTheDocument();
+    await settled();
+    expect(api.to(TURNS)).toHaveLength(0);
+    expect(rows()).toEqual([["a.md", "Uploading…"]]);
+    expect(box()).toHaveValue("And the saddle?");
+    expect(send()).toBeDisabled();
   });
 });
 

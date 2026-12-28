@@ -1,14 +1,17 @@
 // The versions of a message, and the way between them (ADR 0091), through the whole
 // stack, in the ways the page makes them: a question that takes the place of one that got
-// no answer, and "Try again" under an answer, one that was stopped with words kept and a
-// good one (ADR 0092). What only the stack or a real browser shows: that the server keeps
-// which version is shown, also over a reload; that an answer just written says its versions
-// by its own stream's word; that a question left at the end by a try that wrote nothing
-// says the answer it has, as the server knows it, and leads back to it; and that what was
-// pressed stays where it was in the window, at every frame, though the message above it
-// became longer or shorter. The cases of a press, of its failures and of when none can be
-// made are components/chat/versions.test.tsx's and components/chat/try-again.test.tsx's,
-// and the rules of the place, with sizes made up, components/chat/follow.test.tsx's.
+// no answer, "Try again" under an answer, one that was stopped with words kept and a good
+// one (ADR 0092), and an answered question edited in the box (ADR 0093). What only the
+// stack or a real browser shows: that the server keeps which version is shown, also over a
+// reload; that an answer just written says its versions by its own stream's word; that a
+// question left at the end by a try that wrote nothing says the answer it has, as the
+// server knows it, and leads back to it, and that a question sent there follows that
+// answer; that what followed an edited question is kept with it; and that what was pressed
+// stays where it was in the window, at every frame, though the message above it became
+// longer or shorter. The cases of a press, of its failures and of when none can be made are
+// components/chat/versions.test.tsx's, components/chat/try-again.test.tsx's and
+// components/chat/edit.test.tsx's, and the rules of the place, with sizes made up,
+// components/chat/follow.test.tsx's.
 import type { Locator, Page } from "@playwright/test";
 
 import { expect, test } from "./chat";
@@ -270,6 +273,139 @@ test("another answer stopped before its first word leaves the question at the en
   await expect(tryAgain(page)).toHaveCount(1);
 });
 
+/** The button under the page's question `at`, from the top, that puts its words into the
+ * box. */
+function edit(page: Page, at = 0): Locator {
+  return page.getByRole("button", { name: "Edit this question" }).nth(at);
+}
+
+/** What the box says while a question is being edited. */
+function editing(page: Page): Locator {
+  return page.getByText(
+    "Editing your question. The earlier one is kept, with what followed it.",
+  );
+}
+
+test("an answered question edited in the box is the second of two, answered anew, the earlier exchange a press away, and the server keeps which is shown", async ({
+  chat,
+  page,
+}) => {
+  await chat.open();
+  const first = "Which tyre fits the Tern";
+  await chat.ask(first);
+  await expect(chat.answers).toHaveText(`Echo: ${first}`);
+  await chat.answered();
+  await expect(ofTheQuestion(page)).toHaveCount(0);
+  await expect(editing(page)).toBeHidden();
+  await chat.box.fill("And the rims?");
+
+  // Begun, and given up: the box has its draft back.
+  await edit(page).click();
+  await expect(chat.box).toHaveValue(first);
+  await expect(editing(page)).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(chat.box).toHaveValue("And the rims?");
+  await expect(editing(page)).toBeHidden();
+
+  // The keyboard is in the box, after the question's last word: what is typed goes on.
+  await edit(page).click();
+  await page.keyboard.type(" 3?");
+  await page.keyboard.press("Enter");
+
+  const second = "Which tyre fits the Tern 3?";
+  await expect(chat.questions).toHaveText([second]);
+  await expect(ofTheQuestion(page)).toContainText("2 of 2");
+  await expect(chat.answers).toHaveText(`Echo: ${second}`);
+  await chat.answered();
+  await expect(chat.box).toHaveValue("");
+  await expect(editing(page)).toBeHidden();
+
+  await previous(ofTheQuestion(page)).click();
+
+  await expect(chat.questions).toHaveText([first]);
+  await expect(chat.answers).toHaveText(`Echo: ${first}`);
+  await expect(ofTheQuestion(page)).toContainText("1 of 2");
+  await expect(chat.box).toHaveValue("");
+
+  // The server has both, and shows the one shown last.
+  await page.reload();
+  await expect(chat.questions).toHaveText([first]);
+  await expect(chat.answers).toHaveText(`Echo: ${first}`);
+  await expect(ofTheQuestion(page)).toContainText("1 of 2");
+  await next(ofTheQuestion(page)).click();
+  await expect(chat.questions).toHaveText([second]);
+  await expect(chat.answers).toHaveText(`Echo: ${second}`);
+});
+
+test("an earlier question edited takes what followed it off the page, which comes back by the control under it", async ({
+  chat,
+  page,
+}) => {
+  await chat.open();
+  const asked = ["Which tyre?", "And which tube?", "How tight is the clamp?"];
+  const echoes = asked.map((question) => `Echo: ${question}`);
+  for (const [at, question] of asked.entries()) {
+    await chat.ask(question);
+    await expect(chat.answers).toHaveText(echoes.slice(0, at + 1));
+    await chat.answered();
+  }
+
+  await edit(page, 1).click();
+  await expect(chat.box).toHaveValue("And which tube?");
+  const other = "And which valve?";
+  await chat.ask(other);
+
+  // It follows the first answer, and nothing of what came after the old one is left.
+  await expect(chat.questions).toHaveText(["Which tyre?", other]);
+  await expect(chat.answers).toHaveText([
+    "Echo: Which tyre?",
+    `Echo: ${other}`,
+  ]);
+  await expect(ofTheQuestion(page)).toContainText("2 of 2");
+  await chat.answered();
+
+  await previous(ofTheQuestion(page)).click();
+
+  await expect(chat.questions).toHaveText(asked);
+  await expect(chat.answers).toHaveText(echoes);
+  await expect(ofTheQuestion(page)).toContainText("1 of 2");
+  await expect(next(ofTheQuestion(page))).toBeFocused();
+});
+
+test("a question sent after a try that was stopped before its first word follows the answer from before it, also after a reload", async ({
+  chat,
+  page,
+}) => {
+  await chat.open();
+  // As above: the stop reaches the second turn before the model writes a word.
+  const question = "Which tyre fits?";
+  await chat.ask(`[[only: fake-chat]] [[delay: 5]] ${question}`);
+  await expect(chat.answers).toHaveText(`Echo: ${question}`, {
+    timeout: 20_000,
+  });
+  await chat.answered();
+  await tryAgain(page).click();
+  await chat.stop.click();
+  await expect(stopped(page)).toBeVisible();
+  await expect(chat.answers).toHaveCount(0);
+
+  const then = "And which tube?";
+  await chat.ask(then);
+
+  await expect(chat.answers).toHaveText([`Echo: ${question}`, `Echo: ${then}`]);
+  await expect(chat.questions).toHaveCount(2);
+  await expect(chat.questions.last()).toHaveText(then);
+  await expect(stopped(page)).toBeHidden();
+  await chat.answered();
+  // It took no question's place.
+  await expect(ofTheQuestion(page)).toHaveCount(0);
+
+  await page.reload();
+  await expect(chat.answers).toHaveText([`Echo: ${question}`, `Echo: ${then}`]);
+  await expect(chat.questions.last()).toHaveText(then);
+  await expect(ofTheQuestion(page)).toHaveCount(0);
+});
+
 /** Lines enough to fill the window, in a question and in the answer that echoes it. */
 const FILLER = Array.from(
   { length: 40 },
@@ -289,8 +425,7 @@ const WORDINGS = [
 /** Make a conversation whose second question was asked in each of `WORDINGS`, with more
  * than a window of messages before it, and after each of them, and hand back its id. The
  * last wording's branch is the one shown. It is made through the API, from the page's own
- * session, with what the page posts for a question (lib/chat/turns.ts): the page has no
- * way yet to ask an answered question in other words. */
+ * session, with what the page posts for a question (lib/chat/turns.ts). */
 async function askedInThreeWordings(chat: Chat): Promise<string> {
   await chat.open();
   await expect(chat.box).toBeVisible(); // the page has its session

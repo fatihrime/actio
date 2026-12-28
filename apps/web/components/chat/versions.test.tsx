@@ -166,12 +166,9 @@ describe("a message that has versions", () => {
     expect(took.nextElementSibling).toBe(its);
     // The question has one version, and says nothing of it.
     expect(groups()).toEqual([its]);
-    expect(
-      screen.getByRole("article", { name: "You" }).nextElementSibling,
-    ).toBe(answered);
   });
 
-  it("says it under a question after the files it brought", async () => {
+  it("says it under a question after the files it brought, last in one line with the button that edits it", async () => {
     const asked = amongVersions(
       question("q2", "How often do I oil the chain?"),
       ["q1", "q2"],
@@ -194,7 +191,10 @@ describe("a message that has versions", () => {
     });
     const article = screen.getByRole("article", { name: "You" });
     expect(article.nextElementSibling).toBe(files);
-    expect(files.nextElementSibling).toBe(its);
+    expect([...(files.nextElementSibling?.children ?? [])]).toEqual([
+      screen.getByRole("button", { name: "Edit this question" }),
+      its,
+    ]);
     expect(article.textContent).toBe("How often do I oil the chain?");
     expect(groups()).toEqual([its]);
   });

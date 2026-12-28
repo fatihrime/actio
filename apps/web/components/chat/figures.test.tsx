@@ -119,11 +119,13 @@ describe("what an answer took", () => {
     // The log says what is added to it, and this is no news: a screen reader finds it
     // after the answer, and isn't told of it when it appears.
     expect(took).toHaveAttribute("aria-live", "off");
-    // A question says nothing of the sort: one line, for the one answer.
+    // A question says nothing of the sort: one line, for the one answer, and after the
+    // question's own, with the button that edits it, comes the answer.
     expect(screen.getAllByRole("list", { name: LINE })).toHaveLength(1);
     expect(
-      screen.getByRole("article", { name: "You" }).nextElementSibling,
-    ).not.toBe(took);
+      screen.getByRole("article", { name: "You" }).nextElementSibling
+        ?.nextElementSibling,
+    ).toBe(shown);
   });
 
   it("is not said while the answer arrives, nor once its last chunk is in before the stream has ended", async () => {

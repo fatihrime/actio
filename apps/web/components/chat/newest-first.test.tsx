@@ -1665,6 +1665,218 @@ describe("a long stored conversation its reader left away from its end", () => {
     expect(screen.queryByText(SUSPENDED)).not.toBeInTheDocument();
   });
 
+  // The end of an edit is where the edited question stood (ADR 0093), which may be in an
+  // early step: what is shown has to reach it, and nothing of what followed it may be left.
+  describe.each([
+    { how: "", strict: false },
+    { how: ", under React's StrictMode", strict: true },
+  ])("shows the edit of an early question at once$how", ({ strict }) => {
+    /** Open the conversation of `count` exchanges at its reader's place, the step that
+     * holds the answer `waits` kept from landing, and with it every step after it, so that
+     * its messages from `from` up to `to` are shown. Then edit its message `at`, a question
+     * among them, until the box holds other words. */
+    async function editing(
+      at: number,
+      waits: string,
+      to: number,
+      { count = 40, from = FIRST } = {},
+    ) {
+      const { resized } = layOut();
+      const messages = exchanges(count);
+      const api = fakeApi().on(TURNS, () => streamed("answer.sse"));
+      const { user } = await openAndGoToThePlace(api, messages, {
+        strict,
+        afterwards: [stored(messages)],
+      });
+      await leave(user);
+      const arrive = holdDrawing(waits);
+      window.history.back();
+      await waitFor(() => {
+        expect(onThePage()).toEqual(textsOf(messages.slice(from, to)));
+      });
+      await thePageListens();
+      const words = textsOf(messages)[at];
+      const which = screen
+        .getAllByRole("article", { name: "You" })
+        .findIndex((asked) => asked.textContent === words);
+      const edit = screen.getAllByRole("button", {
+        name: "Edit this question",
+      })[which];
+      if (edit === undefined) {
+        throw new Error(`no question on the page says "${String(words)}"`);
+      }
+      await user.click(edit);
+      const box = screen.getByLabelText("Message");
+      expect(box).toHaveValue(words);
+      await user.clear(box);
+      await user.type(box, ASKED);
+      return { api, arrive, at, messages, resized, user };
+    }
+
+    /** Send the edit, and require that the page shows the new question, with the messages
+     * from `from` on that it follows, in the task of the press, and nothing else of the
+     * conversation at any change after it but what comes in above. */
+    async function sent(
+      {
+        api,
+        arrive,
+        at,
+        messages,
+        resized,
+        user,
+      }: Awaited<ReturnType<typeof editing>>,
+      from: number,
+    ) {
+      const runs = watch(shownIds);
+
+      // As the browser sends it, and not inside `act`, which would work through every
+      // render and effect it brings before handing back: the page has drawn it once the
+      // promises of its own task are done with, and no other task has come between.
+      screen.getByRole("button", { name: "Send" }).click();
+      await Promise.resolve();
+
+      expect(onThePage()).toEqual([
+        ...textsOf(messages.slice(from, at)),
+        ASKED,
+      ]);
+      expect(screen.getByText("Waiting for the model…")).toBeVisible();
+
+      expect(await screen.findByText(ECHO)).toBeInTheDocument();
+      await screen.findByRole("button", { name: "Send" });
+      expect(posted(api).parent_id).toBe(messages[at - 1]?.id);
+      const asked = posted(api).message?.id ?? "";
+      const inOrder = [
+        ...messages.slice(0, at).map(({ id }) => id),
+        asked,
+        RECORDED.answer,
+      ];
+      const since = runs.filter((ids) => ids.includes(asked));
+      expect(since).not.toEqual([]);
+      expect(since.filter((ids) => !isARunOf(ids, inOrder))).toEqual([]);
+      // The end is followed.
+      resized();
+      expect(belowTheReader()).toBe(0);
+
+      // And the rest comes in above, as ever.
+      arrive();
+      // A render of the page, at which React tries again the drawing that waited.
+      await user.type(screen.getByLabelText("Message"), "And");
+      await waitFor(() => {
+        expect(onThePage()).toEqual([
+          ...textsOf(messages.slice(0, at)),
+          ASKED,
+          ECHO,
+        ]);
+      });
+      expect(log()).not.toHaveAttribute("aria-live");
+    }
+
+    it("while steps are still held back below what is shown", async () => {
+      // "Question 23", with "Answer 10" in the step above and a step below not decided yet.
+      const page = await editing(46, "Answer 10", STEP_BELOW_ENDS);
+
+      // What was shown above it stays, the 7 messages from the place's first on.
+      await sent(page, FIRST);
+    });
+
+    it("while steps are still held back below, with the step above as well where what it follows doesn't fill the window", async () => {
+      // "Question 20", the second message shown, with every step but the first still to
+      // come: "Answer 30" is in the first below.
+      const page = await editing(40, "Answer 30", FIRST + 10);
+
+      await sent(page, 19);
+    });
+
+    it("while steps are still held back below, and brings back all that followed the old one by the way to the version before, what was never drawn too", async () => {
+      // 60 exchanges, and "Question 23" again. The step above the place's is shown here,
+      // the one below too, and "Answer 40" is in the next one below: two more after that
+      // aren't decided yet when the edit is sent.
+      const page = await editing(46, "Answer 40", STEP_BELOW_ENDS, {
+        count: 60,
+        from: 19,
+      });
+      const { api, at, messages, user } = page;
+      // The control: nothing of those three steps was ever drawn.
+      expect(
+        drawnAnswers().filter((text) => answers(34, 60).includes(text)),
+      ).toEqual([]);
+
+      // All that was shown above it stays shown in the press's own task, the step above the
+      // place's among it, though less would fill the window.
+      await sent(page, 19);
+      api.on(
+        BRANCH,
+        stored(
+          messages.map((message, index) =>
+            index === at
+              ? amongVersions(message, [
+                  message.id,
+                  posted(api).message?.id ?? "",
+                ])
+              : message,
+          ),
+        ),
+      );
+
+      await user.click(
+        screen.getByRole("button", { name: "Previous version" }),
+      );
+
+      await waitFor(() => {
+        expect(onThePage()).toEqual(textsOf(messages));
+      });
+    });
+
+    it("after the way to the newest message left its step out of sight", async () => {
+      // The clock stands still: a reader who scrolled is never still until it moves, and
+      // no step above what is shown is shown.
+      const clock = clockAt();
+      const page = await editing(46, "Answer 10", STEP_BELOW_ENDS);
+      fireEvent.wheel(scroller(), { deltaY: -100 });
+      await page.user.click(
+        screen.getByRole("button", { name: "Go to the newest message" }),
+      );
+      await afterAMoment();
+      // The control: the last step alone, and the edited question not in it.
+      expect(onThePage()).toEqual(
+        textsOf(page.messages.slice(STEP_BELOW_ENDS)),
+      );
+      clock.advance(STILL_AFTER_MS);
+
+      await sent(page, FIRST);
+    });
+  });
+
+  it("draws no answer again for an edit begun and cancelled, and none but the new one for an edit sent", async () => {
+    const messages = exchanges(6);
+    const api = fakeApi().on(TURNS, () => streamed("answer.sse"));
+    const { user } = await openStored(api, messages);
+    await waitFor(() => {
+      expect(onThePage()).toEqual(textsOf(messages));
+    });
+    await afterAMoment();
+    expect(drawnAnswers()).toHaveLength(6);
+    const edit = () => screen.getAllByRole("button", { name: /^Edit this/ })[4];
+
+    await user.click(edit() ?? document.body);
+    expect(edit()).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByRole("button", { name: "Cancel the edit" }));
+    expect(edit()).toHaveAttribute("aria-pressed", "false");
+    expect(drawnAnswers()).toHaveLength(6);
+
+    await user.click(edit() ?? document.body);
+    await user.click(screen.getByRole("button", { name: "Send" }));
+
+    expect(await screen.findByText(ECHO)).toBeInTheDocument();
+    await screen.findByRole("button", { name: "Send" });
+    expect(onThePage()).toEqual([
+      ...textsOf(messages.slice(0, 8)),
+      "Question 4",
+      ECHO,
+    ]);
+    expect(drawnAnswers()).toHaveLength(6);
+  });
+
   it("is shown whole when it is read again right after it opens there", async () => {
     layOut();
     const messages = exchanges(40);
@@ -2125,9 +2337,19 @@ describe("a long stored conversation its reader left away from its end", () => {
       messages.slice(FIRST, FIRST + 10).map(({ id }) => id),
     );
 
+    // The step after it waits in its turn, so that each is seen to come by itself. Left to
+    // themselves the two can be drawn within one slice of React's scheduler, in one task,
+    // and what watches the page is then told of them as one change: for that, this test
+    // failed 3 times of 30 when it was run alone, before it held the second.
+    const arriveLast = holdDrawing("Answer 36");
     arrive();
     // A render of the page, at which React tries again the drawing that waited.
     await user.type(screen.getByLabelText("Message"), "And");
+    await waitFor(() => {
+      expect(shownIds()?.at(-1)).toBe(inOrder[STEP_BELOW_ENDS - 1]);
+    });
+    arriveLast();
+    await user.type(screen.getByLabelText("Message"), " so");
 
     await waitFor(() => {
       expect(shownIds()).toEqual(inOrder);

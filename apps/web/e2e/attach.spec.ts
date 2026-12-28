@@ -11,8 +11,9 @@
 // again after a reload, each of which the keyboard opens to its text, read from the API,
 // until the file is deleted (ADR 0063); a passage's number in the answer, which the
 // keyboard presses to open that passage under it, named there (ADR 0064); and a
-// question that takes the place of one stopped before its first word, which names that
-// one's file again. The other cases of those are components/chat/attached.test.tsx's,
+// question that takes the place of one stopped before its first word, or of one that was
+// answered and is edited (ADR 0093), which names that one's file again. The other cases
+// of those are components/chat/attached.test.tsx's,
 // components/chat/passages.test.tsx's and components/chat/markdown.test.tsx's.
 // Each test is a guest of its own, whom the stack lets keep 3 documents.
 import type { Locator } from "@playwright/test";
@@ -255,6 +256,48 @@ test("a question with a file stopped before its first word keeps the file under 
   await page.reload();
   await expect(chat.questions).toHaveText(["How often must I oil my chain?"]);
   await expect(brought(chat)).toHaveText(["Velora Tern care.md"]);
+});
+
+test("a question that brought a file, edited once it was answered, names the file again, and is answered from it", async ({
+  chat,
+  page,
+}) => {
+  await chat.open();
+  await attach(chat, "Velora Tern care.md", CARE);
+  await expect(row(chat, "Velora Tern care.md")).toContainText(
+    "Ready",
+    READ_WITHIN,
+  );
+  await chat.ask("How often must I oil my chain?");
+  await expect(chat.answers).toContainText("How often must I oil my chain?");
+  await chat.answered();
+
+  await page.getByRole("button", { name: "Edit this question" }).click();
+  // The file is the question's: it is no row of the box.
+  await expect(page.getByRole("list", { name: "Files attached" })).toBeHidden();
+  await chat.ask("How tight must I set my saddle clamp?");
+
+  // The fake model echoes the passages it was shown, and then the question.
+  await expect(chat.answers).toContainText(
+    "How tight must I set my saddle clamp?",
+  );
+  await expect(chat.answers).toContainText(
+    "The saddle clamp of the Tern takes five newton metres.",
+  );
+  await chat.answered();
+  // By the server's word too, which attached the file to the new question.
+  for (const reloaded of [false, true]) {
+    if (reloaded) {
+      await page.reload();
+    }
+    await expect(chat.questions).toHaveText([
+      "How tight must I set my saddle clamp?",
+    ]);
+    await expect(brought(chat)).toHaveText(["Velora Tern care.md"]);
+    await expect(
+      page.getByRole("group", { name: "Versions of this question" }),
+    ).toContainText("2 of 2");
+  }
 });
 
 test("a file taken off is deleted at the API", async ({ chat }) => {
