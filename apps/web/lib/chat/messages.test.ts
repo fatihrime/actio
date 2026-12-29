@@ -6,7 +6,6 @@ import { recorded } from "@/tests/recorded";
 import {
   forkOf,
   fromStored,
-  hasContent,
   hasWords,
   isBlank,
   keepUnchanged,
@@ -147,11 +146,9 @@ describe("what an answer with calls of the chat's tools says", () => {
   it("is its words and its thought: a call is neither", () => {
     expect(hasWords(answer(CALL))).toBe(false);
     expect(isBlank(answer(CALL))).toBe(true);
-    expect(hasContent(answer(CALL))).toBe(false);
 
     const words = answer(CALL, { type: "text", text: "It is noon." });
     expect(hasWords(words)).toBe(true);
     expect(isBlank(words)).toBe(false);
-    expect(hasContent(words)).toBe(true);
   });
 });

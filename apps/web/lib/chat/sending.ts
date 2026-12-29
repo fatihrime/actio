@@ -1,7 +1,8 @@
 // Where a question that is sent goes in its conversation: which messages it follows, and
-// whose place it takes, if it takes one's (ADR 0093). And before it is sent, whose place it
-// would take, whose files are rows of the box until then (ADR 0094).
-import { hasContent } from "./messages";
+// whose place it takes, if it takes one's (ADR 0093). And before it is sent, which answers
+// the question at the end has beside, the newest of which it follows instead (ADR 0091), and
+// whose place it would take, whose files are rows of the box until then (ADR 0094).
+import { isBlank, turnOf, versionsOf } from "./messages";
 import type { ChatMessage } from "./messages";
 
 /** Where a question goes. */
@@ -20,10 +21,12 @@ export interface Place {
  * - `edited`, a question among them by its id: into that one's place. What followed it
  *   leaves the page with it;
  * - else `after`, an answer among them by its id: right after that answer;
- * - else at the end. An answer there of which nothing arrived is left out: its stream
- *   began, so the page holds it, but the server stores no empty answer. The page learns
- *   that when it reads the conversation again, and a question can be sent before then.
- *   And where a question is last then, the new one takes its place.
+ * - else at the end. An answer there that has nothing to read (`isBlank`) is left out, as
+ *   one that wasn't given, whether the server stores it, as one of blank space alone or of
+ *   a tool's call and no word, or not, as one of which nothing arrived: its stream began,
+ *   so the page holds it until the conversation is read again. And where a question is last
+ *   then, the new one takes its place. Where that one has other answers, the page asks for
+ *   the newest of them first, and gives it as `after` (`otherAnswers`).
  *
  * An id that no message has says nothing. */
 export function placeOf(
@@ -52,13 +55,42 @@ export function placeOf(
   }
   const answer = messages.at(-1);
   const before =
-    answer?.role === "assistant" && !hasContent(answer)
+    answer?.role === "assistant" && isBlank(answer)
       ? messages.slice(0, -1)
       : messages;
   const last = before.at(-1);
   return last?.role === "user"
     ? { before: before.slice(0, -1), replaced: last }
     : { before, replaced: null };
+}
+
+/** The answers that the question at the conversation's end has, where the page shows
+ * `messages`, and that aren't there to be read, by their ids, oldest first: a question sent
+ * there follows the newest of them, which the server is asked to show first, and takes no
+ * place (ADR 0093):
+ *
+ * - where the conversation ends with an answer that has nothing to read, that one's other
+ *   versions, as the page has them (`versionsOf`): none where the page knows of no other,
+ *   as where the turn kept nothing (ADR 0091, revision "an answer with nothing to read says
+ *   which of its versions it is"). And none while the page last heard of that answer's turn
+ *   as running: its stream's first piece names it among the versions, before anything of it
+ *   is stored, so an answer whose reading broke off, or was just stopped, may still be
+ *   being written, and the server, asked to show another, would no longer say so. The
+ *   control isn't there then either (`Took` in components/chat/message.tsx);
+ * - where it ends with the question, those the server last said that one has, `earlier`;
+ * - none where it ends with an answer that has something to read, which a question sent
+ *   there follows. */
+export function otherAnswers(
+  messages: readonly ChatMessage[],
+  earlier: readonly string[],
+): readonly string[] {
+  const last = messages.at(-1);
+  if (last?.role !== "assistant") {
+    return earlier;
+  }
+  return isBlank(last) && turnOf(last)?.status !== "running"
+    ? versionsOf(last).filter((version) => version !== last.id)
+    : [];
 }
 
 /** The question whose place the box's question would take if it were sent while the page
@@ -68,9 +100,9 @@ export function placeOf(
  * - `edited`, the question that is being edited, by its id, whatever else is going on;
  * - else the one at the end, while the page goes by it (`known`): while nobody is answering
  *   it, as far as the page knows, no read that says so is under way, and the box's question
- *   doesn't wait to follow an answer. And where it has no answers already, as far as the
- *   server said: `answers`, their ids. A question sent there follows the newest of those,
- *   and takes no place (ADR 0093).
+ *   doesn't wait to follow an answer. And where it has no answers to follow: `answers`,
+ *   their ids (`otherAnswers`). A question sent there follows the newest of those, and takes
+ *   no place (ADR 0093).
  *
  * `null` where there is none, and while the page doesn't go by the one at the end. */
 export function earlierQuestion(

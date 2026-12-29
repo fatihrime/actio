@@ -2710,6 +2710,77 @@ describe("the rows of an earlier question's documents", () => {
     expect(rows()).toEqual([]);
   });
 
+  /** The recorded question with its two documents, and an answer of blank space alone, one
+   * of `versions`. */
+  const answeredWithNothing = (versions: string[]) =>
+    conversation(RECORDED.conversation, [
+      recordedQuestion(),
+      amongVersions(
+        answer(RECORDED.secondAnswer, "\n", RECORDED.question),
+        versions,
+      ),
+    ]);
+
+  it("are there where the conversation ends with that question's one answer, which has nothing to read, and the question sent there names them", async () => {
+    const api = fakeApi()
+      .on(CONVERSATION, () =>
+        json(200, answeredWithNothing([RECORDED.secondAnswer])),
+      )
+      .on(TURNS, () => streamed("answer.sse"));
+    const user = open(`/c/${RECORDED.conversation}`);
+    await screen.findByRole("list", { name: FILES });
+    expect(rows()).toEqual(itsRows(UNANSWERED));
+
+    await ask(user, "How often is the chain oiled?");
+
+    await screen.findByText("Echo: Why is the sky blue?");
+    expect(namedIn(api)).toEqual([RECORDED.manual, RECORDED.notes]);
+    expect(filesIn(screen.getByRole("list", { name: FILES }))).toEqual([
+      "Tern 3 manual.pdf",
+      "notes.md",
+    ]);
+  });
+
+  it("are not there where that answer has another version, which the question sent there follows, naming none of them", async () => {
+    const versions = [RECORDED.answer, RECORDED.secondAnswer];
+    const api = fakeApi()
+      .on(CONVERSATION, () => json(200, answeredWithNothing(versions)))
+      .on("PUT /api/conversations/*/branch", () =>
+        json(200, {
+          ...withDocuments(),
+          messages: withDocuments().messages.map((message) =>
+            message.role === "assistant"
+              ? amongVersions(message, versions)
+              : message,
+          ),
+        }),
+      )
+      .on(TURNS, () =>
+        streamed("answer.sse", "01900000-0000-7000-8000-000000000005"),
+      );
+    const { seen, stop } = atEachChange(() =>
+      screen.queryByLabelText("Message") === null ? [] : rows(),
+    );
+    const user = open(`/c/${RECORDED.conversation}`);
+    await screen.findByRole("list", { name: FILES });
+
+    await ask(user, "And the saddle?");
+
+    await screen.findByText("Echo: Why is the sky blue?");
+    stop();
+    expect(api.to(TURNS)[0]?.body).toEqual({
+      message: {
+        id: expect.any(String) as unknown,
+        parts: [{ type: "text", text: "And the saddle?" }],
+      },
+      parent_id: RECORDED.answer,
+      thinking: false,
+    });
+    // At no draw, from the first one on.
+    expect(seen).not.toHaveLength(0);
+    expect(seen.flat()).toEqual([]);
+  });
+
   it("are those of the question on the page where the server couldn't be asked either how its turn ended, and one taken off is never deleted: the server may have it", async () => {
     const lost = (): Response => {
       throw new TypeError("Failed to fetch");

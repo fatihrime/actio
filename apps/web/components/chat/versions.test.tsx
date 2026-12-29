@@ -1,7 +1,9 @@
 // The versions of a message, the messages that follow the same one, and the way between
 // them (ADR 0091): which one is shown, "2 of 3", under a question or an answer that has
-// more than one, and what a press on the button before or after it does, driven as a
-// person would, against the fake API (tests/fake-api.ts).
+// more than one, also where the answer has nothing to read and nothing else of it is drawn,
+// and what a press on the button before or after it does, driven as a person would, against
+// the fake API (tests/fake-api.ts). What a question sent after such an answer follows is
+// components/chat/edit.test.tsx's.
 //
 // The simulated page lays nothing out: that what was pressed stays where it was in the
 // window is components/chat/follow.test.tsx's, with sizes made up, and
@@ -36,6 +38,7 @@ import {
   uploaded,
 } from "@/tests/fake-api";
 import type { Call, FakeApi } from "@/tests/fake-api";
+import { holdFrames } from "@/tests/frames";
 import { ask, open } from "@/tests/open";
 import { RECORDED } from "@/tests/recorded";
 
@@ -138,6 +141,38 @@ function asPressed(call: Call): Response {
   );
 }
 
+const OILED_WORDS = "How often do I oil the chain?";
+const OILED = question("q1", OILED_WORDS);
+/** What the page says of a turn that completed and left nothing to read. */
+const NO_ANSWER = "The model gave no answer.";
+
+/** The answers that have nothing to read, by what they hold. */
+const NOTHING_TO_READ: { of: string; parts: StoredMessage["parts"] }[] = [
+  { of: "blank space alone", parts: [{ type: "text", text: "\n\n" }] },
+  {
+    of: "a tool's call alone",
+    parts: [
+      {
+        type: "dynamic-tool",
+        toolCallId: "call-0",
+        toolName: "current_time",
+        state: "output-available",
+        input: { timezone: "Asia/Tokyo" },
+        output: { time: "2026-11-10T21:00:00+09:00", timezone: "Asia/Tokyo" },
+      },
+    ],
+  },
+];
+
+/** The answer `id` to `OILED`, of these parts, one of `versions`. */
+function nothingIn(
+  id: string,
+  parts: StoredMessage["parts"],
+  versions: string[],
+): StoredMessage {
+  return amongVersions({ ...answer(id, "", "q1"), parts }, versions);
+}
+
 describe("a message that has versions", () => {
   it("says under an answer which one is shown, last of what is said of it, with a button to the one before and to the one after", async () => {
     fakeApi().on(CONVERSATION, () => json(200, answeredThrice("a2")));
@@ -198,21 +233,211 @@ describe("a message that has versions", () => {
     expect(article.textContent).toBe("How often do I oil the chain?");
     expect(groups()).toEqual([its]);
   });
+});
 
-  it("says nothing under an answer that draws nothing", async () => {
+// An answer of blank space alone, or of a tool's call and no word after it, is stored as any
+// other, and the page draws nothing of it. It is among its question's answers all the same:
+// the control of its versions, alone, is the way to the others.
+describe("an answer that is over and has nothing to read", () => {
+  it.each(NOTHING_TO_READ)(
+    "of $of is no article, and says which of its versions it is alone, where it would stand, from its first draw, the notice of how its turn ended under it",
+    async ({ parts }) => {
+      // No frame comes in this test: nothing here arrived on this page.
+      holdFrames();
+      fakeApi().on(CONVERSATION, () =>
+        json(200, saved([OILED, nothingIn("a2", parts, ["a1", "a2"])])),
+      );
+      open(AT);
+
+      const notice = (await screen.findByText(NO_ANSWER)).closest(
+        '[role="status"]',
+      );
+      const its = group(OF_AN_ANSWER);
+      expect(said(its)).toBe("2 of 2");
+      expect(usable(its)).toEqual([true, false]);
+      expect(groups()).toEqual([its]);
+      expect(onThePage()).toEqual([OILED_WORDS]);
+      // Right after the question's own line, and before the notice.
+      const edit = screen.getByRole("button", { name: "Edit this question" });
+      expect(edit.parentElement?.nextElementSibling).toBe(its);
+      expect(its.compareDocumentPosition(notice ?? its)).toBe(
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      );
+      // Nothing else is said of it: not what its tools did, nor what it took.
+      expect(screen.queryByText("1 look at the time")).toBeNull();
+      expect(
+        screen.queryByRole("list", { name: "What this answer took" }),
+      ).toBeNull();
+      expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
+      expect(
+        screen.queryByRole("button", { name: /^Earlier answer/ }),
+      ).toBeNull();
+    },
+  );
+
+  it.each(NOTHING_TO_READ)(
+    "of $of, the question's one answer, says nothing of versions, and draws nothing",
+    async ({ parts }) => {
+      fakeApi().on(CONVERSATION, () =>
+        json(200, saved([OILED, nothingIn("a2", parts, ["a2"])])),
+      );
+      open(AT);
+
+      expect(await screen.findByText(NO_ANSWER)).toBeVisible();
+      expect(groups()).toEqual([]);
+      expect(onThePage()).toEqual([OILED_WORDS]);
+    },
+  );
+
+  it.each(NOTHING_TO_READ)(
+    "of $of leads to the one before it, which the server is asked for, and that one back to it",
+    async ({ parts }) => {
+      const both = ["a1", "a2"];
+      const empty = saved([OILED, nothingIn("a2", parts, both)]);
+      const api = fakeApi()
+        .on(CONVERSATION, () => json(200, empty))
+        .on(
+          BRANCH,
+          () =>
+            json(
+              200,
+              saved([
+                OILED,
+                amongVersions(answer("a1", "This is a1.", "q1"), both),
+              ]),
+            ),
+          () => json(200, empty),
+        );
+      const user = open(AT);
+      await screen.findByText(NO_ANSWER);
+
+      await user.click(button(group(OF_AN_ANSWER), PREVIOUS));
+
+      expect(await screen.findByText("This is a1.")).toBeVisible();
+      expect(asked(api)).toEqual([{ message_id: "a1" }]);
+      expect(said(group(OF_AN_ANSWER))).toBe("1 of 2");
+      expect(screen.queryByText(NO_ANSWER)).toBeNull();
+      expect(button(group(OF_AN_ANSWER), NEXT)).toHaveFocus();
+
+      await user.keyboard("{Enter}");
+
+      expect(await screen.findByText(NO_ANSWER)).toBeVisible();
+      expect(asked(api)).toEqual([{ message_id: "a1" }, { message_id: "a2" }]);
+      expect(onThePage()).toEqual([OILED_WORDS]);
+      expect(said(group(OF_AN_ANSWER))).toBe("2 of 2");
+      // It is the last: the keyboard is on the way that is left, though there is no
+      // article above it.
+      expect(button(group(OF_AN_ANSWER), PREVIOUS)).toHaveFocus();
+      expect(api.to(CONVERSATION)).toHaveLength(1);
+    },
+  );
+
+  it.each(NOTHING_TO_READ)(
+    "of $of is gone through between two others, the keyboard on the button of the same name under it",
+    async ({ parts }) => {
+      const api = fakeApi()
+        .on(CONVERSATION, () => json(200, answeredThrice("a3")))
+        .on(
+          BRANCH,
+          () => json(200, saved([OILED, nothingIn("a2", parts, ANSWERS)])),
+          asPressed,
+        );
+      const user = open(AT);
+      await screen.findByText("This is a3.");
+      expect(said(group(OF_AN_ANSWER))).toBe("3 of 3");
+
+      await user.click(button(group(OF_AN_ANSWER), PREVIOUS));
+
+      expect(await screen.findByText(NO_ANSWER)).toBeVisible();
+      expect(onThePage()).toEqual([OILED_WORDS]);
+      expect(said(group(OF_AN_ANSWER))).toBe("2 of 3");
+      expect(usable(group(OF_AN_ANSWER))).toEqual([true, true]);
+      expect(button(group(OF_AN_ANSWER), PREVIOUS)).toHaveFocus();
+
+      await user.keyboard("{Enter}");
+
+      expect(await screen.findByText("This is a1.")).toBeVisible();
+      expect(said(group(OF_AN_ANSWER))).toBe("1 of 3");
+      expect(screen.queryByText(NO_ANSWER)).toBeNull();
+      expect(asked(api)).toEqual([{ message_id: "a2" }, { message_id: "a1" }]);
+    },
+  );
+
+  it("says it too where the conversation went on after it, with no notice there", async () => {
+    const [first] = NOTHING_TO_READ;
     fakeApi().on(CONVERSATION, () =>
       json(
         200,
         saved([
-          question("q1", "How often do I oil the chain?"),
-          amongVersions(answer("a2", "\n", "q1"), ["a1", "a2"]),
+          OILED,
+          nothingIn("a2", first?.parts ?? [], ["a1", "a2"]),
+          question("q2", "And the saddle?", "a2"),
+          answer("a3", "Five newton metres.", "q2"),
         ]),
       ),
     );
     open(AT);
 
-    expect(await screen.findByText("The model gave no answer.")).toBeVisible();
+    await screen.findByText("Five newton metres.");
+    const its = group(OF_AN_ANSWER);
+    expect(said(its)).toBe("2 of 2");
+    expect(its.nextElementSibling).toBe(
+      screen.getAllByRole("article", { name: "You" })[1],
+    );
+    expect(screen.queryByText(NO_ANSWER)).toBeNull();
+  });
+
+  it("that arrives says it a frame after its end, with the notice, and nothing of it before", async () => {
+    // The recorded second answer, of a model that wrote line breaks alone.
+    const writing = sentByHand(
+      "again.sse",
+      ["Echo: ", "\n"],
+      ["Why ", "\n"],
+      ["is ", "\n"],
+      ["the ", "\n"],
+      ["sky ", "\n"],
+      ["blue?", "\n"],
+    );
+    const api = fakeApi()
+      .on(CONVERSATION, () =>
+        json(
+          200,
+          saved([
+            question(RECORDED.question, "Why is the sky blue?"),
+            answer(RECORDED.answer, "Air scatters blue.", RECORDED.question),
+          ]),
+        ),
+      )
+      .on(TURNS, writing.answer);
+    const user = open(AT);
+    await user.click(await screen.findByRole("button", { name: "Try again" }));
+    // Its `finish` is in, all but the `[DONE]` after it, and the stream hasn't ended.
+    writing.send(12);
+    expect(
+      await screen.findByRole("article", { name: "Actio" }),
+    ).toHaveTextContent("Waiting for the model…");
+    await afterAMoment();
     expect(groups()).toEqual([]);
+    // From here a frame comes only when the test says so.
+    const nextFrame = holdFrames();
+
+    writing.end();
+
+    expect(await screen.findByRole("button", { name: "Send" })).toBeVisible();
+    await afterAMoment();
+    expect(onThePage()).toEqual(["Why is the sky blue?"]);
+    expect(groups()).toEqual([]);
+    expect(screen.queryByText(NO_ANSWER)).toBeNull();
+
+    act(() => {
+      nextFrame();
+    });
+
+    expect(await screen.findByText(NO_ANSWER)).toBeVisible();
+    expect(said(group(OF_AN_ANSWER))).toBe("2 of 2");
+    expect(usable(group(OF_AN_ANSWER))).toEqual([true, false]);
+    // By its own stream's word: the conversation wasn't read for it.
+    expect(api.to(CONVERSATION)).toHaveLength(1);
   });
 });
 

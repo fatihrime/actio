@@ -294,12 +294,13 @@ export function heldAfter(name: string, count: number): Answer {
  * the page gives up, the stream ends as `heldAfter`'s does. For one request.
  *
  * `wrote`, a piece of the recorded answer's words and what the test's model wrote in its
- * place, changes that piece alone: the recorded stream, event for event, of a model that
- * wrote otherwise, as one that names a passage by its number, which no recorded answer
- * does. A piece the recording doesn't have fails the test. */
+ * place, changes that piece alone, and each further one its own: the recorded stream,
+ * event for event, of a model that wrote otherwise, as one that names a passage by its
+ * number, which no recorded answer does, or, with every piece changed, one that wrote
+ * blank space alone. A piece the recording doesn't have fails the test. */
 export function sentByHand(
   name: string,
-  wrote?: [string, string],
+  ...wrote: [string, string][]
 ): {
   answer: Answer;
   send: (count?: number) => void;
@@ -308,10 +309,10 @@ export function sentByHand(
   const recordedEvents = events(name)
     .split("\n\n")
     .filter((event) => event.trim() !== "");
-  const all =
-    wrote === undefined
-      ? recordedEvents
-      : writtenOtherwise(recordedEvents, ...wrote);
+  const all = wrote.reduce(
+    (written, [piece, instead]) => writtenOtherwise(written, piece, instead),
+    recordedEvents,
+  );
   let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
   const body = new ReadableStream<Uint8Array>({
     start(given) {

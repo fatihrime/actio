@@ -1,11 +1,12 @@
 // A question on the page edited in the box (ADR 0093): the button under every question,
 // the box that says what it holds, what is asked and shown once the edit is sent, when the
 // edit is over without that, and the way it comes back where it didn't arrive. Then a
-// question sent where the conversation ends with one that was answered before, which
-// follows the newest of its answers. Driven as a person would, against the fake API
-// (tests/fake-api.ts).
+// question sent where the conversation ends with one that was answered before, or with an
+// answer that has nothing to read, which follows the newest of the question's other
+// answers. Driven as a person would, against the fake API (tests/fake-api.ts).
 //
-// Which messages a question follows, and whose place it takes, is `placeOf`'s
+// Which messages a question follows, and whose place it takes, is `placeOf`'s, and which
+// answers the question at the end has beside, `otherAnswers`'
 // (lib/chat/sending.test.ts). The documents an edit names are
 // components/chat/attached.test.tsx's, the edit of an early question in a long
 // conversation, and that no answer is drawn again for one, components/chat/
@@ -26,6 +27,7 @@ import {
   amongVersions,
   answer,
   answeredBefore,
+  brokenAfter,
   conversation,
   fakeApi,
   freeModel,
@@ -61,6 +63,8 @@ const WAITING = "Waiting for the model…";
 const UNREACHABLE =
   "Actio's server can't be reached. Check that it is running, and your connection.";
 const STOPPED = "This answer was stopped before it was finished.";
+/** What the page says of a turn that completed and left nothing to read. */
+const NO_ANSWER = "The model gave no answer.";
 const GONE = "This conversation has no such message.";
 
 /** What an edited question asks in these tests, and its recorded answer
@@ -1333,5 +1337,208 @@ describe("a question sent where the conversation ends with one that was answered
     expect(turnsAsked(api)).toEqual([asking(REWORDED, "a2")]);
     expect(onThePage()).toEqual([...WORDS.slice(0, 4), REWORDED, ECHO]);
     expect(versionsSaid()).toBe("2 of 2");
+  });
+});
+
+// A model that calls a tool and writes no word after it, or blank space alone, leaves an
+// answer that is stored, and of which the page draws nothing. To a question that is sent it
+// is as no answer: only an answer's words go back to a model.
+describe("a question sent where the conversation ends with an answer that has nothing to read", () => {
+  const KINDS: { of: string; parts: StoredMessage["parts"] }[] = [
+    { of: "blank space alone", parts: [{ type: "text", text: "\n" }] },
+    {
+      of: "a tool's call alone",
+      parts: [
+        {
+          type: "dynamic-tool",
+          toolCallId: "call-0",
+          toolName: "current_time",
+          state: "output-available",
+          input: {},
+          output: { timezone: "UTC" },
+        },
+      ],
+    },
+  ];
+
+  /** The conversation that ends with the answer `a4` to `CLAMP`, of these parts, one of
+   * `versions`. */
+  function endsWith(
+    parts: StoredMessage["parts"],
+    versions: string[],
+  ): Conversation {
+    return saved([
+      ...EXCHANGES.slice(0, 5),
+      amongVersions({ ...answer("a4", "", "q3"), parts }, versions),
+    ]);
+  }
+
+  it.each(KINDS)(
+    "of $of follows the other answer, which the server is asked to show first, and nothing is taken from the box before",
+    async ({ parts }) => {
+      const both = ["a3", "a4"];
+      const showing = later(() =>
+        json(200, saved(withVersions(EXCHANGES, "a3", both))),
+      );
+      const api = fakeApi()
+        .on(CONVERSATION, () => json(200, endsWith(parts, both)))
+        .on(BRANCH, showing.answer)
+        .on(TURNS, () => streamed("answer.sse"));
+      const user = open(AT);
+      await screen.findByText(NO_ANSWER);
+
+      await ask(user, REWORDED);
+
+      await waitFor(() => {
+        expect(shownVersions(api)).toEqual([{ message_id: "a3" }]);
+      });
+      await afterAMoment();
+      expect(onThePage()).toEqual(WORDS.slice(0, 5));
+      expect(screen.getByText(NO_ANSWER)).toBeVisible();
+      expect(box()).toHaveValue(REWORDED);
+      expect(api.to(TURNS)).toEqual([]);
+
+      showing.release();
+
+      await screen.findByText(ECHO);
+      expect(turnsAsked(api)).toEqual([asking(REWORDED, "a3")]);
+      expect(shownVersions(api)).toHaveLength(1);
+      expect(onThePage()).toEqual([...WORDS, REWORDED, ECHO]);
+      expect(box()).toHaveValue("");
+      // It takes no question's place, and the conversation is read for none of it.
+      expect(screen.queryByRole("group", { name: OF_A_QUESTION })).toBeNull();
+      expect(api.to(CONVERSATION)).toHaveLength(1);
+    },
+  );
+
+  it.each(KINDS)(
+    "of $of, its question's one answer, takes that question's place, as the second of two, and no branch is asked for",
+    async ({ parts }) => {
+      // No branch is set up: one asked for would fail the test.
+      const api = fakeApi()
+        .on(CONVERSATION, () => json(200, endsWith(parts, ["a4"])))
+        .on(TURNS, () => streamed("answer.sse"));
+      const user = open(AT);
+      await screen.findByText(NO_ANSWER);
+
+      await ask(user, REWORDED);
+
+      await screen.findByText(ECHO);
+      expect(turnsAsked(api)).toEqual([asking(REWORDED, "a2")]);
+      expect(onThePage()).toEqual([...WORDS.slice(0, 4), REWORDED, ECHO]);
+      expect(versionsSaid()).toBe("2 of 2");
+    },
+  );
+
+  it("follows the newest of several others, also one that is newer than the answer shown", async () => {
+    const three = ["a3", "a4", "a5"];
+    const [first] = KINDS;
+    const api = fakeApi()
+      .on(CONVERSATION, () => json(200, endsWith(first?.parts ?? [], three)))
+      .on(BRANCH, () =>
+        json(
+          200,
+          saved([
+            ...EXCHANGES.slice(0, 5),
+            amongVersions(answer("a5", "Hand tight.", "q3"), three),
+          ]),
+        ),
+      )
+      .on(TURNS, () => streamed("answer.sse"));
+    const user = open(AT);
+    await screen.findByText(NO_ANSWER);
+
+    await ask(user, REWORDED);
+
+    await screen.findByText(ECHO);
+    expect(shownVersions(api)).toEqual([{ message_id: "a5" }]);
+    expect(turnsAsked(api)).toEqual([asking(REWORDED, "a5")]);
+    expect(onThePage()).toEqual([
+      ...WORDS.slice(0, 5),
+      "Hand tight.",
+      REWORDED,
+      ECHO,
+    ]);
+  });
+
+  it("follows the answer from before a try that has just ended so, by its stream's word alone", async () => {
+    const both = [RECORDED.answer, RECORDED.secondAnswer];
+    const asked = question(RECORDED.question, CLAMP);
+    const first = answer(
+      RECORDED.answer,
+      "Five newton metres.",
+      RECORDED.question,
+    );
+    // The recorded second answer, of a model that wrote line breaks alone.
+    const again = sentByHand(
+      "again.sse",
+      ["Echo: ", "\n"],
+      ["Why ", "\n"],
+      ["is ", "\n"],
+      ["the ", "\n"],
+      ["sky ", "\n"],
+      ["blue?", "\n"],
+    );
+    const api = fakeApi()
+      .on(CONVERSATION, () => json(200, saved([asked, first])))
+      .on(BRANCH, () => json(200, saved([asked, amongVersions(first, both)])))
+      .on(TURNS, again.answer, () =>
+        streamed("answer.sse", "01900000-0000-7000-8000-000000000005"),
+      );
+    const user = open(AT);
+    await user.click(await screen.findByRole("button", { name: "Try again" }));
+    again.end();
+    await screen.findByText(NO_ANSWER);
+
+    await ask(user, REWORDED);
+
+    await screen.findByText(ECHO);
+    expect(shownVersions(api)).toEqual([{ message_id: RECORDED.answer }]);
+    expect(turnsAsked(api).at(-1)).toEqual(asking(REWORDED, RECORDED.answer));
+    expect(onThePage()).toEqual([CLAMP, "Five newton metres.", REWORDED, ECHO]);
+    expect(api.to(CONVERSATION)).toHaveLength(1);
+  });
+
+  it("asks for no other answer while the page last heard of the try as running: one whose reading broke off after its first piece, the read after it lost, may still be being written", async () => {
+    const lost = (): Response => {
+      throw new TypeError("fetch failed");
+    };
+    const asked = question(RECORDED.question, CLAMP);
+    const first = answer(
+      RECORDED.answer,
+      "Five newton metres.",
+      RECORDED.question,
+    );
+    // No branch is set up: one asked for would fail the test, and at the server it would
+    // take the question, and the answer under way, off the branch that is shown.
+    const api = fakeApi()
+      .on(
+        CONVERSATION,
+        () => json(200, saved([asked, first])),
+        // The read after the try whose reading broke off: no answer.
+        lost,
+      )
+      .on(
+        TURNS,
+        // The try's first piece names the new answer as the second of the question's two,
+        // and its turn as running: then the connection is gone.
+        () => brokenAfter("again.sse", 1),
+        () => streamed("answer.sse", "01900000-0000-7000-8000-000000000005"),
+      );
+    const user = open(AT);
+    await user.click(await screen.findByRole("button", { name: "Try again" }));
+    await waitFor(() => {
+      expect(api.to(CONVERSATION)).toHaveLength(2);
+    });
+    await screen.findByText(UNREACHABLE);
+    // Nothing is said of versions under an answer that may still be being written.
+    expect(screen.queryByRole("group", { name: /^Versions of/ })).toBeNull();
+
+    await ask(user, REWORDED);
+
+    await screen.findByText(ECHO);
+    // In its question's place, as before: the first question, which follows nothing.
+    expect(shownVersions(api)).toEqual([]);
+    expect(turnsAsked(api).at(-1)).toEqual(asking(REWORDED, null));
   });
 });

@@ -28,9 +28,22 @@ export const ShowsVersion = createContext<ShowVersion | null>(null);
  * no ground of their own, so nothing here is told apart by one alone where a system's
  * colours take the place of the page's.
  *
+ * Of an answer with nothing to read it is all the page draws (`alone`): it stands where the
+ * answer would, with nothing of its own above it to be brought close under, and keeps the
+ * log's gap (ADR 0091, revision "an answer with nothing to read says which of its versions
+ * it is").
+ *
  * The group carries its message's id, by which the page finds it again under the version
- * it then shows (`versionsUnder`): an attribute, and nothing that is said. */
-export function Versions({ message }: { message: ChatMessage }) {
+ * it then shows (`versionsUnder`): an attribute, and nothing that is said. So it is found
+ * where its message has no article too. */
+export function Versions({
+  message,
+  alone = false,
+}: {
+  message: ChatMessage;
+  /** Whether nothing of the message stands above it. */
+  alone?: boolean;
+}) {
   const versions = versionsOf(message);
   if (versions.length < 2) {
     return null;
@@ -48,7 +61,7 @@ export function Versions({ message }: { message: ChatMessage }) {
       aria-live="off"
       data-versions-of={message.id}
       // The gap leaves the words clear of the outline of a button that has the keyboard.
-      className={`flex w-fit items-center gap-1.5 text-xs text-muted-foreground ${asked ? "" : "-mt-4"}`}
+      className={`flex w-fit items-center gap-1.5 text-xs text-muted-foreground ${asked || alone ? "" : "-mt-4"}`}
     >
       <ToVersion name="Previous version" mark="‹" version={versions[at - 1]} />
       <span>{`${String(at + 1)} of ${String(versions.length)}`}</span>

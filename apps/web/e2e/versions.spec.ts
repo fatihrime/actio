@@ -6,7 +6,9 @@
 // reload; that an answer just written says its versions by its own stream's word; that a
 // question left at the end by a try that wrote nothing says the answer it has, as the
 // server knows it, and leads back to it, and that a question sent there follows that
-// answer; that what followed an edited question is kept with it; that what was pressed
+// answer; that an answer that called a tool and wrote no word is stored, says which of its
+// question's answers it is, and leads to the one before it, which a question sent there
+// follows; that what followed an edited question is kept with it; that what was pressed
 // stays where it was in the window, at every frame, though the message above it became
 // longer or shorter, and while a long branch comes in below it; and that an edited question
 // whose edit is refused stands where the new one stood, what followed it coming back below.
@@ -18,6 +20,8 @@ import type { Locator, Page } from "@playwright/test";
 
 import { expect, test } from "./chat";
 import type { Chat } from "./chat";
+import { pickerOf } from "./models";
+import { isTurn } from "./turns";
 
 /** The control under a question that has versions. */
 function ofTheQuestion(page: Page): Locator {
@@ -405,6 +409,100 @@ test("a question sent after a try that was stopped before its first word follows
   await page.reload();
   await expect(chat.answers).toHaveText([`Echo: ${question}`, `Echo: ${then}`]);
   await expect(chat.questions.last()).toHaveText(then);
+  await expect(ofTheQuestion(page)).toHaveCount(0);
+});
+
+/** Have the model `title` answer from now on, chosen in the picker. */
+async function chooseModel(page: Page, title: string): Promise<void> {
+  const picker = pickerOf(page);
+  await picker.button.click();
+  await picker.row(title).click();
+  await expect(picker.button).toHaveAccessibleName(`Model: ${title}`);
+}
+
+test("another answer that calls a tool and writes nothing says that it is the second of two, also after a reload, the first a press away, and a question sent there follows the first", async ({
+  chat,
+  page,
+}) => {
+  await chat.open();
+  const question = "What is a wheel?";
+  // The call is kept to the stack's quiet model, by its name on the fake's server: the
+  // default model echoes the question, and the quiet one, asked again below, calls the tool
+  // and says nothing after it. The title's request goes to the quiet one too, which calls
+  // there as well: that is no word, and the conversation keeps its first line, as any
+  // other does.
+  await chat.ask(
+    `[[only: fake-quiet]] [[call: current_time {"timezone": "Europe/Istanbul"}]] ${question}`,
+  );
+  await expect(chat.answers).toHaveText(`Echo: ${question}`);
+  await chat.answered();
+  const first = await chat.answers.getAttribute("data-message-id");
+  expect(first).not.toBeNull();
+  await chooseModel(page, "Namer");
+  await page.getByRole("checkbox", { name: "Use tools" }).check();
+
+  await tryAgain(page).click();
+
+  const notice = page
+    .getByRole("log")
+    .getByRole("status")
+    .filter({ hasText: "The model gave no answer." });
+  const control = ofTheAnswer(page);
+  const expectTheEmptyOne = async () => {
+    await expect(notice).toBeVisible();
+    await expect(chat.answers).toHaveCount(0);
+    await expect(control).toContainText("2 of 2");
+    await expect(next(control)).toBeDisabled();
+    await expect(tryAgain(page)).toHaveCount(1);
+  };
+  await expectTheEmptyOne();
+  // The server stored it, and says which of its question's answers it is.
+  await page.reload();
+  await expectTheEmptyOne();
+  // It stands where the answer would: as far under the question's line as the notice is
+  // under it.
+  const place = async (of: Locator) => {
+    const box = await of.boundingBox();
+    if (box === null) {
+      throw new Error("Something of the conversation's end isn't drawn.");
+    }
+    return { top: box.y, bottom: box.y + box.height };
+  };
+  const line = await place(edit(page));
+  const group = await place(control);
+  const said = await place(notice);
+  expect(group.top - line.bottom).toBeGreaterThan(16);
+  expect(group.top - line.bottom).toBeCloseTo(said.top - group.bottom, 0);
+
+  await previous(control).click();
+
+  await expect(chat.answers).toHaveText(`Echo: ${question}`);
+  await expect(control).toContainText("1 of 2");
+  await expect(notice).toBeHidden();
+  await expect(next(control)).toBeFocused();
+
+  await next(control).click();
+
+  await expectTheEmptyOne();
+  await expect(previous(control)).toBeFocused();
+
+  // Asked of the model that echoes again.
+  await chooseModel(page, "Fake model");
+  const then = "And a hub?";
+  const turn = page.waitForResponse(isTurn);
+  await chat.ask(then);
+
+  // It follows the answer that was read, though the page showed the other.
+  expect((await turn).request().postDataJSON()).toMatchObject({
+    parent_id: first,
+  });
+  await expect(chat.answers).toHaveText([`Echo: ${question}`, `Echo: ${then}`]);
+  await expect(chat.questions).toHaveCount(2);
+  await expect(chat.questions.last()).toHaveText(then);
+  await expect(notice).toBeHidden();
+  await chat.answered();
+  await expect(control).toContainText("1 of 2");
+  // It took no question's place.
   await expect(ofTheQuestion(page)).toHaveCount(0);
 });
 

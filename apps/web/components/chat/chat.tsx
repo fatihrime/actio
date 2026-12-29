@@ -61,7 +61,7 @@ import {
 } from "@/lib/chat/outcomes";
 import { keepPlace, placeLeft } from "@/lib/chat/places";
 import type { Spot } from "@/lib/chat/places";
-import { earlierQuestion, placeOf } from "@/lib/chat/sending";
+import { earlierQuestion, otherAnswers, placeOf } from "@/lib/chat/sending";
 import { turnTransport } from "@/lib/chat/turns";
 import type { JoinOptions, TurnOptions } from "@/lib/chat/turns";
 import { warmUp } from "@/lib/chat/warm-up";
@@ -424,7 +424,9 @@ async function readConversation(id: string): Promise<Conversation | null> {
  * is then the conversation's end until the new answer is stored, and stays so where none
  * comes. The server says which answers the question has already, and the notice leads back
  * to the newest of them, by the way a version is shown. A question sent there follows that
- * answer, which the server is asked to show first (`sendAfter`, ADR 0093).
+ * answer, which the server is asked to show first (`sendAfter`, ADR 0093). So does one that
+ * is sent where the new answer came and has nothing to read, under which the control of
+ * its versions leads to the others (`otherAnswers`).
  *
  * A question on the page is edited in the box: "Edit" under it (`EditQuestion`) puts its
  * words there, and the box says so until the edit is sent or cancelled (ADR 0093). Sent,
@@ -1398,8 +1400,9 @@ export function Chat({
       after,
     });
     // A question at the end that was answered before, and was left there by a try that
-    // wrote nothing: the new one follows the newest of its answers, once the page has it.
-    const answered = open?.earlier.at(-1);
+    // wrote nothing, or has an answer after it with nothing to read: the new one follows
+    // the newest of its other answers, once the page has it.
+    const answered = otherAnswers(messages, open?.earlier ?? []).at(-1);
     if (edit === null && replaced !== null && answered !== undefined) {
       void sendAfter(answered);
       return;
@@ -1726,7 +1729,7 @@ export function Chat({
   const inPlaceOf = earlierQuestion(messages, {
     edited: edit?.question,
     known: canShowVersion && !following,
-    answers: open?.earlier ?? [],
+    answers: otherAnswers(messages, open?.earlier ?? []),
   });
   const rows = boxRows(
     inPlaceOf,
@@ -1800,9 +1803,10 @@ export function Chat({
   // The answers that the question at the conversation's end has already, none of which is
   // on the page: the newest is where the notice of how its turn ended leads back to. `open`
   // is there only while the conversation ends with a question: whatever puts an answer
-  // after it lets it go, at the latest when that answer's reading ends. As the ways
-  // between versions are, the way back is there whether or not a question can be asked: it
-  // asks no model.
+  // after it lets it go, at the latest when that answer's reading ends. Where that answer
+  // has nothing to read, the control of its versions leads to the others, and not the
+  // notice. As the ways between versions are, the way back is there whether or not a
+  // question can be asked: it asks no model.
   const earlier = open?.earlier ?? [];
   const newest = canShowVersion ? earlier.at(-1) : undefined;
   // The wait of the refusal for now that is the problem on the page, if it is one. A

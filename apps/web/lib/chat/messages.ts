@@ -107,20 +107,16 @@ export function hasWords(message: ChatMessage): boolean {
 }
 
 /** Whether a message has nothing in it to read: no text and no reasoning but blank
- * space. A model can write that, a line break and no more, and the server stores it. */
+ * space. A model can write that, a line break and no more, or call a tool and write
+ * nothing after it, and the server stores either. Of such an answer, once it is over, the
+ * page draws nothing but which of its versions it is (`Answer` in
+ * components/chat/message.tsx), and to a question that is sent it is as no answer
+ * (`placeOf` and `otherAnswers` in `./sending`). */
 export function isBlank(message: ChatMessage): boolean {
   return !message.parts.some(
     (part) =>
       (part.type === "text" || part.type === "reasoning") &&
       part.text.trim() !== "",
-  );
-}
-
-/** Whether a message has anything to show yet: some text, or some reasoning. */
-export function hasContent(message: ChatMessage): boolean {
-  return message.parts.some(
-    (part) =>
-      (part.type === "text" || part.type === "reasoning") && part.text !== "",
   );
 }
 

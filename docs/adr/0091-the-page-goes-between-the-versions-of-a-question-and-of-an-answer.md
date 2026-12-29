@@ -206,3 +206,46 @@ From here on the press is held to no frame longer than 100 ms for a branch of 30
 - **A question sent there takes its question's place.** Its request names nothing to follow, and its model is shown neither that question nor its answers: the page takes an answer without text or reasoning for none, as it does where a first answer ends so. The way of [ADR 0093](0093-an-answered-question-is-edited-in-the-box.md), a question that follows the newest of the earlier answers, goes by what the read says of a question at the branch's end, which this is not.
 
 Nothing is changed for it in this revision. `docs/known-limitations.md` says it, under "Versions, another answer and an edited question".
+
+### 2026-12-29: an answer with nothing to read says which of its versions it is
+
+The revision before this one no longer holds, and neither does "an answer that holds nothing but blank space has no control under it", under "What it leaves".
+
+**Why now.** The revision before this one found the hole when the page of known limitations was written for `v0.6.0`, and wrote it down. That an answer the reader had is a press away is what this record is for, and there it couldn't be shown on the page again, after as little as one press, "Try again" with the chat's tools on. This revision closes it in the release that page is for.
+
+**Decision.** In three parts, the third with one exception:
+
+- **The control stands where the answer would, alone.** An answer that is over and has nothing to read, nothing but blank space or a tool's call and no word, still draws no article, no line of its calls, no passages and nothing of what it took. Where it has more than one version, it draws the control of its versions, at the left, and the notice of how its turn ended stands under that, with "Try again" in it, as under any last answer. With one version it draws nothing, as before. The control comes by the wait it comes by under any answer, in the frame that notice comes in, and is there from the first draw of a stored one (`Took` in `message.tsx`). Nothing of the answer stands above it, so it isn't brought up close as under an answer's lines, but keeps the log's gap on both sides (`alone` in `versions.tsx`). A press on it is a press on any control, and the way to the version before it, and from one after it, goes through it.
+- **The page alone changes.** The conversation's read, and an answer's stream, name the versions of such an answer already. The API, its description and the recorded streams are as they were.
+- **To a question that is sent, such an answer is as no answer.** Where it has other versions, the question follows the newest of them, by the way of [ADR 0093](0093-an-answered-question-is-edited-in-the-box.md): the server is asked to show that one, and the question is sent after it in the task that shows its branch. Where it is its question's one answer, the new question takes that question's place, as after a turn that left no answer at all. Both go by one word for "nothing to read" (`isBlank`), by which the page draws no article too: a question sent after an answer of blank space alone followed that answer until now. One function says which answers those are, for Send and for the rows of the box, which name an earlier question's documents only where its place is taken (`otherAnswers` in `lib/chat/sending.ts`).
+- **But not while the page last heard of that answer's turn as running.** An answer's stream names it among its question's answers from its first piece on, before anything of it is stored. So of a try whose reading broke off, or that was just stopped, the page holds an answer with nothing to read that names the others, while the server may still be writing it. No control stands under it, as under any answer in that state, and a question sent then takes its question's place, as before this revision: the API refuses it while the turn runs, and the read that follows a refusal says that an answer is being written. Asked to show another answer first, the server would have shown it, and its read would no longer have said so: the page would have stopped reading along, and the branch would have changed behind it once that answer was stored. The review of this revision found it.
+
+**What was weighed for the way to the others:**
+
+- **"Earlier answer" in the notice,** as after a try that left no answer at all ([ADR 0092](0092-another-answer-is-asked-for-under-the-conversations-last-answer.md)). It leads to the newest of the others alone, so the first of three would stay out of reach, and an answer that isn't the conversation's last has no notice.
+- **The line of its calls, and what it took, with the control under them,** as under any other answer. That an answer with nothing to read shows none of its calls is a limit of its own, which `docs/known-limitations.md` says, and it doesn't keep anybody from an answer.
+- **The control alone** (chosen). It leads to each of the others, and stands where the reader who came by it looks for it. What it costs: "2 of 3" stands there with no answer above it, and what it is said of is in its name, "Versions of this answer", and in the notice.
+
+**And for a question sent there:**
+
+- **It follows the answer that is shown.** The API would take it, but only an answer's words go back to a model: its model would be shown the earlier question and nothing of the answer the reader had read.
+- **It takes its question's place, as it did.** Its model is shown neither that question nor its answers.
+- **It follows the newest of the others** (chosen), for the reason ADR 0093 has: the model is shown what the reader had read. It costs one request more before the turn, and a question isn't sent where that fails.
+
+**What it leaves:**
+
+- **the newest of the other answers may have nothing to read itself,** as after two tries that ended so. The question follows it all the same, and its model is shown the earlier question and none of its answers: the page knows the others by their ids alone;
+- **such an answer then stands between two questions as the control alone,** with no word of how its turn ended, which is said of the conversation's last message;
+- **a try that completed and kept nothing is still followed by no read of the conversation** (ADR 0092, "What it leaves"). Its stream names the question's answers without one of its own, so no control stands there, and a question sent there takes its question's place, until the conversation is read again;
+- **an answer of a thought alone is no such answer:** its thought is there to read, the control stands under it as before, and a question sent there follows it, though a thought doesn't go back to a model either.
+
+**Two sentences of other records hold for less than they say.** [ADR 0092](0092-another-answer-is-asked-for-under-the-conversations-last-answer.md), in its revision "a question sent after a try that wrote nothing follows the earlier answer", and [ADR 0094](0094-the-files-a-question-brings-again-are-rows-of-its-box.md), under "What it leaves", give a try that completed with no words as a case in which the page hasn't read which answers the question has. Since this revision that is so only where the server kept nothing of the try. Where it kept an answer with nothing to read, that answer's own stream names the others: a question sent follows the newest of them, and the question's files are no rows of the box.
+
+**Seen.** On 2026-12-29, on a stack of the end-to-end kind, in Playwright's Chromium, Firefox and WebKit, in a window of 1,280 by 800, the same in the three, to the pixel. A question was answered in words, and "Try again", with "Use tools" on, by a model that calls a tool and writes nothing after it:
+
+- **as that answer arrived, and after a reload,** the control said "2 of 2", 24 px under the question's line and 24 px above "The model gave no answer.", with "Try again" in that notice, and no line of the call;
+- **"Previous version" showed the first answer,** the keyboard on "Next version", and that one the empty answer again, the keyboard on "Previous version". At the conversation's top the control went down by 56 px, the answer and the line of what it took, and back, since nothing is above the first message to scroll;
+- **from a third answer, in words, "Previous version" twice** led through "2 of 3", the control alone with the notice under it, to "1 of 3";
+- **a question sent while the empty answer was shown** had the page ask the server for the first answer's branch, and then named that answer as the one it follows: both exchanges were on the page, after a reload too.
+
+**To reverse it:** in `message.tsx`, `Answer` draws nothing again for an answer that is over and `isBlank`, and `nothing` goes from `Took`, with `alone` in `versions.tsx`; in `sending.ts`, `otherAnswers` goes, with the server's own word, `open.earlier`, in its place in `chat.tsx`. `placeOf` can stay as it is: without `otherAnswers`, a question sent after such an answer takes its question's place. Then the tests of both, the rules in `conventions/web/`, and the item on the page of known limitations.

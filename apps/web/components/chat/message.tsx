@@ -337,7 +337,11 @@ function Brought({ documents }: { documents: readonly UploadedDocument[] }) {
  * ends is the same with passages as without, and the line under it says which passages
  * it names in the draw that brings the buttons (`Passages`).
  *
- * An answer that is over and has nothing in it to read draws nothing at all. */
+ * An answer that is over and has nothing in it to read has no article, and nothing is said
+ * of it but which of its versions it is, where it has more than one: that stands where the
+ * answer would, by the wait it comes by under any answer, since it is the way to the
+ * others (`Took`, ADR 0091, revision "an answer with nothing to read says which of its
+ * versions it is"). With one version, such an answer draws nothing at all. */
 function Answer({
   message,
   writing,
@@ -401,61 +405,66 @@ function Answer({
         (part) =>
           (part.type === "text" || part.type === "reasoning") && drawn(part),
       );
-  if (!writing && isBlank(message)) {
-    // An answer that is over and has nothing in it to read: nothing arrived, because
-    // its turn failed before a word or completed with none, or nothing but blank
-    // space did. There is nothing to draw, or to say under it. Why no answer came is
-    // said in its place (`outcomeOf`, chat.tsx).
-    return null;
-  }
+  // An answer that is over and has nothing in it to read: nothing arrived, because its
+  // turn failed before a word or completed with none, or nothing but blank space did, or
+  // its model called a tool and wrote no word after it. There is no article to draw of it.
+  // Why no answer came is said in its place (`outcomeOf`, chat.tsx).
+  const nothing = !writing && isBlank(message);
   // The article is the model's words and nothing else, a passage's number among them a
   // button. What the page says about the answer stands after it, as the notice of how a
   // turn ended does (chat.tsx). Its id is an attribute, and no text of it, as a
   // question's is. A press on a passage's number, a click or a key, is heard here, for
   // all of them.
+  //
+  // `Took` keeps its place whether or not there is an article: it was there while the
+  // answer arrived, and so waits for the frame after its end also where the article went
+  // with that end (`useSettled`).
   return (
     <>
-      <article
-        aria-label="Actio"
-        data-message-id={message.id}
-        className="space-y-3"
-        onClick={(event) => {
-          toItsPassage(event, lead.current);
-        }}
-        onKeyDown={keyOnANumber}
-        onKeyUp={(event) => {
-          keyLetGoOnANumber(event, lead.current);
-        }}
-      >
-        {!waits &&
-          parts.map((part, index) => {
-            if (!drawn(part)) {
-              return null;
-            }
-            const arriving = writing && index === last;
-            return part.type === "reasoning" ? (
-              <Reasoning key={index} text={part.text} writing={arriving} />
-            ) : (
-              <Words
-                key={index}
-                text={part.text}
-                writing={arriving}
-                passages={passages}
-              />
-            );
-          })}
-        {(beginning || sinceACall || waits) && (
-          <Waiting
-            behind={beginning || sinceACall ? waitsBehind(message) : 0}
-            calling={writing ? callUnderWay(message.parts) : null}
-          />
-        )}
-      </article>
+      {!nothing && (
+        <article
+          aria-label="Actio"
+          data-message-id={message.id}
+          className="space-y-3"
+          onClick={(event) => {
+            toItsPassage(event, lead.current);
+          }}
+          onKeyDown={keyOnANumber}
+          onKeyUp={(event) => {
+            keyLetGoOnANumber(event, lead.current);
+          }}
+        >
+          {!waits &&
+            parts.map((part, index) => {
+              if (!drawn(part)) {
+                return null;
+              }
+              const arriving = writing && index === last;
+              return part.type === "reasoning" ? (
+                <Reasoning key={index} text={part.text} writing={arriving} />
+              ) : (
+                <Words
+                  key={index}
+                  text={part.text}
+                  writing={arriving}
+                  passages={passages}
+                />
+              );
+            })}
+          {(beginning || sinceACall || waits) && (
+            <Waiting
+              behind={beginning || sinceACall ? waitsBehind(message) : 0}
+              calling={writing ? callUnderWay(message.parts) : null}
+            />
+          )}
+        </article>
+      )}
       <Took
         turn={turn}
         message={message}
         writing={writing}
         waits={waits}
+        nothing={nothing}
         lead={lead}
       />
     </>
@@ -576,6 +585,10 @@ function toThePassageOf(line: HTMLDetailsElement, passage: number): void {
  * are said anew in it (`passagesOf`), which has the line read the answer's buttons again
  * in its commit (`Passages`).
  *
+ * Of an answer with nothing to read (`nothing`), which has no article, the control of its
+ * versions is said alone, by the same wait: so it comes with the notice of how its turn
+ * ended, which stands under it.
+ *
  * `lead` is `Answer`'s ref, handed down to the line, which gives it its handle while it
  * is on the page: what a press on a number in the answer calls. */
 function Took({
@@ -583,17 +596,19 @@ function Took({
   message,
   writing,
   waits,
+  nothing,
   lead,
 }: {
   turn: Turn | null;
   message: ChatMessage;
   writing: boolean;
   waits: boolean;
+  nothing: boolean;
   lead: Ref<Lead>;
 }) {
   const settled = useSettled(writing);
   const models = use(ModelsOnOffer);
-  const ended = settled && !waits ? turn : null;
+  const ended = settled && !waits && !nothing ? turn : null;
   // Of a turn that has ended, as the passages and the figures are: a call that has its
   // input and no end is then one that didn't finish.
   const called =
@@ -612,7 +627,7 @@ function Took({
       {called !== null && <Calls said={called} />}
       {shown !== null && <Passages said={shown} lead={lead} />}
       {figures.length > 0 && <Figures figures={figures} />}
-      {over && <Versions message={message} />}
+      {over && <Versions message={message} alone={nothing} />}
     </>
   );
 }
