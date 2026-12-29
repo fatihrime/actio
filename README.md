@@ -4,7 +4,7 @@
 
 > A self-hostable, local-first AI platform: a ChatGPT/Claude-style assistant and an OpenAI- and Anthropic-compatible developer gateway, both governed by Claude-inspired usage limits whose correctness is tested.
 
-![Actio's chat answering a question on a local model: the answer arrives with its code coloured, the conversation gets a title, the usage meters move, a line says what the answer took, and the page turns dark](docs/assets/hero.gif)
+![Actio's chat answering a question on a local model: the answer arrives with its code coloured, the conversation gets a title, the usage meters move, a line says what the answer took, the question is edited in the box and answered anew, its first version comes back at a press, and the page turns dark](docs/assets/hero.gif)
 
 _A local model of 4 billion parameters on a 16 GB laptop, recorded by `make demo-record`: the page as the browser painted it, with waits longer than a second and a half shortened._
 
