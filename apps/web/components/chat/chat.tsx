@@ -39,6 +39,8 @@ import {
 } from "@/lib/chat/attached";
 import type { Attached, TakenOff } from "@/lib/chat/attached";
 import { contextFill } from "@/lib/chat/context";
+import { boxOnPage, draftLeft, takeDraft } from "@/lib/chat/drafts";
+import type { Draft, Drafted, Edit } from "@/lib/chat/drafts";
 import {
   documentsOf,
   forkOf,
@@ -348,16 +350,6 @@ function openIn(conversation: Conversation | null): Open | null {
     : { turn, earlier: conversation.earlier_answers };
 }
 
-/** The edit of a question on the page, in the box. */
-interface Edit {
-  /** The question that is being edited, by its id. */
-  question: string;
-  /** What "Cancel" puts back into the box: what it held when the edit began, its words
-   * alone. Or, where that was nothing, the words of a question that didn't arrive while
-   * the edit held the box (`resync`). */
-  held: string;
-}
-
 /** The conversation as the server has it, or nothing when it has none: its first
  * question never arrived. */
 async function readConversation(id: string): Promise<Conversation | null> {
@@ -433,6 +425,11 @@ async function readConversation(id: string): Promise<Conversation | null> {
  * the new question takes the edited one's place: it follows what that one followed, what
  * came after that one leaves the page with it, and the control under the new one leads
  * back.
+ *
+ * What the box holds when the conversation leaves the page, its words, the edit under way
+ * and what was taken off an earlier question's files, is kept as a draft, and is in the
+ * box again from the first draw when the conversation is next there, also once the page was
+ * loaded again (`lib/chat/drafts.ts`, ADR 0095).
  */
 export function Chat({
   id,
@@ -569,21 +566,29 @@ export function Chat({
     joinFor(stored?.unanswered ?? null, null),
   );
   const [exists, setExists] = useState(stored !== null);
+  // What this conversation's box held when it last left the page (ADR 0095). What is drawn
+  // of it, the three states below, begins with it, so that the first draw is as the box is:
+  // its words are put into it in that draw's own commit (`writeBox`, below).
+  const [draft] = useState(() =>
+    draftLeft(holder, { id, exists: stored !== null }),
+  );
   // Whether the box holds anything but blank space, as far as the page has heard: what
   // it holds is the browser's own, and read from the box when a question is sent
   // (`writeBox`).
-  const [written, setWritten] = useState(false);
+  const [written, setWritten] = useState(
+    draft !== null && draft.text.trim() !== "",
+  );
   // The question that is being edited in the box, if one is: what the box holds takes its
   // place when it is sent. Set with what the page writes into the box, let go at "Cancel",
   // and over once the question is no longer among the page's messages, as it is from the
   // draw in which its edit is sent (below).
-  const [edit, setEdit] = useState<Edit | null>(null);
+  const [edit, setEdit] = useState<Edit | null>(draft?.edit ?? null);
   // What was taken off the documents that the box's question would name again, those of the
   // question whose place it would take, by that one's id (`offOf`). The one thing the page
   // keeps of them: which question that is, and so which rows are shown, is worked out as
   // the page is drawn (below). Let go when an edit begins or ends, and when a question is
   // sent, with which it is kept (`sent`).
-  const [off, setOff] = useState<TakenOff | null>(null);
+  const [off, setOff] = useState<TakenOff | null>(draft?.off ?? null);
   const [problem, setProblem] = useState<unknown>(null);
   // A refusal for now, the model it refused, by its id, and when the wait it asks for is
   // over, by this browser's clock. It is said for as long as that refusal is the
@@ -682,6 +687,55 @@ export function Chat({
     off: TakenOff | null;
     messages: readonly ChatMessage[];
   } | null>(null);
+  const box = useRef<HTMLTextAreaElement>(null);
+  // The box's text is the browser's own, and no draw writes it (`Composer`). The page
+  // writes it here, by hand, and nowhere else, in five places: emptied when a question is
+  // sent, a question that didn't arrive put back, the words of a question that is to be
+  // edited put in, what the box held before that put back when the edit is cancelled, and
+  // what it held when the conversation last left the page put into it as the conversation
+  // comes (below). Through the element's own `value`, by which React notes what the box
+  // holds: written past that note, the same words put into the box again in one go, as a
+  // paste puts them, would be no change for React to report, and Send would stay disabled.
+  // Whether the box holds words is set with it. A box that is gone, with its conversation,
+  // is left be.
+  const writeBox = useCallback((text: string) => {
+    const element = box.current;
+    if (element === null) {
+      return;
+    }
+    element.value = text;
+    setWritten(text.trim() !== "");
+  }, []);
+  // What the newest render says of the box's draft, but for its words, which are the
+  // element's to say: whose it is, the edit under way, and what was taken off. Filled as
+  // each render is put on the page (below).
+  const drafted = useRef<{ of: Drafted } & Omit<Draft, "text">>({
+    of: { id, exists: stored !== null },
+    edit,
+    off,
+  });
+  // The words of the draft go into the box as the conversation comes onto the page, in the
+  // commit of its first draw, and are kept no longer: a draft is in one place at a time. And
+  // what the box holds is kept as the conversation leaves, whatever takes it off the page,
+  // while its elements are still there: from the element, which can hold words that the page
+  // hasn't heard of. In between, the module asks for the same whenever it writes the tab's
+  // copy. The draft is asked for anew here, and not taken from the first draw's state: the
+  // new chat's may have been kept in this very commit, by the one before it. And React may
+  // undo this and run it again while the conversation stays (StrictMode, Fast Refresh):
+  // what the box held is then kept, and put back.
+  //
+  // Before `useFollow`, whose own effects put the reader at their place, or at the end: the
+  // box takes its height from the window, and has it by then.
+  useLayoutEffect(() => {
+    const left = takeDraft(holder, drafted.current.of);
+    if (left !== null) {
+      writeBox(left.text);
+    }
+    return boxOnPage(holder, () => {
+      const { of, ...rest } = drafted.current;
+      return [of, { text: box.current?.value ?? "", ...rest }];
+    });
+  }, [holder, writeBox]);
   // Where the reader is in this conversation, as the page last read it, is noted for
   // whoever has the session: it opens there when they come back to it.
   const remember = useCallback(
@@ -717,24 +771,6 @@ export function Chat({
       setRun((now) => (now.from === from ? withNextAbove(now) : now));
     },
   });
-  const box = useRef<HTMLTextAreaElement>(null);
-  // The box's text is the browser's own, and no draw writes it (`Composer`). The page
-  // writes it here, by hand, and nowhere else, in four places: emptied when a question is
-  // sent, a question that didn't arrive put back, the words of a question that is to be
-  // edited put in, and what the box held before that put back when the edit is cancelled.
-  // Through the element's own `value`, by which React notes what the box holds: written
-  // past that note, the same words put into the box again in one go, as a paste puts
-  // them, would be no change for React to report, and Send would stay disabled. Whether
-  // the box holds words is set with it. A box that is gone, with its conversation, is
-  // left be.
-  const writeBox = useCallback((text: string) => {
-    const element = box.current;
-    if (element === null) {
-      return;
-    }
-    element.value = text;
-    setWritten(text.trim() !== "");
-  }, []);
 
   // What is held back is drawn a step at a time, each once the one before it is on the
   // page: the nearest first, below and above in turn, below first. A step is a
@@ -1780,6 +1816,15 @@ export function Chat({
       pressEdit,
       off,
       messages,
+    };
+    // The server has the conversation where it said so, or where an answer came, as for its
+    // address (above), and from then on: an answer leaves the page again where another one
+    // is asked for under it, or where its question's edit is sent, and until the next one
+    // begins the conversation is the server's all the same.
+    drafted.current = {
+      of: { id, exists: drafted.current.of.exists || exists || answered },
+      edit,
+      off,
     };
   });
   // The edit under way, for the buttons under the questions: another value only when an

@@ -125,3 +125,9 @@ On 2026-12-28, on the stack of `make e2e`, whose model is the fake one, in Playw
 **Through the real model,** on the stack of `make up` with the shipped models, Qwen 3.5 4B and `bge-m3` on this machine's Ollama, in Chromium: a question that brought two files, of one passage each, was answered from the first 2.5 s after it was asked, "You must oil the chain of your Tern every month with a dry lubricant [1]." "Edit" showed both files as rows of the box. With the first taken off, the edit was answered 2.1 s after its send, from the second alone, "The tyres of your Tern can take a maximum of four bar. [1]": one passage shown to its model, the one file under the question, and "2 of 2" with no reload. Its request named one document, and no delete was asked. "Previous version" showed the earlier question with both its files, and a reload the version shown last, with no row in the box.
 
 **The end-to-end tests** hold both flows in Chromium, and that a stop leaves the file a row (`e2e/attach.spec.ts`, `e2e/turns.spec.ts`); Firefox and WebKit were looked at by hand, as above.
+
+## Revisions
+
+### 2026-12-29: what was taken off is kept with its conversation
+
+"Nothing of it outlives a reload, or the conversation's leaving the page: what was taken off is there again", under "What it leaves", no longer holds for the same tab. Since [ADR 0095](0095-a-question-not-yet-sent-is-kept-with-its-conversation.md) what was taken off is kept with the box's words and the edit under way, and is off again when the conversation is next on the page, also after a reload. It counts as before only while the earlier question is still that one, and is let go when an edit begins or ends and when a question is sent. In another tab, and once the session changed hands, every file is there again.

@@ -1,9 +1,11 @@
 // The box a question is written in, driven as a person would and as the browser does.
 // Its text is the browser's own: the page hears of typing, reads the box when a question
-// is sent, and writes it in four places alone, emptied at a send, a question that didn't
-// arrive put back, and only into a box that holds nothing, and at the beginning and the
-// cancelling of an edit, whose tests are edit.test.tsx's (ADR 0015, revision "the box's
-// text is the browser's own, and no draw writes it"). A draw of the page never writes it:
+// is sent, and writes it in five places alone, emptied at a send, a question that didn't
+// arrive put back, and only into a box that holds nothing, at the beginning and the
+// cancelling of an edit, whose tests are edit.test.tsx's, and what it held when its
+// conversation last left the page put in as that comes, whose tests are draft.test.tsx's
+// (ADR 0015, revision "the box's text is the browser's own, and no draw writes it", and
+// ADR 0095). A draw of the page never writes it:
 // a commit between the text's arrival in the box and the page's hearing of it wrote the
 // page's older, empty text over it, and the question was gone.
 //

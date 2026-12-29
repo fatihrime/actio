@@ -21,6 +21,7 @@ import { afterPaint } from "@/lib/after-paint";
 import { ApiProblem, getConversation, listModels } from "@/lib/api/client";
 import type { Conversation, Me, Model, ModelList } from "@/lib/api/client";
 import { answering, useChosen } from "@/lib/chat/chosen";
+import { holdDraftsFor, letDraftGo } from "@/lib/chat/drafts";
 import { useConversations } from "@/lib/chat/list";
 import { explain } from "@/lib/chat/outcomes";
 import { holdPlacesFor } from "@/lib/chat/places";
@@ -184,11 +185,13 @@ export function ChatApp() {
   useLayoutEffect(() => followChoicesMadeElsewhere(), []);
 
   // Where the reader left each conversation is kept for whoever has the session, in the
-  // tab too: when the session changes hands, the last one's places go at once, and not
-  // when a conversation next asks for one (lib/chat/places.ts).
+  // tab too, and so is what its box held: when the session changes hands, the last one's
+  // places and drafts go at once, and not when a conversation next asks for one
+  // (lib/chat/places.ts, lib/chat/drafts.ts).
   const { holder } = session;
   useEffect(() => {
     holdPlacesFor(holder);
+    holdDraftsFor(holder);
   }, [holder]);
 
   const onExists = useCallback(() => {
@@ -359,6 +362,9 @@ export function ChatApp() {
                     }
                   }}
                   onDeleted={(conversation) => {
+                    // What its box held goes with it: said before it leaves the page, if
+                    // it is the one there, so that what its box holds then isn't kept.
+                    letDraftGo(holder, conversation);
                     if (conversation === id && place.kind === "chat") {
                       // Nothing is left to show, or to go back to.
                       startNew({ replace: true });
