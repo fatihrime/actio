@@ -7,7 +7,7 @@ Actio is a self-hostable, local-first AI platform. It combines:
 - a Telegram bot and a WhatsApp number that answer the people who write to them from the installation's own knowledge base, with an inbox where a person takes a chat over;
 - usage limits inspired by Claude's, whose correctness is tested.
 
-!!! info "Status: Phase 5 of 7 is done (v0.5.0), chats on Telegram and WhatsApp, which a person can take over"
+!!! info "Status: the first part of Phase 3 is done (v0.6.0), questions edited, answers asked for again, and a way between their versions"
 
     The chat works on a local model: `make up`, open the page, and ask. Answers are formatted, conversations are kept and listed, and a guest can sign up. Every answer is held to [usage limits](getting-started.md#usage-limits), counted by a [tested engine](reference/quota.md), and the page shows how much is used and what to do at a limit. An answer is [written to its end](adr/0022-turns-that-run-apart-from-their-request.md) whether or not its page stays open, and a page that comes back to it, after a reload or from another window, reads along. Answers [wait their turn](adr/0023-answers-that-wait-their-turn.md) for a local model that writes one at a time, and an account has only so many being written at once.
 
@@ -17,7 +17,9 @@ Actio is a self-hostable, local-first AI platform. It combines:
 
     Since Phase 5 an installation can have [a Telegram bot](guides/telegram.md) and [a WhatsApp number](guides/whatsapp.md). Each chat there is [a guest of its own](adr/0077-a-telegram-chat-is-a-guest-whose-messages-are-fetched-by-the-apis-process.md), answered by the default model from the installation's [knowledge base](guides/knowledge-base.md), a folder of files loaded with `make knowledge`, and several messages sent in a burst are [answered as one](adr/0085-several-messages-a-chat-sends-in-a-burst-are-answered-as-one.md). A chat that asks for a person is told [whether someone may take it over](adr/0090-a-chat-that-asks-for-a-person-is-told-whether-one-may-take-it-over-and-its-model-is-told-the-words-that-ask-for-one.md), and an account whose plan has [the inbox](adr/0088-the-inbox-has-a-page-that-is-read-again-every-five-seconds-and-shows-what-was-written-as-plain-text.md) [takes the chat over](adr/0087-a-chat-that-asked-for-a-person-is-taken-over-by-an-account-of-the-inbox-which-answers-in-it-and-hands-it-back.md) there, answers in it and hands it back. Of WhatsApp, Meta's own deliveries were taken in, and no reply has reached a phone: the replies were seen at [a stand-in for Meta](guides/whatsapp.md#try-it-without-meta).
 
-    Phase 3 comes next, more of the chat in the page; see the [roadmap](https://github.com/fatihrime/actio#roadmap).
+    Since `v0.6.0`, the first part of Phase 3, a question on the page can be [edited in the box](adr/0093-an-answered-question-is-edited-in-the-box.md), with the files it brought [as rows there](adr/0094-the-files-a-question-brings-again-are-rows-of-its-box.md), and [another answer](adr/0092-another-answer-is-asked-for-under-the-conversations-last-answer.md) can be asked for under a conversation's last one. Nothing is written over: a conversation is [a tree of messages](adr/0012-conversations-as-a-tree-of-messages.md), and under a question or an answer that has more than one version the page says which one is shown, "2 of 3", with [a button to the one before and one to the one after](adr/0091-the-page-goes-between-the-versions-of-a-question-and-of-an-answer.md). No version can be gone to while an answer is being written.
+
+    The rest of Phase 3 comes next, more of the chat in the page; see the [roadmap](https://github.com/fatihrime/actio#roadmap).
 
 ## Where to start
 

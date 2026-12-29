@@ -2,7 +2,9 @@
 
 ## Today
 
-`make up` runs seven containers, after an eighth, `migrate`, has brought the database schema up to date and exited. Five serve one address, <http://localhost:8080>; the sixth, the worker, runs the background jobs, and nothing reaches it; the seventh, SearXNG, is the chat's web search, which the API alone reaches. The API and the worker also share a third network, `models`, their way out to the models' servers; the API and SearXNG a fourth, `search`, which is internal; and SearXNG has a fifth, `outward`, its way out to the search engines:
+`make up` runs seven containers, after an eighth, `migrate`, has brought the database schema up to date and exited. Five serve one address, <http://localhost:8080>; the sixth, the worker, runs the background jobs, and nothing reaches it; the seventh, SearXNG, is the chat's web search, which the API alone reaches. The API and the worker also share a third network, `models`, a way out to the models' servers, and the worker's only one; the API and SearXNG a fourth, `search`, which is internal; and SearXNG has a fifth, `outward`, its way out to the search engines.
+
+The API is on two networks that lead out, `edge` and `models`. It leaves the stack, for a model's server on your machine or a cloud provider's, Telegram's servers and Meta's, and a page a tool reads, by whichever of the two Docker makes its default route: on the development machine that was `edge`, as looked at on 2026-12-29 on Docker Engine 29.10.2 ([ADR 0024](adr/0024-background-jobs-in-a-queue-in-postgres.md), revision of 2026-12-29). A model's server that is itself a container on `models`, as the end-to-end tests' fake model is, both reach through `models`. Meta's servers deliver to the API's webhook through Caddy, whose port is published on 127.0.0.1 alone, so through whatever the installation puts in front of it, a tunnel or another proxy ([a WhatsApp number](guides/whatsapp.md)):
 
 ```mermaid
 flowchart LR
@@ -23,6 +25,9 @@ flowchart LR
     end
     ollama(["Ollama<br>on your machine, not in a container"])
     engines(["Search engines<br>on the web"])
+    telegram(["Telegram's servers<br>if .env has a bot's token"])
+    meta(["Meta's servers<br>if .env has a WhatsApp number's settings"])
+    meta -->|"the webhook, through a tunnel or another proxy"| caddy
     caddy -->|"/api/* and /v1/*"| api
     caddy -->|"everything else"| web
     migrate -->|"schema changes"| postgres
@@ -31,8 +36,10 @@ flowchart LR
     api -->|"a search"| searxng
     worker --> postgres
     worker --> valkey
-    api -->|"host.docker.internal, through models"| ollama
+    api -->|"host.docker.internal"| ollama
     worker -->|"host.docker.internal, through models"| ollama
+    api -->|"a long poll for messages, and the answers"| telegram
+    api -->|"the answers"| meta
     searxng -->|"through outward"| engines
 ```
 
@@ -83,7 +90,8 @@ flowchart LR
     - **Signing up, logging in and the account are places in the same screen,** at `/signup`, `/login` and `/account`. What the page has read for one session is dropped when that session ends, so the next one starts with nothing of it ([ADR 0019](adr/0019-accounts-in-the-one-screen.md)).
     - **The account's place holds its API keys,** last: what its plan allows, as the API says it, the form that makes a key, a key just made, shown whole once in a box that takes the keyboard with all of it selected, and the list of the keys as the API last listed them, where each says what it has spent and is revoked after asking; last, where the account revoked any, a button that shows the keys it revoked, the one revoked last first, each with when it was revoked and what it had spent. After a making or a revoking, the page reads the keys again, and never puts a row in or takes one out by itself ([ADR 0033](adr/0033-api-keys-kept-as-their-hashes.md), revisions "an account's keys in its place on the page" and "the page says what each key spent, and lists the revoked keys").
     - **The inbox is a place of it too,** at `/inbox`, for an account whose plan includes it: the chats on the installation's channels that asked for a person, each opened to its lines, taken over, answered in and handed back. The page reads the list or the open chat from the API again every five seconds, and shows every line as it was written, as plain text ([ADR 0088](adr/0088-the-inbox-has-a-page-that-is-read-again-every-five-seconds-and-shows-what-was-written-as-plain-text.md)).
-    - **An answer streams into the page** through the AI SDK's `useChat`. You can stop it, ask for another answer to the last question, edit a question, answered or not, in the box ([ADR 0093](adr/0093-an-answered-question-is-edited-in-the-box.md)), and have the model show its reasoning.
+    - **An answer streams into the page** through the AI SDK's `useChat`. You can stop it, and have the model show its reasoning.
+    - **A question can be edited, another answer asked for, and the page goes between the versions.** "Edit" under a question, answered or not, brings its words into the box, and once sent the new question takes that one's place ([ADR 0093](adr/0093-an-answered-question-is-edited-in-the-box.md)). "Try again" under the conversation's last answer asks for another ([ADR 0092](adr/0092-another-answer-is-asked-for-under-the-conversations-last-answer.md)). Each is a new branch of the conversation's tree, and nothing is written over ([ADR 0012](adr/0012-conversations-as-a-tree-of-messages.md)). Under a question or an answer that has more than one version the page says which one is shown, "2 of 3", with a button to the one before and one to the one after: a press asks the API for that version's branch, and the page shows what the API answers. No version can be gone to while an answer is being written ([ADR 0091](adr/0091-the-page-goes-between-the-versions-of-a-question-and-of-an-answer.md)).
     - **Only Stop ends an answer:** the page then asks the API to stop the turn. Leaving the conversation, or the page, ends the reading and nothing else.
     - **An answer that is still being written is read along with** wherever the conversation is opened: after a reload, on coming back to it, in a second window. The page joins the turn's stream, from the answer's first word, and Stop works there too. When the stream can't be read, the page says that the answer is on its way, and looks until it is done ([ADR 0022](adr/0022-turns-that-run-apart-from-their-request.md)).
     - **The server is the truth.** When an answer ends any other way than well, the page reads the conversation again and shows what is stored.
@@ -142,7 +150,7 @@ The containers follow the same rules in both modes. Tests in `deploy/tests/` che
 
 ## Planned
 
-Phase 3 comes next, more of the chat in the page. What comes first of it is there: an answered question is edited in the box ([ADR 0093](adr/0093-an-answered-question-is-edited-in-the-box.md)), another answer is asked for under the conversation's last one ([ADR 0092](adr/0092-another-answer-is-asked-for-under-the-conversations-last-answer.md)), each a new branch of the conversation's tree ([ADR 0012](adr/0012-conversations-as-a-tree-of-messages.md)), and the page goes between the versions that both make ([ADR 0091](adr/0091-the-page-goes-between-the-versions-of-a-question-and-of-an-answer.md)). See the [roadmap](https://github.com/fatihrime/actio#roadmap).
+The rest of Phase 3 comes next, more of the chat in the page. See the [roadmap](https://github.com/fatihrime/actio#roadmap).
 
 ## Repository layout
 

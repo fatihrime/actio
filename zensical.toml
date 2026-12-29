@@ -4,7 +4,7 @@
 
 [project]
 site_name = "Actio"
-site_description = "A self-hostable, local-first AI platform: a chat assistant and an OpenAI-compatible gateway, governed by tested usage limits."
+site_description = "A self-hostable, local-first AI platform: a chat assistant, an OpenAI- and Anthropic-compatible gateway, and a Telegram bot and a WhatsApp number that answer from a knowledge base, governed by tested usage limits."
 site_url = "https://fatihrime.github.io/actio/"
 repo_url = "https://github.com/fatihrime/actio"
 repo_name = "fatihrime/actio"

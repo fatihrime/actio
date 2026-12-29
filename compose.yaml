@@ -354,7 +354,9 @@ networks:
   edge: {} # Caddy, the web app and the API
   backend:
     internal: true # no route out: only the API, migrate and the worker reach the data
-  models: {} # the way out to the models' servers, such as Ollama: the API and the worker
+  # A way out to the models' servers, such as Ollama: the worker's one, and one of the
+  # API's two. The other is `edge`, and Docker chooses between them.
+  models: {}
   search:
     internal: true # no route out: the API and SearXNG alone
   outward: {} # SearXNG's way out to the search engines: SearXNG alone

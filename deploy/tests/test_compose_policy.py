@@ -179,8 +179,8 @@ def test_the_worker_cannot_be_reached_and_its_one_way_out_is_to_the_models_serve
     """It serves nothing: it publishes no port, the rule for every container above, and
     it isn't on `edge`, beside Caddy and the web app. It needs the data services, on
     `backend`, which has no route out, and, for a conversation's title, the models'
-    servers, such as Ollama on the machine itself: `models` is its one way out, and the
-    API's. See ADR 0024, revision of 2026-11-20."""
+    servers, such as Ollama on the machine itself: `models` is its one way out, and one
+    of the API's two. See ADR 0024, revisions of 2026-11-20 and of 2026-12-29."""
     networks = stack["networks"]
     worker = stack["services"]["worker"]
     on_the_way_out = {
