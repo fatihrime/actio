@@ -6,9 +6,11 @@
 // reload; that an answer just written says its versions by its own stream's word; that a
 // question left at the end by a try that wrote nothing says the answer it has, as the
 // server knows it, and leads back to it, and that a question sent there follows that
-// answer; that what followed an edited question is kept with it; and that what was pressed
+// answer; that what followed an edited question is kept with it; that what was pressed
 // stays where it was in the window, at every frame, though the message above it became
-// longer or shorter. The cases of a press, of its failures and of when none can be made are
+// longer or shorter, and while a long branch comes in below it; and that an edited question
+// whose edit is refused stands where the new one stood, what followed it coming back below.
+// The cases of a press, of its failures and of when none can be made are
 // components/chat/versions.test.tsx's, components/chat/try-again.test.tsx's and
 // components/chat/edit.test.tsx's, and the rules of the place, with sizes made up,
 // components/chat/follow.test.tsx's.
@@ -422,50 +424,85 @@ const WORDINGS = [
   "Which tyre fits?",
 ];
 
-/** Make a conversation whose second question was asked in each of `WORDINGS`, with more
- * than a window of messages before it, and after each of them, and hand back its id. The
- * last wording's branch is the one shown. It is made through the API, from the page's own
- * session, with what the page posts for a question (lib/chat/turns.ts). */
-async function askedInThreeWordings(chat: Chat): Promise<string> {
+/** A question of a conversation that is made for a test: what it says, and the question
+ * whose answer it follows, by its place among those asked, or nothing for the first. */
+interface Asked {
+  text: string;
+  after: number | null;
+}
+
+/** Make a conversation in which each of `asked` was asked and answered, in their order,
+ * and hand back its id. The branch of the last one is the one shown. It is made through
+ * the API, from the page's own session, with what the page posts for a question
+ * (lib/chat/turns.ts). */
+async function made(chat: Chat, asked: Asked[]): Promise<string> {
   await chat.open();
   await expect(chat.box).toBeVisible(); // the page has its session
-  return chat.page.evaluate(
-    async ({ filler, wordings }) => {
-      const conversation = crypto.randomUUID();
-      const ask = async (text: string, parent: string | null) => {
-        const response = await fetch(
-          `/api/conversations/${conversation}/turns`,
-          {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({
-              message: {
-                id: crypto.randomUUID(),
-                parts: [{ type: "text", text }],
-              },
-              parent_id: parent,
-              thinking: false,
-            }),
+  return chat.page.evaluate(async (questions) => {
+    const conversation = crypto.randomUUID();
+    const answers: string[] = [];
+    for (const { text, after } of questions) {
+      const response = await fetch(`/api/conversations/${conversation}/turns`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          message: {
+            id: crypto.randomUUID(),
+            parts: [{ type: "text", text }],
           },
+          parent_id: after === null ? null : answers[after],
+          thinking: false,
+        }),
+      });
+      // Read to its end: the turn is over then. The answer's id is in its first event.
+      const stream = await response.text();
+      const answer = /"type":"start","messageId":"([^"]+)"/.exec(stream)?.[1];
+      if (!response.ok || answer === undefined) {
+        throw new Error(
+          `A turn was refused (${String(response.status)}): ${stream}`,
         );
-        // Read to its end: the turn is over then. The answer's id is in its first event.
-        const stream = await response.text();
-        const answer = /"type":"start","messageId":"([^"]+)"/.exec(stream)?.[1];
-        if (!response.ok || answer === undefined) {
-          throw new Error(
-            `A turn was refused (${String(response.status)}): ${stream}`,
-          );
-        }
-        return answer;
-      };
-      const before = await ask(filler, null);
-      for (const wording of wordings) {
-        await ask(filler, await ask(wording, before));
       }
-      return conversation;
-    },
-    { filler: FILLER, wordings: WORDINGS },
-  );
+      answers.push(answer);
+    }
+    return conversation;
+  }, asked);
+}
+
+/** Make a conversation whose second question was asked in each of `WORDINGS`, with more
+ * than a window of messages before it, and after each of them, and hand back its id. */
+async function askedInThreeWordings(chat: Chat): Promise<string> {
+  return made(chat, [
+    { text: FILLER, after: null },
+    ...WORDINGS.flatMap((text, index) => [
+      { text, after: 0 },
+      { text: FILLER, after: 2 * index + 1 },
+    ]),
+  ]);
+}
+
+/** How many questions follow the second one in a conversation made long: with their
+ * answers, several steps of what the page draws at a time. They are two words each, since
+ * the whole branch is sent with each of them, and counted: a guest may use 100,000 credits
+ * a session there, at a credit a word (deploy/e2e/config/plans.toml), and the longest of
+ * these conversations uses about a quarter of that. */
+const FOLLOWING = 40;
+
+/** A conversation made long: more than a window of messages, a second question that says
+ * `wording`, and `FOLLOWING` more after it. */
+function long(wording: string): Asked[] {
+  return [
+    { text: FILLER, after: null },
+    { text: wording, after: 0 },
+    ...Array.from({ length: FOLLOWING }, (_, index) => ({
+      text: `Part ${String(index + 1)}?`,
+      after: index + 1,
+    })),
+  ];
+}
+
+/** The button that leads to the conversation's newest message. */
+function newest(page: Page): Locator {
+  return page.getByRole("button", { name: "Go to the newest message" });
 }
 
 /** In the page: from now on, note at the start of each frame how far the control under
@@ -538,10 +575,206 @@ test("what was pressed stays where it was in the window, at every frame, for a l
   await expect(next(control)).toBeFocused();
 
   // At every frame, and not only once the page had come to rest.
+  await expectOnePlace(page);
+});
+
+/** Expect the control where `watchTheControl` saw it first, at every frame since. */
+async function expectOnePlace(page: Page): Promise<void> {
   const frames = await page.evaluate(
     () => Reflect.get(window, "controlAt") as number[],
   );
   const [first] = frames;
   expect(frames.length).toBeGreaterThan(1);
   expect(frames.filter((at) => Math.abs(at - (first ?? NaN)) > 1)).toEqual([]);
+}
+
+/** What the page was like once it had changed. */
+interface Changed {
+  /** How many messages it showed. */
+  messages: number;
+  /** Whether it offered the way to the conversation's newest message. */
+  way: boolean;
+}
+
+/** In the page: from now on, note what the page is like after each of its changes, once
+ * the control under the question says `which`. A change is told of right after the task
+ * that made it, before any other, so the first noted is the page as that task left it. */
+function watchTheChanges(which: string): void {
+  const seen: Changed[] = [];
+  Reflect.set(window, "changesSeen", seen);
+  new MutationObserver(() => {
+    const control = document.querySelector(
+      '[aria-label="Versions of this question"]',
+    );
+    if (control?.textContent.includes(which) === true) {
+      const way = document.querySelector<HTMLElement>(
+        '[aria-label="Go to the newest message"]',
+      );
+      seen.push({
+        messages: document.querySelectorAll('[role="log"] article').length,
+        way: way !== null && !way.hidden,
+      });
+    }
+  }).observe(document.body, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ["hidden"],
+  });
+}
+
+test("a long branch that a press brings back comes in below what was pressed, which stays where it was at every frame", async ({
+  chat,
+  page,
+}) => {
+  // Making the conversation is most of it: a turn after another, 42 of them.
+  test.setTimeout(90_000);
+  const [short, longer] = WORDINGS;
+  const id = await made(chat, [
+    ...long(longer ?? ""),
+    { text: short ?? "", after: 0 },
+  ]);
+  await chat.open(`/c/${id}`);
+  const control = ofTheQuestion(page);
+  await expect(control).toContainText("2 of 2");
+  await expect(chat.answers).toHaveCount(2);
+  await chat.answered();
+  await page.evaluate(watchTheControl);
+  await page.evaluate(watchTheChanges, "1 of 2");
+
+  await previous(control).click();
+
+  await expect(control).toContainText("1 of 2");
+  await expect(next(control)).toBeFocused();
+  await expect(chat.questions).toHaveCount(2 + FOLLOWING);
+  await expect(chat.answers).toHaveCount(2 + FOLLOWING);
+  await expect(chat.answers.last()).toHaveText(
+    `Echo: Part ${String(FOLLOWING)}?`,
+  );
+  // As the press's task left the page, a part of the branch was there, and the way to its
+  // end.
+  const changes = await page.evaluate(
+    () => Reflect.get(window, "changesSeen") as Changed[],
+  );
+  expect(changes[0]?.messages).toBeGreaterThanOrEqual(4);
+  expect(changes[0]?.messages).toBeLessThan(2 * (2 + FOLLOWING));
+  expect(changes[0]?.way).toBe(true);
+  // The question is a dozen lines here, and one line where the press was made. And it
+  // stood there while the rest came in, and does now that all of it is there.
+  await expectOnePlace(page);
+  await expect(newest(page)).toBeVisible();
+  expect(await chat.below()).toBeGreaterThan(48);
+});
+
+/** Where the page's second question stands: which message it is, by its id, and how far
+ * below the top edge of what scrolls. */
+interface Stood {
+  message: string;
+  at: number;
+}
+
+/** In the page: from now on, note where its second question stands, at the start of each
+ * frame, and again in it where the page was told that a size changed, by which it may
+ * have moved its reader: the observer made here is told after the page's own. */
+function watchTheSecondQuestion(): void {
+  const seen: Stood[] = [];
+  Reflect.set(window, "questionStood", seen);
+  const log = document.querySelector('[role="log"]');
+  const scroller = log?.parentElement;
+  if (log === null || scroller === null || scroller === undefined) {
+    throw new Error("The page has no conversation.");
+  }
+  const look = () => {
+    const second = log.querySelectorAll<HTMLElement>(
+      'article[aria-label="You"]',
+    )[1];
+    if (second !== undefined) {
+      seen.push({
+        message: second.dataset.messageId ?? "",
+        at:
+          second.getBoundingClientRect().top -
+          scroller.getBoundingClientRect().top,
+      });
+    }
+  };
+  const eachFrame = () => {
+    look();
+    requestAnimationFrame(eachFrame);
+  };
+  requestAnimationFrame(eachFrame);
+  const sizes = new ResizeObserver(look);
+  sizes.observe(log);
+  sizes.observe(scroller);
+}
+
+test("an edit that is refused leaves its reader at the edited question, where the new one stood, and what followed it comes back below", async ({
+  chat,
+  page,
+}) => {
+  test.setTimeout(90_000);
+  const id = await made(chat, long("Which tyre?"));
+  await chat.open(`/c/${id}`);
+  await expect(chat.questions).toHaveCount(2 + FOLLOWING);
+  await edit(page, 1).click();
+  await expect(chat.box).toHaveValue("Which tyre?");
+  await chat.box.fill("Which tyre fits?");
+  // Two answers in two other conversations, which the model holds back for eight seconds:
+  // as many as a guest may have written at once. Kept to the model asked, by its name on
+  // its server: the one that names conversations reads these questions too.
+  await page.evaluate(async () => {
+    for (const text of ["First", "Second"]) {
+      const response = await fetch(
+        `/api/conversations/${crypto.randomUUID()}/turns`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            message: {
+              id: crypto.randomUUID(),
+              parts: [
+                {
+                  type: "text",
+                  text: `[[only: fake-chat]] [[delay: 8]] ${text}`,
+                },
+              ],
+            },
+            parent_id: null,
+            thinking: false,
+          }),
+        },
+      );
+      if (!response.ok) {
+        throw new Error(`A turn was refused: ${String(response.status)}`);
+      }
+    }
+  });
+  const old = await chat.questions.nth(1).getAttribute("data-message-id");
+  await page.evaluate(watchTheSecondQuestion);
+
+  await chat.box.press("Enter");
+
+  await expect(
+    page.getByText(
+      "2 answers are already being written for you, as many as your plan allows at once. Wait for one to finish, or stop one.",
+    ),
+  ).toBeVisible();
+  await expect(chat.box).toHaveValue("Which tyre fits?");
+  await expect(editing(page)).toBeVisible();
+  await expect(chat.questions).toHaveCount(2 + FOLLOWING);
+  await expect(chat.answers).toHaveCount(2 + FOLLOWING);
+  await expect(chat.questions.nth(1)).toHaveText("Which tyre?");
+  await expect(chat.questions.nth(1)).toBeInViewport();
+  await expect(newest(page)).toBeVisible();
+
+  const stood = await page.evaluate(
+    () => Reflect.get(window, "questionStood") as Stood[],
+  );
+  // The new question was on the page, and from the frame on that has the old one back,
+  // that one stood where the new one was seen last.
+  const lastOfTheNew = stood.findLastIndex(({ message }) => message !== old);
+  const place = stood[lastOfTheNew]?.at ?? NaN;
+  expect(lastOfTheNew).toBeGreaterThan(-1);
+  const since = stood.slice(lastOfTheNew + 1);
+  expect(since.length).toBeGreaterThan(1);
+  expect(since.filter(({ at }) => Math.abs(at - place) > 1)).toEqual([]);
 });

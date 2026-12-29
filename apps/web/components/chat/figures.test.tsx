@@ -356,9 +356,14 @@ describe("what an answer took", () => {
     const shown = await screen.findByRole("article", { name: "Actio" });
     expect(await within(shown).findByText("The saddle, which")).toBeVisible();
     await afterAMoment();
-    // Not an empty one: nothing follows the answer.
+    // Not an empty one: nothing follows the answer but the last element of its step,
+    // which is never displayed and holds nothing (ADR 0091, revision of 2026-12-29).
     expect(line()).not.toBeInTheDocument();
-    expect(shown.nextElementSibling).toBeNull();
+    const after = shown.nextElementSibling;
+    expect(after).toBe(shown.parentElement?.lastElementChild);
+    expect(after).not.toBeVisible();
+    expect(after?.childElementCount).toBe(0);
+    expect(after?.textContent).toBe("");
   });
 
   it("is not said of an answer that has no words, though its turn was counted", async () => {

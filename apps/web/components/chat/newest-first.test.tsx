@@ -2,7 +2,9 @@
 // once, and its older ones behind them, in steps going back (ADR 0015, revision "a
 // long conversation opens newest first"). Each step is drawn out of sight, as a
 // transition, and shown, a step at a time, only while the reader is still. The page
-// goes on meanwhile, and nothing on it is drawn again for it.
+// goes on meanwhile, and nothing on it is drawn again for it. Another branch of a
+// conversation that is open already comes in by the same steps, below the message it
+// begins at (ADR 0091, revision "a branch that comes onto the page comes in steps").
 //
 // The code that draws markdown is a stand-in here, which notes each text it drew once
 // React has put it on the page, in order, with whether it was arriving: what React
@@ -27,7 +29,7 @@ import type { UserEvent } from "@testing-library/user-event";
 import { Fragment, use, useLayoutEffect } from "react";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
-import type { StoredMessage } from "@/lib/api/client";
+import type { StoredMessage, Turn } from "@/lib/api/client";
 import type * as Places from "@/lib/chat/places";
 import { clockAt } from "@/tests/clock";
 import {
@@ -260,7 +262,8 @@ async function afterAMoment(): Promise<void> {
 /** Open the conversation of `messages` by its address, as a page that has just been
  * loaded. The API answers with it once the page has had the code that draws markdown,
  * and a moment for the rest of what it asks for when it starts: so nothing else
- * arrives while the conversation comes onto the page. Later readings of it get
+ * arrives while the conversation comes onto the page. Where it ends with a question, the
+ * last turn that tried to answer that is `unanswered`. Later readings of it get
  * `afterwards`. */
 async function openStored(
   api: FakeApi,
@@ -268,15 +271,17 @@ async function openStored(
   {
     strict = false,
     suspense = false,
+    unanswered = null,
     afterwards = [],
   }: {
     strict?: boolean;
     suspense?: boolean;
+    unanswered?: Turn | null;
     afterwards?: Parameters<FakeApi["on"]>[1][];
   } = {},
 ) {
   const reading = later(() =>
-    json(200, conversation(RECORDED.conversation, messages)),
+    json(200, conversation(RECORDED.conversation, messages, unanswered)),
   );
   api.on(CONVERSATION, reading.answer, ...afterwards);
   const page = await import("@/tests/open");
@@ -1185,6 +1190,63 @@ describe("an element that holds much is never the last in its parent", () => {
     },
   );
 
+  it("ends each step's element with one that is never displayed too: a question that an edit puts into a step, its answer and what is said of it come before that", async () => {
+    const messages = exchanges(6); // steps at 0 and 2
+    const api = fakeApi().on(TURNS, () => streamed("answer.sse"));
+    const { user } = await openStored(api, messages);
+    await waitFor(() => {
+      expect(onThePage()).toEqual(textsOf(messages));
+    });
+    await afterAMoment();
+    // The steps' elements: the log's children that hold messages.
+    const steps = [...log().children].filter(
+      (child) => child.querySelector(":scope > article") !== null,
+    );
+    expect(steps).toHaveLength(2);
+    for (const each of steps) {
+      expect(each.lastElementChild).not.toBeVisible();
+      expect(each.lastElementChild?.textContent).toBe("");
+    }
+    const step = steps[1] ?? document.body;
+    const end = step.lastElementChild;
+    // Everything added to that step's element from here on, with what it was put before.
+    const added: { node: Node; before: Node | null }[] = [];
+    const note = (records: MutationRecord[]) => {
+      for (const { addedNodes, nextSibling } of records) {
+        for (const node of addedNodes) {
+          added.push({ node, before: nextSibling });
+        }
+      }
+    };
+    const watching = new MutationObserver(note);
+    onTestFinished(() => {
+      watching.disconnect();
+    });
+    watching.observe(step, { childList: true });
+
+    // The fifth question, the ninth message, edited and sent: it and its answer stand in
+    // the second step, after the eight messages that stay.
+    await user.click(
+      screen.getAllByRole("button", { name: /^Edit this/ })[4] ?? document.body,
+    );
+    await user.click(screen.getByRole("button", { name: "Send" }));
+
+    const answer = (await screen.findByText(ECHO)).closest("article");
+    await screen.findByRole("button", { name: "Send" });
+    // What the answer took comes a frame after its last words, after its article.
+    await waitFor(() => {
+      expect(answer?.nextElementSibling).not.toBe(end);
+    });
+    note(watching.takeRecords());
+    // The control: the question and its answer were added to this step's element.
+    expect(step.contains(answer)).toBe(true);
+    expect(added.map(({ node }) => node)).toContain(answer);
+    expect(added.length).toBeGreaterThan(2);
+    expect(added.filter(({ before }) => before === null)).toEqual([]);
+    expect(step.lastElementChild).toBe(end);
+    expect(end).not.toBeVisible();
+  });
+
   it("ends the log with that element from the first, also while messages are still held back below what is shown, and offers another answer before it only once the last message is shown", async () => {
     layOut();
     const messages = exchanges(40);
@@ -1787,7 +1849,7 @@ describe("a long stored conversation its reader left away from its end", () => {
       await sent(page, 19);
     });
 
-    it("while steps are still held back below, and brings back all that followed the old one by the way to the version before, what was never drawn too", async () => {
+    it("while steps are still held back below, and brings back all that followed the old one by the way to the version before, a step at a time, what was never drawn too", async () => {
       // 60 exchanges, and "Question 23" again. The step above the place's is shown here,
       // the one below too, and "Answer 40" is in the next one below: two more after that
       // aren't decided yet when the edit is sent.
@@ -1817,11 +1879,25 @@ describe("a long stored conversation its reader left away from its end", () => {
           ),
         ),
       );
+      // The first step after the one the old question is in was drawn before the edit.
+      // What it holds is held back all the same, and waits here.
+      const arrive = holdDrawing("Answer 24");
 
       await user.click(
         screen.getByRole("button", { name: "Previous version" }),
       );
 
+      // Its first part, to the end of that step, which fills the window.
+      await waitFor(() => {
+        expect(onThePage()).toEqual(textsOf(messages.slice(0, FIRST + 10)));
+      });
+      await afterAMoment();
+      expect(onThePage()).toEqual(textsOf(messages.slice(0, FIRST + 10)));
+      expect(
+        screen.getByRole("button", { name: "Go to the newest message" }),
+      ).toBeVisible();
+      arrive();
+      await user.type(screen.getByLabelText("Message"), " so");
       await waitFor(() => {
         expect(onThePage()).toEqual(textsOf(messages));
       });
@@ -2515,6 +2591,1262 @@ describe("a long stored conversation its reader left away from its end", () => {
     await screen.findByRole("link", { name: "Account: ada@example.com" });
     await screen.findByText("What would you like to know?");
     expect(window.sessionStorage.getItem("actio.places")).toBeNull();
+  });
+});
+
+// A conversation that the page has open already may become another one from a message on:
+// a press shows another version of that message, an edit is refused, or a read of the
+// conversation finds that another window went on with it. What is new comes in as a stored
+// conversation's messages below a place do: a first part in the draw that shows it, and
+// the rest below it, a step at a time (ADR 0091, revision "a branch that comes onto the
+// page comes in steps").
+describe("a long branch that comes onto the page", () => {
+  /** A conversation whose question `at` was asked twice, "q" and "r" with its number. The
+   * first of the two is followed by the rest of `count` exchanges (`first`), and the other,
+   * and all that follows it, says so (`again`, with as many exchanges as asked for). */
+  function askedTwice(count: number, at: number) {
+    const number = String(at);
+    const versions = [`q${number}`, `r${number}`];
+    const inTwo = (messages: StoredMessage[]) =>
+      messages.map((message) =>
+        versions.includes(message.id)
+          ? amongVersions(message, versions)
+          : message,
+      );
+    const first = inTwo(exchanges(count));
+    const again = (whole: number) => [
+      ...first.slice(0, 2 * at),
+      ...inTwo(
+        Array.from({ length: whole - at }, (_, index) => {
+          const its = String(at + index);
+          const before = String(at + index - 1);
+          return [
+            question(
+              `r${its}`,
+              `Question ${its}, again`,
+              index === 0 ? `a${before}` : `b${before}`,
+            ),
+            answer(`b${its}`, `Answer ${its}, again`, `r${its}`),
+          ];
+        }).flat(),
+      ),
+    ];
+    return { first, again };
+  }
+
+  /** Answers a press that shows a version with the first of `branches` that has it. */
+  function branchesOf(...branches: StoredMessage[][]) {
+    return (call: Call): Response => {
+      const { message_id: version } = call.body as { message_id: string };
+      const branch = branches.find((messages) =>
+        messages.some(({ id }) => id === version),
+      );
+      return branch === undefined
+        ? problem(404, "This conversation has no such message.")
+        : json(200, conversation(RECORDED.conversation, branch));
+    };
+  }
+
+  /** Press `name`, in the control under the page's `at`th question that has versions. */
+  async function press(
+    user: UserEvent,
+    name: "Previous version" | "Next version",
+    at = 0,
+  ): Promise<void> {
+    const control = screen.getAllByRole("group", {
+      name: "Versions of this question",
+    })[at];
+    await user.click(
+      within(control ?? document.body).getByRole("button", { name }),
+    );
+  }
+
+  /** From now on, note at each change of the page the messages it shows, whether it
+   * offers another answer to the last one, which it says at the conversation's end, and
+   * whether it offers the way there. A page that shows none is noted too. */
+  function watchTheRun() {
+    return watch(() => {
+      const button = document.querySelector<HTMLElement>(
+        'button[aria-label="Go to the newest message"]',
+      );
+      return button === null
+        ? null
+        : {
+            ids: shownIds() ?? [],
+            again: [...document.querySelectorAll('[role="log"] button')].some(
+              ({ textContent }) => textContent === "Try again",
+            ),
+            way: !button.hidden,
+            live: log().getAttribute("aria-live"),
+          };
+    });
+  }
+
+  const idsOf = (messages: StoredMessage[]) => messages.map(({ id }) => id);
+
+  /** Let a drawing that waited go on, with a render of the page, at which React tries it
+   * again. */
+  async function letIn(user: UserEvent, arrive: () => void): Promise<void> {
+    arrive();
+    await user.type(screen.getByLabelText("Message"), "And");
+  }
+
+  /** Open a conversation of `count` exchanges, whose second question was asked twice, and
+   * have the short branch of that question on the page, whole: two exchanges, of which the
+   * second is the question's other wording. The page opens on that branch (`again`), or on
+   * the long one (`first`), and goes to the other by a press. "Previous version" leads to
+   * the long branch then. What the server answers that press, and those after it, is
+   * `then`: each by the version it asks for, where the test says nothing else. */
+  async function onTheShortBranch(
+    opensOn: "first" | "again",
+    {
+      count = 25,
+      then,
+      api = fakeApi(),
+      ...options
+    }: {
+      count?: number;
+      then?: Parameters<FakeApi["on"]>[1][];
+      api?: FakeApi;
+    } & Parameters<typeof openStored>[2] = {},
+  ) {
+    const { first, again } = askedTwice(count, 1);
+    const short = again(2);
+    const asked = then ?? [branchesOf(first, short)];
+    api.on(
+      BRANCH,
+      ...(opensOn === "first" ? [branchesOf(short), ...asked] : asked),
+    );
+    const page = await openStored(
+      api,
+      opensOn === "first" ? first : short,
+      options,
+    );
+    if (opensOn === "first") {
+      await waitFor(() => {
+        expect(onThePage()).toEqual(textsOf(first));
+      });
+      await press(page.user, "Next version");
+    }
+    await waitFor(() => {
+      expect(onThePage()).toEqual(textsOf(short));
+    });
+    await afterAMoment();
+    return { ...page, api, first, short };
+  }
+
+  // The first part of a long branch, and then its steps: by the boundaries of the
+  // conversation as it came, where it came with that branch (0, 20 and 40 for 50 messages),
+  // or by those made for it after the four messages it came with (0, 4, 24 and 44).
+  const PLACES: {
+    where: string;
+    opensOn: "first" | "again";
+    lengths: number[];
+    waits: string;
+  }[] = [
+    {
+      where: "in a conversation that opened on it",
+      opensOn: "first",
+      lengths: [20, 40, 50],
+      waits: "Answer 20",
+    },
+    {
+      where: "in a conversation that opened on a short one",
+      opensOn: "again",
+      lengths: [4, 24, 44, 50],
+      waits: "Answer 12",
+    },
+  ];
+
+  it.each(
+    PLACES.flatMap((place) => [
+      { ...place, how: "", strict: false },
+      // React runs the page's updates twice there: still one step at a time.
+      { ...place, how: ", under React's StrictMode", strict: true },
+    ]),
+  )(
+    "comes in steps after a press, $where, its first part at once and the rest below it, nothing before it drawn again$how",
+    async ({ opensOn, lengths, waits, strict }) => {
+      const { first, user, SUSPENDED } = await onTheShortBranch(opensOn, {
+        strict,
+        suspense: true,
+      });
+      const before = screen.getAllByRole("article").slice(0, 2);
+      drawing.drawn = [];
+      // The second step waits, so that each is seen to come by itself: two may be drawn
+      // within one task.
+      const arrive = holdDrawing(waits);
+      const seen = watchTheRun();
+
+      await press(user, "Previous version");
+
+      const whole = idsOf(first);
+      await waitFor(() => {
+        expect(shownIds()).toEqual(whole.slice(0, lengths[1]));
+      });
+      await afterAMoment();
+      // The page as it was while the next one waits: a step is a transition, which leaves
+      // the page alone.
+      expect(shownIds()).toEqual(whole.slice(0, lengths[1]));
+      expect(screen.queryByText(SUSPENDED)).not.toBeInTheDocument();
+      await letIn(user, arrive);
+      await waitFor(() => {
+        expect(shownIds()).toEqual(whole);
+      });
+      const since = seen.filter(({ ids }) => ids.includes("q1"));
+      expect([...new Set(since.map(({ ids }) => ids.length))]).toEqual(
+        // The last two may come within one task.
+        since.some(({ ids }) => ids.length === lengths.at(-2))
+          ? lengths
+          : lengths.toSpliced(-2, 1),
+      );
+      expect(since.filter(({ ids }) => !isARunOf(ids, whole))).toEqual([]);
+      // Until its last message is shown, the end of what is shown isn't the
+      // conversation's: nothing is said there, the way to the end is offered, and a
+      // screen reader is told nothing of what comes.
+      expect(
+        since.filter(({ ids, again, way, live }) =>
+          ids.length < whole.length
+            ? again || !way || live !== "off"
+            : !again || live !== null,
+        ),
+      ).toEqual([]);
+      // What was there before it is there still, the same elements, drawn once.
+      expect(screen.getAllByRole("article").slice(0, 2)).toEqual(before);
+      expect([...new Set(drawnAnswers())]).toEqual(answers(1, 25));
+      // All of it stands in the steps' elements, as when the conversation opens on it, and
+      // the log ends as ever.
+      expect(
+        shownMessages().filter(({ parentElement }) => parentElement === log()),
+      ).toEqual([]);
+      expect(log().lastElementChild).not.toBeVisible();
+      expect(log().lastElementChild?.textContent).toBe("");
+    },
+  );
+
+  /** A conversation that went on on this page past the two messages it was opened with: two
+   * questions were asked here, and the second one edited and asked again. That one's first
+   * wording leads, by "Previous version", to a branch of `count` exchanges in all: another
+   * window had gone on from it. It begins after messages that came on this page and stay,
+   * so no step can hold it. */
+  async function goneOnHere(count: number) {
+    const api = fakeApi().on(
+      TURNS,
+      () => streamed("answer.sse", "e1"),
+      () => streamed("answer.sse", "e2"),
+      () => streamed("answer.sse", "e3"),
+    );
+    const { ask, user } = await openStored(api, exchanges(1));
+    await waitFor(() => {
+      expect(onThePage()).toHaveLength(2);
+    });
+    for (const answered of [1, 2]) {
+      await ask(user, ASKED);
+      await waitFor(() => {
+        expect(screen.getAllByText(ECHO)).toHaveLength(answered);
+      });
+      await screen.findByRole("button", { name: "Send" });
+    }
+    await user.click(
+      screen.getAllByRole("button", { name: "Edit this question" })[2] ??
+        document.body,
+    );
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => {
+      expect(shownIds()?.at(-1)).toBe("e3");
+    });
+    await screen.findByRole("button", { name: "Send" });
+    const [one = "", two = "", edited = ""] = api
+      .to(TURNS)
+      .map((call) => (call.body as { message: { id: string } }).message.id);
+    const long = [
+      ...exchanges(1),
+      question(one, ASKED, "a0"),
+      answer("e1", ECHO, one),
+      amongVersions(question(two, ASKED, "e1"), [two, edited]),
+      answer("e2", ECHO, two),
+      ...exchanges(count).slice(6),
+    ];
+    api.on(BRANCH, stored(long));
+    await afterAMoment();
+    drawing.drawn = [];
+    return { api, long, user };
+  }
+
+  it("that begins after messages that came on this page comes in below them, ten of it at once and then a step at a time, the log's own as they are", async () => {
+    const { long, user } = await goneOnHere(25); // 50 messages, the fork at the fifth
+    const stay = screen.getAllByRole("article").slice(0, 4);
+    const arrive = holdDrawing("Answer 17"); // in the second step after its first part
+    const seen = watchTheRun();
+
+    await press(user, "Previous version");
+
+    const whole = idsOf(long);
+    await waitFor(() => {
+      expect(shownIds()).toEqual(whole.slice(0, 34));
+    });
+    await afterAMoment();
+    expect(shownIds()).toEqual(whole.slice(0, 34));
+    await letIn(user, arrive);
+    await waitFor(() => {
+      expect(shownIds()).toEqual(whole);
+    });
+    const since = seen.filter(({ ids }) => ids.includes("e2"));
+    expect([...new Set(since.map(({ ids }) => ids.length))]).toEqual([
+      14, 34, 50,
+    ]);
+    expect(
+      since.filter(({ ids, again, way, live }) =>
+        ids.length < whole.length
+          ? again || !way || live !== "off"
+          : !again || live !== null,
+      ),
+    ).toEqual([]);
+    expect(drawnAnswers()).toEqual(answers(3, 25));
+    // The messages that came here have the parent they had, and so has what follows them.
+    expect(screen.getAllByRole("article").slice(0, 4)).toEqual(stay);
+    expect(
+      shownMessages()
+        .slice(2)
+        .filter(({ parentElement }) => parentElement !== log()),
+    ).toEqual([]);
+    expect(log().lastElementChild).not.toBeVisible();
+  });
+
+  it("that begins after messages that came on this page is drawn to its end at once where the newest message is asked for meanwhile: no step of it can be passed over", async () => {
+    const { long, user } = await goneOnHere(25);
+    holdDrawing("Answer 10"); // in the first step after its first part
+    await press(user, "Previous version");
+    await waitFor(() => {
+      expect(shownIds()).toEqual(idsOf(long).slice(0, 14));
+    });
+    await afterAMoment();
+    expect(shownIds()).toHaveLength(14);
+    // From now on, nothing drawn anew waits.
+    drawing.waits = null;
+
+    screen.getByRole("button", { name: "Go to the newest message" }).click();
+    await Promise.resolve();
+
+    expect(shownIds()).toEqual(idsOf(long));
+    expect(
+      screen.queryByRole("button", { name: "Go to the newest message" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("fills the window under what was pressed before anything is shown, a step at a time, and no more", async () => {
+    layOut();
+    const { first, again } = askedTwice(25, 1);
+    const api = fakeApi().on(BRANCH, branchesOf(first, again(2)));
+    const { user } = await openStored(api, again(2));
+    await waitFor(() => {
+      expect(onThePage()).toEqual(textsOf(again(2)));
+    });
+    await afterAMoment();
+    // Its first part is two messages, after the two before it: 400 pixels, in a window of
+    // 500. The next step is shown with it, and the one after that waits.
+    const arrive = holdDrawing("Answer 12");
+    const seen = watch(() =>
+      shownIds()?.includes("q1") === true
+        ? { shown: shownMessages().length, at: offsetOf("q1") }
+        : null,
+    );
+
+    await press(user, "Previous version");
+
+    await waitFor(() => {
+      expect(seen.length).toBeGreaterThan(0);
+    });
+    await afterAMoment();
+    expect(shownMessages()).toHaveLength(24);
+    await letIn(user, arrive);
+    await waitFor(() => {
+      expect(onThePage()).toEqual(textsOf(first));
+    });
+    // From the first change on, with the question where the other wording of it stood.
+    expect(seen[0]).toEqual({ shown: 24, at: -2 * TALL });
+    expect(seen.filter(({ at }) => at !== -2 * TALL)).toEqual([]);
+  });
+
+  it.each([
+    {
+      where: "in a conversation that opened on it",
+      opensOn: "first" as const,
+      waits: "Answer 20", // in the last step
+      parts: [20, 40],
+    },
+    {
+      where: "in a conversation that opened on a short one",
+      opensOn: "again" as const,
+      waits: "Answer 12", // in the second of the steps made for it
+      parts: [4, 24],
+    },
+  ])(
+    "gives way to a press for another one while a step of it waits to be drawn, and to one that goes back to it, with nothing missing in what is shown at any time, $where",
+    async ({ opensOn, waits, parts: [part = 0, step = 0] }) => {
+      const { first, short, user } = await onTheShortBranch(opensOn);
+      const arrive = holdDrawing(waits);
+      const seen = watchTheRun();
+      await press(user, "Previous version");
+      await waitFor(() => {
+        expect(onThePage()).toEqual(textsOf(first.slice(0, step)));
+      });
+      await afterAMoment();
+
+      await press(user, "Next version");
+
+      // Whole at once: nothing of it is held back, though a step of the other still was.
+      await waitFor(() => {
+        expect(onThePage()).toEqual(textsOf(short));
+      });
+      expect(screen.getByRole("button", { name: "Try again" })).toBeVisible();
+      await afterAMoment();
+      expect(onThePage()).toEqual(textsOf(short));
+
+      await press(user, "Previous version");
+
+      await waitFor(() => {
+        expect(onThePage()).toEqual(textsOf(first.slice(0, step)));
+      });
+      await letIn(user, arrive);
+      await waitFor(() => {
+        expect(onThePage()).toEqual(textsOf(first));
+      });
+      expect(
+        seen.filter(
+          ({ ids }) =>
+            ids.length === 0 ||
+            (!isARunOf(ids, idsOf(first)) && !isARunOf(ids, idsOf(short))),
+        ),
+      ).toEqual([]);
+      // Again in steps: its first part, by itself, both times it came.
+      expect(
+        seen
+          .filter(({ ids }, at) => {
+            const before = seen[at - 1]?.ids ?? idsOf(short);
+            return !before.includes("q1") && ids.includes("q1");
+          })
+          .map(({ ids }) => ids.length),
+      ).toEqual([part, part]);
+    },
+  );
+
+  /** Once the page shows `length` messages, do what `act` says, at the very commit that
+   * shows them: what an observer of the page is told comes right after a commit's changes,
+   * and before that commit's effects, of which one decides the next step. So what `act`
+   * brings about comes first, and the step that was decided for what was there before
+   * after it. The step after that commit's has to wait for a drawing: two can be drawn in
+   * one task, and then no observer sees the first alone. From then on, `seen` has what
+   * `watchTheRun` notes at each change. */
+  function atTheCommitOf(length: number, act: () => void) {
+    const after: { seen: ReturnType<typeof watchTheRun>; acted: boolean } = {
+      seen: [],
+      acted: false,
+    };
+    const waiting = new MutationObserver(() => {
+      if (shownIds()?.length === length) {
+        waiting.disconnect();
+        after.acted = true;
+        after.seen = watchTheRun();
+        act();
+      }
+    });
+    waiting.observe(document.body, { subtree: true, childList: true });
+    onTestFinished(() => {
+      waiting.disconnect();
+    });
+    return after;
+  }
+
+  /** Whether message `id` comes onto the page before any task but this one has run, and so
+   * before the effects of the commit that this is called at, which are a task of their
+   * own. */
+  async function comesInThisTask(id: string): Promise<boolean> {
+    for (let turn = 0; turn < 500; turn++) {
+      await Promise.resolve();
+      if (shownIds()?.includes(id) === true) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  it.each([
+    {
+      where: "in a conversation that opened on it",
+      opensOn: "first" as const,
+      // Ten messages, and steps of twenty: the second waits, and then the third.
+      shown: [30, 50] as const,
+      waits: ["Answer 20", "Answer 30"] as const,
+    },
+    {
+      where: "in a conversation that opened on a short one",
+      opensOn: "again" as const,
+      // Four messages, and steps of twenty that were made for it.
+      shown: [24, 44] as const,
+      waits: ["Answer 15", "Answer 25"] as const,
+    },
+  ])(
+    "leaves a short branch whole that comes while it is coming in, though its next step is decided only after that, $where",
+    async ({ opensOn, shown, waits }) => {
+      // Nothing of the short branch is held back, so that nothing is decided after it that
+      // would put right what a late step of the long one did.
+      const { first, again } = askedTwice(60, 1);
+      const back = later(branchesOf(again(2)));
+      const { short, user } = await onTheShortBranch(opensOn, {
+        count: 60,
+        then: [branchesOf(first), back.answer],
+      });
+      const arrive = holdDrawing(waits[0]);
+      await press(user, "Previous version");
+      await waitFor(() => {
+        expect(onThePage()).toEqual(textsOf(first.slice(0, shown[0])));
+      });
+      await press(user, "Next version");
+      holdDrawing(waits[1]);
+      const inTime: Promise<boolean>[] = [];
+      const after = atTheCommitOf(shown[1], () => {
+        back.release();
+        inTime.push(comesInThisTask("r1"));
+      });
+
+      arrive();
+
+      await waitFor(() => {
+        expect(onThePage()).toEqual(textsOf(short));
+      });
+      await afterAMoment();
+      expect(await Promise.all(inTime)).toEqual([true]);
+      // At every change since it came: whole, with what is said at its end, and no way
+      // there to offer.
+      const since = after.seen.filter(({ ids }) => ids.includes("r1"));
+      expect(since).not.toEqual([]);
+      expect(since).toEqual(
+        since.map(() => ({
+          ids: idsOf(short),
+          again: true,
+          way: false,
+          live: null,
+        })),
+      );
+      expect(screen.getByRole("button", { name: "Try again" })).toBeVisible();
+      expect(
+        screen.queryByRole("button", { name: "Go to the newest message" }),
+      ).not.toBeInTheDocument();
+    },
+  );
+
+  it("is at its end once the newest message was asked for, though its last step is decided only after that, and what is above comes in only while the reader is still", async () => {
+    // The clock stands still: a reader who scrolled is never still until it moves.
+    const clock = clockAt();
+    const { first, user } = await onTheShortBranch("first"); // steps at 0, 20 and 40
+    const arrive = holdDrawing("Answer 10"); // in the second
+    await press(user, "Previous version");
+    await waitFor(() => {
+      expect(onThePage()).toEqual(textsOf(first.slice(0, 20)));
+    });
+    fireEvent.wheel(scroller(), { deltaY: -100 });
+    // At the second step's commit the last one is still to be decided, and it waits. Every
+    // step above is drawn: once the end is asked for, nothing is left to decide.
+    holdDrawing("Answer 20");
+    const after = atTheCommitOf(40, () => {
+      // From now on, nothing drawn anew waits.
+      drawing.waits = null;
+      document
+        .querySelector<HTMLElement>(
+          'button[aria-label="Go to the newest message"]',
+        )
+        ?.click();
+    });
+
+    arrive();
+
+    await waitFor(() => {
+      expect(after.acted).toBe(true);
+    });
+    await afterAMoment();
+    // The last step alone, at every change: those above are drawn, and not shown.
+    expect(onThePage()).toEqual(textsOf(first.slice(40)));
+    expect(after.seen).not.toEqual([]);
+    expect(after.seen.map(({ ids }) => ids)).toEqual(
+      after.seen.map(() => idsOf(first).slice(40)),
+    );
+
+    clock.advance(STILL_AFTER_MS);
+    await waitFor(() => {
+      expect(onThePage()).toEqual(textsOf(first));
+    });
+  });
+
+  it("is at its end once the newest message was asked for, though the next of what follows messages that came on this page is decided only after that", async () => {
+    const { long, user } = await goneOnHere(35); // 70 messages: 14, 34 and 54 are shown first
+    const arrive = holdDrawing("Answer 10");
+    await press(user, "Previous version");
+    await waitFor(() => {
+      expect(shownIds()).toEqual(idsOf(long).slice(0, 14));
+    });
+    holdDrawing("Answer 18"); // in the step after the next
+    const after = atTheCommitOf(34, () => {
+      drawing.waits = null;
+      document
+        .querySelector<HTMLElement>(
+          'button[aria-label="Go to the newest message"]',
+        )
+        ?.click();
+    });
+
+    arrive();
+
+    await waitFor(() => {
+      expect(after.acted).toBe(true);
+    });
+    await afterAMoment();
+    expect(shownIds()).toEqual(idsOf(long));
+    expect(after.seen).not.toEqual([]);
+    expect(
+      after.seen.filter(({ ids, way }) => ids.length < long.length || way),
+    ).toEqual([]);
+  });
+
+  it("is shown from its own first part on where the step decided next for the one before it is decided only after it came", async () => {
+    // Two long branches of 60 exchanges. While the first comes in, the way to the other is
+    // pressed, and the server's answer is there at the commit of a step.
+    const { first, again } = askedTwice(60, 1);
+    const other = again(60);
+    const waiting = later(branchesOf(other));
+    const api = fakeApi().on(
+      BRANCH,
+      branchesOf(other),
+      branchesOf(first),
+      waiting.answer,
+    );
+    const { user } = await openStored(api, first);
+    await waitFor(() => {
+      expect(onThePage()).toEqual(textsOf(first));
+    });
+    await press(user, "Next version");
+    await waitFor(() => {
+      expect(onThePage()).toEqual(textsOf(other));
+    });
+    // Its first part is ten messages here, and its steps twenty each. The second of them
+    // waits, until the press is made.
+    const arrive = holdDrawing("Answer 20");
+    await press(user, "Previous version");
+    await waitFor(() => {
+      expect(onThePage()).toEqual(textsOf(first.slice(0, 30)));
+    });
+    await press(user, "Next version");
+    holdDrawing("Answer 30"); // in the step after the next
+    const inTime: Promise<boolean>[] = [];
+    let arriveLast: () => void = () => undefined;
+    const after = atTheCommitOf(50, () => {
+      // Of the other branch the second step waits as well: with more than one taken after
+      // its first part, none would be there.
+      arriveLast = holdDrawing("Answer 15, again");
+      waiting.release();
+      inTime.push(comesInThisTask("r1"));
+    });
+
+    arrive();
+
+    await waitFor(() => {
+      expect(shownIds()).toEqual(idsOf(other).slice(0, 30));
+    });
+    await afterAMoment();
+    expect(shownIds()).toEqual(idsOf(other).slice(0, 30));
+    await letIn(user, arriveLast);
+    await waitFor(() => {
+      expect(shownIds()).toEqual(idsOf(other));
+    });
+    expect(await Promise.all(inTime)).toEqual([true]);
+    const since = after.seen
+      .map(({ ids }) => ids)
+      .filter((ids) => !isARunOf(ids, idsOf(first)));
+    expect(since[0]).toEqual(idsOf(other).slice(0, 10));
+    expect(since.filter((ids) => !isARunOf(ids, idsOf(other)))).toEqual([]);
+  });
+
+  it("is told by its messages' ids: a read that says the messages that arrived on this page otherwise than the page has them holds none back", async () => {
+    // Thirteen questions asked on the page, each answered but the last, whose model fails:
+    // the page reads the conversation then. Of the 25 messages after its two first, more
+    // than a step holds, the page has each otherwise than the read says it.
+    const asked = 13;
+    const api = fakeApi().on(
+      TURNS,
+      ...Array.from(
+        { length: asked - 1 },
+        (_, index) => () => streamed("answer.sse", `e${String(index)}`),
+      ),
+      () => streamed("model_unavailable.sse"),
+    );
+    const sentAs = () =>
+      api
+        .to(TURNS)
+        .map((call) => (call.body as { message: { id: string } }).message.id);
+    const read = () => [
+      ...exchanges(1),
+      ...sentAs().flatMap((id, index) => [
+        // Of the first of them the server knows another version, which the page doesn't.
+        amongVersions(
+          question(id, ASKED, index === 0 ? "a0" : `e${String(index - 1)}`),
+          index === 0 ? [id, "elsewhere"] : [id],
+        ),
+        ...(index < asked - 1 ? [answer(`e${String(index)}`, ECHO, id)] : []),
+      ]),
+    ];
+    const { ask, user } = await openStored(api, exchanges(1), {
+      afterwards: [
+        () =>
+          json(
+            200,
+            conversation(
+              RECORDED.conversation,
+              read(),
+              turn({ status: "failed", error: "model_missing" }),
+            ),
+          ),
+      ],
+    });
+    await waitFor(() => {
+      expect(onThePage()).toHaveLength(2);
+    });
+    for (let answered = 1; answered < asked; answered++) {
+      await ask(user, ASKED);
+      await waitFor(() => {
+        expect(screen.getAllByText(ECHO)).toHaveLength(answered);
+      });
+      await screen.findByRole("button", { name: "Send" });
+    }
+    const seen = watchTheRun();
+
+    await ask(user, ASKED);
+
+    expect(
+      await screen.findByText("The model isn't on its server."),
+    ).toBeInTheDocument();
+    await afterAMoment();
+    expect(shownIds()).toEqual(idsOf(read()));
+    // The control: what the read says of them is on the page.
+    expect(
+      screen.getByRole("group", { name: "Versions of this question" }),
+    ).toHaveTextContent("1 of 2");
+    expect(
+      seen.filter(({ ids, live }) => ids.length < 2 * asked || live !== null),
+    ).toEqual([]);
+  });
+
+  describe("after an edit that is refused", () => {
+    /** Open the conversation of `messages`, edit its message `at`, a question, and send it,
+     * which the server refuses, once the test says so (`refusal`). */
+    async function refusing(messages: StoredMessage[], at: number) {
+      const page = layOut();
+      const refusal = later(() =>
+        problem(429, "Another answer is still being written."),
+      );
+      const api = fakeApi().on(TURNS, refusal.answer);
+      const { user } = await openStored(api, messages, {
+        afterwards: [stored(messages)],
+      });
+      await waitFor(() => {
+        expect(onThePage()).toEqual(textsOf(messages));
+      });
+      await thePageListens();
+      const edit = screen.getAllByRole("button", {
+        name: "Edit this question",
+      })[at / 2];
+      await user.click(edit ?? document.body);
+      const box = screen.getByLabelText("Message");
+      await user.clear(box);
+      await user.type(box, ASKED);
+      await user.click(screen.getByRole("button", { name: "Send" }));
+      expect(onThePage().at(-1)).toBe(ASKED);
+      page.resized();
+      const asked = shownIds()?.at(-1) ?? "";
+      return {
+        ...page,
+        api,
+        box,
+        messages,
+        stood: offsetOf(asked),
+        refusal,
+        user,
+      };
+    }
+
+    it("brings what followed an early question back in steps, that question where the new one stood, and its words in the box", async () => {
+      // "Question 12", the 25th message, in the second step of the conversation's.
+      const at = 24;
+      const { box, messages, refusal, resized, stood, user } = await refusing(
+        exchanges(40),
+        at,
+      );
+      // The new question is the last thing in the window, and what follows is held back at
+      // the first step after the one it is in.
+      expect(stood).toBe(-(ROOM - TALL));
+      const arrive = holdDrawing("Answer 15");
+      const seen = watch(() =>
+        shownIds()?.includes("q12") === true
+          ? { shown: shownIds() ?? [], at: offsetOf("q12") }
+          : null,
+      );
+
+      refusal.release();
+
+      await waitFor(() => {
+        expect(onThePage()).toEqual(textsOf(messages.slice(0, 30)));
+      });
+      resized();
+      expect(offsetOf("q12")).toBe(stood);
+      expect(
+        screen.getByRole("button", { name: "Go to the newest message" }),
+      ).toBeVisible();
+      expect(box).toHaveValue(ASKED);
+      expect(
+        screen.getByRole("button", { name: "Cancel the edit" }),
+      ).toBeVisible();
+
+      arrive();
+      await user.type(box, " so");
+      await waitFor(() => {
+        expect(onThePage()).toEqual(textsOf(messages));
+      });
+      resized();
+      expect(offsetOf("q12")).toBe(stood);
+      expect(seen[0]?.shown).toEqual(idsOf(messages).slice(0, 30));
+      expect(seen.filter(({ at }) => at !== stood)).toEqual([]);
+      expect(
+        screen.getByRole("button", { name: "Go to the newest message" }),
+      ).toBeVisible();
+    });
+
+    it.each([
+      {
+        how: "stands in the window with its short answer, at the conversation's end, which is followed as it was",
+        text: "Answer 39",
+        // The question and its answer, the last 200 pixels of a window of 500.
+        at: -(ROOM - 2 * TALL),
+        below: 0,
+      },
+      {
+        how: "stands where the new one stood where its answer is higher than the window, and the end isn't gone to",
+        // Twelve paragraphs, 600 pixels.
+        text: [
+          "Answer 39",
+          ...Array.from({ length: 11 }, () => "goes on"),
+        ].join("\n\n"),
+        at: -(ROOM - TALL),
+        below: 12 * PARAGRAPH,
+      },
+    ])(
+      "the conversation's last question, at once with its answer, $how",
+      async ({ text, at, below }) => {
+        const { messages, refusal, resized, stood } = await refusing(
+          [...exchanges(40).slice(0, -1), answer("a39", text, "q39")],
+          78,
+        );
+        expect(stood).toBe(-(ROOM - TALL));
+        const seen = watch(() =>
+          shownIds()?.includes("q39") === true
+            ? { shown: shownIds() ?? [], at: offsetOf("q39") }
+            : null,
+        );
+
+        refusal.release();
+
+        await waitFor(() => {
+          expect(onThePage()).toEqual(textsOf(messages));
+        });
+        expect(seen[0]).toEqual({ shown: idsOf(messages), at });
+        resized();
+        expect(offsetOf("q39")).toBe(at);
+        expect(belowTheReader()).toBe(below);
+        // Whether the reader was put at the end: they are offered the way there otherwise.
+        const way = screen.queryByRole("button", {
+          name: "Go to the newest message",
+        });
+        if (below === 0) {
+          expect(way).not.toBeInTheDocument();
+        } else {
+          expect(way).toBeVisible();
+        }
+      },
+    );
+  });
+
+  it("is no more than the question that stood at its end, where one sent in that one's place is refused: a reader at the end is at it still, with what is said there", async () => {
+    // The conversation ends with a question whose answer was stopped before its first word.
+    const { resized, windowOf } = layOut();
+    const messages = [...exchanges(25), question("q25", "Question 25", "a24")];
+    const stopped = turn({ status: "stopped", finish_reason: null });
+    const refusal = later(() =>
+      problem(429, "Another answer is still being written."),
+    );
+    const api = fakeApi().on(TURNS, refusal.answer);
+    const { ask, user } = await openStored(api, messages, {
+      unanswered: stopped,
+      afterwards: [
+        () => json(200, conversation(RECORDED.conversation, messages, stopped)),
+      ],
+    });
+    await waitFor(() => {
+      expect(onThePage()).toEqual(textsOf(messages));
+    });
+    await ask(user, ASKED);
+    expect(onThePage().at(-1)).toBe(ASKED);
+    resized();
+    expect(belowTheReader()).toBe(0);
+    // What the page says of the refusal, and the words back in the box, take from the
+    // window's height. Where the other one stood, the question would still be in it, in
+    // part, and the end below it.
+    windowOf(ROOM - 50);
+
+    refusal.release();
+
+    await waitFor(() => {
+      expect(onThePage()).toEqual(textsOf(messages));
+    });
+    expect(belowTheReader()).toBe(0);
+    expect(offsetOf("q25")).toBe(-(ROOM - 50 - TALL));
+    expect(
+      await screen.findByRole("button", { name: "Try again" }),
+    ).toBeVisible();
+    // Followed still: the notice of how its turn ended has a height in a browser.
+    windowOf(ROOM - 150);
+    resized();
+    expect(belowTheReader()).toBe(0);
+  });
+
+  it("that another window went on with takes a reader who was at the end along with none of its steps", async () => {
+    const { resized } = layOut();
+    const messages = exchanges(45);
+    // Another window asked twenty questions meanwhile. The page has the first 50 messages,
+    // and the question it sends now, which the server refuses.
+    const mine = messages.slice(0, 50);
+    const refusal = later(() =>
+      problem(429, "Another answer is still being written."),
+    );
+    const api = fakeApi().on(TURNS, refusal.answer);
+    const { ask, user } = await openStored(api, mine, {
+      afterwards: [stored(messages)],
+    });
+    await waitFor(() => {
+      expect(onThePage()).toEqual(textsOf(mine));
+    });
+    await ask(user, ASKED);
+    resized();
+    expect(belowTheReader()).toBe(0);
+    const stood = offsetOf(shownIds()?.at(-1) ?? "");
+    const arrive = holdDrawing("Answer 35");
+    const seen = watch(() => offsetOf("q25"));
+
+    refusal.release();
+
+    // The first step made for them, "Question 25" where the refused question stood.
+    await waitFor(() => {
+      expect(onThePage()).toEqual(textsOf(messages.slice(0, 70)));
+    });
+    resized();
+    await letIn(user, arrive);
+    await waitFor(() => {
+      expect(onThePage()).toEqual(textsOf(messages));
+    });
+    resized();
+    expect(offsetOf("q25")).toBe(stood);
+    expect(seen.filter((at) => at !== stood)).toEqual([]);
+  });
+
+  it.each([
+    {
+      where: "in a conversation that opened on it",
+      opensOn: "first" as const,
+      room: ROOM,
+      // The last of its steps, which fills the window.
+      from: 40,
+    },
+    {
+      where: "in a conversation that opened on a short one",
+      opensOn: "again" as const,
+      room: ROOM,
+      // The last of the steps made for it, six messages.
+      from: 44,
+    },
+    {
+      where: "with as many steps as fill a higher window",
+      opensOn: "again" as const,
+      room: 700,
+      from: 24,
+    },
+  ])(
+    "shows its end in the task of the press on the way to the newest message while it still comes in, draws no more for that, and brings the rest in above, $where",
+    async ({ opensOn, room, from }) => {
+      const { resized } = layOut({ room });
+      const { first, user } = await onTheShortBranch(opensOn);
+      holdDrawing("Answer 12"); // the 26th message
+      await press(user, "Previous version");
+      await waitFor(() => {
+        expect(shownIds()).toContain("q1");
+      });
+      await afterAMoment();
+      expect(onThePage().length).toBeLessThan(26);
+      const seen = watchTheRun();
+      const shownFrom = watchShowing();
+      drawing.drawn = [];
+      // From now on, nothing drawn anew waits.
+      drawing.waits = null;
+
+      screen.getByRole("button", { name: "Go to the newest message" }).click();
+      await Promise.resolve();
+
+      expect(shownIds()).toEqual(idsOf(first).slice(from));
+      expect(drawnAnswers().toSorted()).toEqual(
+        answers(from / 2, 25).toSorted(),
+      );
+      expect(belowTheReader()).toBe(0);
+      await waitFor(() => {
+        expect(shownIds()).toEqual(idsOf(first));
+      });
+      // A step at a time, the nearest first.
+      expect(shownFrom.length).toBeGreaterThan(1);
+      expect(shownFrom.at(-1)).toBe("Question 0");
+      resized();
+      expect(belowTheReader()).toBe(0);
+      expect(
+        seen.filter(
+          ({ ids }) => !isARunOf(ids, idsOf(first)) || ids.at(-1) !== "a24",
+        ),
+      ).toEqual([]);
+      expect(
+        screen.queryByRole("button", { name: "Go to the newest message" }),
+      ).not.toBeInTheDocument();
+    },
+  );
+
+  it("takes a question while it still comes in, after its last message, with its end shown at once and the rest coming in above", async () => {
+    const { resized } = layOut();
+    const { api, first, user } = await onTheShortBranch("again", {
+      api: fakeApi().on(TURNS, () => streamed("answer.sse")),
+    });
+    holdDrawing("Answer 12"); // in the second of the steps made for it
+    await press(user, "Previous version");
+    await waitFor(() => {
+      expect(onThePage()).toEqual(textsOf(first.slice(0, 24)));
+    });
+    await user.type(screen.getByLabelText("Message"), ASKED);
+    await afterAMoment();
+    expect(onThePage()).toHaveLength(24);
+    const seen = watchTheRun();
+    drawing.drawn = [];
+    // From now on, nothing drawn anew waits.
+    drawing.waits = null;
+
+    screen.getByRole("button", { name: "Send" }).click();
+    await Promise.resolve();
+
+    expect(onThePage()).toEqual([...textsOf(first.slice(44)), ASKED]);
+    expect(screen.getByText("Waiting for the model…")).toBeVisible();
+    expect(await screen.findByText(ECHO)).toBeInTheDocument();
+    await screen.findByRole("button", { name: "Send" });
+    expect(posted(api).parent_id).toBe("a24");
+    const whole = [
+      ...idsOf(first),
+      posted(api).message?.id ?? "",
+      RECORDED.answer,
+    ];
+    await waitFor(() => {
+      expect(shownIds()).toEqual(whole);
+    });
+    // At the first change that has it: its question, after the last of the steps, and that
+    // step alone with it, which fills the window. What is above comes a step at a time.
+    const since = seen.filter(({ ids }) => ids.includes(whole[50] ?? ""));
+    expect(since[0]?.ids).toEqual(whole.slice(44, 51));
+    expect(since.filter(({ ids }) => !isARunOf(ids, whole))).toEqual([]);
+    expect(drawnAnswers().slice(0, 3)).toEqual(answers(22, 25));
+    resized();
+    expect(belowTheReader()).toBe(0);
+  });
+
+  it("draws none of what is held back of it for an edit of a question before that", async () => {
+    const { first, again } = askedTwice(25, 1);
+    const api = fakeApi()
+      .on(BRANCH, branchesOf(first, again(2)))
+      .on(TURNS, () => streamed("answer.sse"));
+    const { user } = await openStored(api, again(2));
+    await waitFor(() => {
+      expect(onThePage()).toEqual(textsOf(again(2)));
+    });
+    // The first step after its first part never comes.
+    holdDrawing("Answer 2");
+    await press(user, "Previous version");
+    await waitFor(() => {
+      expect(onThePage()).toEqual(textsOf(first.slice(0, 4)));
+    });
+    await user.click(
+      screen.getAllByRole("button", { name: "Edit this question" })[1] ??
+        document.body,
+    );
+    const box = screen.getByLabelText("Message");
+    await user.clear(box);
+    await user.type(box, ASKED);
+
+    screen.getByRole("button", { name: "Send" }).click();
+    await Promise.resolve();
+
+    expect(onThePage()).toEqual(["Question 0", "Answer 0", ASKED]);
+    expect(screen.getByText("Waiting for the model…")).toBeVisible();
+    expect(await screen.findByText(ECHO)).toBeInTheDocument();
+    await screen.findByRole("button", { name: "Send" });
+    await afterAMoment();
+    expect(onThePage()).toEqual(["Question 0", "Answer 0", ASKED, ECHO]);
+    expect(
+      drawnAnswers().filter((text) => answers(2, 25).includes(text)),
+    ).toEqual([]);
+  });
+
+  it("that begins above what is shown, in a step that isn't drawn, is shown from that step on", async () => {
+    const { first, again } = askedTwice(25, 1);
+    const other = again(25);
+    // Its older messages are never drawn: the last ten alone are on the page.
+    holdDrawing("Answer 10");
+    const api = fakeApi().on(TURNS, () =>
+      problem(429, "Another answer is still being written."),
+    );
+    const { ask, user } = await openStored(api, first, {
+      // Another window shows the other wording of "Question 1" by now.
+      afterwards: [stored(other)],
+    });
+    await waitFor(() => {
+      expect(onThePage()).toEqual(textsOf(first.slice(40)));
+    });
+    await user.type(screen.getByLabelText("Message"), " ");
+    const seen = watchTheRun();
+    const arrive = holdDrawing("Answer 10, again");
+
+    await ask(user, ASKED);
+
+    await waitFor(() => {
+      expect(shownIds()).toContain("r1");
+    });
+    await afterAMoment();
+    expect(onThePage()).toEqual(textsOf(other.slice(0, 20)));
+    arrive();
+    await user.type(screen.getByLabelText("Message"), " so");
+    await waitFor(() => {
+      expect(onThePage()).toEqual(textsOf(other));
+    });
+    const since = seen.filter(({ ids }) => ids.includes("r1"));
+    expect(since.filter(({ ids }) => !isARunOf(ids, idsOf(other)))).toEqual([]);
+    expect(seen.filter(({ ids }) => ids.length === 0)).toEqual([]);
+  });
+
+  it("that begins in what is still held back below draws nothing new of it for that", async () => {
+    // While "Question 1"'s first branch comes in, a press asks for a version that is gone,
+    // and the conversation is read again: another window worded "Question 15" otherwise.
+    const { first, again } = askedTwice(25, 1);
+    const reworded = [
+      ...first.slice(0, 30),
+      ...askedTwice(25, 15).again(25).slice(30),
+    ];
+    const api = fakeApi().on(
+      BRANCH,
+      branchesOf(again(2)),
+      branchesOf(first),
+      () => problem(404, "This conversation has no such message."),
+    );
+    const { user } = await openStored(api, first, {
+      afterwards: [stored(reworded)],
+    });
+    await waitFor(() => {
+      expect(onThePage()).toEqual(textsOf(first));
+    });
+    await press(user, "Next version");
+    await waitFor(() => {
+      expect(onThePage()).toEqual(textsOf(again(2)));
+    });
+    const arrive = holdDrawing("Answer 10"); // in the step after the first part
+    await press(user, "Previous version");
+    await waitFor(() => {
+      expect(onThePage()).toEqual(textsOf(first.slice(0, 20)));
+    });
+    drawing.drawn = [];
+    const seen = watchTheRun();
+
+    await press(user, "Next version");
+
+    expect(
+      await screen.findByText("This conversation has no such message."),
+    ).toBeInTheDocument();
+    await afterAMoment();
+    expect(onThePage()).toEqual(textsOf(first.slice(0, 20)));
+    expect(drawnAnswers()).toEqual([]);
+    await letIn(user, arrive);
+    await waitFor(() => {
+      expect(onThePage()).toEqual(textsOf(reworded));
+    });
+    expect(seen.filter(({ ids }) => !isARunOf(ids, idsOf(reworded)))).toEqual(
+      [],
+    );
+  });
+
+  it("leaves nothing held back where the conversation turns out to be gone while it comes in", async () => {
+    const { first, again } = askedTwice(25, 1);
+    const gone = () => problem(404, "No such conversation.");
+    const api = fakeApi()
+      .on(BRANCH, branchesOf(first), gone)
+      .on(TURNS, () => streamed("answer.sse"));
+    const { ask, user } = await openStored(api, again(2), {
+      afterwards: [gone],
+    });
+    await waitFor(() => {
+      expect(onThePage()).toEqual(textsOf(again(2)));
+    });
+    // The first step after its first part never comes.
+    holdDrawing("Answer 2");
+    await press(user, "Previous version");
+    await waitFor(() => {
+      expect(onThePage()).toEqual(textsOf(first.slice(0, 4)));
+    });
+    expect(log()).toHaveAttribute("aria-live", "off");
+    const seen = watchTheRun();
+
+    await press(user, "Next version");
+
+    expect(
+      await screen.findByText("What would you like to know?"),
+    ).toBeInTheDocument();
+    // At once, and not when the steps have run down: from the first change on that has the
+    // empty page.
+    const since = seen.slice(seen.findIndex(({ ids }) => ids.length === 0));
+    expect(since[0]).toEqual({ ids: [], again: false, way: false, live: null });
+    expect(since.filter(({ way, live }) => way || live !== null)).toEqual([]);
+    await ask(user, ASKED);
+    expect(await screen.findByText(ECHO)).toBeInTheDocument();
+    expect(onThePage()).toEqual([ASKED, ECHO]);
+  });
+
+  it("leaves nothing held back either of one that begins after messages that came on this page, where the conversation turns out to be gone while it comes in", async () => {
+    const { api, long, user } = await goneOnHere(25);
+    const gone = () => problem(404, "No such conversation.");
+    api.on(BRANCH, stored(long), gone).on(CONVERSATION, gone);
+    // The first step after its first part never comes: what follows the log's own
+    // messages is held back from the fifteenth message on.
+    holdDrawing("Answer 10");
+    await press(user, "Previous version");
+    await waitFor(() => {
+      expect(shownIds()).toEqual(idsOf(long).slice(0, 14));
+    });
+    await afterAMoment();
+    expect(log()).toHaveAttribute("aria-live", "off");
+    const seen = watchTheRun();
+
+    await press(user, "Next version");
+
+    expect(
+      await screen.findByText("What would you like to know?"),
+    ).toBeInTheDocument();
+    // At once, and not a step later: from the first change on that has the empty page.
+    const since = seen.slice(seen.findIndex(({ ids }) => ids.length === 0));
+    expect(since[0]).toEqual({ ids: [], again: false, way: false, live: null });
+    expect(since.filter(({ way, live }) => way || live !== null)).toEqual([]);
   });
 });
 

@@ -174,6 +174,8 @@ function conversation(
   let top = 0;
   // How far down the first message that is shown is.
   let above = 0;
+  // How high the window is.
+  let room = ROOM;
   laidOut = (scroller) => {
     const drawn = () =>
       scroller.isConnected && scroller.style.display !== "none";
@@ -202,16 +204,16 @@ function conversation(
       });
     };
     Object.defineProperties(scroller, {
-      clientHeight: { get: () => ROOM },
+      clientHeight: { get: () => room },
       scrollHeight: { get: () => tall },
       scrollTop: {
         get: () => top,
         // A browser never scrolls past the end.
-        set: (to: number) => (top = Math.max(0, Math.min(to, tall - ROOM))),
+        set: (to: number) => (top = Math.max(0, Math.min(to, tall - room))),
       },
       // The top of the screen's room for the conversation.
       getBoundingClientRect: {
-        value: () => (drawn() ? new DOMRect(0, 0, 800, ROOM) : new DOMRect()),
+        value: () => (drawn() ? new DOMRect(0, 0, 800, room) : new DOMRect()),
       },
     });
     Object.defineProperty(
@@ -256,7 +258,7 @@ function conversation(
   );
   const { rerender, unmount } = render(page());
   const scroller = screen.getByTestId("scroller");
-  const end = () => tall - ROOM;
+  const end = () => tall - room;
   const hook = (): Follow => {
     if (follows === undefined) {
       throw new Error("The page handed over nothing of the hook.");
@@ -337,6 +339,11 @@ function conversation(
       above += added;
       tall += added;
     },
+    /** More messages `added` pixels tall come in below, with nothing said of it: what
+     * `showBelow` does when the hook asks for them. */
+    comeInBelow(added: number) {
+      tall += added;
+    },
     /** The reader presses something `from` pixels down what is shown, and what is shown
      * changes around it, as when the page shows another version of a message: the hook is
      * asked where it is just before, and told just after, when `to` pixels down another
@@ -344,26 +351,38 @@ function conversation(
      * pixels tall. A browser moves a reader who is past the new end up to it. It says that
      * they scrolled, if they were moved, and then that the size changed, which it does
      * once it has laid the page out, before it paints. Hands back how far below the top of
-     * the screen the one that was pressed was, and the one in its place is. */
+     * the screen the one that was pressed was, and the one in its place is. Each is as
+     * high as a control under a message, or, for a message in another's place, `pressedIs`
+     * pixels, and the one in its place `nowIs`. The window is `roomIs` pixels high from the
+     * change on, where the box grew in it. With `orEnd` it is a read that has another
+     * message in the place of one, and no press. */
     changeAround({
       from,
       to,
       height: high,
+      pressedIs = 24,
+      nowIs = 24,
+      roomIs = room,
+      orEnd,
     }: {
       from: number;
       to: number | null;
       height: number;
+      pressedIs?: number;
+      nowIs?: number;
+      roomIs?: number;
+      orEnd?: boolean;
     }) {
       const { holding, changedAround } = hook();
-      const standsAt = (down: number) => {
+      const standsAt = (down: number, itself: number) => {
         const element = document.createElement("div");
         Object.defineProperty(element, "getBoundingClientRect", {
-          value: () => new DOMRect(0, above + down - top, 800, 24),
+          value: () => new DOMRect(0, above + down - top, 800, itself),
         });
         scroller.append(element);
         return element;
       };
-      const pressed = standsAt(from);
+      const pressed = standsAt(from, pressedIs);
       const was = pressed.getBoundingClientRect().top;
       const before = top;
       let now: number | null = null;
@@ -371,10 +390,11 @@ function conversation(
         const held = holding(pressed);
         pressed.remove();
         tall = high;
+        room = roomIs;
         top = Math.max(0, Math.min(top, end()));
-        const next = to === null ? null : standsAt(to);
+        const next = to === null ? null : standsAt(to, nowIs);
         if (held !== null) {
-          changedAround(held, next);
+          changedAround(held, next, { orEnd });
         }
         if (top !== before) {
           fireEvent.scroll(scroller);
@@ -897,6 +917,267 @@ test("messages held back above are shown when only they can bring what was press
   const place = page.changeAround({ from: 500, to: 100, height: 700 });
 
   expect(place).toEqual({ was: 400, now: 400 });
+  expect(asked).toBe(2);
+});
+
+// The rest of a branch that comes onto the page may be held back below its first part
+// (ADR 0091, revision "a branch that comes onto the page comes in steps").
+
+test("messages held back below are shown when only they can bring what was pressed up to its place, and no more of them than that, and the end of what is shown isn't followed", () => {
+  let asked = 0;
+  const page = conversation(3000, {
+    given: {
+      heldBelow: true,
+      showBelow: () => {
+        asked += 1;
+        page.comeInBelow(90);
+      },
+    },
+  });
+  page.scroll(1000);
+
+  // The first part of the branch ends 60 below what was pressed, which was 200 down the
+  // window: 240 more fill the window under it.
+  const place = page.changeAround({ from: 1200, to: 1200, height: 1260 });
+
+  expect(place).toEqual({ was: 200, now: 200 });
+  expect(asked).toBe(3);
+  expect(page.at()).toBe(1000);
+  // Thirty from the end of what is shown, close enough to follow the conversation's end:
+  // this isn't it.
+  page.resize(2000);
+  expect(page.at()).toBe(1000);
+  expect(screen.getByRole("button", { name: "Newest" })).toBeVisible();
+});
+
+test("messages held back below are shown for what was pressed out of the window until they fill one from it on, and no further", () => {
+  let asked = 0;
+  const page = conversation(9000, {
+    given: {
+      heldBelow: true,
+      showBelow: () => {
+        asked += 1;
+        page.comeInBelow(100);
+      },
+    },
+  });
+  page.scroll(8000);
+
+  // By the keyboard, on a button left 7,000 above the window. All that was between is
+  // gone, and as much again would have to be drawn for its place.
+  page.changeAround({ from: 1000, to: 1000, height: 1200 });
+
+  expect(asked).toBe(3);
+  expect(page.at()).toBe(1000);
+});
+
+test("a message much shorter than the one whose place it takes, which began above the window, stands at the window's top", () => {
+  const page = conversation(4000);
+  // The reader reads the end of a message 1,000 high, 700 of it above the window.
+  page.scroll(2000);
+
+  const place = page.changeAround({
+    from: 1300,
+    to: 1300,
+    height: 4000,
+    pressedIs: 1000,
+    nowIs: 100,
+  });
+
+  // 700 above it, nothing of it would be in the window.
+  expect(place).toEqual({ was: -700, now: 0 });
+});
+
+test("a message whose place would be below the window, which got lower as the box grew, stands at the window's bottom", () => {
+  const page = conversation(4000);
+  page.scroll(2000);
+
+  // The box has the words of an edit of many lines again: 200 of the window's 500.
+  const place = page.changeAround({
+    from: 2400,
+    to: 2400,
+    height: 4000,
+    pressedIs: 80,
+    nowIs: 80,
+    roomIs: 300,
+  });
+
+  expect(place).toEqual({ was: 400, now: 220 });
+});
+
+test.each([
+  {
+    how: "though it begins above the window",
+    from: 1300,
+    pressedIs: 1000,
+    nowIs: 900,
+    roomIs: ROOM,
+    was: -700,
+  },
+  {
+    how: "though it ends below it",
+    from: 2280,
+    pressedIs: 80,
+    nowIs: 80,
+    roomIs: 300,
+    was: 280,
+  },
+])(
+  "a message that is still in the window where the one before it stood stands there, $how",
+  ({ from, pressedIs, nowIs, roomIs, was }) => {
+    const page = conversation(4000);
+    page.scroll(2000);
+
+    const place = page.changeAround({
+      from,
+      to: from,
+      height: 4000,
+      pressedIs,
+      nowIs,
+      roomIs,
+    });
+
+    expect(place).toEqual({ was, now: was });
+  },
+);
+
+// A reader at the end, whose question is the last thing in a window of 500, 400 down it.
+// A read has another message in its place, 100 high too, and more under it.
+test.each([
+  {
+    how: "with what is said under it of how its turn ended",
+    height: 2080,
+    now: 320,
+  },
+  {
+    how: "with an answer that takes the rest of the window, to the pixel",
+    height: 2400,
+    now: 0,
+  },
+  {
+    how: "in a window that got lower as the box grew",
+    height: 2080,
+    roomIs: 200,
+    now: 20,
+  },
+])(
+  "a reader who was at the end is at it still where the message in another's place is in the window there, $how, and follows it",
+  ({ height, roomIs, now }) => {
+    const told: (Spot | null)[] = [];
+    const page = conversation(2000, {
+      given: { remember: (spot) => told.push(spot) },
+    });
+
+    const place = page.changeAround({
+      from: 1900,
+      to: 1900,
+      height,
+      pressedIs: 100,
+      nowIs: 100,
+      roomIs,
+      orEnd: true,
+    });
+
+    expect(place).toEqual({ was: 400, now });
+    expect(page.at()).toBe(page.end());
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    // At the end, they have no place.
+    expect(told.at(-1)).toBeNull();
+    page.resize(height + 300);
+    expect(page.at()).toBe(page.end());
+  },
+);
+
+test.each<{
+  how: string;
+  height: number;
+  orEnd: boolean;
+  given?: Given;
+  up?: number;
+}>([
+  {
+    how: "with what follows it a pixel higher than the window",
+    height: 2401,
+    orEnd: true,
+  },
+  {
+    how: "where more of the conversation is held back below",
+    height: 2080,
+    orEnd: true,
+    given: { heldBelow: true },
+  },
+  {
+    how: "for a reader who had gone up from the end",
+    height: 2080,
+    orEnd: true,
+    up: 100,
+  },
+  {
+    how: "for what was pressed, whatever would be in the window at the end",
+    height: 2080,
+    orEnd: false,
+  },
+])(
+  "what is in another's place stands where that one stood, and the end isn't followed, $how",
+  ({ height, orEnd, given, up = 0 }) => {
+    const page = conversation(2000, { given });
+    if (up > 0) {
+      page.scroll(page.end() - up);
+    }
+    const at = page.at();
+
+    const place = page.changeAround({
+      from: 1900,
+      to: 1900,
+      height,
+      pressedIs: 100,
+      nowIs: 100,
+      orEnd,
+    });
+
+    expect(place).toEqual({ was: 400 + up, now: 400 + up });
+    page.resize(height + 300);
+    expect(page.at()).toBe(at);
+    expect(screen.getByRole("button", { name: "Newest" })).toBeVisible();
+  },
+);
+
+test("a reader who followed the end when messages began to be held back below it is taken along with none of them, nor once all are in", () => {
+  const page = conversation(2000);
+  expect(page.at()).toBe(1500);
+
+  // More of the conversation than is drawn at once: its first part, then the rest.
+  page.give({ heldBelow: true });
+  page.resize(3000);
+  expect(page.at()).toBe(1500);
+  page.resize(4000);
+  page.give({ heldBelow: false });
+  page.resize(5000);
+
+  expect(page.at()).toBe(1500);
+  expect(screen.getByRole("button", { name: "Newest" })).toBeVisible();
+  // The end is theirs to go to, and followed from there.
+  page.scroll(page.end());
+  page.resize(6000);
+  expect(page.at()).toBe(5500);
+});
+
+test("the window is filled from below when messages begin to be held back there, a step at a time, and no further", () => {
+  let asked = 0;
+  const page = conversation(300, { given: { heldBelow: false } });
+  const held = {
+    heldBelow: true,
+    showBelow: () => {
+      asked += 1;
+      page.comeInBelow(120);
+      // The page draws what was asked for, and the hook asks again.
+      page.give({ ...held });
+    },
+  };
+
+  page.give(held);
+
+  // 300, and two steps of 120, in a window of 500.
   expect(asked).toBe(2);
 });
 

@@ -76,6 +76,23 @@ export function keepUnchanged(
   });
 }
 
+/** The first place at which `shown` and `read` hold messages of different ids, or at which
+ * either of them ends: from there on, `read` is another branch of the conversation than
+ * the page has, or more of it, or less. Told by the ids alone: a message that `read` says
+ * otherwise than the page has it is the same message, as every one that arrived on this
+ * page is at the first read after it (`keepUnchanged`). */
+export function forkOf(
+  shown: readonly { id: string }[],
+  read: readonly { id: string }[],
+): number {
+  const both = Math.min(shown.length, read.length);
+  let at = 0;
+  while (at < both && shown[at]?.id === read[at]?.id) {
+    at++;
+  }
+  return at;
+}
+
 /** The text a message says, without its reasoning. */
 export function textOf(message: ChatMessage): string {
   return message.parts

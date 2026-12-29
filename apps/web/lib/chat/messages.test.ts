@@ -4,6 +4,7 @@ import type { Conversation } from "@/lib/api/client";
 import { recorded } from "@/tests/recorded";
 
 import {
+  forkOf,
   fromStored,
   hasContent,
   hasWords,
@@ -113,6 +114,32 @@ describe("keepUnchanged", () => {
 
     expect(kept).toHaveLength(1);
     expect(kept[0]).toBe(read[0]);
+  });
+});
+
+describe("forkOf", () => {
+  const ids = (...each: string[]) => each.map((id) => ({ id }));
+
+  it("is the first place at which the two have messages of other ids", () => {
+    expect(forkOf(ids("q1", "a1", "q2"), ids("q1", "a1", "q3"))).toBe(2);
+    expect(forkOf(ids("q1", "a1"), ids("q2", "a1"))).toBe(0);
+  });
+
+  it("is where the shorter one ends, where the other goes on from it", () => {
+    expect(forkOf(ids("q1"), ids("q1", "a1", "q2"))).toBe(1);
+    expect(forkOf(ids("q1", "a1", "q2"), ids("q1", "a1"))).toBe(2);
+    expect(forkOf([], ids("q1"))).toBe(0);
+  });
+
+  it("is the end of both where they are the same messages, whatever is said of them", () => {
+    const read = fromStored(withTools().messages);
+    // As the page has an answer that it read from its stream: with more in it.
+    const shown = read.map((message) => ({
+      ...message,
+      parts: [{ type: "step-start" as const }, ...message.parts],
+    }));
+
+    expect(forkOf(shown, read)).toBe(read.length);
   });
 });
 

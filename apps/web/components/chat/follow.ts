@@ -46,17 +46,33 @@ export interface Place {
 }
 
 /** Where something of the conversation is held while what is around it changes: how far
- * down the reader is, and how far below the top edge of the element that scrolls it is,
- * in pixels, less than nothing for something above that edge. */
+ * down the reader is, how far below the top edge of the element that scrolls it is, in
+ * pixels, less than nothing for something above that edge, whether any of it is in the
+ * window, and whether the end is followed. */
 export interface Held {
   top: number;
   offset: number;
+  seen: boolean;
+  followed: boolean;
 }
 
 /** How far `element`'s top edge is below the top edge of `scrolling`, in pixels. */
 function belowEdge(scrolling: HTMLElement, element: Element): number {
   return (
     element.getBoundingClientRect().top - scrolling.getBoundingClientRect().top
+  );
+}
+
+/** The message `id` among those that are shown in `growing`, the element that grows:
+ * nothing while it isn't shown, or isn't there. */
+export function messageShown(
+  growing: Element | null,
+  id: string,
+): HTMLElement | null {
+  const messages = growing?.querySelectorAll<HTMLElement>(SHOWN_MESSAGES);
+  return (
+    [...(messages ?? [])].find((shown) => shown.dataset.messageId === id) ??
+    null
   );
 }
 
@@ -160,10 +176,8 @@ function goTo(
   growing: HTMLElement,
   spot: Spot,
 ): number | null {
-  const message = [
-    ...growing.querySelectorAll<HTMLElement>(SHOWN_MESSAGES),
-  ].find((shown) => shown.dataset.messageId === spot.message);
-  if (message === undefined) {
+  const message = messageShown(growing, spot.message);
+  if (message === null) {
     return null;
   }
   let block: Element = message;
@@ -201,22 +215,29 @@ function goTo(
  * and all that follows it, and what was pressed stays where it was in the window, though
  * another element stands there then: whatever shows the version asks where it is just
  * before (`holding`), and says so just after (`changedAround`), in the same task (ADR
- * 0091). Whether the end is followed from then on goes by where the reader is.
+ * 0091). Whether the end is followed from then on goes by where the reader is. And so
+ * does whatever shows a read of the conversation that has another message where the page
+ * has one: that one stands where the other stood, or, for a reader who followed the end,
+ * in the window at the end, where all that follows it is in the window with it.
  *
  * A conversation that its reader left away from its end opens where they left it
  * (`at`), and its end isn't followed. Where the reader is, the hook says (`remember`):
  * nothing while the end is followed, and otherwise their place, read after they
  * scrolled, at most once a frame, and when the conversation leaves the page. While
- * messages it came with are still held back below what is shown (`heldBelow`), the end
- * of what is shown isn't the conversation's: a reader who scrolls down to it isn't
- * taken to follow the end, and is offered the way to the newest message.
+ * messages are still held back below what is shown (`heldBelow`), those a conversation
+ * came with or those of a branch that comes onto the page, the end of what is shown
+ * isn't the conversation's: a reader who scrolls down to it isn't taken to follow the
+ * end, one who followed it when they began to be held back no longer does, and either is
+ * offered the way to the newest message.
  *
  * Before the browser paints, the window is filled, or nothing is left to fill it with.
  * When what is shown holds the reader short of their place as the conversation opens,
  * the next of the messages held back below are shown at once (`showBelow`); when it is
  * less than the window is high, those below, or else those above (`showAbove`). And so
  * while the end is followed, as when it opens at its end or the reader asks for it,
- * with those above.
+ * with those above. After a change around something, those above or below are shown at
+ * once as well where only they can bring it to its place; and for something that wasn't
+ * in the window, no more of those below than fill a window from it on.
  */
 export function useFollow({
   at = null,
@@ -229,8 +250,7 @@ export function useFollow({
   /** Where the reader left the conversation, when they left it away from its end: it
    * opens there, and not at its end. Read when the hook starts. */
   at?: Spot | null;
-  /** Whether messages the conversation came with are still held back below what is
-   * shown. */
+  /** Whether messages of the conversation are still held back below what is shown. */
   heldBelow?: boolean;
   /** Whether messages it came with are still held back above what is shown, drawn or
    * not. */
@@ -265,10 +285,20 @@ export function useFollow({
    * changes. Nothing when it isn't in the element that scrolls. */
   holding: (held: Element) => Held | null;
   /** What is shown was just changed from one message on, by a press on what was held at
-   * `before` until then, and `now` stands in its place, or nothing: `now` is put where
-   * the other was, as far as the conversation's length allows it, and the end is
-   * followed if the reader is at it then. */
-  changedAround: (before: Held, now: Element | null) => void;
+   * `before` until then, or by a read that has another message in the place of the one
+   * held, and `now` stands in its place, or nothing: `now` is put where the other was, as
+   * far as the conversation's length allows it, and the end is followed if the reader is
+   * at it then and nothing is held back below. Nothing of it in the window there, though
+   * some of the other was, it goes to the window's nearest edge.
+   *
+   * With `orEnd`, for such a read, a reader who followed the end until then goes on
+   * following it instead, where nothing is held back below and what is shown from `now` on
+   * is no higher than the window. */
+  changedAround: (
+    before: Held,
+    now: Element | null,
+    how?: { orEnd?: boolean },
+  ) => void;
 } {
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
@@ -312,6 +342,12 @@ export function useFollow({
   const placed = useRef<{ high: number; room: number } | null>(null);
 
   useLayoutEffect(() => {
+    if (heldBelow && !endHeld.current) {
+      // From this change on, the end of what is shown isn't the conversation's. Followed
+      // still, it would take a reader who was at it along with each step that comes.
+      following.current = false;
+      movedFrom.current = null;
+    }
     endHeld.current = heldBelow;
     startHeld.current = heldAbove;
     tell.current = remember;
@@ -429,22 +465,62 @@ export function useFollow({
 
   const holding = useCallback((held: Element): Held | null => {
     const scrolling = scroller.current;
-    return scrolling?.contains(held) === true
-      ? { top: scrolling.scrollTop, offset: belowEdge(scrolling, held) }
-      : null;
+    if (scrolling?.contains(held) !== true) {
+      return null;
+    }
+    const offset = belowEdge(scrolling, held);
+    return {
+      top: scrolling.scrollTop,
+      offset,
+      seen:
+        offset < scrolling.clientHeight &&
+        offset + held.getBoundingClientRect().height > 0,
+      followed: following.current,
+    };
   }, []);
 
   const changedAround = useCallback(
-    (before: Held, now: Element | null) => {
+    (before: Held, now: Element | null, { orEnd = false } = {}) => {
       const scrolling = scroller.current;
       if (scrolling === null) {
         return;
       }
+      // How high what is shown is from `now`'s top edge on.
+      const fromItOn = (it: Element) =>
+        scrolling.scrollHeight - scrolling.scrollTop - belowEdge(scrolling, it);
+      if (
+        orEnd &&
+        before.followed &&
+        !endHeld.current &&
+        now !== null &&
+        fromItOn(now) <= scrolling.clientHeight
+      ) {
+        // At the end, `now` is in the window with all that follows it: what is said there of
+        // how its turn ended, and the way to ask again. Where the other stood, that could
+        // be below the window, with nobody taken to it.
+        movedFrom.current = null;
+        placed.current = null;
+        flushSync(follow);
+        return;
+      }
       if (now !== null) {
+        // Where the other was. But where that one was in the window and nothing of this one
+        // would be, it goes to the window's nearest edge. As the question that an edit of
+        // many lines didn't take the place of: it is so much shorter that it would be above
+        // the window; or below it, once the box has those lines again and the window is
+        // lower by them.
+        const high = now.getBoundingClientRect().height;
+        const place = !before.seen
+          ? before.offset
+          : before.offset >= scrolling.clientHeight
+            ? Math.max(0, scrolling.clientHeight - high)
+            : before.offset + high <= 0
+              ? 0
+              : before.offset;
         // Measured, whatever the browser did of itself meanwhile: it moves the reader up
         // when what is shown got shorter than where they were, and may keep the place of
         // something else.
-        const off = () => belowEdge(scrolling, now) - before.offset;
+        const off = () => belowEdge(scrolling, now) - place;
         scrolling.scrollTop += off();
         // Still above its place, at the top of what is shown: only what is held back
         // above can bring it down there, a step at a time until it does.
@@ -454,6 +530,20 @@ export function useFollow({
           older.current !== undefined
         ) {
           flushSync(older.current);
+          scrolling.scrollTop += off();
+        }
+        // Still below its place, at the end of what is shown: only what is held back below
+        // can take it up there, a step at a time until it does. What was in the window is
+        // short of that by less than a window. But what was above it may be any number of
+        // screens above, and all of those would be drawn in this one task: then no more is
+        // shown than fills a window from it on.
+        while (
+          off() >= 1 &&
+          endHeld.current &&
+          more.current !== undefined &&
+          (before.seen || fromItOn(now) < scrolling.clientHeight)
+        ) {
+          flushSync(more.current);
           scrolling.scrollTop += off();
         }
       }
@@ -474,7 +564,7 @@ export function useFollow({
       // was read in gone.
       say();
     },
-    [say],
+    [say, follow],
   );
 
   /** Put the reader at `spot` as the conversation opens, away from its end. Says
@@ -527,7 +617,8 @@ export function useFollow({
   // place again, or at the end, and more is asked for if it isn't enough yet. An update
   // made in a layout effect is drawn before the browser paints, and its layout effects
   // run before it paints too: so the first frame that shows the conversation is at the
-  // place, or at the end with the window filled.
+  // place, or at the end with the window filled. And so is the one that shows a branch of
+  // which the first part is less than the window is high, the rest held back below.
   useLayoutEffect(() => {
     const spot = reaching.current;
     if (spot !== null) {
@@ -535,6 +626,8 @@ export function useFollow({
     } else if (filling.current) {
       toEnd();
       fill();
+    } else if (endHeld.current && unfilled()) {
+      more.current?.();
     }
   });
 

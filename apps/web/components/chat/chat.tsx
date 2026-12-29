@@ -41,6 +41,7 @@ import type { Attached, TakenOff } from "@/lib/chat/attached";
 import { contextFill } from "@/lib/chat/context";
 import {
   documentsOf,
+  forkOf,
   fromStored,
   hasWords,
   keepUnchanged,
@@ -74,7 +75,7 @@ import { Composer } from "./composer";
 import { ContextMeter } from "./context-meter";
 import { Edits } from "./edit";
 import type { Editing } from "./edit";
-import { useFollow } from "./follow";
+import { messageShown, useFollow } from "./follow";
 import {
   fetchRenderer,
   Message,
@@ -169,6 +170,145 @@ function withStepsFrom(
   return drawn.slice(step).every(Boolean)
     ? drawn
     : drawn.map((already, each) => already || each >= step);
+}
+
+/** Which of a conversation's messages are drawn, and which of those are shown. The first
+ * of them are held by its steps: those it came onto the page with, and those of any
+ * longer branch that came onto it since and began among them. What came after those, a
+ * question that is asked and its answer, follows the last step. */
+interface Run {
+  /** Where each step begins, oldest first: `stepsOf` the conversation as it came, and more
+   * after them where a branch needs them (`stepsFor`). A step holds whatever messages
+   * stand between its boundaries now. */
+  steps: readonly number[];
+  /** How many messages the steps hold, from the conversation's first on. It may have fewer
+   * now. */
+  stepped: number;
+  /** Which steps are drawn. A step drawn has an element of its own, shown or not: so
+   * asking for the conversation's end can leave a drawn step out of sight again, and
+   * steps not drawn between it and the end. None after the last one shown is. */
+  drawn: readonly boolean[];
+  /** The steps that are shown: from `from` up to `to`, always one run of the conversation
+   * with nothing missing inside it. */
+  from: number;
+  to: number;
+  /** Of the messages after those the steps hold, how many are drawn, once the steps shown
+   * reach them: all of them, and whatever comes after them, as `null`, but while a branch
+   * that begins there is still coming in (`changedFrom`). */
+  beyond: number | null;
+  /** How many messages the conversation had when it came, or when the server last said that
+   * it has others: by which is told whether anything is left to come below. */
+  count: number;
+}
+
+/** The step of `steps` that holds message `at`: the last one for a message after all that
+ * they hold, and the first for none. */
+function stepOf(steps: readonly number[], at: number): number {
+  return Math.max(
+    0,
+    steps.findLastIndex((start) => start <= at),
+  );
+}
+
+/** The steps of `run`, with more after them, `DRAWN_EACH_STEP` messages each, where they
+ * hold fewer than `count`. Those that are there keep their boundaries, by which React
+ * knows their elements. */
+function stepsFor(run: Run, count: number): readonly number[] {
+  if (count <= run.stepped) {
+    return run.steps;
+  }
+  // The one step of a conversation that began on this page holds nothing.
+  const steps = run.steps.filter((start) => start < run.stepped);
+  for (let start = run.stepped; start < count; start += DRAWN_EACH_STEP) {
+    steps.push(start);
+  }
+  return steps;
+}
+
+/** `run`, or, where nothing of the conversation is left below what it shows, `run` at the
+ * conversation's end: what is shown reaches it, and whatever comes after it is shown as it
+ * comes. */
+function endReached(run: Run): Run {
+  const next = run.steps[run.to];
+  const left =
+    next !== undefined
+      ? next < run.count
+      : run.beyond !== null && run.stepped + run.beyond < run.count;
+  return left
+    ? run
+    : {
+        ...run,
+        drawn: withStepsFrom(run.drawn, run.to),
+        to: run.steps.length,
+        beyond: null,
+      };
+}
+
+/** `run` with the next of what is held back below drawn, and shown with it: the next step,
+ * or after the last one the next `DRAWN_EACH_STEP` messages. */
+function withNextBelow(run: Run): Run {
+  return endReached(
+    run.to < run.steps.length
+      ? { ...run, drawn: withStep(run.drawn, run.to), to: run.to + 1 }
+      : {
+          ...run,
+          beyond: run.beyond === null ? null : run.beyond + DRAWN_EACH_STEP,
+        },
+  );
+}
+
+/** `run` with the step above what is shown shown too, and drawn if it wasn't. */
+function withNextAbove(run: Run): Run {
+  const above = Math.max(0, run.from - 1);
+  return { ...run, drawn: withStep(run.drawn, above), from: above };
+}
+
+/** `run` once the conversation is another one from its message `at` on, of `count`
+ * messages in all: another branch, more messages at its end, or fewer.
+ *
+ * Every message from that one on is new, and the steps are made to hold all of them. What
+ * is before it stays as it is, but where its step is above what is shown: then that step
+ * is shown, from its beginning. Of what is new a first part is drawn, and shown: what that
+ * step holds of it. The rest is held back below, and the steps after that one, which held
+ * other messages, are drawn no longer. Where that message is held back itself, nothing new
+ * is drawn.
+ *
+ * But where messages stay that follow the last step, those that came on this page, what
+ * is new after them follows it too, the first `DRAWN_FIRST` drawn at once: a step would
+ * have to begin after them, and they can't be given to one. */
+function changedFrom(
+  run: Run,
+  { at, count }: { at: number; count: number },
+): Run {
+  if (at > run.stepped) {
+    let beyond = run.beyond;
+    if (run.to < run.steps.length) {
+      // Not before the steps reach what is there.
+      beyond = 0;
+    } else if (beyond === null || at < run.stepped + beyond) {
+      beyond = at - run.stepped + DRAWN_FIRST;
+    }
+    return endReached({ ...run, beyond, count });
+  }
+  const steps = stepsFor(run, count);
+  // Where the conversation only lost messages at its end, the last one that is left stands
+  // for the first new one: what is shown has to hold it.
+  const step = stepOf(steps, Math.min(at, count - 1));
+  // A step just made is next to what is shown where that reached the last of the others.
+  const heldBack = step >= run.to && run.to < run.steps.length;
+  return endReached({
+    steps,
+    stepped: Math.max(run.stepped, count),
+    drawn: steps.map(
+      (_, each) =>
+        (each === step && !heldBack) ||
+        (each < step && run.drawn[each] === true),
+    ),
+    from: heldBack ? run.from : Math.min(run.from, step),
+    to: heldBack ? run.to : step + 1,
+    beyond: null,
+    count,
+  });
 }
 
 /** A turn that is being written, and that this page isn't reading: it tries once to
@@ -359,55 +499,64 @@ export function Chat({
   // Where the reader left this conversation, if they left it away from its end in this
   // session, and its message is among those it came with: it opens there, and the
   // messages around that place are the ones drawn at once. Otherwise it opens at its
-  // end, with its newest.
+  // end, with its newest. With the steps it comes in, and which of them is drawn at once.
   const [opening] = useState(() => {
     const left = stored === null ? null : placeLeft(holder, id);
     const at =
       left === null
         ? -1
         : initial.findIndex((message) => message.id === left.message);
-    return at === -1
-      ? { place: null, ...drawnFirst(initial.length, null) }
-      : { place: left, ...drawnFirst(initial.length, at) };
+    const { first, last } = drawnFirst(initial.length, at === -1 ? null : at);
+    const steps = stepsOf(initial.length, first, last);
+    return {
+      place: at === -1 ? null : left,
+      steps,
+      step: steps.indexOf(first),
+    };
   });
-  // A long conversation comes onto the page in steps (`steps`), whose boundaries are
-  // made once, when it comes: those drawn at once, its older messages behind them
-  // (above), and, when it opens at a place, its newer ones too (below). Only what it
-  // had when it came is held back. Whatever comes after, a question, an answer, what
-  // the server has beyond that when the conversation is read again, is drawn after the
-  // last of those, once the steps shown reach it. Only the drawing and the showing
-  // start later: everything else reads all the messages.
-  const steps = useMemo(
-    () => stepsOf(initial.length, opening.first, opening.last),
-    [initial, opening],
-  );
-  // The step drawn at once.
-  const opened = steps.indexOf(opening.first);
-  // Which steps are drawn. A step drawn has an element of its own for good, shown or
-  // not: so asking for the conversation's end can leave a drawn step out of sight
-  // again, and steps not drawn between it and the end.
-  const [drawn, setDrawn] = useState<readonly boolean[]>(() =>
-    steps.map((_, step) => step === opened),
-  );
-  // The steps that are shown: from `from` up to `to`, always one run of the
-  // conversation with nothing missing inside it. The steps above are drawn out of
-  // sight first, and shown while the reader is still; those below are shown as soon as
-  // they are drawn.
+  // A long conversation comes onto the page in steps: those of its messages that are drawn
+  // at once, its older ones behind them (above), and, when it opens at a place, its newer
+  // ones too (below). Another branch of it, which a press or a read brings later, comes in
+  // by the same steps, from the one its first message is in, and by more of them where it
+  // is longer (`changedFrom`). What stands after the last boundary is drawn after the last
+  // step, once the steps shown reach it: a question and an answer as they come. Only the
+  // drawing and the showing start later: everything else reads all the messages.
   //
-  // So that no update of these undoes a later decision, in whatever order React applies
-  // them, each is worked out from the state it is applied to: a step is only ever added
-  // to `drawn`, `to` only ever goes down the conversation (`Math.max`), and `from` only
-  // up it (`Math.min`), but in one place, `toTheEnd`, the reader's own decision. A value
-  // from the render an update was decided in isn't enough: a step drawn in a transition
-  // decides the next one in an effect that may run only once the reader has pressed
-  // "Go to the newest message", and its update then comes after the button's. Applied
-  // as it was, it put `to` back below `from`, and nothing at all was shown for 676 ms,
-  // in Firefox.
-  const [from, setFrom] = useState(opened);
-  const [to, setTo] = useState(opened + 1);
+  // The steps above are drawn out of sight first, and shown while the reader is still;
+  // what is below is shown as soon as it is drawn.
+  //
+  // The steps, which of them are drawn, and which of those are shown are one state, so
+  // that no update of a part of it can meet another part it wasn't made for. And so that
+  // none undoes a later decision, in whatever order React applies them, each is worked out
+  // from the state it is applied to, by the functions above. A step is only added to
+  // `drawn`, `to` only goes down the conversation, and `from` only up it, but in two
+  // places. `toTheEnd` is the reader's own decision. And where the conversation is another
+  // one from a message on (`showStored`), the steps after that message's are drawn no
+  // longer, and `to` goes back up to it: they held other messages.
+  //
+  // A value from the render an update was decided in isn't enough: a step drawn in a
+  // transition decides the next one in an effect that may run only once the reader has
+  // pressed "Go to the newest message", or once another branch is there, and its update
+  // then comes after that one's. Applied as it was, it put `to` back below `from`, and
+  // nothing at all was shown for 676 ms, in Firefox. After another branch it would bring
+  // back what was shown of the one before: a short branch, whole already, would be told as
+  // held back. So a step drawn in a transition is taken from the very state it was decided
+  // in, or not at all: another one is decided from what is there then. One that is shown
+  // before the browser paints is taken only while what is shown still ends, or begins,
+  // where it did.
+  const [run, setRun] = useState<Run>(() => ({
+    steps: opening.steps,
+    stepped: initial.length,
+    drawn: opening.steps.map((_, step) => step === opening.step),
+    from: opening.step,
+    to: opening.step + 1,
+    beyond: null,
+    count: initial.length,
+  }));
+  const { steps, stepped, drawn, from, to, beyond } = run;
   // Whether the conversation's last messages are shown: what is said of the last one
-  // is said under it, and what came after them is drawn after them, only then.
-  const endShown = to === steps.length;
+  // is said under it, and what comes after them is drawn after them, only then.
+  const endShown = to === steps.length && beyond === null;
   // When the conversation ends with a question: the last turn that tried to answer
   // it, as the server reports it, and the answers the question has already. Nothing once
   // the library has read an answer: what it read says how its turn stands, until the
@@ -521,12 +670,15 @@ export function Chat({
   // What the newest render does, for what an older one began: the rest of a question that
   // waited for the server to show the answer it follows (`sendAfter`), and a press on
   // "Edit", whose buttons are given one function for as long as the conversation is on the
-  // page. And what is taken off by then (`off`), for a read that says that a question didn't
-  // arrive (`resync`). Filled as each render is put on the page (below).
+  // page. And, for a read of the conversation (`resync`), what is taken off by then (`off`),
+  // where it says that a question didn't arrive, and the messages the page has by then,
+  // where it has another one in the place of one of them. Filled as each render is put on
+  // the page (below).
   const latest = useRef<{
     sendOn: (after: string) => void;
     pressEdit: (question: ChatMessage) => void;
     off: TakenOff | null;
+    messages: readonly ChatMessage[];
   } | null>(null);
   // Where the reader is in this conversation, as the page last read it, is noted for
   // whoever has the session: it opens there when they come back to it.
@@ -555,12 +707,12 @@ export function Chat({
     // isn't at their place, or the window isn't filled: the next step, at once, not
     // as a transition. The hook asks again until it is enough, or nothing is left.
     showBelow: () => {
-      setDrawn((now) => withStep(now, to));
-      setTo((now) => Math.max(now, to + 1));
+      setRun((now) =>
+        now.to === to && now.beyond === beyond ? withNextBelow(now) : now,
+      );
     },
     showAbove: () => {
-      setDrawn((now) => withStep(now, from - 1));
-      setFrom((now) => Math.min(now, from - 1));
+      setRun((now) => (now.from === from ? withNextAbove(now) : now));
     },
   });
   const box = useRef<HTMLTextAreaElement>(null);
@@ -582,34 +734,36 @@ export function Chat({
     setWritten(text.trim() !== "");
   }, []);
 
-  // The steps held back are drawn one at a time, each once the one before it is on the
+  // What is held back is drawn a step at a time, each once the one before it is on the
   // page: the nearest first, below and above in turn, below first. A step is a
   // transition: React draws it in slices, between which the page takes the reader's
   // input and draws its frames. A step above is drawn out of sight, and one below the
   // reader is shown with it: neither changes what the reader sees or scrolls, so
   // drawing doesn't wait for them. A step that is drawn already, left out of sight when
   // the reader asked for the end, isn't drawn again. The next step is worked out from
-  // those on the page, so that React running this twice on purpose (StrictMode) takes
-  // one step, not two.
+  // what is on the page, and taken only from that (`run`), so that React running this
+  // twice on purpose (StrictMode) takes one step, not two, and so that none is taken
+  // that was decided before another branch came.
   useEffect(() => {
-    const below = to < steps.length ? to : null;
     // The nearest step above what is shown that isn't drawn.
-    const above = from > 0 ? drawn.lastIndexOf(false, from - 1) : -1;
-    if (below === null && above === -1) {
+    const above =
+      run.from > 0 ? run.drawn.lastIndexOf(false, run.from - 1) : -1;
+    if (endShown && above === -1) {
       return;
     }
-    // How many steps were taken each way from the one drawn at once.
-    const on = drawn.filter((done, step) => done && step > opened).length;
-    const back = drawn.filter((done, step) => done && step < opened).length;
+    // How many steps were taken each way from the one drawn at once, which keeps its place
+    // among them: more are only made after them.
+    const opened = opening.step;
+    const on = run.drawn.filter((done, step) => done && step > opened).length;
+    const back = run.drawn.filter((done, step) => done && step < opened).length;
+    const next =
+      !endShown && (above === -1 || on <= back)
+        ? withNextBelow(run)
+        : { ...run, drawn: withStep(run.drawn, above) };
     startTransition(() => {
-      if (below !== null && (above === -1 || on <= back)) {
-        setDrawn((now) => withStep(now, below));
-        setTo((now) => Math.max(now, below + 1));
-      } else {
-        setDrawn((now) => withStep(now, above));
-      }
+      setRun((now) => (now === run ? next : now));
     });
-  }, [drawn, from, to, steps.length, opened]);
+  }, [run, endShown, opening]);
 
   // What is drawn above what is shown is shown a step at a time, the nearest first,
   // each in a task of its own, and only while the reader is still. A browser scrolls
@@ -631,7 +785,7 @@ export function Chat({
       }
       const before = standing();
       flushSync(() => {
-        setFrom((now) => Math.min(now, from - 1));
+        setRun((now) => (now.from === from ? withNextAbove(now) : now));
       });
       if (before !== null) {
         addedAbove(before);
@@ -807,13 +961,26 @@ export function Chat({
    * question open with the answers that question has, and the join of an answer that is
    * being written there. What a read of the conversation answered, and what the server
    * answered a press that shows another version, come onto the page here alone. A message
-   * the page has already as the server says it isn't drawn again (`keepUnchanged`). */
+   * the page has already as the server says it isn't drawn again (`keepUnchanged`). From
+   * the first message that is another one than the page's, told by its id, what is new
+   * comes in steps: a first part in the draw that shows it, and the rest below it, as a
+   * stored conversation's messages below a place do (`changedFrom`). Which message that is
+   * goes by the messages the library holds now, and not by a render's: whoever calls this
+   * waited for the server first. */
   const showStored = useCallback(
     (conversation: Conversation) => {
       const left = openIn(conversation);
-      setMessages((shown) =>
-        keepUnchanged(shown, fromStored(conversation.messages)),
-      );
+      const read = fromStored(conversation.messages);
+      const count = read.length;
+      setMessages((shown) => {
+        // This is no updater of React's, which may run twice and must change nothing else:
+        // the library calls it once, here and now, with the messages it holds.
+        const at = forkOf(shown, read);
+        if (at < Math.max(shown.length, count)) {
+          setRun((now) => changedFrom(now, { at, count }));
+        }
+        return keepUnchanged(shown, read);
+      });
       setOpen(left);
       setJoin((tried) => joinFor(left?.turn ?? null, tried));
       setExists(true);
@@ -828,10 +995,14 @@ export function Chat({
    * was tried already. Says whether one is being written, or nothing when the server
    * couldn't be asked, or its answer came too late to matter.
    *
-   * With `around`, what the reader pressed to have this asked (`showVersion`), what is
-   * read is drawn at once and that element stays where it was in the window, as it does
-   * when the version it leads to is shown: an answer the server wrote to its end
-   * meanwhile would otherwise take a reader who was at the end along to its own.
+   * With `around`, what the reader pressed to have this asked (`showVersion`), that
+   * element stays where it was in the window, as it does when the version it leads to is
+   * shown: an answer the server wrote to its end meanwhile would otherwise take a reader
+   * who was at the end along to its own. Without it, or where it goes, a message that
+   * takes the place of one the page showed stands where that one stood: so after an edit
+   * that the server refused the reader is at the edited question, however much followed
+   * it. But a reader who was at the end is at it still where that message is in the window
+   * then too, whole, with all that follows it.
    *
    * `heard` is called where what is read is shown, for what is to change in that very
    * draw (`findOut`). */
@@ -925,43 +1096,10 @@ export function Chat({
                   : now,
           );
         }
-      };
-      const read = conversation;
-      // The conversation as read, and what the box holds for it, in one draw: a draw of the
-      // messages alone, as where what was pressed is held in its place (below), would end
-      // the edit of a question that didn't arrive before it is said what that edit goes on
-      // as.
-      const show = () => {
-        back();
-        if (read === null) {
-          // The conversation is gone, and with it whatever of it was still to be drawn
-          // or shown. A question asked now is the first message of a new one, at the
-          // place in the list where a step was held back: it must be shown as it comes.
-          // The run's two ends as far as they go, which no update after this moves on.
-          setMessages([]);
-          setOpen(null);
-          setDrawn((now) => now.map(() => true));
-          setFrom(0);
-          setTo(steps.length);
-        } else {
-          showStored(read);
-        }
-      };
-      if (around === undefined) {
-        show();
-      } else {
-        // One task, before the browser paints, as when a version is shown.
-        const before = holding(around);
-        flushSync(show);
-        if (before !== null) {
-          changedAround(before, around.isConnected ? around : null);
-        }
-      }
-      // Its files come back whatever the box holds, before any attached since: left
-      // out, each would hold a place of the plan's number for an hour. Where the server
-      // wasn't heard to refuse the question, it may store it yet, after this read: the
-      // files are shown all the same, and the page deletes none of them from then on.
-      if (!arrived) {
+        // Its files come back whatever the box holds, before any attached since: left
+        // out, each would hold a place of the plan's number for an hour. Where the server
+        // wasn't heard to refuse the question, it may store it yet, after this read: the
+        // files are shown all the same, and the page deletes none of them from then on.
         giveBack(last.files, last.gone, last.refused);
         // But for one that was taken off that very question: it is taken off the box as
         // "Remove" does it, in the draw in which the others are back, and so it is no row,
@@ -971,12 +1109,62 @@ export function Chat({
             remove(file.key);
           }
         }
+      };
+      const read = conversation;
+      // The conversation as read, and what the box holds for it, its files among it, in one
+      // draw: a draw of the messages alone would end the edit of a question that didn't
+      // arrive before it is said what that edit goes on as, and what stays in its place
+      // below would be put there before the box has its height.
+      const show = () => {
+        back();
+        if (read === null) {
+          // The conversation is gone, and with it whatever of it was still to be drawn
+          // or shown. A question asked now is the first message of a new one, at the
+          // place in the list where a step was held back: it must be shown as it comes.
+          setMessages([]);
+          setOpen(null);
+          setRun((now) => ({
+            ...now,
+            drawn: now.steps.map(() => true),
+            from: 0,
+            to: now.steps.length,
+            beyond: null,
+            count: 0,
+          }));
+        } else {
+          showStored(read);
+        }
+      };
+      // Where the page shows a message and the read has another one in its place, as the
+      // question that a refused edit didn't take the place of, that one is to stand where
+      // the page's stood in the window. Or a reader who was at the end stays there, where
+      // that has it in the window too (`orEnd`).
+      const shown = latest.current?.messages ?? [];
+      const at = forkOf(shown, read?.messages ?? []);
+      const instead = read?.messages[at]?.id;
+      const left = shown[at]?.id;
+      const replaced =
+        instead === undefined || left === undefined
+          ? null
+          : messageShown(content.current, left);
+      // One task, before the browser paints, as when a version is shown. What was pressed
+      // is what stays, unless it goes with the message it stood under.
+      const pressed = around === undefined ? null : holding(around);
+      const stood = replaced === null ? null : holding(replaced);
+      flushSync(show);
+      if (pressed !== null && around?.isConnected === true) {
+        changedAround(pressed, around);
+      } else if (stood !== null && instead !== undefined) {
+        changedAround(stood, messageShown(content.current, instead), {
+          orEnd: true,
+        });
+      } else if (pressed !== null) {
+        changedAround(pressed, null);
       }
       return conversation?.unanswered?.status === "running";
     },
     [
       id,
-      steps.length,
       setMessages,
       showStored,
       refreshUsage,
@@ -986,6 +1174,7 @@ export function Chat({
       remove,
       holding,
       changedAround,
+      content,
     ],
   );
 
@@ -1154,27 +1343,37 @@ export function Chat({
    * stand, after the last of `then`. That may be in an early step of a long conversation,
    * as at the edit of an early question (`send`). */
   function toTheEnd(then: ChatMessage[] = messages) {
-    // The step the end is in: the last one of those it came with, for what comes after
-    // all of those too.
-    const end = steps.findLastIndex((start) => start <= then.length);
-    // Whether that step is still held back below what is shown. `to` only ever goes down
-    // the conversation, so one that isn't, isn't in any state this is applied to.
-    const heldBack = end >= to;
+    // Whether the step the end is in is still held back below what is shown, as the page is
+    // at the press. That step is the one of the last message, or the last one for a message
+    // that follows them all: the one after it may hold nothing, where a branch ends just
+    // before it, and what is shown is never nothing.
+    const heldBack = stepOf(steps, then.length - 1) >= to;
     flushSync(() => {
       if (then !== messages) {
         setMessages(then);
       }
-      // The steps after it hold nothing now. They are shown as it is, so that what is
-      // shown reaches the end, and drawn, so that nothing is missing from it where a
-      // longer branch is shown again.
-      setDrawn((now) => withStepsFrom(now, end));
-      // The one place where `from` goes back down the conversation, to an end that was held
-      // back below: the reader's decision, which an update decided before it, and applied
-      // after it, leaves be. To an end that wasn't, it goes only up, where that is above
-      // what is shown: in this draw, where the hook that fills the window would get
-      // there too, a step and a draw at a time (`showAbove`).
-      setFrom((now) => (heldBack ? end : Math.min(now, end)));
-      setTo(steps.length);
+      setRun((now) => {
+        const end = stepOf(now.steps, then.length - 1);
+        return {
+          ...now,
+          // The steps after it hold nothing now. They are shown as it is, so that what is
+          // shown reaches the end, and drawn, so that whatever comes there is there at
+          // once: a question, and its answer.
+          drawn: withStepsFrom(now.drawn, end),
+          // The one place where `from` goes back down the conversation, to an end that was
+          // held back below: the reader's decision, which an update decided before it, and
+          // applied after it, leaves be. To an end that wasn't, it goes only up, where
+          // that is above what is shown: in this draw, where the hook that fills the
+          // window would get there too, a step and a draw at a time (`showAbove`).
+          from: heldBack ? end : Math.min(now.from, end),
+          to: now.steps.length,
+          // What is held back after the last step, of a branch that begins there and is
+          // still coming in, is drawn at once: only the steps can be passed over, and
+          // brought in above later.
+          beyond: null,
+          count: then.length,
+        };
+      });
     });
     // What it asks for to fill the window is drawn in this same task too.
     flushSync(follow);
@@ -1577,6 +1776,7 @@ export function Chat({
       },
       pressEdit,
       off,
+      messages,
     };
   });
   // The edit under way, for the buttons under the questions: another value only when an
@@ -1659,10 +1859,7 @@ export function Chat({
             <ShowsVersion value={canShowVersion ? showVersion : null}>
               <Edits value={edits}>
                 {steps.map((start, step) => {
-                  const its = messages.slice(
-                    start,
-                    steps[step + 1] ?? initial.length,
-                  );
+                  const its = messages.slice(start, steps[step + 1] ?? stepped);
                   // Each step's messages have an element of their own, theirs for good:
                   // a message given another parent would be drawn anew. It lays them out
                   // as the log lays out its own, and has a box, whose place says how much
@@ -1683,22 +1880,32 @@ export function Chat({
                           }
                         />
                       ))}
+                      {/* The step's last element from its first render, never displayed,
+                          as the log's own is (below): a question can come to stand in a
+                          step, after an edit or once a shorter branch is shown, and it, its
+                          answer and what is said of that come before this. Without it the
+                          message before them stopped being the last in its parent. */}
+                      <div hidden />
                     </div>
                   );
                 })}
-                {/* What came after the messages the conversation came with is drawn after
-                    the last of them, once that is shown: an answer that arrives meanwhile
-                    is read along with, and waits for the steps to reach it. */}
-                {endShown &&
+                {/* What came after the messages that the steps hold is drawn after the last
+                    of them, once that is shown: an answer that arrives meanwhile is read
+                    along with, and waits for the steps to reach it. All of it, but while a
+                    branch that begins there still comes in: then as much as is drawn of
+                    that by now. */}
+                {to === steps.length &&
                   messages
-                    .slice(initial.length)
+                    .slice(
+                      stepped,
+                      beyond === null ? undefined : stepped + beyond,
+                    )
                     .map((message, index) => (
                       <Message
                         key={message.id}
                         message={message}
                         writing={
-                          answering &&
-                          initial.length + index === messages.length - 1
+                          answering && stepped + index === messages.length - 1
                         }
                       />
                     ))}
