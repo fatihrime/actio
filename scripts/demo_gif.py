@@ -6,8 +6,10 @@ moment each was painted: `frames.json`, of `{"name": ..., "at": seconds}`. This 
 one GIF of them that plays at the pace they came, loops for ever, and stays small
 enough for a README:
 
-- a frame is kept only when the one kept before it is at least LEAST_MS older, and the
-  last one always, so that the GIF ends on the picture the recording ended on;
+- a frame is kept only when the one kept before it is at least LEAST_MS older, or when
+  the page then stayed as that frame painted it for STILL_MS, as it does after the last
+  one, so that the GIF never shows for long a picture that was gone from the page, and
+  ends on the one the recording ended on;
 - every frame is drawn with the same 256 colours, chosen from about twelve frames
   spread over the recording and the last one, the page in dark, whose colours appear
   only at the end. Without dithering: its speckles differ from one frame to the next,
@@ -36,6 +38,14 @@ LISTED = "frames.json"
 # About fifteen frames a second: enough for text that appears and a page that changes
 # colour, at a fraction of what every frame Chromium painted would weigh.
 LEAST_MS = 66
+# How long the page has to stay as a frame painted it for that frame to be kept however
+# soon it came. A press paints the pointer's mark on its button, and what it brings can
+# be painted within LEAST_MS of that: left out, the GIF showed the page as it was before
+# the press for as long as nothing else was painted, a second and a half. Longer than
+# the gaps between the paints of text that arrives, which is to keep its pace, and no
+# longer than the recorder's shortest pause after a step, 300 ms, since what the step
+# brought is to be seen in it.
+STILL_MS = 300
 LONGEST_MS = 1500
 LAST_MS = 3000
 COLOURS = 256
@@ -44,7 +54,7 @@ COLOURS = 256
 SAMPLED = 12
 # The heaviest GIF this passes. The commit hook that keeps large files out of git makes
 # an exception of the hero GIF's path, so this is the one place its weight is looked at:
-# a recording weighs 0.4 to 1.1 MB, more the longer the model's answer is.
+# a recording weighs 0.8 to 1.1 MB, more the longer the model's first answer is.
 MOST_BYTES = 1_500_000
 
 
@@ -65,10 +75,13 @@ def listed(folder: Path) -> list[Frame]:
 
 def kept(frames: Sequence[Frame]) -> list[Frame]:
     """The frames the GIF shows: each one at least LEAST_MS after the one kept before
-    it, and the last one whenever it came."""
+    it, and, however soon it came, one that the page then stayed as for STILL_MS, the
+    next frame coming no sooner, and the last one."""
     shown: list[Frame] = []
     for index, frame in enumerate(frames):
-        if not shown or index == len(frames) - 1 or frame.at_ms - shown[-1].at_ms >= LEAST_MS:
+        last = index == len(frames) - 1
+        stayed = last or frames[index + 1].at_ms - frame.at_ms >= STILL_MS
+        if not shown or stayed or frame.at_ms - shown[-1].at_ms >= LEAST_MS:
             shown.append(frame)
     return shown
 

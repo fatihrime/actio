@@ -19,8 +19,15 @@ import { chromium, errors } from "@playwright/test";
 import type { Browser, Locator, Page } from "@playwright/test";
 
 const STACK = process.env.ACTIO_DEMO_URL ?? "http://localhost:8080";
-const QUESTION =
-  "Explain a token bucket rate limiter in three short points, then show it in ten lines of Python.";
+// The words the question begins with, which its edit keeps.
+const BEGINS = "Explain a token bucket rate limiter in ";
+// It names no count of lines: asked for ten, a small model wrote about twice as many,
+// and now and then under a heading that said ten.
+const QUESTION = `${BEGINS}three short points, then show it in a few lines of Python.`;
+// What the question is edited to, in the box: what follows its first words is taken out,
+// key by key, and another ending written. It asks for a short answer, so that the second
+// one adds little to the recording's length and to the GIF's weight.
+const EDITED = `${BEGINS}one sentence.`;
 // Asked before the recording, so that the model is loaded by the time the recorded
 // question reaches it.
 const FIRST_QUESTION = "Say hello in three words.";
@@ -31,6 +38,7 @@ const BEGINS_S = 15; // an answer's beginning: the page shows Stop as soon as it
 const ANSWER_S = 180; // an answer, the first one with the model's loading
 const SAID_S = 10; // what the page says once an answer has ended
 const TITLE_S = 8; // the title a model writes for the conversation, where one does
+const VERSION_S = 10; // a question's other version, with what followed it
 const DARK_S = 5; // the page turning dark
 
 /** What kept the recording from being made, said in one line. */
@@ -138,6 +146,67 @@ async function titled(page: Page): Promise<void> {
   }
 }
 
+/** The control under the question that says which of its versions it is. Under the
+ * version the page then shows it is another element, found anew at each use. */
+function versions(page: Page): Locator {
+  return page.getByRole("group", { name: "Versions of this question" });
+}
+
+/** Edit the question in the box, by "Edit" under it, and send it: the tail of its words
+ * taken out and another written, as a person changes a question. The press brings the
+ * question into the window, which the answer's end had moved it out of. The new question
+ * takes the first one's place, as the second of its two versions. */
+async function edited(page: Page): Promise<void> {
+  // A stack built before a question could be edited has no such button: that is said in
+  // one line, as whatever else is missing is.
+  const edit = page.getByRole("button", { name: "Edit this question" });
+  await until(page, edit, PAGE_S, 'No "Edit" appeared under the question');
+  await edit.click();
+  await until(
+    page,
+    page.getByText("Editing your question."),
+    PAGE_S,
+    "The box did not say that the question is being edited",
+  );
+  await pause(900);
+  for (let key = BEGINS.length; key < QUESTION.length; key += 1) {
+    await box(page).press("Backspace", { delay: 8 });
+  }
+  await pause(300);
+  await box(page).pressSequentially(EDITED.slice(BEGINS.length), {
+    delay: 28,
+  });
+  await pause(400);
+  await box(page).press("Enter");
+  await answered(page);
+  await until(
+    page,
+    versions(page).getByText("2 of 2"),
+    VERSION_S,
+    "The page did not say that the question has two versions",
+  );
+}
+
+/** Go back to the question as it was first asked, by the control under it, and wait for
+ * what followed it: its answer, with what the page says that one took. */
+async function firstVersion(page: Page): Promise<void> {
+  await versions(page)
+    .getByRole("button", { name: "Previous version" })
+    .click();
+  await until(
+    page,
+    versions(page).getByText("1 of 2"),
+    VERSION_S,
+    "The question's first version did not come back",
+  );
+  await until(
+    page,
+    page.getByRole("list", { name: "What this answer took" }),
+    VERSION_S,
+    "The first answer did not come back",
+  );
+}
+
 /** Ask a short question in a browser context of its own, so that the model is
  * loaded, and the recorded answer starts at once. A guest's conversations are its
  * own: the recorded page's list stays empty. */
@@ -155,8 +224,8 @@ async function warmUp(browser: Browser): Promise<void> {
   }
 }
 
-/** Ask the question while Chromium records the page, and save what it painted into
- * `folder`. */
+/** Ask the question, edit it, go back to its first version and turn the page dark while
+ * Chromium records the page, and save what it painted into `folder`. */
 async function record(browser: Browser, folder: string): Promise<Frame[]> {
   const context = await browser.newContext({
     baseURL: STACK,
@@ -219,6 +288,10 @@ async function record(browser: Browser, folder: string): Promise<Frame[]> {
     await answered(page);
     await titled(page);
     await pause(1500);
+    await edited(page);
+    await pause(1500);
+    await firstVersion(page);
+    await pause(2000);
     await page
       .getByRole("group", { name: "Theme" })
       .getByText("Dark", { exact: true })

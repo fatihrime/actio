@@ -1,7 +1,8 @@
 """The README's hero GIF is made of the frames the recorder saved, by a rule.
 
 `scripts/demo_gif.py` keeps a frame only when the one kept before it is old enough,
-and always the last one, and shows each until the next, between a floor and a cap.
+or when the page then stayed as it painted it, and always the last one, and shows each
+until the next, between a floor and a cap.
 Those rules are tried on lists of frames alone. Then a few frames of a few pixels each,
 made here, go through the whole of it, and the GIF it writes is read back.
 """
@@ -12,7 +13,7 @@ from pathlib import Path
 import pytest
 from PIL import Image, ImageSequence
 from scripts import demo_gif
-from scripts.demo_gif import LAST_MS, LONGEST_MS, Frame
+from scripts.demo_gif import LAST_MS, LONGEST_MS, STILL_MS, Frame
 
 SIZE = (8, 6)
 
@@ -26,6 +27,24 @@ def test_a_frame_is_kept_once_the_one_kept_before_it_is_66_ms_old() -> None:
     frames = at(0, 65, 66, 100, 132, 150, 300)
 
     assert [frame.at_ms for frame in demo_gif.kept(frames)] == [0, 66, 132, 300]
+
+
+def test_a_frame_the_page_stayed_as_is_kept_however_soon_it_came() -> None:
+    # A press: the pointer's mark on the button at 1000, what the press brought 50 ms
+    # after it, and nothing painted for two seconds. Without the second of them, the
+    # GIF showed the page as it was before the press for as long.
+    pressed = at(0, 1000, 1050, 3050, 3200)
+
+    assert [frame.at_ms for frame in demo_gif.kept(pressed)] == [0, 1000, 1050, 3050, 3200]
+    assert demo_gif.durations(demo_gif.kept(pressed))[1:3] == [70, LONGEST_MS]
+
+    # Kept from STILL_MS of stillness on, and not for less: text that arrives is painted
+    # more often than that, and keeps its pace.
+    still = at(0, 1000, 1050, 1050 + STILL_MS, 2000)
+    sooner = at(0, 1000, 1050, 1049 + STILL_MS, 2000)
+
+    assert [frame.at_ms for frame in demo_gif.kept(still)][1:3] == [1000, 1050]
+    assert [frame.at_ms for frame in demo_gif.kept(sooner)][1:3] == [1000, 1049 + STILL_MS]
 
 
 def test_the_last_frame_is_kept_however_soon_it_came() -> None:
