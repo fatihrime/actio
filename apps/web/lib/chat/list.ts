@@ -92,22 +92,10 @@ export function useConversations(holder: string | null): Conversations {
     },
   );
 
-  const items = useMemo(() => {
-    if (data === undefined) {
-      return null;
-    }
-    // Pages are read one after another, and a conversation can move between two
-    // readings. Shown twice, it would be two rows under one name.
-    const seen = new Set<string>();
-    const once: ConversationSummary[] = [];
-    for (const item of data.flatMap((page) => page.items)) {
-      if (!seen.has(item.id)) {
-        seen.add(item.id);
-        once.push(item);
-      }
-    }
-    return once;
-  }, [data]);
+  const items = useMemo(
+    () => (data === undefined ? null : eachOnce(data)),
+    [data],
+  );
 
   const read = data?.length ?? 0;
 
@@ -164,6 +152,23 @@ export function useConversations(holder: string | null): Conversations {
     rename,
     remove,
   };
+}
+
+/** The conversations of `pages`, of the list's or of a search's (./search.ts), each once.
+ * Pages are read one after another, and a conversation can move between two readings.
+ * Shown twice, it would be two rows under one name. */
+export function eachOnce<Item extends { id: string }>(
+  pages: { items: Item[] }[],
+): Item[] {
+  const seen = new Set<string>();
+  const once: Item[] = [];
+  for (const item of pages.flatMap((page) => page.items)) {
+    if (!seen.has(item.id)) {
+      seen.add(item.id);
+      once.push(item);
+    }
+  }
+  return once;
 }
 
 /** The pages with every conversation replaced by what `change` makes of it, or left

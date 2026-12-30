@@ -172,3 +172,53 @@ A model names a conversation now, about half a second after its first answer end
 - **Such a look reads the first page alone,** where a conversation that was just answered is, unless where it ends has moved. The pages after it are read as before, from where the page before them ends.
 - **The rule of the decision holds:** the title shows once the server has it, and nothing on the page moves a row. A title that arrives while its row's rename box is open leaves the box as it is.
 - **What it costs:** a request a second for a few seconds after a conversation's first answer, and for 15 at most when no title comes. Where no model is named for titles, nothing.
+
+### 2026-12-30: a box over the list searches the conversations
+
+"No search", under "Not done yet", is done: the API finds an account's conversations by the words of their messages and of their titles ([ADR 0097](0097-an-accounts-conversations-are-searched-by-the-words-of-their-messages.md)), and the page has the box that asks it. Grouping by day is not done.
+
+**What the page does now:**
+
+- **The box is in the list's region,** under its heading and over what scrolls, so it stays in view. It is there whenever the list's place is: while the list is read, with no conversation in it, and where it couldn't be read.
+- **What was found stands in the list's place.** A row for each conversation, in the list's order and pages, with its title and, under it, an excerpt of the newest message that holds every word, a question's after "You:" and an answer's after "Answer:", what was searched for marked in both. A line over the rows says how the search stands: how many were found, how many so far where there are older ones, that nothing was, or that the page searches. The list is read on behind it, and is back once the box is empty, by its button "Clear the search", by Escape in it or by hand.
+- **The words are asked for 300 ms after the box's text last changed, or at Enter.** The words that are searched for already ask for nothing, unless their search failed, and an empty box, or one of blank space, ends the search and asks for nothing.
+- **What is shown is what the last words found.** An answer that comes late, for words that are no longer the last, is never shown. Until the last words are answered, the rows of the search before stay, and their list says that it is busy. After an emptied box, or a search that failed, no earlier rows come back for other words: the page says "Searching…" and shows none.
+- **It is read again when the list is:** when the server has taken a question, when a turn has ended, and when the window is returned to. Not every second while a title is on its way: that look is the list's.
+- **It is held under the session, as the list is, and by the page around the list,** so that a list put away and brought back has the words and the rows again. Another session, a guest's that becomes an account's among them, starts with an empty box.
+- **A search that couldn't be made says so in the rows' place,** with a button to try again, and isn't tried again by itself. Enter in the box asks again too. Where the rows that went for the notice had the keyboard, on one of them or on the button for older ones, it goes on the box.
+
+**Decided:**
+
+- **In the list's place, and not over it or beside it.** The rows are the same conversations, opened the same way, and the list's place has no room for both. A dialog over the page is one more thing to get right for a keyboard and a screen reader, as this record found of a menu's.
+- **By itself after a pause, and not at Enter alone.** What is found shows whether the words were the right ones, before they are all typed. 300 ms is meant to outlast the time between two keys of somebody who types on, so that a word is a request or two, and not one a letter; how people type was not measured.
+- **The rows before stay for a moment, though they are other words'.** Taken away at each pause in the typing, the rows would go and come under their reader's eyes. That they are the search's before is said to a screen reader, `aria-busy`, and is over in the time of one request.
+- **Every search is asked for anew,** also for words searched for before: what they found then may hold a conversation deleted since.
+- **A found row is a link and nothing else.** Renaming and deleting stay the list's: a row would need the list's two forms in place, and what becomes of a found row whose new title no longer holds the words.
+- **The page works nothing out.** Which words were found, and where in a text, comes from the API in pieces, which the page puts side by side.
+
+**What it leaves:**
+
+- **A press opens the conversation where its reader left it,** and not at the message that was found. And a message on a branch that isn't the one shown isn't on the page then: the versions of the message where the branches part lead to it. Leading there is the next step;
+- **no rename or delete from a found row:** the list has them, once the box is empty;
+- **the words are gone once the page is loaded again,** and in another tab;
+- **a click with a modifier key opens the conversation alone** in its new tab, with an empty box there;
+- **a failure of any page takes the rows away,** also where only older ones couldn't be read: "Try again" searches from the first page again;
+- **what each search found stays in the page's memory until the session ends** or the page is loaded again, a page of rows for each pause in the typing: nothing lets it go before;
+- **a word that was found beyond what fits in a title's one line isn't seen:** the whole title is the row's tooltip, without marks.
+
+**Measured**
+
+On 2026-12-30, on the development machine (an M1 Pro, 16 GB), in Playwright's Chromium, Firefox and WebKit against the stack of `make e2e`, built from the tree as it is committed, whose model is the fake one, in a window of 1280 by 800 and in one of 390 by 800; and once through the stack as people get it, with the shipped model.
+
+- **What the typing asks.** "torq", typed at 40 ms a key, asked the API once in each engine: `POST /api/conversations/search` with `{"query":"torq"}`, and nothing in the address. Enter 10 ms after the last key asked within 200 ms, and the pause asked nothing more. A list that a chosen row had put away in the narrow window, brought back, had the words and the row, and asked nothing.
+- **The same in the three engines:** the box 271 px wide with its button and without it; the box where it was while the rows under it were scrolled to their end; Tab from the box on the button that clears it, and then on the first found row, whose outline was 2 px (in WebKit with Option, as Safari goes to a control that is no box); `isi` marked "Isı"; Escape in a box with words emptied it and left the list over the narrow window's chat, and in the empty box put that list away, the keyboard on the list's button.
+- **Searches made to fail, by the browser's own routing:** the notice, no rows, and the keyboard still on the box; Enter asked once more, and nothing asked by itself in the second and a half after; "Try again" pressed with the pointer left the keyboard on the box in each engine, in WebKit too, where a press puts it on no button; and a page of older ones that couldn't be read, asked for with the keyboard on its button, left the keyboard on the box.
+- **A mark's colours,** as the browsers worked them out: 10.5 to 1 between its words and its ground where the page is light and 6.8 to 1 where it is dark, reckoned from the lightness of each. With forced colours Chromium and Firefox gave it the system's own mark, black on yellow, under the page's line; Playwright's WebKit forces no colour, and drew the line.
+- **An excerpt has Markdown's signs as they were written:** of an answer that held `**torque**`, a span of code and a link, the row showed all three as text.
+- **What the step adds to the page:** the built scripts, all of them together, went from 17,371,707 to 17,377,720 bytes, 6.0 kB more, of which gzip over all of them at once leaves 2.9 kB; the stylesheet went from 71,247 to 72,143 bytes. What a first visit downloads of them was not measured apart: the phase's performance run does that.
+- **Through the stack as people get it, with the shipped model** (`qwen3.5:4b-q4_K_M`): two short questions, one of them in Turkish. `torq` found the first by its title, which the model had written, and by its answer; `isi` found the second, "Isı" and "ısı" marked in their own letters; `stem bolt` marked both words in the title and in the answer; `orque` and `?!` found nothing. Six searches for six pauses in the typing, each in a request's body. A press opened the conversation, and the box kept its words.
+- **The planted mistakes:** 33, one at a time, in a scratch copy of the tree: in what is shown for which words, the session, when the page asks, clearing and the keyboard, and how a row is drawn. 32 failed the test meant for each, at once. The one that failed nothing takes away a guard that no key or press reaches, two searches asked for with no draw of the page between them: the guard is kept, and the code says that no test reaches it.
+- **The review** found two tests that passed with their rule broken. That "Try again" brings no rows of other words back was asked by no test that had found rows first. And where the keyboard is after it was held by a click that had put the keyboard on the button, so that the notice's going moved it to the box by itself: the test presses now as Safari does, which gives the button no keyboard. Two things were changed after the review: Enter in the box asks again after a failure, and the keyboard goes on the box where a failure takes away the rows that had it.
+- **The checks,** on the tree as it is committed: 9,251 Python tests passed and 8 were skipped, 2,272 of the web app passed, and the 189 end-to-end tests.
+
+**Tests:** `apps/web/components/sidebar/search.test.tsx`: the box and when it asks, what was found and how it is marked, what is said of it, what stays while an answer is on its way and what doesn't, clearing, older ones, a failure, what reads it again, the session's end, and the list put away and brought back. `apps/web/tests/contract/limits.test.ts`: the longest search. `apps/web/e2e/search.spec.ts`: through the whole stack, a conversation found by the beginning of a word, by a word of its question under another title, and by a Turkish word in other letters, opened, and the list back. `apps/web/e2e/forced-colours.spec.ts`: the line under what was searched for, where a system's own colours take the place of the page's.

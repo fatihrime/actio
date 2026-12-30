@@ -8,23 +8,28 @@ import { UsageMeter } from "@/components/usage/meter";
 import { ApiProblem } from "@/lib/api/client";
 import type { Conversations } from "@/lib/chat/list";
 import { explain } from "@/lib/chat/outcomes";
+import type { Search } from "@/lib/chat/search";
 import { keyboardLost } from "@/lib/keyboard";
 import { conversationPath, INBOX, SIGNUP } from "@/lib/location";
 import type { UsageLimits } from "@/lib/usage";
 
 import { Row } from "./row";
+import { Found, SearchBox } from "./search";
 import { ThemeChoice } from "./theme";
 
 /** The list of the caller's conversations, most recently active first: open one,
- * rename it, delete it. Under it, the link to the inbox, for whoever may open it, how
- * much of the usage limits is used, and last, whether the page is light or dark.
+ * rename it, delete it. Over it, a box to search them, and while words are searched for,
+ * what was found in the list's place. Under it, the link to the inbox, for whoever may
+ * open it, how much of the usage limits is used, and last, whether the page is light or
+ * dark.
  *
- * Both are read by the page around it, which also knows when to read them again
- * (`lib/chat/list.ts`, `lib/usage.ts`). What is shown here is always what the server
- * said last.
+ * The list, the search and the usage are read by the page around it, which also knows
+ * when to read them again (`lib/chat/list.ts`, `lib/chat/search.ts`, `lib/usage.ts`).
+ * What is shown here is always what the server said last.
  */
 export function Sidebar({
   list,
+  search,
   usage,
   current,
   atInbox,
@@ -35,6 +40,7 @@ export function Sidebar({
   onDeleted,
 }: {
   list: Conversations;
+  search: Search;
   usage: UsageLimits;
   /** The conversation on the page, if the server has it. */
   current: string | null;
@@ -57,6 +63,18 @@ export function Sidebar({
   const [problem, setProblem] = useState<unknown>(null);
   const region = useRef<HTMLElement>(null);
   const { items } = list;
+
+  const searchBox = useRef<HTMLInputElement>(null);
+  const searching = search.words !== "";
+  // What was found is seen from its first row, wherever its reader was in the list, or in
+  // what other words had found, and so is the list after it.
+  const scroller = useRef<HTMLDivElement>(null);
+  const foundBy = search.found?.by ?? null;
+  useLayoutEffect(() => {
+    if (scroller.current !== null) {
+      scroller.current.scrollTop = 0;
+    }
+  }, [foundBy]);
 
   useEffect(() => {
     if (takesFocus) {
@@ -132,7 +150,16 @@ export function Sidebar({
         >
           Conversations
         </h2>
-        <div className="min-h-0 flex-1 space-y-2 overflow-y-auto px-2 pb-3">
+        <SearchBox
+          key={search.holder}
+          boxRef={searchBox}
+          words={search.words}
+          searchFor={search.searchFor}
+        />
+        <div
+          ref={scroller}
+          className="min-h-0 flex-1 space-y-2 overflow-y-auto px-2 pb-3"
+        >
           {problem !== null && (
             <Notice
               tone="warning"
@@ -151,60 +178,71 @@ export function Sidebar({
               {explain(problem)}
             </Notice>
           )}
-          {list.error !== null && (
-            <Notice
-              tone="warning"
-              actions={
-                <NoticeButton
-                  onClick={() => {
-                    triedAgain.current = true;
-                    list.refresh();
-                  }}
-                >
-                  Try again
-                </NoticeButton>
-              }
-            >
-              <p className="font-medium">The list couldn’t be read.</p>
-              <p>{explain(list.error)}</p>
-            </Notice>
-          )}
-          {items === null ? (
-            list.error === null && (
-              <p
-                role="status"
-                className="px-3 py-2 text-sm text-muted-foreground"
-              >
-                Loading…
-              </p>
-            )
-          ) : items.length === 0 ? (
-            <p className="px-3 py-2 text-sm text-muted-foreground">
-              No conversations yet. What you ask is kept here.
-            </p>
+          {searching ? (
+            <Found
+              search={search}
+              current={current}
+              onChosen={onChosen}
+              boxRef={searchBox}
+            />
           ) : (
-            <ul className="space-y-0.5">
-              {items.map((item) => (
-                <Row
-                  key={item.id}
-                  conversation={item}
-                  current={item.id === current}
-                  onOpen={onChosen}
-                  onRename={(title) => rename(item.id, title)}
-                  onDelete={() => remove(item.id)}
-                />
-              ))}
-            </ul>
-          )}
-          {list.more && (
-            <button
-              type="button"
-              onClick={list.showMore}
-              disabled={list.readingMore}
-              className="w-full rounded-lg px-3 py-2 text-left text-sm text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring disabled:opacity-60"
-            >
-              {list.readingMore ? "Loading…" : "Show older conversations"}
-            </button>
+            <>
+              {list.error !== null && (
+                <Notice
+                  tone="warning"
+                  actions={
+                    <NoticeButton
+                      onClick={() => {
+                        triedAgain.current = true;
+                        list.refresh();
+                      }}
+                    >
+                      Try again
+                    </NoticeButton>
+                  }
+                >
+                  <p className="font-medium">The list couldn’t be read.</p>
+                  <p>{explain(list.error)}</p>
+                </Notice>
+              )}
+              {items === null ? (
+                list.error === null && (
+                  <p
+                    role="status"
+                    className="px-3 py-2 text-sm text-muted-foreground"
+                  >
+                    Loading…
+                  </p>
+                )
+              ) : items.length === 0 ? (
+                <p className="px-3 py-2 text-sm text-muted-foreground">
+                  No conversations yet. What you ask is kept here.
+                </p>
+              ) : (
+                <ul className="space-y-0.5">
+                  {items.map((item) => (
+                    <Row
+                      key={item.id}
+                      conversation={item}
+                      current={item.id === current}
+                      onOpen={onChosen}
+                      onRename={(title) => rename(item.id, title)}
+                      onDelete={() => remove(item.id)}
+                    />
+                  ))}
+                </ul>
+              )}
+              {list.more && (
+                <button
+                  type="button"
+                  onClick={list.showMore}
+                  disabled={list.readingMore}
+                  className="w-full rounded-lg px-3 py-2 text-left text-sm text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring disabled:opacity-60"
+                >
+                  {list.readingMore ? "Loading…" : "Show older conversations"}
+                </button>
+              )}
+            </>
           )}
         </div>
       </nav>

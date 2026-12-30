@@ -1179,8 +1179,13 @@ describe("where the list is", () => {
 
     await user.click(await listButton());
     await screen.findByRole("link", { name: "Flat tyres" });
-    // The keyboard went along: the next Tab is the first conversation.
+    // The keyboard went along: the next Tab is the search's box, and the one after it the
+    // first conversation.
     expect(theList()).toHaveFocus();
+    await user.keyboard("{Tab}");
+    expect(
+      screen.getByRole("searchbox", { name: "Search the conversations" }),
+    ).toHaveFocus();
     await user.keyboard("{Tab}");
     expect(screen.getByRole("link", { name: "Flat tyres" })).toHaveFocus();
     await user.keyboard("{Escape}");

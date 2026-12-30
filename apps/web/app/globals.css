@@ -52,10 +52,11 @@
    Windows' contrast themes do), every ground below is the system's one ground. So what
    a component sets apart by its ground alone gets something there that takes no
    colour of the page's: a line around it, which the system colours
-   (`forced-colors:border`), an underline for the chosen one of a group, and for what
-   is a ground and nothing else, a meter's bar or a dot, the colour of the words by
-   its role (`forced-colors:bg-foreground`: the system leaves a colour of its own as
-   it is, and gives any other ground the page's). e2e/forced-colours.spec.ts and
+   (`forced-colors:border`), an underline for the chosen one of a group and for what was
+   searched for in a text that was found, and for what is a ground and nothing else, a
+   meter's bar or a dot, the colour of the words by its role
+   (`forced-colors:bg-foreground`: the system leaves a colour of its own as it is, and
+   gives any other ground the page's). e2e/forced-colours.spec.ts and
    e2e/scheme.spec.ts hold them. */
 
 /* The dialog that holds a link until the reader has seen its address is Streamdown's
@@ -142,6 +143,12 @@
   --color-caution-foreground: light-dark(
     var(--color-amber-700),
     var(--color-amber-400)
+  );
+  /* What was searched for, in a text that was found. */
+  --color-mark: light-dark(var(--color-amber-300), var(--color-amber-800));
+  --color-mark-foreground: light-dark(
+    var(--color-amber-950),
+    var(--color-amber-50)
   );
   /* What can't be undone. */
   --color-destructive: light-dark(var(--color-red-700), var(--color-red-400));

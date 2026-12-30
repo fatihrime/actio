@@ -11,6 +11,9 @@ import type {
   ConversationList,
   ConversationSummary,
   DocumentList,
+  FoundConversation,
+  FoundConversations,
+  FoundMessage,
   HandedBack,
   Inbox,
   InboxChat,
@@ -26,6 +29,7 @@ import type {
   RevokedKey,
   StoredMessage,
   TakenOver,
+  TextPiece,
   Turn,
   UploadedDocument,
   Usage,
@@ -635,6 +639,49 @@ export function listed(
   items: ConversationSummary[],
   nextCursor: string | null = null,
 ): ConversationList {
+  return { items, next_cursor: nextCursor };
+}
+
+/** A text as a search says it, in pieces: what stands between two asterisks is what was
+ * searched for, and the rest what stands around it. `pieces("How is a *flat* fixed?")` is
+ * three. */
+export function pieces(text: string): TextPiece[] {
+  return text
+    .split("*")
+    .map((piece, at) => ({ text: piece, found: at % 2 === 1 }))
+    .filter((piece) => piece.text !== "");
+}
+
+/** The message of a conversation that a search found: a question, unless `changes` says
+ * an answer, with this excerpt, written as `pieces` reads one. */
+export function foundMessage(
+  excerpt: string,
+  changes: Partial<FoundMessage> = {},
+): FoundMessage {
+  return {
+    id: "01900000-0000-7000-8000-0000000000b1",
+    role: "user",
+    created_at: MOMENT,
+    excerpt: pieces(excerpt),
+    ...changes,
+  };
+}
+
+/** A conversation as a search finds it: `by` says what of it holds the words, its title
+ * in pieces, a message, or both. The API finds none by neither. */
+export function foundConversation(
+  id: string,
+  title: string | null,
+  by: Partial<Pick<FoundConversation, "title_found" | "message">>,
+): FoundConversation {
+  return { ...summary(id, title), title_found: [], message: null, ...by };
+}
+
+/** One page of what a search found. `nextCursor` says that there is a page after it. */
+export function foundPage(
+  items: FoundConversation[],
+  nextCursor: string | null = null,
+): FoundConversations {
   return { items, next_cursor: nextCursor };
 }
 

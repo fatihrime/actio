@@ -15,6 +15,7 @@ import {
 } from "@/lib/account";
 import { ATTACHED_AT_MOST } from "@/lib/chat/attached";
 import { MODEL_ID_MAX } from "@/lib/chat/chosen";
+import { QUERY_MAX } from "@/lib/chat/search";
 import { ANSWER_MAX } from "@/lib/inbox";
 
 import { API_DESCRIPTION } from "../recorded";
@@ -48,6 +49,13 @@ function field(schema: string, name: string): Field {
 
 it("lets a title be as long as the API does", () => {
   expect(TITLE_MAX).toBe(field("Rename", "title").maxLength);
+});
+
+it("lets a search be as long as the API does", () => {
+  const query = field("ConversationSearch", "query");
+  expect(QUERY_MAX).toBe(query.maxLength);
+  // One of no words is never asked for: the API takes none.
+  expect(query.minLength).toBe(1);
 });
 
 it("asks of a new password what the API asks", () => {

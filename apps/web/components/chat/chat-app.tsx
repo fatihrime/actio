@@ -25,6 +25,7 @@ import { holdDraftsFor, letDraftGo } from "@/lib/chat/drafts";
 import { useConversations } from "@/lib/chat/list";
 import { explain } from "@/lib/chat/outcomes";
 import { holdPlacesFor } from "@/lib/chat/places";
+import { useSearch } from "@/lib/chat/search";
 import { warmUp } from "@/lib/chat/warm-up";
 import { useDocuments } from "@/lib/documents";
 import type { Documents } from "@/lib/documents";
@@ -131,7 +132,19 @@ export function ChatApp() {
   // 2026-11-21).
   const known = me !== undefined;
   const list = useConversations(session.holder);
+  // Held here and not by the list, which is put away and brought back: its words and what
+  // they found are there again then.
+  const search = useSearch(session.holder);
   const usage = useUsage(session.holder);
+
+  // What changes the list may change what was found too: a new question, a new title. One
+  // function for as long as the session lasts, since the conversation's effects call it.
+  const { refresh: readList } = list;
+  const { refresh: readFound } = search;
+  const onActivity = useCallback(() => {
+    readList();
+    readFound();
+  }, [readList, readFound]);
 
   useEffect(() => {
     document.title = TITLES[place.kind];
@@ -344,6 +357,7 @@ export function ChatApp() {
               >
                 <Sidebar
                   list={list}
+                  search={search}
                   usage={usage}
                   current={inAddress}
                   atInbox={place.kind === "inbox"}
@@ -411,7 +425,7 @@ export function ChatApp() {
               holder={session.holder}
               usage={usage}
               onExists={onExists}
-              onActivity={list.refresh}
+              onActivity={onActivity}
               onStartNew={startNew}
               onStartOver={startOver}
               keyboardToMain={keyboardToMain}

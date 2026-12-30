@@ -59,6 +59,15 @@ export function PencilIcon() {
   );
 }
 
+/** A cross: empty a box. */
+export function CrossIcon() {
+  return (
+    <Icon>
+      <path d="M4 4l8 8M12 4l-8 8" />
+    </Icon>
+  );
+}
+
 /** A tick: the one chosen. */
 export function CheckIcon() {
   return (

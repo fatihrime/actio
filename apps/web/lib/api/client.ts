@@ -23,6 +23,15 @@ export type ModelList = Schemas["ModelList"];
 export type Conversation = Schemas["ConversationOut"];
 export type ConversationSummary = Schemas["ConversationSummary"];
 export type ConversationList = Schemas["ConversationList"];
+/** A page of what a search of the caller's conversations found. */
+export type FoundConversations = Schemas["FoundConversations"];
+/** One of them: a conversation as the list has it, its title in pieces where that holds
+ * what was searched for, and the newest message that does, if any. */
+export type FoundConversation = Schemas["FoundConversation"];
+/** That message: who wrote it, and an excerpt of it in pieces. */
+export type FoundMessage = Schemas["FoundMessage"];
+/** A piece of a text that a search found: what was searched for, or what stands between. */
+export type TextPiece = Schemas["TextPiece"];
 export type StoredMessage = Schemas["MessageOut"];
 export type MessageMetadata = Schemas["MessageMetadata"];
 export type Turn = Schemas["TurnOut"];
@@ -297,6 +306,26 @@ export async function listConversations(
   return answered(
     await api().GET("/api/conversations", {
       params: { query: cursor === null ? {} : { cursor } },
+    }),
+  );
+}
+
+/** One page of the caller's conversations that hold every word of `query`, in one of
+ * their messages or in their title, in the list's order. Without a `cursor` it is the
+ * first page; each page's `next_cursor` asks, with the same words, for the one after. The
+ * words go in the request's body, and never in its address, which servers write into
+ * their logs (ADR 0097). */
+export async function searchConversations(
+  query: string,
+  cursor: string | null = null,
+): Promise<FoundConversations> {
+  // The generated type asks for a `limit`, since the API has one of its own for a request
+  // that names none. Left out here: a page is as long as the list's.
+  const asked: Omit<Schemas["ConversationSearch"], "limit"> =
+    cursor === null ? { query } : { query, cursor };
+  return answered(
+    await api().POST("/api/conversations/search", {
+      body: asked as Schemas["ConversationSearch"],
     }),
   );
 }

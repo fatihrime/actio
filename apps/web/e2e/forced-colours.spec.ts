@@ -119,6 +119,36 @@ test("what stood apart by its ground has a line around it, and a meter's bar the
   expect(await line(await askToDelete())).toBe("0px");
 });
 
+test("what was searched for is underlined, and the found row of the conversation on the page has a line around it", async ({
+  chat,
+  page,
+}) => {
+  await chat.open();
+  await chat.converse("Which saddle fits a road bike?");
+  await chat.converse("And which tyres?");
+
+  await chat.list.getByRole("searchbox").fill("saddle");
+
+  // In the title and in the answer. Whatever ground the system gives a mark there, the
+  // underline is the page's.
+  const mark = chat.list.locator("mark").first();
+  const underline = () =>
+    mark.evaluate((element) => getComputedStyle(element).textDecorationLine);
+  await expect(chat.list.locator("mark")).toHaveText(["saddle", "saddle"]);
+  expect(await underline()).toBe("underline");
+  const row = chat.listed;
+  expect(await line(row)).toBe("0px");
+  await row.click();
+  await expect(row).toHaveAttribute("aria-current", "page");
+  expect(await line(row)).toBe("1px");
+
+  // With the page's own colours, their grounds say it.
+  await page.emulateMedia({ forcedColors: "none" });
+  await expect.poll(underline).toBe("none");
+  expect(await line(row)).toBe("0px");
+  expect(await ground(mark)).not.toBe(await ground(row));
+});
+
 test("the dialog that shows a link's address has a line around the button that opens it", async ({
   chat,
   page,
