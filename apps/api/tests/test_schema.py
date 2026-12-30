@@ -1060,6 +1060,71 @@ def test_who_has_a_chat_and_wrote_a_line_come_with_their_migration_and_go_with_i
         assert connection.execute(WHO_WROTE).fetchall() == [("person", None)]
 
 
+KEPT_WORDS = "SELECT tsvector_to_array(words), words::text FROM messages"
+
+MESSAGES_INDEXES = (
+    "SELECT indexname FROM pg_indexes WHERE schemaname = current_schema()"
+    " AND tablename = 'messages' ORDER BY indexname"
+)
+
+
+def test_the_messages_there_were_get_their_words_and_going_back_drops_them(
+    database_url: str,
+) -> None:
+    """Migration 0032 keeps a message's words beside it (ADR 0097): one that was there has
+    them as soon as it is done, those of its texts alone, without their positions, and no
+    code can write others. No index is made. Going back drops them, and keeps the message
+    as it was; going forward again makes the same."""
+    parts = [
+        {"type": "reasoning", "text": "Perhaps the bell."},
+        {"type": "text", "text": "Isı pompası,\nISI!"},
+        {"type": "text", "text": "List<Saddle>"},
+    ]
+    words = (["isi", "list", "pompasi", "saddle"], "'isi' 'list' 'pompasi' 'saddle'")
+    schema.upgrade(database_url)
+    schema.downgrade(database_url, "0031")
+    with psycopg.connect(database_url) as connection:
+        connection.execute(
+            "INSERT INTO users (id, is_guest, created_at, expires_at)"
+            " VALUES (%s, true, now(), now())",
+            (DENIZ_ID,),
+        )
+        connection.execute(
+            "INSERT INTO conversations (id, user_id, title, title_by, created_at,"
+            " last_active_at) VALUES (%s, %s, 'Heat', 'question', now(), now())",
+            (CONVERSATION_ID, DENIZ_ID),
+        )
+        connection.execute(
+            "INSERT INTO messages (id, conversation_id, role, parts, created_at)"
+            " VALUES (%s, %s, 'user', %s::jsonb, now())",
+            (QUESTION_ID, CONVERSATION_ID, json.dumps(parts)),
+        )
+        connection.commit()
+        indexes = connection.execute(MESSAGES_INDEXES).fetchall()
+        with pytest.raises(psycopg.errors.UndefinedColumn, match="words"):
+            connection.execute(KEPT_WORDS)
+        connection.rollback()
+
+    schema.upgrade(database_url)
+    with psycopg.connect(database_url) as connection:
+        assert connection.execute(KEPT_WORDS).fetchall() == [words]
+        assert connection.execute(MESSAGES_INDEXES).fetchall() == indexes
+        with pytest.raises(psycopg.errors.GeneratedAlways, match="words"):
+            connection.execute("UPDATE messages SET words = 'bell'")
+        connection.rollback()
+
+    schema.downgrade(database_url, "0031")
+    with psycopg.connect(database_url) as connection:
+        assert connection.execute(
+            "SELECT count(*) FROM information_schema.columns WHERE table_schema = current_schema()"
+            " AND table_name = 'messages' AND column_name = 'words'"
+        ).fetchone() == (0,)
+        assert connection.execute("SELECT parts FROM messages").fetchall() == [(parts,)]
+    assert schema.upgrade(database_url) == schema.head()
+    with psycopg.connect(database_url) as connection:
+        assert connection.execute(KEPT_WORDS).fetchall() == [words]
+
+
 ALEMBIC_INI = Path(__file__).resolve().parents[1] / "alembic.ini"
 """The configuration `make migration` writes a new migration through."""
 

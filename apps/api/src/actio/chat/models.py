@@ -8,6 +8,7 @@ from typing import Any, Literal
 from sqlalchemy import (
     BigInteger,
     CheckConstraint,
+    Computed,
     ForeignKey,
     ForeignKeyConstraint,
     Index,
@@ -16,7 +17,7 @@ from sqlalchemy import (
     false,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
 from sqlalchemy.orm import Mapped, mapped_column
 
 from actio.core.database import Base
@@ -26,6 +27,39 @@ from actio.knowledge.models import Document
 Role = Literal["user", "assistant"]
 TurnStatus = Literal["running", "completed", "stopped", "failed", "interrupted"]
 TitleBy = Literal["question", "model", "person"]
+
+FOLDED, FOLDED_TO = "İIı-_/@<&.+~", "iii         "
+"""What Postgres's `translate` makes of a text before its words are made, character for
+character: of a message's (`WORDS`), a title's and a search's (`actio.chat.history`).
+
+Turkish's dotted capital İ, plain capital I and dotless ı are one letter, `i`, whatever
+the database's locale, as in a passage's words (`actio.knowledge.models.WORDS`).
+
+And nine signs are a space, so that a word is letters and digits, and every sign parts
+words: these are the ASCII signs that Postgres's parser would keep inside a word, or read
+more behind. It begins to read an address, a path, a tag, a comment or a hyphenated word
+at each of the first five, and begins again behind it when it was none: the words of a
+question of 100,000 characters, `a_` over and over, took it 51 s, and take 27 ms so, and
+at `a@1` over and over it gave up, so that the question couldn't have been stored. It
+makes no word of what it takes for a tag or an entity, `Saddle` in `List<Saddle>` and
+`clamp` in `&clamp;`. And with a full stop, a plus sign or a tilde left it makes one word
+of `np.array`, of `+90` and of `~5`, which `array`, `90` and `5` don't begin (ADR 0097,
+"Measured")."""
+
+TEXTS = """jsonb_path_query_array(parts, '$[*] ? (@.type == "text").text')"""
+"""The texts of a message's `text` parts, as Postgres takes them from its `parts`, in
+their order: an array of strings. Never its reasoning, a call of a tool, or a name of the
+stored JSON. What is searched of a message, and what its excerpt is cut from."""
+
+WORDS = (
+    f"strip(jsonb_to_tsvector('simple', translate({TEXTS}::text, '{FOLDED}', '{FOLDED_TO}')"
+    """::jsonb, '["string"]'))"""
+)
+"""What a message's words are made of, as Postgres makes them (`Message.words`): its
+texts, folded as JSON and read back as JSON, so that what is folded is strings alone and
+an escape such as `\\n` is never read as a word's letters, each string by the
+configuration `simple`, which stems nothing and drops no word, and without the words'
+positions, which nothing reads: no phrase is searched, and nothing is ranked."""
 
 
 class Conversation(Base):
@@ -91,6 +125,9 @@ class Message(Base):
         # For finding the messages that follow one.
         Index(None, "conversation_id", "parent_id"),
     )
+    # Or every message stored has its words sent back: SQLAlchemy asks for what Postgres
+    # computed with the insert, a deferred column's value too.
+    __mapper_args__ = {"eager_defaults": False}  # noqa: RUF012 - SQLAlchemy reads it
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
     conversation_id: Mapped[uuid.UUID] = mapped_column(
@@ -102,6 +139,11 @@ class Message(Base):
     parts: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
     """What the message is made of, in order: see `actio.chat.parts`."""
     created_at: Mapped[datetime]
+    words: Mapped[str] = mapped_column(TSVECTOR, Computed(WORDS, persisted=True), deferred=True)
+    """The words of its texts, as Postgres makes them by `WORDS` whenever the message is
+    written: never written by Actio. For the search of an account's conversations
+    (`actio.chat.history`), which reads them of every message of the account until its
+    page is full: no index has them (ADR 0097). Loaded only when asked for."""
 
 
 class Turn(Base):

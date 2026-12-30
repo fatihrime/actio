@@ -291,6 +291,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/conversations/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Search Conversations
+         * @description Search your conversations by the words of their messages and of their titles, a
+         *     page at a time, in the list's order. Every message is searched, on every branch, shown
+         *     or not; what a model thought before it answered, and what it asked of a tool, is not.
+         *     Each conversation comes with an excerpt of the newest message that was found in it.
+         *     Changes nothing: the words go in the body so that they stand in no address.
+         */
+        post: operations["search_conversations"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/conversations/{conversation_id}": {
         parameters: {
             query?: never;
@@ -2234,6 +2258,7 @@ export interface components {
             /**
              * Id
              * Format: uuid
+             * @description The conversation's id, which its other routes name it by.
              */
             id: string;
             /**
@@ -2251,6 +2276,7 @@ export interface components {
             /**
              * Created At
              * Format: date-time
+             * @description When the conversation began.
              */
             created_at: string;
             /**
@@ -2290,11 +2316,37 @@ export interface components {
              */
             models: components["schemas"]["ModelTitle"][];
         };
+        /** ConversationSearch */
+        ConversationSearch: {
+            /**
+             * Query
+             * @description The words to search for, in any order, whatever their case. A word is letters and
+             *     digits, and every sign parts words, here and in what is searched: `3.14` is the words
+             *     `3` and `14`. A conversation is found when one of its messages, a question or an answer,
+             *     or its title holds all of them, each as a word or as the beginning of one: `ref pol`
+             *     finds "refund policy", and `array` finds `np.array`. Words that stand apart, one in each
+             *     of two messages, find nothing.
+             */
+            query: string;
+            /**
+             * Limit
+             * @description How many conversations a page has, at the most.
+             * @default 30
+             */
+            limit: number;
+            /**
+             * Cursor
+             * @description Where to go on: the `next_cursor` of the page before. Leave it out for the first
+             *     page.
+             */
+            cursor?: string | null;
+        };
         /** ConversationSummary */
         ConversationSummary: {
             /**
              * Id
              * Format: uuid
+             * @description The conversation's id, which its other routes name it by.
              */
             id: string;
             /**
@@ -2312,6 +2364,7 @@ export interface components {
             /**
              * Created At
              * Format: date-time
+             * @description When the conversation began.
              */
             created_at: string;
             /**
@@ -2402,6 +2455,98 @@ export interface components {
              *     passages, after which uploading it again may help.
              */
             failed_for: ("locked" | "unreadable" | "no_text" | "too_long" | "too_slow" | "error") | null;
+        };
+        /**
+         * FoundConversation
+         * @description A conversation that a search found, by its title, by a message, or by both.
+         */
+        FoundConversation: {
+            /**
+             * Id
+             * Format: uuid
+             * @description The conversation's id, which its other routes name it by.
+             */
+            id: string;
+            /**
+             * Title
+             * @description Empty until the conversation is named.
+             */
+            title: string | null;
+            /**
+             * Title Pending
+             * @description Whether a model was asked for the conversation's title a moment ago, and none has
+             *     come yet: the list is worth reading again shortly. False again after 15 seconds at
+             *     most, whatever became of the title.
+             */
+            title_pending: boolean;
+            /**
+             * Created At
+             * Format: date-time
+             * @description When the conversation began.
+             */
+            created_at: string;
+            /**
+             * Last Active At
+             * Format: date-time
+             * @description When a message was last added. The list is ordered by it.
+             */
+            last_active_at: string;
+            /**
+             * Title Found
+             * @description The whole title in pieces, to be put side by side, where it holds every word of the
+             *     search. Empty where it doesn't.
+             */
+            title_found: components["schemas"]["TextPiece"][];
+            /**
+             * @description The newest message that holds every word of the search, on whatever branch. Empty
+             *     where the title alone holds them.
+             */
+            message: components["schemas"]["FoundMessage"] | null;
+        };
+        /** FoundConversations */
+        FoundConversations: {
+            /**
+             * Items
+             * @description The conversations found, the one a message was last added to first, as in the list
+             *     of them. Empty when nothing holds the words, and for a search of no word, as `?!`.
+             */
+            items: components["schemas"]["FoundConversation"][];
+            /**
+             * Next Cursor
+             * @description Pass it back as `cursor`, with the same `query`, for the next page. Empty on the
+             *     last page.
+             */
+            next_cursor: string | null;
+        };
+        /**
+         * FoundMessage
+         * @description The newest message of a conversation that holds every word of a search.
+         */
+        FoundMessage: {
+            /**
+             * Id
+             * Format: uuid
+             * @description The message's id, which `PUT …/branch` shows its branch by: the message may be on
+             *     one that isn't shown.
+             */
+            id: string;
+            /**
+             * Role
+             * @description Who wrote it: `user`, a question, or `assistant`, an answer.
+             * @enum {string}
+             */
+            role: "user" | "assistant";
+            /**
+             * Created At
+             * Format: date-time
+             * @description When it was written.
+             */
+            created_at: string;
+            /**
+             * Excerpt
+             * @description A part of its text, 200 characters at the most, around the first word that was found, in pieces to be put side by side: every run of white space one space, and `…` at an end where the text goes on. The text's beginning, with nothing marked, where the words stand far into a long message. Of a search of more than 12 words, the 12 longest are marked, here and in a title.
+             */
+            excerpt: components["schemas"]["TextPiece"][];
         };
         /**
          * HandedBack
@@ -4058,6 +4203,23 @@ export interface components {
             type: "text";
             /** Text */
             text: string;
+        };
+        /**
+         * TextPiece
+         * @description A piece of a text that a search found, in the text's own letters.
+         */
+        TextPiece: {
+            /**
+             * Text
+             * @description What stands there. Never empty.
+             */
+            text: string;
+            /**
+             * Found
+             * @description Whether it is what was searched for: the letters that a word of the search is, at
+             *     the start of a word, whatever their case. Two pieces side by side differ in it.
+             */
+            found: boolean;
         };
         ToolPart: components["schemas"]["CallingPart"] | components["schemas"]["CalledPart"] | components["schemas"]["CallFailedPart"];
         /**
@@ -5751,6 +5913,48 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ConversationList"];
+                };
+            };
+            /** @description No session, or it has ended. Start one with `POST /api/session/guest`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request doesn't have the expected form. `errors` lists what is wrong, and where. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    search_conversations: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConversationSearch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FoundConversations"];
                 };
             };
             /** @description No session, or it has ended. Start one with `POST /api/session/guest`. */

@@ -108,6 +108,7 @@ def texts(conversation: dict[str, Any]) -> list[str]:
     ("method", "path"),
     [
         ("GET", "/api/conversations"),
+        ("POST", "/api/conversations/search"),
         ("GET", "/api/conversations/{id}"),
         ("PATCH", "/api/conversations/{id}"),
         ("PUT", "/api/conversations/{id}/branch"),
@@ -606,8 +607,51 @@ async def test_the_routes_are_in_the_api_description(api: httpx.AsyncClient) -> 
     paths = (await api.get("/api/openapi.json")).json()["paths"]
 
     assert set(paths["/api/conversations"]) == {"get"}
+    assert set(paths["/api/conversations/search"]) == {"post"}
     assert set(paths["/api/conversations/{conversation_id}"]) == {"get", "patch", "delete"}
     assert set(paths["/api/conversations/{conversation_id}/branch"]) == {"put"}
+
+
+async def test_the_search_is_described_member_by_member(api: httpx.AsyncClient) -> None:
+    """Its body, its answer and its errors, and what each member of them means, those a
+    conversation found has as the list says one among them; and which of them a sender
+    may leave out."""
+    description = (await api.get("/api/openapi.json")).json()
+    schemas = description["components"]["schemas"]
+    search = description["paths"]["/api/conversations/search"]["post"]
+    taken = search["requestBody"]["content"]["application/json"]["schema"]
+    answered = search["responses"]["200"]["content"]["application/json"]["schema"]
+
+    assert search["operationId"] == "search_conversations"
+    assert taken == {"$ref": "#/components/schemas/ConversationSearch"}
+    assert answered == {"$ref": "#/components/schemas/FoundConversations"}
+    assert set(search["responses"]) == {"200", "401", "422"}
+    members = {
+        "ConversationSearch": {"query", "limit", "cursor"},
+        "FoundConversations": {"items", "next_cursor"},
+        "FoundConversation": {
+            "id",
+            "title",
+            "title_pending",
+            "created_at",
+            "last_active_at",
+            "title_found",
+            "message",
+        },
+        "FoundMessage": {"id", "role", "created_at", "excerpt"},
+        "TextPiece": {"text", "found"},
+    }
+    for name, named in members.items():
+        assert set(schemas[name]["properties"]) == named, name
+        for member, described in schemas[name]["properties"].items():
+            assert described["description"], f"{name}.{member}"
+        required = {"query"} if name == "ConversationSearch" else named
+        assert set(schemas[name]["required"]) == required, name
+    query, limit = (
+        schemas["ConversationSearch"]["properties"][name] for name in ("query", "limit")
+    )
+    assert (query["minLength"], query["maxLength"]) == (1, 200)
+    assert (limit["minimum"], limit["maximum"], limit["default"]) == (1, 100, 30)
 
 
 async def test_the_models_a_conversation_names_are_described(api: httpx.AsyncClient) -> None:

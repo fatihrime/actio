@@ -140,3 +140,9 @@ The two values of the longest conversation are the planner's two ways through th
 ### 2026-12-28: a read says the answers of a question its branch ends at
 
 "The API lists their ids with each message, oldest first" said the versions of the messages that are shown, and nothing of the answers to a question that stands at the end of the branch, since none of them is shown. A conversation's read says them too now, `earlier_answers`, by the conversation and the parent, in the versions' order (`tree.answers_to`), so that a page can lead back to them ([ADR 0092](0092-another-answer-is-asked-for-under-the-conversations-last-answer.md)).
+
+### 2026-12-30: a search reads every branch
+
+"No search", under "Not done yet", is done in the API ([ADR 0097](0097-an-accounts-conversations-are-searched-by-the-words-of-their-messages.md)): `POST /api/conversations/search` finds an account's conversations by the words of their messages and of their titles.
+
+"Every reader names a branch: the model's context, a search result, an export", under "Harder", doesn't hold of it. A search reads the messages of every branch, shown or not: what a person remembers having read may stand on a branch they left since. It names the message it found, by its id, and `PUT …/branch` with that id shows its branch. The model's context still reads one branch, and nothing else reads across them.

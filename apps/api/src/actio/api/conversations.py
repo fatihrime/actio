@@ -1,6 +1,8 @@
 """Routes for reading and organizing conversations.
 
 - `GET /api/conversations`: the caller's conversations, most recently active first;
+- `POST /api/conversations/search`: those that hold the words it is asked for, in a
+  message or in their title (ADR 0097);
 - `GET /api/conversations/{id}`: one conversation, with the messages of the branch
   that is shown;
 - `PATCH /api/conversations/{id}`: rename it;
@@ -22,6 +24,10 @@ A question says the documents it brought, and a turn's record says where each pa
 its model was shown came from, never its text (ADR 0059): the record from the turn's own
 row, and the documents of the whole branch in one statement.
 
+A search is a `POST`, its words in its body: the server's access line writes a request's
+address with its query, and what a person searches for is what people wrote. It changes
+nothing.
+
 Messages are added by turns, which have their own routes.
 """
 
@@ -39,8 +45,9 @@ from actio.api.dependencies import NO_SESSION, CurrentPrincipal, Database, Model
 from actio.api.described import Described
 from actio.api.documents import DocumentOut
 from actio.api.problems import Problem
-from actio.chat import attachments, context, conversations, titles, tree, turns
+from actio.chat import attachments, context, conversations, history, titles, tree, turns
 from actio.chat.conversations import TITLE_MAX, Cursor
+from actio.chat.history import EXCERPT_CHARS, MARKED_AT_MOST, QUERY_MAX
 from actio.chat.models import Conversation, Message, Role, Turn, TurnStatus
 from actio.chat.parts import Part, from_stored
 from actio.knowledge.models import Document, Kind
@@ -48,6 +55,7 @@ from actio.knowledge.models import Document, Kind
 router = APIRouter(prefix="/api/conversations", tags=["conversations"], responses=NO_SESSION)
 
 PAGE_DEFAULT, PAGE_MAX = 30, 100
+CURSOR_MAX = 200
 
 NOT_YOURS: dict[int | str, dict[str, Any]] = {
     404: {"description": "No such conversation, or it isn't yours."}
@@ -59,6 +67,7 @@ NO_SUCH: dict[int | str, dict[str, Any]] = {
 
 class ConversationSummary(Described):
     id: uuid.UUID
+    """The conversation's id, which its other routes name it by."""
     title: str | None
     """Empty until the conversation is named."""
     title_pending: bool
@@ -66,6 +75,7 @@ class ConversationSummary(Described):
     come yet: the list is worth reading again shortly. False again after 15 seconds at
     most, whatever became of the title."""
     created_at: datetime
+    """When the conversation began."""
     last_active_at: datetime
     """When a message was last added. The list is ordered by it."""
 
@@ -84,6 +94,79 @@ class ConversationList(Described):
     items: list[ConversationSummary]
     next_cursor: str | None
     """Pass it back as `cursor` for the next page. Empty on the last page."""
+
+
+class TextPiece(Described):
+    """A piece of a text that a search found, in the text's own letters."""
+
+    text: str
+    """What stands there. Never empty."""
+    found: bool
+    """Whether it is what was searched for: the letters that a word of the search is, at
+    the start of a word, whatever their case. Two pieces side by side differ in it."""
+
+    @classmethod
+    def of(cls, pieces: Sequence[history.Piece]) -> "list[TextPiece]":
+        return [cls(text=piece.text, found=piece.found) for piece in pieces]
+
+
+class FoundMessage(Described):
+    """The newest message of a conversation that holds every word of a search."""
+
+    id: uuid.UUID
+    """The message's id, which `PUT …/branch` shows its branch by: the message may be on
+    one that isn't shown."""
+    role: Role
+    """Who wrote it: `user`, a question, or `assistant`, an answer."""
+    created_at: datetime
+    """When it was written."""
+    excerpt: Annotated[
+        list[TextPiece],
+        Field(
+            description=f"A part of its text, {EXCERPT_CHARS} characters at the most, around "
+            "the first word that was found, in pieces to be put side by side: every run of "
+            "white space one space, and `…` at an end where the text goes on. The text's "
+            "beginning, with nothing marked, where the words stand far into a long message. "
+            f"Of a search of more than {MARKED_AT_MOST} words, the {MARKED_AT_MOST} longest "
+            "are marked, here and in a title."
+        ),
+    ]
+
+
+class FoundConversation(ConversationSummary):
+    """A conversation that a search found, by its title, by a message, or by both."""
+
+    title_found: list[TextPiece]
+    """The whole title in pieces, to be put side by side, where it holds every word of the
+    search. Empty where it doesn't."""
+    message: FoundMessage | None
+    """The newest message that holds every word of the search, on whatever branch. Empty
+    where the title alone holds them."""
+
+    @classmethod
+    def found(cls, found: history.Found, *, now: datetime) -> "FoundConversation":
+        message = found.message
+        return cls(
+            **dict(ConversationSummary.of(found.conversation, now=now)),
+            title_found=TextPiece.of(found.title_found),
+            message=None
+            if message is None
+            else FoundMessage(
+                id=message.id,
+                role=message.role,
+                created_at=message.created_at,
+                excerpt=TextPiece.of(message.excerpt),
+            ),
+        )
+
+
+class FoundConversations(Described):
+    items: list[FoundConversation]
+    """The conversations found, the one a message was last added to first, as in the list
+    of them. Empty when nothing holds the words, and for a search of no word, as `?!`."""
+    next_cursor: str | None
+    """Pass it back as `cursor`, with the same `query`, for the next page. Empty on the
+    last page."""
 
 
 class ShownPassage(Described):
@@ -314,6 +397,23 @@ class ConversationOut(ConversationSummary):
     answer. Whether a model can answer right now is for `GET /api/models` to say."""
 
 
+class ConversationSearch(Body):
+    query: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=QUERY_MAX)
+    ]
+    """The words to search for, in any order, whatever their case. A word is letters and
+    digits, and every sign parts words, here and in what is searched: `3.14` is the words
+    `3` and `14`. A conversation is found when one of its messages, a question or an answer,
+    or its title holds all of them, each as a word or as the beginning of one: `ref pol`
+    finds "refund policy", and `array` finds `np.array`. Words that stand apart, one in each
+    of two messages, find nothing."""
+    limit: Annotated[int, Field(ge=1, le=PAGE_MAX)] = PAGE_DEFAULT
+    """How many conversations a page has, at the most."""
+    cursor: Annotated[str, StringConstraints(max_length=CURSOR_MAX)] | None = None
+    """Where to go on: the `next_cursor` of the page before. Leave it out for the first
+    page."""
+
+
 class Rename(Body):
     title: Annotated[
         str, StringConstraints(strip_whitespace=True, min_length=1, max_length=TITLE_MAX)
@@ -343,7 +443,7 @@ async def list_conversations(
     db: Database,
     now: Now,
     limit: Annotated[int, Query(ge=1, le=PAGE_MAX)] = PAGE_DEFAULT,
-    cursor: Annotated[str | None, Query(max_length=200)] = None,
+    cursor: Annotated[str | None, Query(max_length=CURSOR_MAX)] = None,
 ) -> ConversationList:
     """Your conversations, most recently active first, a page at a time. While a
     conversation's title is on its way, its `title_pending` says so."""
@@ -355,6 +455,28 @@ async def list_conversations(
     )
     return ConversationList(
         items=[ConversationSummary.of(conversation, now=now) for conversation in page],
+        next_cursor=_write_cursor(more) if more is not None else None,
+    )
+
+
+@router.post("/search")
+async def search_conversations(
+    body: ConversationSearch, principal: CurrentPrincipal, db: Database, now: Now
+) -> FoundConversations:
+    """Search your conversations by the words of their messages and of their titles, a
+    page at a time, in the list's order. Every message is searched, on every branch, shown
+    or not; what a model thought before it answered, and what it asked of a tool, is not.
+    Each conversation comes with an excerpt of the newest message that was found in it.
+    Changes nothing: the words go in the body so that they stand in no address."""
+    page, more = await history.find(
+        db,
+        user_id=principal.user_id,
+        asked=body.query,
+        limit=body.limit,
+        after=_read_cursor(body.cursor) if body.cursor is not None else None,
+    )
+    return FoundConversations(
+        items=[FoundConversation.found(found, now=now) for found in page],
         next_cursor=_write_cursor(more) if more is not None else None,
     )
 
@@ -477,7 +599,7 @@ def _message(
     )
 
 
-# --- The list's cursor ----------------------------------------------------------------
+# --- The list's cursor, and a search's ------------------------------------------------
 # Opaque to clients: the place where a page ended, as text that survives a URL.
 
 

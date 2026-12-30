@@ -713,6 +713,58 @@
         }
       }
     },
+    "/api/conversations/search": {
+      "post": {
+        "tags": [
+          "conversations"
+        ],
+        "summary": "Search Conversations",
+        "description": "Search your conversations by the words of their messages and of their titles, a\npage at a time, in the list's order. Every message is searched, on every branch, shown\nor not; what a model thought before it answered, and what it asked of a tool, is not.\nEach conversation comes with an excerpt of the newest message that was found in it.\nChanges nothing: the words go in the body so that they stand in no address.",
+        "operationId": "search_conversations",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConversationSearch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FoundConversations"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session, or it has ended. Start one with `POST /api/session/guest`.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request doesn't have the expected form. `errors` lists what is wrong, and where.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/conversations/{conversation_id}": {
       "get": {
         "tags": [
@@ -4689,7 +4741,8 @@
           "id": {
             "type": "string",
             "format": "uuid",
-            "title": "Id"
+            "title": "Id",
+            "description": "The conversation's id, which its other routes name it by."
           },
           "title": {
             "anyOf": [
@@ -4711,7 +4764,8 @@
           "created_at": {
             "type": "string",
             "format": "date-time",
-            "title": "Created At"
+            "title": "Created At",
+            "description": "When the conversation began."
           },
           "last_active_at": {
             "type": "string",
@@ -4784,12 +4838,50 @@
         ],
         "title": "ConversationOut"
       },
+      "ConversationSearch": {
+        "properties": {
+          "query": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Query",
+            "description": "The words to search for, in any order, whatever their case. A word is letters and\ndigits, and every sign parts words, here and in what is searched: `3.14` is the words\n`3` and `14`. A conversation is found when one of its messages, a question or an answer,\nor its title holds all of them, each as a word or as the beginning of one: `ref pol`\nfinds \"refund policy\", and `array` finds `np.array`. Words that stand apart, one in each\nof two messages, find nothing."
+          },
+          "limit": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "description": "How many conversations a page has, at the most.",
+            "default": 30
+          },
+          "cursor": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cursor",
+            "description": "Where to go on: the `next_cursor` of the page before. Leave it out for the first\npage."
+          }
+        },
+        "type": "object",
+        "required": [
+          "query"
+        ],
+        "title": "ConversationSearch"
+      },
       "ConversationSummary": {
         "properties": {
           "id": {
             "type": "string",
             "format": "uuid",
-            "title": "Id"
+            "title": "Id",
+            "description": "The conversation's id, which its other routes name it by."
           },
           "title": {
             "anyOf": [
@@ -4811,7 +4903,8 @@
           "created_at": {
             "type": "string",
             "format": "date-time",
-            "title": "Created At"
+            "title": "Created At",
+            "description": "When the conversation began."
           },
           "last_active_at": {
             "type": "string",
@@ -4936,6 +5029,148 @@
         ],
         "title": "DocumentOut",
         "description": "A document you uploaded: what it is, never what it holds."
+      },
+      "FoundConversation": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id",
+            "description": "The conversation's id, which its other routes name it by."
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title",
+            "description": "Empty until the conversation is named."
+          },
+          "title_pending": {
+            "type": "boolean",
+            "title": "Title Pending",
+            "description": "Whether a model was asked for the conversation's title a moment ago, and none has\ncome yet: the list is worth reading again shortly. False again after 15 seconds at\nmost, whatever became of the title."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At",
+            "description": "When the conversation began."
+          },
+          "last_active_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Last Active At",
+            "description": "When a message was last added. The list is ordered by it."
+          },
+          "title_found": {
+            "items": {
+              "$ref": "#/components/schemas/TextPiece"
+            },
+            "type": "array",
+            "title": "Title Found",
+            "description": "The whole title in pieces, to be put side by side, where it holds every word of the\nsearch. Empty where it doesn't."
+          },
+          "message": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FoundMessage"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The newest message that holds every word of the search, on whatever branch. Empty\nwhere the title alone holds them."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "title_pending",
+          "created_at",
+          "last_active_at",
+          "title_found",
+          "message"
+        ],
+        "title": "FoundConversation",
+        "description": "A conversation that a search found, by its title, by a message, or by both."
+      },
+      "FoundConversations": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/FoundConversation"
+            },
+            "type": "array",
+            "title": "Items",
+            "description": "The conversations found, the one a message was last added to first, as in the list\nof them. Empty when nothing holds the words, and for a search of no word, as `?!`."
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor",
+            "description": "Pass it back as `cursor`, with the same `query`, for the next page. Empty on the\nlast page."
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "FoundConversations"
+      },
+      "FoundMessage": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id",
+            "description": "The message's id, which `PUT …/branch` shows its branch by: the message may be on\none that isn't shown."
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "user",
+              "assistant"
+            ],
+            "title": "Role",
+            "description": "Who wrote it: `user`, a question, or `assistant`, an answer."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At",
+            "description": "When it was written."
+          },
+          "excerpt": {
+            "items": {
+              "$ref": "#/components/schemas/TextPiece"
+            },
+            "type": "array",
+            "title": "Excerpt",
+            "description": "A part of its text, 200 characters at the most, around the first word that was found, in pieces to be put side by side: every run of white space one space, and `…` at an end where the text goes on. The text's beginning, with nothing marked, where the words stand far into a long message. Of a search of more than 12 words, the 12 longest are marked, here and in a title."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "role",
+          "created_at",
+          "excerpt"
+        ],
+        "title": "FoundMessage",
+        "description": "The newest message of a conversation that holds every word of a search."
       },
       "HandedBack": {
         "properties": {
@@ -7391,6 +7626,27 @@
         ],
         "title": "TextPart",
         "description": "Text for the reader: a person's message, or a model's answer."
+      },
+      "TextPiece": {
+        "properties": {
+          "text": {
+            "type": "string",
+            "title": "Text",
+            "description": "What stands there. Never empty."
+          },
+          "found": {
+            "type": "boolean",
+            "title": "Found",
+            "description": "Whether it is what was searched for: the letters that a word of the search is, at\nthe start of a word, whatever their case. Two pieces side by side differ in it."
+          }
+        },
+        "type": "object",
+        "required": [
+          "text",
+          "found"
+        ],
+        "title": "TextPiece",
+        "description": "A piece of a text that a search found, in the text's own letters."
       },
       "ToolPart": {
         "oneOf": [
