@@ -209,10 +209,33 @@ describe("how full the model's window is", () => {
   });
 
   it("keeps the figure from before an answer that was stopped: nobody counted it", async () => {
-    expect(recordedTurn("stopped.sse").context_tokens).toBeNull();
-    fakeApi()
-      .on(CONVERSATION, () => answeredWith(3_214))
-      .on(TURNS, () => streamed("stopped.sse"));
+    const stopped = recordedTurn("stopped.sse");
+    expect(stopped.context_tokens).toBeNull();
+    const api = fakeApi().on(TURNS, () => streamed("stopped.sse"));
+    api.on(
+      CONVERSATION,
+      () => answeredWith(3_214),
+      // Another window stopped it: the page asks whether the conversation is there still.
+      () => {
+        const { message } = api.to(TURNS)[0]?.body as {
+          message: { id: string };
+        };
+        return json(
+          200,
+          conversation(STORED.conversation, [
+            question(STORED.question, "Name a bike part."),
+            answer(
+              STORED.answer,
+              "The saddle.",
+              STORED.question,
+              turn({ context_tokens: 3_214 }),
+            ),
+            question(message.id, "Count to a hundred.", STORED.answer),
+            answer(RECORDED.answer, "One, two, three", message.id, stopped),
+          ]),
+        );
+      },
+    );
     const user = open(`/c/${STORED.conversation}`);
     await screen.findByText("The saddle.");
 
@@ -222,6 +245,9 @@ describe("how full the model's window is", () => {
     expect(
       await screen.findByRole("button", { name: "Send" }),
     ).toBeInTheDocument();
+    await waitFor(() => {
+      expect(api.to(CONVERSATION)).toHaveLength(2);
+    });
     expect(meter()).toHaveAttribute(
       "aria-valuetext",
       "39% full: 3,214 of 8,192 tokens",

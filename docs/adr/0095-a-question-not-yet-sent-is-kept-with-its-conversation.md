@@ -130,3 +130,12 @@ The first item under "What it leaves", that the files of the box's own go when t
 - **A page that comes back from the browser's back/forward cache** reads the copy again only where that is another one than it wrote itself: to the letter the same, its drafts stay as it has them, with their files.
 - **"Nothing is asked of the server"** for a draft holds but for one reading of the account's documents, where files of its came back.
 - **A draft that is let go** takes its files with it, which the page deletes, but where the session changes hands.
+
+### 2026-12-30: a wait that is counted down is kept with the draft
+
+A fifth thing is kept in a draft: the wait that the page counts down above the box as the conversation leaves, where the question in it was refused for now or was one of too many in a short time ([ADR 0021](0021-usage-limits-in-the-page.md), revision "a refusal comes with the question back in the box, too many messages are counted down, and a countdown is kept with its question"). It is the model that was refused, by its id, or none, and the moment the wait is over, by this browser's clock.
+
+- **It makes no draft by itself:** a box that holds nothing leaves none, and the wait goes with it. It is about the question in the box.
+- **It is there from the first draw,** as the rest of the draft is, for what is left of it by then.
+- **The tab's copy** has a member more for each draft, `wait`, and is believed only with it: a copy as an earlier build wrote it is as if there were none, once, and with it the words it held. Of a wait its form alone is asked there, a model's id or none and a number.
+- **A wait that is over when its draft is asked for is left out,** and so is one that is over more than a day ahead: the longest the API says is a day, by a provider's budget and by an account's pace alike. The browser's clock may have been set back since, and the notice would stand for as long as it was. The rest of the draft is there all the same: neither says that something else than this page wrote the copy, and the question is worth keeping.

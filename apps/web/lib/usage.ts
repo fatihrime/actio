@@ -42,9 +42,11 @@ export interface Reached {
  * A 429 that names no window is no usage limit. Of a question, it is one of three: too
  * many messages in a short time, the limit on how often something is tried (ADR 0011);
  * too many answers being written at once (ADR 0023); or no model with budget left for
- * the question (ADR 0030), whose wait the chat counts down (`refusedForNow` in
- * `lib/chat/outcomes.ts`). One that names a window but no time to wait is a question
- * too large for the plan: waiting doesn't help it, so it is no limit to wait out. */
+ * the question (ADR 0030). The chat counts the wait of the first and the last down
+ * (`waitOf` in `lib/chat/outcomes.ts`). One that names a window but no time to wait is a
+ * question too large for the plan: waiting doesn't help it, so it is no limit to wait out.
+ *
+ * `now` is the moment the refusal arrived. */
 export function reachedBy(error: unknown, now: number): Reached | null {
   if (!(error instanceof ApiProblem) || error.status !== 429) {
     return null;
@@ -123,9 +125,10 @@ export interface UsageLimits {
   refresh: () => void;
   /** The limit that is reached, until its window starts over. */
   reached: Reached | null;
-  /** The API refused a question with `error`. Says whether that was a usage limit,
-   * which is then held as `reached`. */
-  refused: (error: unknown) => boolean;
+  /** The API refused a question with `error`, which arrived at `arrived`, by this
+   * browser's clock. Says whether that was a usage limit, which is then held as
+   * `reached`, its wait counted from that moment. */
+  refused: (error: unknown, arrived: number) => boolean;
   /** The model that costs nothing and answers while the limit is reached, by id, once
    * the person has chosen one there, and until they choose a model in the picker. */
   standIn: string | null;
@@ -183,16 +186,24 @@ export function useUsage(holder: string | null): UsageLimits {
   }, [mutate]);
 
   const refused = useCallback(
-    (refusal: unknown) => {
-      const reached = reachedBy(refusal, Date.now());
+    (refusal: unknown, arrived: number) => {
+      const reached = reachedBy(refusal, arrived);
       if (reached === null) {
         return false;
+      }
+      if (reached.resetsAt.getTime() <= Date.now()) {
+        // It started over before it was told, since the read it was told with took longer
+        // than its wait: there is no limit to hold, and no end of one to wait for. The
+        // counts are read again, as when a window starts over (below).
+        tell(() => NOTHING);
+        void mutate();
+        return true;
       }
       // What was passed on the way here, the limit itself says now.
       tell(() => ({ reached, standIn: null, passed: [] }));
       return true;
     },
-    [tell],
+    [tell, mutate],
   );
 
   const carryOnWith = useCallback(

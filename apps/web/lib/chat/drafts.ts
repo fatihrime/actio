@@ -3,11 +3,13 @@
 //
 // A draft is the box's words, the edit of a question that was under way in it, what had been
 // taken off an earlier question's files, and the files attached in it (./attached.ts, ADR
-// 0096). A conversation the server has is told by its id. The new chat, the one it doesn't
-// have yet, gets another id every time it comes onto the page, so its draft has a name of
-// its own. A draft is in one place at a time: put into the box, it is kept no longer, until
-// its conversation leaves the page again. And it is kept for one session
-// (`Session.holder`): a new one finds none of the last one's.
+// 0096). And, where the question was refused with a wait that the page was counting down,
+// that wait, which is about what the box holds and is kept with it alone (./outcomes.ts, ADR
+// 0021, revision of 2026-12-30). A conversation the server has is told by its id. The new
+// chat, the one it doesn't have yet, gets another id every time it comes onto the page, so
+// its draft has a name of its own. A draft is in one place at a time: put into the box, it is
+// kept no longer, until its conversation leaves the page again. And it is kept for one
+// session (`Session.holder`): a new one finds none of the last one's.
 //
 // The documents of a draft's files are the account's at the server, and each holds a place
 // of its plan's number for an hour. So the page deletes them, those it may (`letFilesGo`),
@@ -34,6 +36,7 @@ import { accountOf } from "@/lib/session";
 
 import { byName, letFilesGo, namesOf } from "./attached";
 import type { Attached, TakenOff } from "./attached";
+import type { Wait } from "./outcomes";
 
 /** The edit of a question on the page, in the box. */
 export interface Edit {
@@ -53,6 +56,8 @@ export interface Draft {
   edit: Edit | null;
   /** What was taken off an earlier question's documents. */
   off: TakenOff | null;
+  /** The wait that was said above it, counted down, if one was: a refused question's. */
+  wait: Wait | null;
   /** The files attached in it, in their order, as they are kept (`asLeft` in
    * ./attached.ts). */
   files: readonly Attached[];
@@ -71,6 +76,10 @@ export interface Drafted {
 
 /** How many conversations' drafts are kept at the most: those most recently left. */
 export const DRAFTS_KEPT = 100;
+
+/** How far ahead of now a draft's wait is over at the most: a day, the longest the API
+ * says, by the budgets of its models' providers and by an account's pace alike. */
+export const LONGEST_WAIT_MS = 24 * 60 * 60 * 1000;
 
 /** The name the new chat's draft is kept under, which is no id. */
 export const NEW_CHAT = "new";
@@ -141,7 +150,7 @@ export function holdDraftsFor(who: string | null): void {
  * Where that conversation's box is still on the page, that is what it holds now: "New chat"
  * pressed in a new chat has the next one drawn before the one that is there has left. */
 export function draftLeft(who: string | null, of: Drafted): Draft | null {
-  return areOf(who) ? (asOfNow().get(nameOf(of)) ?? null) : null;
+  return areOf(who) ? asRead(asOfNow().get(nameOf(of))) : null;
 }
 
 /** The same, once that conversation is on the page, for its box: the draft is there from
@@ -150,9 +159,23 @@ export function takeDraft(who: string | null, of: Drafted): Draft | null {
   if (!areOf(who)) {
     return null;
   }
-  const draft = drafts.get(nameOf(of)) ?? null;
+  const draft = drafts.get(nameOf(of));
   drafts.delete(nameOf(of));
-  return draft;
+  return asRead(draft);
+}
+
+/** A draft as whoever asks for it gets it now: with its wait only while there is something
+ * of it left to count down, by this browser's clock, whose moment `until` is, over a reload
+ * too. Nor one that is over further ahead than any wait is (`LONGEST_WAIT_MS`): the clock was
+ * set back since, or something else than this page wrote it, and the notice would stand for
+ * as long as that is out. The question is worth keeping all the same: it is the wait alone
+ * that isn't said. */
+function asRead(draft: Draft | undefined): Draft | null {
+  if (draft === undefined) {
+    return null;
+  }
+  const left = draft.wait === null ? 0 : draft.wait.until - Date.now();
+  return left > 0 && left <= LONGEST_WAIT_MS ? draft : { ...draft, wait: null };
 }
 
 /** A conversation is on the page, in the session `who`: `box` says which one it is and what
@@ -195,7 +218,8 @@ function nameOf({ id, exists }: Drafted): string {
 }
 
 /** Whether a draft holds nothing that is worth keeping: blank space at the most, no edit,
- * nothing taken off, and no file, whatever became of it. */
+ * nothing taken off, and no file, whatever became of it. A wait is nothing by itself: it is
+ * about the question in the box. */
 function isNothing({ text, edit, off, files }: Draft | StoredDraft): boolean {
   return (
     text.trim() === "" &&
@@ -415,19 +439,21 @@ function isCopy(value: unknown): value is Copy {
 }
 
 /** Whether `value` is a draft as the copy holds one that is kept: words, an edit or none,
- * what was taken off or nothing, the names of its files, and something among them that is
- * worth keeping. */
+ * what was taken off or nothing, a wait or none, the names of its files, and something among
+ * them that is worth keeping. */
 function isDraft(value: unknown): value is StoredDraft {
   return (
-    hasOnly(value, "text", "edit", "off", "files") &&
+    hasOnly(value, "text", "edit", "off", "wait", "files") &&
     typeof value.text === "string" &&
     (value.edit === null || isEdit(value.edit)) &&
     (value.off === null || isTakenOff(value.off)) &&
+    (value.wait === null || isWait(value.wait)) &&
     areTexts(value.files) &&
     !isNothing({
       text: value.text,
       edit: value.edit,
       off: value.off,
+      wait: value.wait,
       files: value.files,
     })
   );
@@ -446,6 +472,18 @@ function isTakenOff(value: unknown): value is TakenOff {
     hasOnly(value, "question", "documents") &&
     typeof value.question === "string" &&
     areTexts(value.documents)
+  );
+}
+
+/** Whether `value` is a wait as the copy holds one: the model that was refused, by its id,
+ * or none, and a moment. Its form alone is asked here: a moment that is past, or too far
+ * ahead, is one this page may have written, by a clock that has gone on or was set back
+ * since, and no reason to have none of the copy. What is said of it, `asRead` says. */
+function isWait(value: unknown): value is Wait {
+  return (
+    hasOnly(value, "model", "until") &&
+    (value.model === null || typeof value.model === "string") &&
+    typeof value.until === "number"
   );
 }
 

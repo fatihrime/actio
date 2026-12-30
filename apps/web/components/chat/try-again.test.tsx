@@ -59,8 +59,10 @@ const CUT_OFF =
 /** What it says when a request found no server. */
 const UNREACHABLE =
   "Actio's server can't be reached. Check that it is running, and your connection.";
-/** A refusal that is no usage limit. */
+/** A refusal that is no usage limit, in the API's words, and what the page says of it
+ * first. */
 const TOO_MANY = "Too many messages in a short time. Try again in 40 seconds.";
+const TOO_SOON = "Too many messages in a short time.";
 const AT_THE_LIMIT = "You’ve reached your usage limit for this session.";
 
 const ASKED = "Why is the sky blue?";
@@ -441,18 +443,19 @@ describe("a press on it", () => {
 
     await user.click(button(TRY_AGAIN));
 
-    expect(await screen.findByText(TOO_MANY)).toBeVisible();
     await waitFor(() => {
       expect(api.to(CONVERSATION)).toHaveLength(2);
     });
+    await afterAMoment();
     expect(onThePage()).toEqual([ASKED]);
     expect(tryAgain()).toEqual([]);
+    expect(screen.queryByText(TOO_SOON)).toBeNull();
 
     reading.release();
 
     expect(await screen.findByText(FIRST)).toBeVisible();
     expect(onThePage()).toEqual([ASKED, FIRST]);
-    expect(screen.getByText(TOO_MANY)).toBeVisible();
+    expect(screen.getByText(TOO_SOON)).toBeVisible();
     await waitFor(() => {
       expect(tryAgain()).toHaveLength(1);
     });

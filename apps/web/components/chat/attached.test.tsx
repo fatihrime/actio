@@ -63,7 +63,10 @@ const MODELS = "GET /api/models";
 const A = "01900000-0000-7000-8000-0000000000da";
 const B = "01900000-0000-7000-8000-0000000000db";
 const QUESTION = "How often do I oil the chain?";
+/** What the API refuses a question with that was sent too soon, and what the page says of it
+ * first, once the conversation was read after it. */
 const TOO_MANY = "Too many messages in a short time. Try again in 40 seconds.";
+const TOO_SOON = "Too many messages in a short time.";
 const NOT_A_KIND =
   "Actio reads PDF, Word (.docx), Markdown and plain text files. This file is none of these.";
 const NEEDS_A_SESSION =
@@ -1105,20 +1108,20 @@ describe("a question with files", () => {
 
     await ask(user, QUESTION);
 
-    expect(await screen.findByText(TOO_MANY)).toBeInTheDocument();
-    expect(rows()).toEqual([]);
     await waitFor(() => {
       expect(api.to(CONVERSATION)).toHaveLength(1);
     });
+    await settled();
+    expect(rows()).toEqual([]);
+    expect(screen.queryByText(TOO_SOON)).toBeNull();
 
     read.release();
 
-    await waitFor(() => {
-      expect(rows()).toEqual([
-        ["a.md", "Ready"],
-        ["b.md", "Ready"],
-      ]);
-    });
+    expect(await screen.findByText(TOO_SOON)).toBeInTheDocument();
+    expect(rows()).toEqual([
+      ["a.md", "Ready"],
+      ["b.md", "Ready"],
+    ]);
     expect(box()).toHaveValue(QUESTION);
     // Given back from a question that was refused, they are the page's again: it deletes
     // them where it is left for good.
@@ -1147,7 +1150,6 @@ describe("a question with files", () => {
       )
       .on(DOCUMENTS, () => json(200, documentList([c])));
     await ask(user, QUESTION);
-    expect(await screen.findByText(TOO_MANY)).toBeInTheDocument();
     await waitFor(() => {
       expect(api.to(CONVERSATION)).toHaveLength(1);
     });
@@ -1303,7 +1305,7 @@ describe("a question with files", () => {
 
     answering.release();
 
-    expect(await screen.findByText(TOO_MANY)).toBeInTheDocument();
+    expect(await screen.findByText(TOO_SOON)).toBeInTheDocument();
     await waitFor(() => {
       expect(rows()).toEqual([
         ["a.md", "Ready"],
@@ -2556,7 +2558,7 @@ describe("no row of an earlier question's documents", () => {
 
   it("is shown at any draw for a question refused at once, whose own files come back as its own", async () => {
     const reading = later(() => problem(404, "No such conversation."));
-    const { user } = await bothReady(
+    const { api, user } = await bothReady(
       () => problem(429, TOO_MANY, { retry_after: 40 }),
       reading.answer,
     );
@@ -2566,7 +2568,9 @@ describe("no row of an earlier question's documents", () => {
     const { seen, stop } = atEachChange(comesAlong);
 
     await user.click(send());
-    await screen.findByText(TOO_MANY);
+    await waitFor(() => {
+      expect(api.to(CONVERSATION)).toHaveLength(1);
+    });
     // The question is on the page still, with its files, and the server not heard yet.
     expect(screen.getByRole("list", { name: FILES })).toBeVisible();
     await settled();
@@ -2689,7 +2693,9 @@ describe("no row of an earlier question's documents", () => {
       answering.answer,
     );
     await ask(user, QUESTION);
-    await screen.findByText(TOO_MANY);
+    await waitFor(() => {
+      expect(api.to(CONVERSATION)).toHaveLength(1);
+    });
     expect(rows()).toEqual([]);
 
     await ask(user, "How often is the chain oiled?");

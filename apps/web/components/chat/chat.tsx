@@ -54,6 +54,7 @@ import {
 import type { ChatMessage } from "@/lib/chat/messages";
 import {
   canRetry,
+  DELETED,
   explain,
   isSessionEnd,
   isUnreachable,
@@ -61,8 +62,9 @@ import {
   keptNothing,
   notReady,
   outcomeOf,
-  refusedForNow,
+  waitOf,
 } from "@/lib/chat/outcomes";
+import type { Wait } from "@/lib/chat/outcomes";
 import { keepPlace, placeLeft } from "@/lib/chat/places";
 import type { Spot } from "@/lib/chat/places";
 import { earlierQuestion, otherAnswers, placeOf } from "@/lib/chat/sending";
@@ -87,7 +89,7 @@ import {
   useAnswersWaitForRenderer,
   Waiting,
 } from "./message";
-import { RefusedForNow } from "./refused-for-now";
+import { RefusedForNow, TooManyMessages } from "./refused-for-now";
 import { useSettled } from "./settled";
 import { ToolsSwitch } from "./tools-switch";
 import { TryAgain } from "./try-again";
@@ -390,8 +392,16 @@ interface Owed {
   failed: number;
 }
 
+/** What a request for an answer failed with. */
+interface Failure {
+  error: unknown;
+  /** When it arrived, by this browser's clock: a wait that it names is counted from then,
+   * whenever it comes to be said. */
+  at: number;
+}
+
 /** The conversation as the server has it, or nothing when it has none: its first
- * question never arrived. `stop` gives the read up. */
+ * question never arrived, or it was deleted. `stop` gives the read up. */
 async function readConversation(
   id: string,
   stop?: AbortSignal,
@@ -437,7 +447,16 @@ async function readConversation(
  * A question refused for now, when no model that could answer it has budget left for
  * it, is that question's own problem: the page counts its wait down above the box
  * (`RefusedForNow`), and neither keeps a question from being sent meanwhile nor sends
- * one by itself when the wait is over.
+ * one by itself when the wait is over. So is one of too many in a short time
+ * (`TooManyMessages`).
+ *
+ * A refusal of a request for an answer, of which the server kept nothing, is said in the
+ * very draw that shows the conversation as read after it (`unsaid`): so the notice, the
+ * question's words back in the box and its message gone are there together.
+ *
+ * A conversation that a read finds no longer there, though the server had it, was deleted
+ * in another window: the page empties, and says so (`DELETED`). It asks when the answer it
+ * reads was stopped by somebody else, since a delete stops the answer first.
  *
  * Files are attached to the question in the box (`useAttached`): each is uploaded when
  * it is chosen, and the question waits until every one is ready, and names them. They
@@ -477,7 +496,8 @@ async function readConversation(
  * what was taken off an earlier question's files and the files attached in it, is kept as a
  * draft, and is in the box again from the first draw when the conversation is next there
  * (`lib/chat/drafts.ts`, ADR 0095, ADR 0096). Also once the page was loaded again, but for
- * the files, which are then rows that say that they are no longer attached.
+ * the files, which are then rows that say that they are no longer attached. And with it a
+ * wait that is counted down above the box, for what is left of it by then.
  */
 export function Chat({
   id,
@@ -614,9 +634,15 @@ export function Chat({
     joinFor(stored?.unanswered ?? null, null),
   );
   const [exists, setExists] = useState(stored !== null);
+  // Whether the server has this conversation, as far as the page knows: it was stored, or
+  // an answer of it came, by which it gets its address too (`onExists`, below), and from
+  // then on, though that answer leaves the page again. Until a read finds none: that one
+  // was deleted, and is said to be (`resync`), once. The page has an empty conversation
+  // from then on, as a new chat is, until an answer comes again.
+  const had = useRef(stored !== null);
   // What this conversation's box held when it last left the page (ADR 0095). What is drawn
-  // of it, the three states below and the rows of its files (`useAttached`), begins with it,
-  // so that the first draw is as the box is: its words are put into it in that draw's own
+  // of it, the states below and the rows of its files (`useAttached`), begins with it, so
+  // that the first draw is as the box is: its words are put into it in that draw's own
   // commit (`writeBox`, below).
   const [draft] = useState(() =>
     draftLeft(holder, { id, exists: stored !== null }),
@@ -638,15 +664,17 @@ export function Chat({
   // the page is drawn (below). Let go when an edit begins or ends, and when a question is
   // sent, with which it is kept (`sent`).
   const [off, setOff] = useState<TakenOff | null>(draft?.off ?? null);
-  const [problem, setProblem] = useState<unknown>(null);
-  // A refusal for now, the model it refused, by its id, and when the wait it asks for is
-  // over, by this browser's clock. It is said for as long as that refusal is the
-  // `problem`: whatever takes the problem's place, or clears it, takes the wait's too.
-  const [wait, setWait] = useState<{
-    of: unknown;
-    model: string;
-    until: number;
-  } | null>(null);
+  // What went wrong last, as the page says it above the box: a request's error, that the
+  // conversation was deleted (`DELETED`), or, as the conversation comes with a draft that
+  // has one, the wait of a question that was refused before it left.
+  const [problem, setProblem] = useState<unknown>(draft?.wait ?? null);
+  // The wait that a refusal asks for, with that refusal (`waitOf`). It is said for as long
+  // as that refusal is the `problem`: whatever takes the problem's place, or clears it,
+  // takes the wait's too. The wait of a draft has no refusal any more, and is its own.
+  const [wait, setWait] = useState<(Wait & { of: unknown }) | null>(() => {
+    const left = draft?.wait ?? null;
+    return left === null ? null : { of: left, ...left };
+  });
   // The error that broke off a reading after it had begun. The server had the turn
   // by then, and the page reads along with it again (`resync`): once it does, the
   // notice of the break is no longer true.
@@ -700,9 +728,12 @@ export function Chat({
   // The try at reading along that the library is making, with which turn, and whether it got
   // to read the turn's stream: then the library says how that ended, as for any answer.
   const trying = useRef<{ turn: string; read: boolean } | null>(null);
-  // What the library's last error put on the page, until the reading it ended is
-  // over (`onFinish`).
+  // The library's last error, until the reading it ended is over (`onFinish`).
   const reported = useRef<unknown>(null);
+  // A refusal of this page's request for an answer, with nothing of it kept, from its
+  // arrival until it is said: in the very draw that shows the conversation as read after
+  // it (`resync`), or not at all, where that draw doesn't come (`dropRefusal`).
+  const unsaid = useRef<Failure | null>(null);
   // How many reads are under way that ask the server how a turn stands whose reading ended
   // in any way but well (`onFinish`). Until they are over the page doesn't know whether
   // its answer is still being written, as it is right after a Stop.
@@ -769,11 +800,13 @@ export function Chat({
   }, []);
   // What the newest render says of the box's draft, but for its words, which are the
   // element's to say, and its files, which are `useAttached`'s: whose it is, the edit under
-  // way, and what was taken off. Filled as each render is put on the page (below).
+  // way, what was taken off, and the wait that is said above it. Filled as each render is put
+  // on the page (below).
   const drafted = useRef<{ of: Drafted } & Omit<Draft, "text" | "files">>({
     of: { id, exists: stored !== null },
     edit,
     off,
+    wait: draft?.wait ?? null,
   });
   // The words of the draft go into the box as the conversation comes onto the page, in the
   // commit of its first draw, and are kept no longer: a draft is in one place at a time. Its
@@ -901,6 +934,51 @@ export function Chat({
     };
   }, [nextAboveDrawn, from, untilStill, standing, addedAbove]);
 
+  const limitRefused = usage.refused;
+  /** Say what a request for an answer failed with. A refusal at a usage limit is not this
+   * question's problem alone: it holds for every question until the limit starts over, and
+   * is told to `usage`. Anything else is this question's own, with its wait where it says
+   * one (`waitOf`), which takes the place of an older one. A wait that is over by now, since
+   * the read that this was said with took longer than it, is said no more, as once its
+   * notice has gone by itself: the question is in the box, and can be sent. */
+  const say = useCallback(
+    ({ error, at }: Failure) => {
+      if (limitRefused(error, at)) {
+        return;
+      }
+      const its = waitOf(error, at);
+      if (its !== null && its.until <= Date.now()) {
+        return;
+      }
+      setProblem(error);
+      if (its !== null) {
+        setWait({ of: error, ...its });
+      }
+    },
+    [limitRefused],
+  );
+  /** Say the refusal that waits to be said, if one does. */
+  const sayRefusal = useCallback(() => {
+    const failure = unsaid.current;
+    unsaid.current = null;
+    if (failure !== null) {
+      say(failure);
+    }
+  }, [say]);
+  /** The draw that the refusal which waits to be said waits for doesn't come: the read says
+   * something else of the question, the reader has gone on, or the conversation has left the
+   * page. It is said no more, but for a usage limit, which is the session's, and is told all
+   * the same. */
+  const dropRefusal = useCallback(() => {
+    const failure = unsaid.current;
+    unsaid.current = null;
+    if (failure !== null) {
+      limitRefused(failure.error, failure.at);
+    }
+  }, [limitRefused]);
+  // The conversation leaves the page while the read is under way.
+  useLayoutEffect(() => dropRefusal, [dropRefusal]);
+
   // What went wrong with this page's request for an answer. It comes by two ways: what
   // the library reports (`onError`), and a refusal that came once the request had been
   // asked to be given up, which the library reports to nobody (`turnTransport`, and
@@ -911,49 +989,46 @@ export function Chat({
     if (trying.current !== null) {
       return;
     }
-    // The server refused the question, and kept nothing of it: its files are the
-    // page's again when they come back (`resync`). A usage limit's refusal too.
-    if (keptNothing(error) && sent.current !== null) {
-      sent.current = { ...sent.current, refused: true };
-    }
     // A refusal, or no connection. What a model's own failure was is part of the
-    // turn, and shown with it. A refusal at a usage limit is not this question's
-    // problem alone: it holds for every question until the limit starts over.
+    // turn, and shown with it.
+    if (!(error instanceof ApiProblem || error instanceof TypeError)) {
+      return;
+    }
+    reported.current = error;
+    const failure = { error, at: Date.now() };
+    if (!keptNothing(error)) {
+      say(failure);
+      return;
+    }
+    // The server refused the question, and kept nothing of it: the conversation, read next,
+    // is as it was before, and has the question back in the box. The refusal is said in the
+    // draw that shows so, and not before it, beside a question that stands on the page as
+    // one that was sent, and an empty box (ADR 0021, revision of 2026-12-30). What the page
+    // notes of it, it notes now: that the question's files are the page's again when they
+    // come back (`resync`), also at a usage limit, and which of them the server no longer
+    // has, which is said to be gone then.
+    unsaid.current = failure;
+    if (sent.current !== null) {
+      sent.current = {
+        ...sent.current,
+        refused: true,
+        ...(error instanceof ApiProblem &&
+          error.status === 404 &&
+          typeof error.problem.document_id === "string" && {
+            gone: error.problem.document_id,
+          }),
+      };
+    }
+    // A question refused because its model can't answer: the models as the page last read
+    // them may say otherwise, and they are read again at once, so that the notice of a
+    // model that isn't ready, and the reads that look until it is, follow the API's word.
+    // It is the 503 that names the model's status; no other does.
     if (
-      (error instanceof ApiProblem || error instanceof TypeError) &&
-      !usage.refused(error)
+      error instanceof ApiProblem &&
+      error.status === 503 &&
+      typeof error.problem.model_status === "string"
     ) {
-      setProblem(error);
-      reported.current = error;
-      // A question that brought a document the server no longer has: that file is
-      // said to be gone when the files come back (`resync`).
-      if (
-        error instanceof ApiProblem &&
-        error.status === 404 &&
-        typeof error.problem.document_id === "string" &&
-        sent.current !== null
-      ) {
-        sent.current = { ...sent.current, gone: error.problem.document_id };
-      }
-      // A refusal for now names the model it refused, and says how long to wait,
-      // counted from now, the moment it arrived. The newer wait takes the place of an
-      // older one.
-      const refused = refusedForNow(error, Date.now());
-      if (refused !== null) {
-        setWait({ of: error, ...refused });
-      }
-      // A question refused because its model can't answer: the models as the page
-      // last read them may say otherwise, and they are read again at once, so that
-      // the notice of a model that isn't ready, and the reads that look until it is,
-      // follow the API's word. It is the 503 that names the model's status; no other
-      // does.
-      if (
-        error instanceof ApiProblem &&
-        error.status === 503 &&
-        typeof error.problem.model_status === "string"
-      ) {
-        readModels();
-      }
+      readModels();
     }
   }
   // The library's connection to this conversation's turns, made once for it. A refusal
@@ -982,8 +1057,8 @@ export function Chat({
       }
     },
     onFinish: ({ message, messages: shown, isAbort, isError }) => {
-      // A refusal that came once the request had been asked to be given up: said as
-      // one the library reports is, before the conversation is read.
+      // A refusal that came once the request had been asked to be given up: taken as one
+      // the library reports is, before the conversation is read.
       const refusal = unheard();
       if (refusal !== null) {
         wentWrong(refusal);
@@ -1034,8 +1109,18 @@ export function Chat({
                   ? { turn }
                   : question !== undefined && { question },
           });
+        } else {
+          // No read follows, by which a refusal would be said.
+          sayRefusal();
         }
       } else if (isError) {
+        void findOut({ stop: false });
+      } else if (turnOf(message)?.status === "stopped") {
+        // Read to its end, and stopped, which this page's own Stop never is: somebody else
+        // stopped it, in another window. By Stop, or by deleting the conversation, which
+        // stops the answer first and then leaves nothing to read. The stream says the same
+        // of both, so the server is asked, once (ADR 0022, revision "a conversation that is
+        // gone says so"). The question is held on to until it says that it has it.
         void findOut({ stop: false });
       } else {
         // Its answer was read to its end: the server has the question. Kept any longer, a
@@ -1130,7 +1215,11 @@ export function Chat({
    * then too, whole, with all that follows it.
    *
    * `heard` is called where what is read is shown, for what is to change in that very
-   * draw (`findOut`).
+   * draw (`findOut`). A refusal that waits to be said is said in that draw (`unsaid`), and
+   * a read that shows nothing lets it go: its own failure is what is said then.
+   *
+   * Where the server has no such conversation, the page empties. If it had it, that was
+   * deleted, and the draw says so (`DELETED`), in the place of a refusal that waited.
    *
    * With `uncounted`, the page wasn't reading the answer it asks about: where that is
    * over, what it cost and where its conversation stands in the list were not read since,
@@ -1178,6 +1267,7 @@ export function Chat({
           // Drawn at once, so that a button that was pressed is asked for as it is now:
           // no version can be gone to while the page owes a read.
           flushSync(() => {
+            dropRefusal();
             if (owes === null) {
               setProblem(error);
               setOwed({ stop, failure: error, failed: 0 });
@@ -1187,6 +1277,7 @@ export function Chat({
           });
           return undefined;
         }
+        dropRefusal();
         setProblem(error);
         setOwed(null);
         return undefined;
@@ -1236,8 +1327,15 @@ export function Chat({
         setProblem((now: unknown) => (now === owes.failure ? null : now));
       }
       const goesOn = conversation?.unanswered?.status === "running";
-      if (!counted && (owes !== null || (uncounted && !goesOn))) {
+      const unread = !counted && (owes !== null || (uncounted && !goesOn));
+      if (unread) {
         refreshUsage();
+      }
+      // A conversation that the server had, and has no longer, is gone from the list too,
+      // whose row for it would stand beside a page that says that it was deleted: nothing
+      // else reads the list where a press on a version found that out, and where an answer's
+      // end did, the list was read before the delete was done.
+      if (unread || (conversation === null && had.current)) {
         onActivity();
       }
       const arrived =
@@ -1302,12 +1400,21 @@ export function Chat({
         }
       };
       const read = conversation;
-      // The conversation as read, and what the box holds for it, its files among it, in one
-      // draw: a draw of the messages alone would end the edit of a question that didn't
-      // arrive before it is said what that edit goes on as, and what stays in its place
-      // below would be put there before the box has its height.
+      // The conversation as read, what the box holds for it, its files among it, and what is
+      // said above the box of the request that this read follows, in one draw: a draw of the
+      // messages alone would end the edit of a question that didn't arrive before it is said
+      // what that edit goes on as, and what stays in its place below would be put there
+      // before the box, and the notice above it, have their height.
       const show = () => {
         back();
+        if (read === null && had.current) {
+          had.current = false;
+          setExists(false);
+          dropRefusal();
+          setProblem(DELETED);
+        } else {
+          sayRefusal();
+        }
         if (read === null) {
           // The conversation is gone, and with it whatever of it was still to be drawn
           // or shown. A question asked now is the first message of a new one, at the
@@ -1369,18 +1476,20 @@ export function Chat({
       writeBox,
       giveBack,
       remove,
+      sayRefusal,
+      dropRefusal,
       holding,
       changedAround,
       content,
     ],
   );
 
-  /** Ask the server how the turn stands whose reading ended in any way but well, and show
-   * that (`resync`), and keep the page unsure of it until then: until the draw that shows
-   * what was read, in which what waits for the server's word is there too, as the files of
-   * a question that got no answer are in the box (below); or until the read is over, where
-   * nothing of it is shown, and then for as long as the page owes that read (`Owed`). Done
-   * once the read is over. */
+  /** Ask the server how the turn stands whose reading ended in any way but well, or as one
+   * that somebody else stopped, and show that (`resync`), and keep the page unsure of it
+   * until then: until the draw that shows what was read, in which what waits for the
+   * server's word is there too, as the files of a question that got no answer are in the box
+   * (below); or until the read is over, where nothing of it is shown, and then for as long
+   * as the page owes that read (`Owed`). Done once the read is over. */
   function findOut(how: {
     stop: StopFor | false;
     uncounted?: boolean;
@@ -1399,10 +1508,11 @@ export function Chat({
 
   /** The reader does something that asks the server anew. What the server says about an
    * earlier state is dropped from now on (`actions`), and a read of that state that found
-   * no server isn't owed any more. */
+   * no server isn't owed any more. Nor is a refusal said that waited for such a read. */
   function act(): void {
     actions.current++;
     setOwed(null);
+    dropRefusal();
   }
 
   /** Stop the answer that the page only looks for (`elsewhere`), that of `turn`, by its id:
@@ -1454,9 +1564,9 @@ export function Chat({
           return undefined;
         }
         // Drawn at once, with what was read, so that a button that was pressed is asked for
-        // as it is now.
+        // as it is now. But where the read has said that all of it is gone, that stands.
         flushSync(() => {
-          setProblem(error);
+          setProblem((now: unknown) => (now === DELETED ? now : error));
         });
         return null;
       }
@@ -1847,6 +1957,7 @@ export function Chat({
   const answered = messages.some((message) => message.role === "assistant");
   useLayoutEffect(() => {
     if (exists || answered) {
+      had.current = true;
       onExists();
     }
   }, [exists, answered, onExists]);
@@ -2044,6 +2155,10 @@ export function Chat({
   // that will never be sent, or too many in all. They keep the question alone from being
   // sent: "Try again" asks for another answer to a question already sent, which brings none.
   const held = blocked ?? blockedBy(rows);
+  // The wait of the refusal that is the problem on the page, if it is one with a wait. A
+  // wait whose refusal another problem, or none, has taken the place of is no longer
+  // said, and its end changes nothing.
+  const waiting = wait !== null && wait.of === problem ? wait : null;
   useLayoutEffect(() => {
     latest.current = {
       // What the reader did while the server was asked holds it as it holds Send, a file
@@ -2067,6 +2182,12 @@ export function Chat({
       of: { id, exists: drafted.current.of.exists || exists || answered },
       edit,
       off,
+      // What the page counts down now, and nothing that was dismissed, has ended, or had
+      // another problem take its place.
+      wait:
+        waiting === null
+          ? null
+          : { model: waiting.model, until: waiting.until },
     };
   });
   // The edit under way, for the buttons under the questions: another value only when an
@@ -2096,10 +2217,6 @@ export function Chat({
   // question can be asked: it asks no model.
   const earlier = open?.earlier ?? [];
   const newest = canShowVersion ? earlier.at(-1) : undefined;
-  // The wait of the refusal for now that is the problem on the page, if it is one. A
-  // wait whose refusal another problem, or none, has taken the place of is no longer
-  // said, and its end changes nothing.
-  const waiting = wait !== null && wait.of === problem ? wait : null;
   // The models whose titles the page has: the list once it is read, and until then the
   // stored conversation's own read of them, as the answers' lines have them.
   const titles: readonly ModelTitle[] | null = models ?? storedTitles;
@@ -2109,6 +2226,24 @@ export function Chat({
     waiting === null
       ? null
       : (titles?.find((one) => one.id === waiting.model)?.title ?? null);
+
+  /** Take away what is said above the box, at its "Dismiss". The button goes with its
+   * notice: the keyboard goes on the box, where a refused question waits. */
+  function dismiss() {
+    setProblem(null);
+    box.current?.focus();
+  }
+
+  /** The wait that is counted down is over, and its notice goes by itself, with the
+   * button that the keyboard may have been on. */
+  function waitIsOver(hadKeyboard: boolean) {
+    setProblem((current: unknown) =>
+      current === waiting?.of ? null : current,
+    );
+    if (hadKeyboard) {
+      box.current?.focus();
+    }
+  }
 
   return (
     // What an answer took names the model that wrote it by its title, where a reader
@@ -2282,26 +2417,22 @@ export function Chat({
         {/* In the place of the problem's notice, and instead of the API's words, whose
             "in 60 seconds" would stand still beside a time that counts down. */}
         {waiting !== null ? (
-          <RefusedForNow
-            until={waiting.until}
-            title={refusedTitle}
-            // Another model can be chosen where the picker is on the page.
-            choice={picker !== null}
-            onDismiss={() => {
-              setProblem(null);
-              // Where the refused question waits.
-              box.current?.focus();
-            }}
-            onOver={(hadKeyboard) => {
-              setProblem((current: unknown) =>
-                current === waiting.of ? null : current,
-              );
-              // The button the keyboard was on is gone with the notice.
-              if (hadKeyboard) {
-                box.current?.focus();
-              }
-            }}
-          />
+          waiting.model === null ? (
+            <TooManyMessages
+              until={waiting.until}
+              onDismiss={dismiss}
+              onOver={waitIsOver}
+            />
+          ) : (
+            <RefusedForNow
+              until={waiting.until}
+              title={refusedTitle}
+              // Another model can be chosen where the picker is on the page.
+              choice={picker !== null}
+              onDismiss={dismiss}
+              onOver={waitIsOver}
+            />
+          )
         ) : (
           problem !== null && (
             <Notice
@@ -2312,16 +2443,7 @@ export function Chat({
                     Start a new session
                   </NoticeButton>
                 ) : (
-                  <NoticeButton
-                    onClick={() => {
-                      setProblem(null);
-                      // The button goes with its notice: the keyboard goes on the
-                      // box, where a refused question waits.
-                      box.current?.focus();
-                    }}
-                  >
-                    Dismiss
-                  </NoticeButton>
+                  <NoticeButton onClick={dismiss}>Dismiss</NoticeButton>
                 )
               }
             >

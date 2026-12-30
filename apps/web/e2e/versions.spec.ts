@@ -764,11 +764,13 @@ test("a long branch that a press brings back comes in below what was pressed, wh
   expect(await chat.below()).toBeGreaterThan(48);
 });
 
-/** Where the page's second question stands: which message it is, by its id, and how far
- * below the top edge of what scrolls. */
+/** Where the page's second question stands: which message it is, by its id, how far below
+ * the top edge of what scrolls and how high it is, and how high the window is then. */
 interface Stood {
   message: string;
   at: number;
+  high: number;
+  room: number;
 }
 
 /** In the page: from now on, note where its second question stands, at the start of each
@@ -787,11 +789,12 @@ function watchTheSecondQuestion(): void {
       'article[aria-label="You"]',
     )[1];
     if (second !== undefined) {
+      const { top, height } = second.getBoundingClientRect();
       seen.push({
         message: second.dataset.messageId ?? "",
-        at:
-          second.getBoundingClientRect().top -
-          scroller.getBoundingClientRect().top,
+        at: top - scroller.getBoundingClientRect().top,
+        high: height,
+        room: scroller.clientHeight,
       });
     }
   };
@@ -805,7 +808,7 @@ function watchTheSecondQuestion(): void {
   sizes.observe(scroller);
 }
 
-test("an edit that is refused leaves its reader at the edited question, where the new one stood, and what followed it comes back below", async ({
+test("an edit that is refused leaves its reader at the edited question, where the new one stood or at the edge of the window, which is lower by what is said of the refusal, and what followed it comes back below", async ({
   chat,
   page,
 }) => {
@@ -868,11 +871,19 @@ test("an edit that is refused leaves its reader at the edited question, where th
     () => Reflect.get(window, "questionStood") as Stood[],
   );
   // The new question was on the page, and from the frame on that has the old one back,
-  // that one stood where the new one was seen last.
+  // that one stood where the new one was seen last. Or, where that is no longer in the
+  // window, at the window's lower edge, all of it in view: the refusal's notice and the
+  // edit's line come in the draw that has the old one back (ADR 0021, revision of
+  // 2026-12-30), and the window is lower by them from then on.
   const lastOfTheNew = stood.findLastIndex(({ message }) => message !== old);
   const place = stood[lastOfTheNew]?.at ?? NaN;
   expect(lastOfTheNew).toBeGreaterThan(-1);
   const since = stood.slice(lastOfTheNew + 1);
   expect(since.length).toBeGreaterThan(1);
-  expect(since.filter(({ at }) => Math.abs(at - place) > 1)).toEqual([]);
+  expect(
+    since.filter(
+      ({ at, high, room }) =>
+        !(Math.abs(at - (place < room ? place : room - high)) <= 1),
+    ),
+  ).toEqual([]);
 });

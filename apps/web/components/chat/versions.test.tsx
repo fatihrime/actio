@@ -32,10 +32,12 @@ import {
   heldAfter,
   json,
   later,
+  listed,
   problem,
   question,
   sentByHand,
   streamed,
+  summary,
   turn,
   uploaded,
 } from "@/tests/fake-api";
@@ -45,6 +47,7 @@ import { ask, open } from "@/tests/open";
 import { RECORDED } from "@/tests/recorded";
 
 const CONVERSATION = "GET /api/conversations/*";
+const LIST = "GET /api/conversations";
 const BRANCH = "PUT /api/conversations/*/branch";
 const TURNS = "POST /api/conversations/*/turns";
 const CANCEL = "POST /api/conversations/*/turns/*/cancel";
@@ -814,24 +817,55 @@ describe("a press the server doesn't answer with the version", () => {
     expect(button(group(OF_AN_ANSWER), PREVIOUS)).toHaveFocus();
   });
 
-  it("because the conversation is gone says so, on an empty page, the keyboard on the box and nothing written in it", async () => {
-    fakeApi()
+  it("because the conversation is gone says so, on an empty page, the keyboard on the box and nothing written in it, and has the list read again, which has it no longer", async () => {
+    const api = fakeApi();
+    api
       .on(
         CONVERSATION,
         () => json(200, answeredThrice("a2")),
         () => problem(404, "No such conversation."),
       )
-      .on(BRANCH, () => problem(404, "No such conversation."));
+      .on(BRANCH, () => problem(404, "No such conversation."))
+      // The list as the server has it: without the conversation once it is deleted, which
+      // the press is the first to find out.
+      .on(LIST, () =>
+        json(
+          200,
+          listed(
+            api.to(BRANCH).length === 0
+              ? [summary(RECORDED.conversation, "Chain oil")]
+              : [],
+          ),
+        ),
+      );
     const user = open(AT);
     await screen.findByText("This is a2.");
+    const list = screen.getByRole("navigation", { name: "Conversations" });
+    await within(list).findByRole("link", { name: "Chain oil" });
+    const readBefore = api.to(LIST).length;
 
     await user.click(button(group(OF_AN_ANSWER), NEXT));
 
-    expect(await screen.findByText("No such conversation.")).toBeVisible();
+    // In the page's words, and not in the API's for the press: one notice.
+    expect(
+      await screen.findByText(
+        "This conversation was deleted. A question asked here starts a new one.",
+      ),
+    ).toBeVisible();
+    await afterAMoment();
+    expect(screen.queryByText("No such conversation.")).toBeNull();
     expect(screen.getByText("What would you like to know?")).toBeVisible();
     expect(onThePage()).toEqual([]);
     expect(box()).toHaveFocus();
     expect(box()).toHaveValue("");
+    // Its row doesn't stand beside a page that says that it was deleted: the list is read
+    // again, once, since nothing else reads it here.
+    await waitFor(() => {
+      expect(
+        within(list).queryByRole("link", { name: "Chain oil" }),
+      ).toBeNull();
+    });
+    expect(api.to(LIST)).toHaveLength(readBefore + 1);
   });
 
   it("because the message is gone says why the conversation couldn't be read again, which the page keeps trying: until then no version can be gone to, and the keyboard is on the box", async () => {

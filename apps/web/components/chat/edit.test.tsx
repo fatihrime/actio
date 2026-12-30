@@ -690,7 +690,11 @@ describe("an edit that didn't arrive", () => {
     const user = open(AT);
     await screen.findByText("Five newton metres.");
     await ask(user, REWORDED);
-    await screen.findByText("Too many messages.");
+    // Refused, which is said once the conversation was read after it: until then the
+    // question stands on the page.
+    await waitFor(() => {
+      expect(api.to(CONVERSATION)).toHaveLength(2);
+    });
     await user.click(editOf(TUBE));
     await user.clear(box());
     expect(saysEditing()).toBe(true);

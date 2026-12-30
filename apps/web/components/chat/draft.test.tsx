@@ -2,11 +2,12 @@
 // again when the conversation is next there (ADR 0095): its words, the edit of a question
 // that was under way, and what had been taken off an earlier question's files. For the new
 // chat, whatever id the page gave it, and for each stored conversation; in the page's
-// memory, and in the tab's, so that it is there once the page was loaded again. And the
-// files attached in it (ADR 0096), which are there while the page lives, and in the tab by
-// their names alone: that they are rows of the box from its first draw, looked at once, that
-// the page deletes them only where they are let go, and what a row says of one that is no
-// longer attached. Driven as a person would, against the fake API (tests/fake-api.ts).
+// memory, and in the tab's, so that it is there once the page was loaded again. With it, the
+// wait of a refused question that is counted down (ADR 0021). And the files attached in it
+// (ADR 0096), which are there while the page lives, and in the tab by their names alone: that
+// they are rows of the box from its first draw, looked at once, that the page deletes them
+// only where they are let go, and what a row says of one that is no longer attached. Driven
+// as a person would, against the fake API (tests/fake-api.ts).
 //
 // Which drafts are kept, for how many conversations and for whose session, and what of the
 // tab's copy is believed, is lib/chat/drafts.test.ts's. That the box has its height before
@@ -22,7 +23,13 @@ import type {
   UploadedDocument,
 } from "@/lib/api/client";
 import { LOOK_EVERY_MS } from "@/lib/chat/attached";
-import { clockAt, MINUTE, timersByHand, timersPass } from "@/tests/clock";
+import {
+  clockAt,
+  MINUTE,
+  SECOND,
+  timersByHand,
+  timersPass,
+} from "@/tests/clock";
 import {
   account,
   amongVersions,
@@ -34,7 +41,9 @@ import {
   later,
   listed,
   nothing,
+  problem,
   question,
+  refused,
   streamed,
   summary,
   turn,
@@ -1491,6 +1500,247 @@ describe("when the page is loaded again in the same tab", () => {
     await screen.findByText(ECHO);
     expect(turnsAsked(api)).toEqual([asking(SKY, "a2")]);
     expect(deletedFiles(api)).toHaveLength(1);
+  });
+});
+
+// The wait of a refused question that the page counts down goes with the question in the
+// box, over a leave and a reload, by this browser's clock (ADR 0021, revision of
+// 2026-12-30). What each notice says and does is refused-for-now.test.tsx's.
+describe("the wait of a refused question, counted down above the box", () => {
+  const FOR_NOW = "Qwen 3.5 4B can’t take this message right now.";
+  const TOO_SOON = "Too many messages in a short time.";
+  const KINDS = [
+    {
+      kind: "a refusal for now",
+      refuses: () => refused("no_budget.json"),
+      says: FOR_NOW,
+    },
+    {
+      kind: "too many messages",
+      refuses: () =>
+        problem(429, `${TOO_SOON} Try again in 60 seconds.`, {
+          limit: "turn_pace",
+          retry_after: 60,
+        }),
+      says: TOO_SOON,
+    },
+  ];
+  const [FIRST] = KINDS as [(typeof KINDS)[number]];
+
+  /** Ask SKY where `at` leads, which is refused for a minute, by this test's clock. */
+  async function refusedAt(
+    at: string,
+    { refuses, says }: Omit<(typeof KINDS)[number], "kind">,
+    { strict = false } = {},
+  ) {
+    const clock = clockAt();
+    const api = withTwo().on(TURNS, refuses, () => streamed("answer.sse"));
+    if (at === "/") {
+      // The server has no such conversation as the new chat, whose first question it
+      // refused.
+      api.on(CONVERSATION, (call) =>
+        call.path.endsWith(BIKES)
+          ? json(200, conversation(BIKES, bikes()))
+          : problem(404, "No such conversation."),
+      );
+    }
+    const user = await open(at, { strict });
+    await screen.findByText(at === "/" ? EMPTY : "The same size.");
+    await ask(user, SKY);
+    expect(await screen.findByText(says)).toBeInTheDocument();
+    expect(screen.getByRole("timer")).toHaveTextContent(/^in 1 minute$/);
+    return { api, clock, user };
+  }
+
+  /** That the refusal is said, with so much of its wait left, and the question in the
+   * box. */
+  function isSaid(words: string, left: RegExp): void {
+    expect(screen.getAllByText(words)).toHaveLength(1);
+    expect(screen.getByRole("timer")).toHaveTextContent(left);
+    expect(box()).toHaveValue(SKY);
+    expect(send()).toBeEnabled();
+  }
+
+  /** That no wait is said, and nothing in its place. */
+  function noneIsSaid(): void {
+    expect(screen.queryByRole("timer")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
+  }
+
+  it.each(KINDS)(
+    "is there again with a stored conversation's question, for what is left of it, and not in another conversation meanwhile: $kind",
+    async (refusal) => {
+      const { api, clock, user } = await refusedAt(`/c/${BIKES}`, refusal);
+
+      await goTo(user, "Bread");
+      noneIsSaid();
+      clock.advance(20 * SECOND);
+      await goTo(user, "Bikes");
+
+      isSaid(refusal.says, /^in 40 seconds$/);
+      // And counts on, and goes by itself.
+      clock.advance(41 * SECOND);
+      await waitFor(() => {
+        noneIsSaid();
+      });
+      expect(box()).toHaveValue(SKY);
+      expect(api.to(TURNS)).toHaveLength(1);
+      await goTo(user, "Bread");
+      await goTo(user, "Bikes");
+      noneIsSaid();
+      expect(box()).toHaveValue(SKY);
+    },
+  );
+
+  it.each(KINDS)(
+    "is there again with the new chat's question, whatever id the page gave that chat: $kind",
+    async (refusal) => {
+      const { clock, user } = await refusedAt("/", refusal);
+
+      await goTo(user, "Bikes");
+      noneIsSaid();
+      clock.advance(20 * SECOND);
+      await newChat(user);
+
+      isSaid(refusal.says, /^in 40 seconds$/);
+
+      // And by “New chat” pressed there, whose box is on the page until that moment.
+      await newChat(user);
+
+      isSaid(refusal.says, /^in 40 seconds$/);
+    },
+  );
+
+  it.each(
+    KINDS.flatMap((refusal) => [
+      { ...refusal, where: "a stored conversation's", at: `/c/${BIKES}` },
+      { ...refusal, where: "the new chat's", at: "/" },
+    ]),
+  )(
+    "is there again once the page was loaded again in the same tab, for what is left of it: $kind, $where",
+    async ({ at, ...refusal }) => {
+      const { clock } = await refusedAt(at, refusal);
+      clock.advance(20 * SECOND);
+
+      const user = await loadAgain(at);
+
+      await screen.findByText(at === "/" ? EMPTY : "The same size.");
+      // The title of the model refused is there once the models are read.
+      await screen.findByText(refusal.says);
+      isSaid(refusal.says, /^in 40 seconds$/);
+      await user.click(screen.getByRole("button", { name: "Dismiss" }));
+      noneIsSaid();
+      expect(box()).toHaveFocus();
+    },
+  );
+
+  it("is there from the first draw of its conversation", async () => {
+    const { user } = await refusedAt(`/c/${BIKES}`, FIRST);
+    await goTo(user, "Bread");
+    const seen: { timers: number; words: string }[] = [];
+    const watching = new MutationObserver(() => {
+      if (screen.queryByText("The same size.") !== null) {
+        seen.push({
+          timers: screen.queryAllByRole("timer").length,
+          words: box().value,
+        });
+      }
+    });
+    watching.observe(document.body, { childList: true, subtree: true });
+    onTestFinished(() => {
+      watching.disconnect();
+    });
+
+    await goTo(user, "Bikes");
+    await afterAMoment();
+
+    expect(seen).not.toHaveLength(0);
+    for (const change of seen) {
+      expect(change).toEqual({ timers: 1, words: SKY });
+    }
+  });
+
+  it.each<{ how: string; ends: (user: UserEvent) => Promise<void> }>([
+    {
+      how: "was dismissed",
+      ends: (user) =>
+        user.click(screen.getByRole("button", { name: "Dismiss" })),
+    },
+    {
+      how: "went with a question sent, and other words are in the box since",
+      ends: async (user) => {
+        await user.click(send());
+        await screen.findByText(ECHO);
+        await user.type(box(), "And at night?");
+      },
+    },
+  ])(
+    "isn't kept once it $how: neither over a leave nor over a reload",
+    async ({ ends }) => {
+      const { user } = await refusedAt(`/c/${BIKES}`, FIRST);
+
+      await ends(user);
+      noneIsSaid();
+      const words = box().value;
+      expect(words).not.toBe("");
+      await goTo(user, "Bread");
+      await goTo(user, "Bikes");
+
+      noneIsSaid();
+      expect(box()).toHaveValue(words);
+      await loadAgain(`/c/${BIKES}`);
+      await screen.findByText("The same size.");
+      noneIsSaid();
+      expect(box()).toHaveValue(words);
+    },
+  );
+
+  it("isn't kept without a question in the box, which it is about", async () => {
+    const { user } = await refusedAt(`/c/${BIKES}`, FIRST);
+
+    await user.clear(box());
+    await goTo(user, "Bread");
+    await goTo(user, "Bikes");
+
+    noneIsSaid();
+    leaveThePage();
+    expect(inTheTab()).toBeNull();
+  });
+
+  it("isn't said once it is over by the time its conversation comes back, whose question is there all the same", async () => {
+    const { clock, user } = await refusedAt(`/c/${BIKES}`, FIRST);
+    await goTo(user, "Bread");
+    const said: boolean[] = [];
+    const watching = new MutationObserver(() => {
+      said.push(screen.queryByRole("timer") !== null);
+    });
+    watching.observe(document.body, { childList: true, subtree: true });
+    onTestFinished(() => {
+      watching.disconnect();
+    });
+
+    clock.advance(MINUTE);
+    await goTo(user, "Bikes");
+
+    expect(box()).toHaveValue(SKY);
+    // Not for a moment either.
+    expect(said).not.toHaveLength(0);
+    expect(said).not.toContain(true);
+    noneIsSaid();
+  });
+
+  it("is there once, under React's StrictMode too, each time its conversation comes", async () => {
+    const { clock, user } = await refusedAt(`/c/${BIKES}`, FIRST, {
+      strict: true,
+    });
+
+    for (const left of [/^in 50 seconds$/, /^in 40 seconds$/]) {
+      await goTo(user, "Bread");
+      noneIsSaid();
+      clock.advance(10 * SECOND);
+      await goTo(user, "Bikes");
+      isSaid(FOR_NOW, left);
+    }
   });
 });
 

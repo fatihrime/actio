@@ -38,8 +38,10 @@ const SECOND_ANSWER = "01900000-0000-7000-8000-000000000004";
 const QUESTION = "Why is the sky blue?";
 /** What the model answers, whatever it is asked: the recorded turn's echo. */
 const ECHO = "Echo: Why is the sky blue?";
-/** A refusal after which the question isn't in any conversation the server has. */
+/** A refusal after which the question isn't in any conversation the server has, in the
+ * API's words, and what the page says of it first. */
 const TOO_MANY = "Too many messages in a short time. Try again in 40 seconds.";
+const TOO_SOON = "Too many messages in a short time.";
 /** The one conversation the fake API lists. */
 const TYRES = "01900000-0000-7000-8000-0000000000c2";
 
@@ -242,10 +244,8 @@ describe("a question that didn't arrive", () => {
     const user = open();
     await ask(user, QUESTION);
 
-    expect(await screen.findByText(TOO_MANY)).toBeInTheDocument();
-    await waitFor(() => {
-      expect(box()).toHaveValue(QUESTION);
-    });
+    expect(await screen.findByText(TOO_SOON)).toBeInTheDocument();
+    expect(box()).toHaveValue(QUESTION);
     // Nothing was typed: the page put the words there, and knows that the box holds
     // some.
     expect(send()).toBeEnabled();
@@ -263,7 +263,6 @@ describe("a question that didn't arrive", () => {
       .on(CONVERSATION, read.answer);
     const user = open();
     await ask(user, QUESTION);
-    expect(await screen.findByText(TOO_MANY)).toBeInTheDocument();
     // The page asks what the server has of the conversation, and until it is told,
     // the question stands on the page, and the box is empty.
     await waitFor(() => {

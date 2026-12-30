@@ -311,13 +311,24 @@ describe("what an answer took", () => {
     // Its model never said how many tokens it wrote: there is no rate. What it wrote is
     // paid for, by the server's guess, and its first word came. The recording's clock
     // stands still, so that was at the moment of the question.
-    fakeApi().on(TURNS, () => streamed("stopped.sse"));
+    const record = recordedTurn("stopped.sse");
+    const api = fakeApi().on(TURNS, () => streamed("stopped.sse"));
+    // Another window stopped it: the page asks whether the conversation is there still.
+    api.on(CONVERSATION, (call) => {
+      const { message } = api.to(TURNS)[0]?.body as { message: { id: string } };
+      return json(
+        200,
+        conversation(call.path.split("/")[3] ?? "", [
+          question(message.id, "Count to a hundred."),
+          answer(RECORDED.answer, "One, two, three", message.id, record),
+        ]),
+      );
+    });
     const user = open();
 
     await ask(user, "Count to a hundred.");
 
     const took = await screen.findByRole("list", { name: LINE });
-    const record = recordedTurn("stopped.sse");
     expect(record.status).toBe("stopped");
     expect(said(took)).toEqual([
       "first word after 10 ms",

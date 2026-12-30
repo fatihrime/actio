@@ -1,14 +1,17 @@
 // What each conversation's box held when it left the page: kept for one session, for a
 // bounded number of conversations, none for a box that held nothing, in one place at a
 // time, and for the tab, written when the page is left or hidden, with what the box on the
-// page holds then. And the files attached in it (ADR 0096): kept with it, by their names
-// alone in the tab, and which of their documents the page deletes, and when. What the page
-// does with a draft is the component tests' (components/chat/draft.test.tsx).
+// page holds then. The wait that is counted down above it (ADR 0021, revision of
+// 2026-12-30): kept with it, for as long as something of it is left. And the files attached
+// in it (ADR 0096): kept with it, by their names alone in the tab, and which of their
+// documents the page deletes, and when. What the page does with a draft is the component
+// tests' (components/chat/draft.test.tsx).
 //
 // Each test loads the module anew, as a page that was just opened, and a test of the
 // tab's copy loads it anew again, as the page loaded again in the same tab.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { clockAt, HOUR, SECOND } from "@/tests/clock";
 import { fakeApi, nothing, uploaded } from "@/tests/fake-api";
 import type { FakeApi } from "@/tests/fake-api";
 import { thePageBeforeIsGone } from "@/tests/page";
@@ -16,6 +19,7 @@ import { thePageBeforeIsGone } from "@/tests/page";
 import type { Attached } from "./attached";
 import type * as Drafts from "./drafts";
 import type { Draft } from "./drafts";
+import type { Wait } from "./outcomes";
 
 /** The module, as a page that was just opened has it: the page before it is gone, and
  * listens for nothing. */
@@ -58,7 +62,7 @@ const BEN = "ben/0";
 
 /** A draft that is words alone. */
 function words(text: string): Draft {
-  return { text, edit: null, off: null, files: [] };
+  return { text, edit: null, off: null, wait: null, files: [] };
 }
 
 /** An edit under way, with one of its question's files taken off. */
@@ -66,8 +70,15 @@ const EDITED: Draft = {
   text: "Which tyre fits the Tern 3?",
   edit: { question: "q1", held: "And the rims " },
   off: { question: "q1", documents: ["d1"] },
+  wait: null,
   files: [],
 };
+
+/** A wait that is over `seconds` from now: a refusal for now's, of the model `model`, or
+ * with none, too many messages'. */
+function waitOf(seconds: number, model: string | null = "standard"): Wait {
+  return { model, until: Date.now() + seconds * 1000 };
+}
 
 /** The row of a file that the server keeps, as the document `id`, as it is kept with its
  * draft. `changes` says how it differs. */
@@ -180,6 +191,10 @@ describe("a draft", () => {
     {
       holds: "nothing, of a question of whose files none was taken off",
       draft: { ...words(""), off: { question: "q1", documents: [] } },
+    },
+    {
+      holds: "nothing, under a wait that is counted down",
+      draft: { ...words(" "), wait: waitOf(60) },
     },
   ])(
     "is none where the box holds $holds, and the one before is let go",
@@ -688,11 +703,56 @@ describe("the tab's copy", () => {
     { what: "has a draft that is text", copy: holding("And the saddle?") },
     {
       what: "has a draft without a member",
-      copy: holding({ text: "And the saddle?", edit: null, files: [] }),
+      copy: holding({
+        text: "And the saddle?",
+        edit: null,
+        wait: null,
+        files: [],
+      }),
     },
     {
-      what: "has a draft without its files, as it was written before they were kept",
-      copy: holding({ text: "And the saddle?", edit: null, off: null }),
+      what: "has a draft without its files",
+      copy: holding({
+        text: "And the saddle?",
+        edit: null,
+        off: null,
+        wait: null,
+      }),
+    },
+    {
+      what: "has a draft without a wait or none, as it was written before one was kept",
+      copy: holding({
+        text: "And the saddle?",
+        edit: null,
+        off: null,
+        files: [],
+      }),
+    },
+    {
+      what: "has a wait that is a moment alone",
+      copy: holding({ ...EDITED, wait: Date.now() + 1000 }),
+    },
+    {
+      what: "has a wait of no moment",
+      copy: holding({ ...EDITED, wait: { model: "standard" } }),
+    },
+    {
+      what: "has a wait that is over at something other than a number",
+      copy: holding({
+        ...EDITED,
+        wait: { model: null, until: "2026-11-10T12:00:00Z" },
+      }),
+    },
+    {
+      what: "names the model of a wait by something other than text",
+      copy: holding({ ...EDITED, wait: { model: 1, until: 1000 } }),
+    },
+    {
+      what: "has a wait with a member too many",
+      copy: holding({
+        ...EDITED,
+        wait: { model: null, until: 1000, title: "Qwen 3.5 4B" },
+      }),
     },
     {
       what: "has a draft with a member too many",
@@ -839,6 +899,82 @@ describe("the tab's copy", () => {
     leaveThePage();
 
     expect(drafts.draftLeft(ADA, stored("c1"))).toEqual(EDITED);
+  });
+});
+
+describe("the wait of a draft", () => {
+  it.each([
+    { of: "a refusal for now, with its model", model: "standard" },
+    { of: "too many messages, which names none", model: null },
+  ])(
+    "is kept with it, in the tab's copy too, and is there over a reload, over at the same moment: $of",
+    async ({ model }) => {
+      const clock = clockAt();
+      const draft = { ...words("Which tyre fits?"), wait: waitOf(60, model) };
+      leave(ADA, stored("c1"), draft);
+      leave(ADA, fresh("n1"), draft);
+
+      expect(drafts.draftLeft(ADA, stored("c1"))).toEqual(draft);
+      expect(drafts.draftLeft(ADA, fresh("n2"))).toEqual(draft);
+
+      leaveThePage();
+      expect(inTheTab()).toEqual({
+        account: "ada",
+        drafts: [
+          ["c1", draft],
+          ["new", draft],
+        ],
+      });
+      clock.advance(20 * SECOND);
+      const again = await aPage();
+
+      expect(again.draftLeft(ADA, stored("c1"))).toEqual(draft);
+      expect(again.takeDraft(ADA, fresh("n3"))).toEqual(draft);
+    },
+  );
+
+  it("is none once it is over, by the clock at the moment it is asked for, and the draft is there all the same: in the page's memory and from the tab's copy", async () => {
+    const clock = clockAt();
+    const draft = { ...EDITED, wait: waitOf(60) };
+    leave(ADA, stored("c1"), draft);
+    leaveThePage();
+    const again = await aPage();
+
+    clock.advance(60 * SECOND - 1);
+    expect(drafts.draftLeft(ADA, stored("c1"))).toEqual(draft);
+    expect(again.draftLeft(ADA, stored("c1"))).toEqual(draft);
+    clock.advance(1);
+
+    expect(drafts.draftLeft(ADA, stored("c1"))).toEqual(EDITED);
+    expect(drafts.takeDraft(ADA, stored("c1"))).toEqual(EDITED);
+    expect(again.draftLeft(ADA, stored("c1"))).toEqual(EDITED);
+  });
+
+  it("is none where it is over further ahead than the longest wait there is, a day, as by a clock that was set back, and the draft is there all the same", async () => {
+    clockAt();
+    expect(drafts.LONGEST_WAIT_MS).toBe(24 * HOUR);
+    const longest = { ...EDITED, wait: waitOf(24 * 3600) };
+    const longer = {
+      ...EDITED,
+      wait: { model: null, until: Date.now() + 24 * HOUR + 1 },
+    };
+    writeInTheTab("ada", [
+      ["c1", longest],
+      ["c2", longer],
+    ]);
+
+    const again = await aPage();
+
+    expect(again.draftLeft(ADA, stored("c1"))).toEqual(longest);
+    expect(again.draftLeft(ADA, stored("c2"))).toEqual(EDITED);
+  });
+
+  it("goes with the draft where the session changes hands", () => {
+    leave(ADA, stored("c1"), { ...EDITED, wait: waitOf(60) });
+
+    drafts.holdDraftsFor("ada/1");
+
+    expect(drafts.draftLeft("ada/1", stored("c1"))).toBeNull();
   });
 });
 

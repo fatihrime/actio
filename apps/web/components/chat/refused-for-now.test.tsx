@@ -3,7 +3,11 @@
 // 0030), and the page counts the wait down above the box until it is over (ADR 0021,
 // revision "a refusal for now is counted down"), naming the model it refused, and
 // saying that another can be chosen where the picker is on the page (ADR 0021, revision
-// "a refusal for now names the model asked").
+// "a refusal for now names the model asked"). And one of too many in a short time, whose
+// wait is counted down too, and which names no model (ADR 0021, revision of 2026-12-30).
+// That either comes onto the page with the question back in the box is
+// refusal-said.test.tsx's, and that it is kept with the question over a leave and a reload
+// draft.test.tsx's.
 //
 // Against the fake API (tests/fake-api.ts). The refusal is the one the API was recorded
 // giving (`no_budget.json`): a wait of 60 seconds, for the model "standard", which the
@@ -14,6 +18,7 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 
+import type { StoredMessage } from "@/lib/api/client";
 import { clockAt, MINUTE, SECOND } from "@/tests/clock";
 import {
   answer,
@@ -51,6 +56,16 @@ const SOON = { timeout: 3000 };
 
 /** What the API says of a conversation whose first question it refused. */
 const missing = () => problem(404, "No such conversation.");
+
+/** A stored conversation, and what was said in it. */
+const STORED = "01900000-0000-7000-8000-0000000000c9";
+function saidThere(): StoredMessage[] {
+  const asked = "01900000-0000-7000-8000-0000000000c1";
+  return [
+    question(asked, "Hello?"),
+    answer("01900000-0000-7000-8000-0000000000c2", "Hi.", asked),
+  ];
+}
 
 function box(): HTMLElement {
   return screen.getByLabelText("Message");
@@ -471,12 +486,13 @@ describe("a question refused for now", () => {
     },
   );
 
-  it("is kept by its conversation alone", async () => {
+  it("is kept by its conversation alone, whose question it is about", async () => {
     clockAt();
     fakeApi()
       .on(TURNS, () => refused(NO_BUDGET))
-      .on(CONVERSATION, missing);
-    const user = open();
+      .on(CONVERSATION, () => json(200, conversation(STORED, saidThere())));
+    const user = open(`/c/${STORED}`);
+    await screen.findByText("Hi.");
     await ask(user, QUESTION);
     await refusedForNow();
 
@@ -687,22 +703,12 @@ describe("a question refused for now names the model it refused", () => {
 
   it("by the stored conversation's own read of the models until they are read, and says that another can be chosen once the picker comes", async () => {
     clockAt();
-    const stored = "01900000-0000-7000-8000-0000000000c9";
-    const asked = "01900000-0000-7000-8000-0000000000c1";
     const models = later(twoModels);
     fakeApi()
       .on(MODELS, models.answer)
       .on(TURNS, () => refused(NO_BUDGET))
-      .on(CONVERSATION, () =>
-        json(
-          200,
-          conversation(stored, [
-            question(asked, "Hello?"),
-            answer("01900000-0000-7000-8000-0000000000c2", "Hi.", asked),
-          ]),
-        ),
-      );
-    const user = open(`/c/${stored}`);
+      .on(CONVERSATION, () => json(200, conversation(STORED, saidThere())));
+    const user = open(`/c/${STORED}`);
     expect(await screen.findByText("Hi.")).toBeInTheDocument();
 
     await ask(user, QUESTION);
@@ -722,18 +728,127 @@ describe("a question refused for now names the model it refused", () => {
   });
 });
 
-describe("a refusal that isn't for now", () => {
+describe("a question that is one of too many in a short time", () => {
+  /** What the page says first, as a status: the API's own first sentence. */
+  const TOO_SOON = "Too many messages in a short time.";
+
+  /** The API's refusal of a question past its account's pace, waiting `seconds`: a wait,
+   * and neither a window nor a model. */
+  const tooMany = (seconds: number) => () =>
+    problem(429, `${TOO_SOON} Try again in ${String(seconds)} seconds.`, {
+      limit: "turn_pace",
+      retry_after: seconds,
+    });
+
+  /** Ask the question, which is refused, on an installation that offers two models, and so
+   * the picker. */
+  async function refusedFor(seconds: number) {
+    const clock = clockAt();
+    const api = fakeApi()
+      .on(MODELS, twoModels)
+      .on(TURNS, tooMany(seconds), () => streamed("answer.sse"))
+      .on(CONVERSATION, missing);
+    const user = open();
+    await picker();
+    await ask(user, QUESTION);
+    expect(await screen.findByText(TOO_SOON)).toBeInTheDocument();
+    expect(box()).toHaveValue(QUESTION);
+    return { api, clock, user };
+  }
+
+  it("says so as a status, with the time left as a timer beside it, and names no model, nor advises another", async () => {
+    await refusedFor(24);
+
+    const status = screen.getByText(TOO_SOON);
+    expect(status).toHaveAttribute("role", "status");
+    expect(timer()).toHaveTextContent(/^in 24 seconds$/);
+    expect(timer().closest('[role="status"]')).toBeNull();
+    // All that the notice says besides: with the picker on the page too, since the pace is
+    // the account's, whichever model answers.
+    expect(status.parentElement?.textContent).toBe(
+      `${TOO_SOON}Try again in 24 seconds.`,
+    );
+    expect(dismiss()).toBeInTheDocument();
+    expect(send()).toBeEnabled();
+  });
+
+  it("counts the wait down, and goes by itself when it is over, and sends nothing until its writer does", async () => {
+    const { api, clock, user } = await refusedFor(24);
+
+    clock.advance(20 * SECOND);
+    await waitFor(() => {
+      expect(timer()).toHaveTextContent(/^in 4 seconds$/);
+    }, SOON);
+    clock.advance(4 * SECOND);
+
+    await waitFor(() => {
+      expect(screen.queryByText(/Too many messages/)).toBeNull();
+    }, SOON);
+    expect(screen.queryByRole("timer")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
+    expect(box()).toHaveValue(QUESTION);
+    expect(api.to(TURNS)).toHaveLength(1);
+
+    await user.click(send());
+
+    expect(await screen.findByText(`Echo: ${QUESTION}`)).toBeInTheDocument();
+  });
+
+  it("says a wait of hours with the time of day before it, as a refusal for now does", async () => {
+    await refusedFor(4 * 3600 + 59 * 60);
+
+    expect(timer()).toHaveTextContent(/^in 4 hours 59 minutes$/);
+    expect(timer().parentElement).toHaveTextContent(
+      /^Try again at 4:59\sPM, in 4 hours 59 minutes\.$/,
+    );
+  });
+
+  it("keeps no question from being sent meanwhile, and goes when one is", async () => {
+    const { api, user } = await refusedFor(24);
+
+    await user.click(send());
+
+    expect(screen.queryByText(TOO_SOON)).toBeNull();
+    expect(await screen.findByText(`Echo: ${QUESTION}`)).toBeInTheDocument();
+    expect(api.to(TURNS)).toHaveLength(2);
+    expect(screen.queryByRole("timer")).toBeNull();
+  });
+
+  it("is taken away by Dismiss, and the keyboard goes to the question in the box", async () => {
+    const { user } = await refusedFor(24);
+
+    await user.click(dismiss());
+
+    expect(screen.queryByText(/Too many messages/)).toBeNull();
+    expect(screen.queryByRole("timer")).toBeNull();
+    expect(box()).toHaveValue(QUESTION);
+    expect(box()).toHaveFocus();
+  });
+
   it.each([
-    {
-      what: "too many messages",
-      refusal: () =>
-        problem(
-          429,
-          "Too many messages in a short time. Try again in 40 seconds.",
-          { retry_after: 40 },
-        ),
-      said: "Too many messages in a short time. Try again in 40 seconds.",
+    { from: "its button", to: "the box", element: dismiss, after: box },
+    { from: "Send", to: "Send", element: send, after: send },
+  ])(
+    "leaves the keyboard on $to when it goes by itself while the keyboard is on $from",
+    async ({ element, after }) => {
+      const { clock } = await refusedFor(24);
+      act(() => {
+        element().focus();
+      });
+      expect(element()).toHaveFocus();
+
+      clock.advance(25 * SECOND);
+
+      await waitFor(() => {
+        expect(screen.queryByText(TOO_SOON)).toBeNull();
+      }, SOON);
+      expect(after()).toHaveFocus();
     },
+  );
+});
+
+describe("a refusal that has no wait to count down", () => {
+  it.each([
     {
       what: "too many answers at once",
       refusal: () =>

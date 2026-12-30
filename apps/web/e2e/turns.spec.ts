@@ -4,6 +4,7 @@
 // and a reload shows the same. And the one thing that doesn't end an answer: its reader
 // going away. Whoever comes back reads along, or where that can't be, looks for its end and
 // can stop it, and goes on by itself after a while in which the server couldn't be reached.
+// And the conversation that is deleted in another window while its answer is written.
 //
 // Then what is refused before an answer begins: one answer more than a guest may have
 // written at once, and a request too large for the proxy in front of the API.
@@ -260,6 +261,49 @@ test("a page that can't reach the server keeps trying, and goes on by itself onc
   });
   await expect(looking).toBeHidden();
   await chat.answered();
+});
+
+test("a conversation deleted elsewhere while its answer is written is gone from the page, which says so, and a question asked there starts a new one", async ({
+  chat,
+  page,
+}) => {
+  await chat.open();
+  await chat.ask("Flat tyres");
+  await expect(chat.answers).toHaveText("Echo: Flat tyres");
+  await chat.answered();
+  const question = `[[pace: 0.5]] ${TWENTY}`;
+  await chat.ask(question);
+  await expect(chat.answers.last()).toContainText("three");
+
+  // As another window of this session does: the API stops the answer first.
+  const id = new URL(page.url()).pathname.replace(/^\/c\//, "");
+  const deleted = await page.request.delete(`/api/conversations/${id}`);
+  expect(deleted.status()).toBe(204);
+
+  const gone = page.getByText(
+    "This conversation was deleted. A question asked here starts a new one.",
+    { exact: true },
+  );
+  await expect(gone).toBeVisible();
+  await expect(chat.questions).toHaveCount(0);
+  await expect(chat.answers).toHaveCount(0);
+  await expect(
+    page.getByText("This answer was stopped before it was finished."),
+  ).toBeHidden();
+  // The question whose answer was being written isn't lost.
+  await expect(chat.box).toHaveValue(question);
+
+  await chat.ask("Name a bike part.");
+
+  await expect(chat.answers).toHaveText("Echo: Name a bike part.");
+  await expect(chat.questions).toHaveText("Name a bike part.");
+  await chat.answered();
+  await expect(gone).toBeHidden();
+  // The server has it so.
+  expect((await stored(page)).messages.map(({ role }) => role)).toEqual([
+    "user",
+    "assistant",
+  ]);
 });
 
 test("a model that fails is said so, and the question can be tried again or reworded", async ({

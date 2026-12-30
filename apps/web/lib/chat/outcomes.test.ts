@@ -7,13 +7,14 @@ import { recorded } from "@/tests/recorded";
 
 import {
   canRetry,
+  DELETED,
   explain,
   isUnreachable,
   keptNothing,
   meetsInShort,
   NOT_KEPT,
   outcomeOf,
-  refusedForNow,
+  waitOf,
 } from "./outcomes";
 
 const NOW = Date.parse("2026-11-10T12:00:00Z");
@@ -72,6 +73,15 @@ describe("explain", () => {
       ),
     ).toBe("Your session has ended.");
   });
+
+  it("says that the conversation was deleted where the page holds that in an error's place, and not of the API's own 404", () => {
+    expect(explain(DELETED)).toBe(
+      "This conversation was deleted. A question asked here starts a new one.",
+    );
+    expect(explain(problem(404, "No such conversation."))).not.toBe(
+      explain(DELETED),
+    );
+  });
 });
 
 describe("keptNothing", () => {
@@ -107,10 +117,19 @@ describe("isUnreachable", () => {
   });
 });
 
-describe("refusedForNow", () => {
+describe("waitOf", () => {
+  /** The API's refusal of a question past its account's pace (`RateLimits.turn` in
+   * apps/api/src/actio/api/rate_limits.py), waiting `seconds`. */
+  const tooManyMessages = (seconds: number) =>
+    problem(
+      429,
+      `Too many messages in a short time. Try again in ${String(seconds)} seconds.`,
+      { limit: "turn_pace", retry_after: seconds },
+    );
+
   it("reads the API's refusal of a question no model has budget left for", () => {
     // It says 60 seconds, and names the model asked.
-    expect(refusedForNow(refusal("no_budget.json"), NOW)).toEqual({
+    expect(waitOf(refusal("no_budget.json"), NOW)).toEqual({
       model: "standard",
       until: NOW + 60_000,
     });
@@ -118,41 +137,36 @@ describe("refusedForNow", () => {
 
   it("says the model the refusal names, by its id", () => {
     expect(
-      refusedForNow(refusal("no_budget.json", { model: "groq-large" }), NOW),
+      waitOf(refusal("no_budget.json", { model: "groq-large" }), NOW),
     ).toEqual({ model: "groq-large", until: NOW + 60_000 });
   });
 
-  it("counts the wait from the moment the refusal arrived", () => {
+  it("reads the refusal of too many messages, which names no model, and says none", () => {
+    expect(waitOf(tooManyMessages(24), NOW)).toEqual({
+      model: null,
+      until: NOW + 24_000,
+    });
+  });
+
+  it("counts the wait of either from the moment the refusal arrived", () => {
     const later = NOW + 7 * 60_000;
 
     expect(
-      refusedForNow(refusal("no_budget.json", { retry_after: 15 }), later)
-        ?.until,
+      waitOf(refusal("no_budget.json", { retry_after: 15 }), later)?.until,
     ).toBe(later + 15_000);
+    expect(waitOf(tooManyMessages(15), later)?.until).toBe(later + 15_000);
   });
 
   it("takes a wait of a day as it is", () => {
     expect(
-      refusedForNow(refusal("no_budget.json", { retry_after: 86_400 }), NOW)
-        ?.until,
+      waitOf(refusal("no_budget.json", { retry_after: 86_400 }), NOW)?.until,
     ).toBe(NOW + 86_400_000);
   });
 
   it("leaves the other 429s alone", () => {
-    // Too many messages: a wait, and no model.
-    expect(
-      refusedForNow(
-        problem(
-          429,
-          "Too many messages in a short time. Try again in 40 seconds.",
-          { retry_after: 40 },
-        ),
-        NOW,
-      ),
-    ).toBeNull();
     // Too many answers at once: no wait.
     expect(
-      refusedForNow(
+      waitOf(
         problem(429, "2 answers are already being written for you.", {
           at_once: 2,
         }),
@@ -160,12 +174,13 @@ describe("refusedForNow", () => {
       ),
     ).toBeNull();
     // A usage limit names a window, whatever else it names.
+    expect(waitOf(refusal("limit_reached.json"), NOW)).toBeNull();
     expect(
-      refusedForNow(refusal("limit_reached.json", { model: "standard" }), NOW),
+      waitOf(refusal("limit_reached.json", { model: "standard" }), NOW),
     ).toBeNull();
     // So does a question too large for the plan, with no wait.
     expect(
-      refusedForNow(
+      waitOf(
         refusal("limit_reached.json", {
           retry_after: undefined,
           model: "standard",
@@ -175,36 +190,34 @@ describe("refusedForNow", () => {
     ).toBeNull();
     // A window, even one that is no usage window's name.
     expect(
-      refusedForNow(refusal("no_budget.json", { window: "month" }), NOW),
+      waitOf(refusal("no_budget.json", { window: "month" }), NOW),
     ).toBeNull();
     // A model, and no wait.
     expect(
-      refusedForNow(refusal("no_budget.json", { retry_after: undefined }), NOW),
+      waitOf(refusal("no_budget.json", { retry_after: undefined }), NOW),
     ).toBeNull();
   });
 
   it("takes a window of nothing for none", () => {
     expect(
-      refusedForNow(refusal("no_budget.json", { window: null }), NOW)?.until,
+      waitOf(refusal("no_budget.json", { window: null }), NOW)?.until,
     ).toBe(NOW + 60_000);
   });
 
-  it("wants a model that is named", () => {
-    expect(
-      refusedForNow(refusal("no_budget.json", { model: null }), NOW),
-    ).toBeNull();
-    expect(
-      refusedForNow(refusal("no_budget.json", { model: 1 }), NOW),
-    ).toBeNull();
+  it("wants a model that is named, or none said at all: one that is nothing, or no text, is of neither kind", () => {
+    expect(waitOf(refusal("no_budget.json", { model: null }), NOW)).toBeNull();
+    expect(waitOf(refusal("no_budget.json", { model: 1 }), NOW)).toBeNull();
   });
 
   it("leaves everything else alone", () => {
-    // A model can't answer, and says which: no 429.
+    // A model can't answer, and says which: no 429. Nor is what the page can't do now.
+    expect(waitOf(refusal("no_budget.json", { status: 503 }), NOW)).toBeNull();
     expect(
-      refusedForNow(refusal("no_budget.json", { status: 503 }), NOW),
+      waitOf(problem(503, "Try again in a moment.", { retry_after: 5 }), NOW),
     ).toBeNull();
-    expect(refusedForNow(new TypeError("fetch failed"), NOW)).toBeNull();
-    expect(refusedForNow(null, NOW)).toBeNull();
+    expect(waitOf(new TypeError("fetch failed"), NOW)).toBeNull();
+    expect(waitOf(DELETED, NOW)).toBeNull();
+    expect(waitOf(null, NOW)).toBeNull();
   });
 });
 

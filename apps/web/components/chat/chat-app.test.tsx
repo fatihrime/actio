@@ -1236,12 +1236,25 @@ describe("an answer that doesn't arrive whole", () => {
     expect(api.to("GET /api/usage").length).toBeGreaterThan(usageRead + 1);
   });
 
-  it("shows an answer that was stopped from elsewhere as it ended, without asking again", async () => {
-    // Another window stopped it, or the conversation was deleted there. The stream
-    // this page was reading ends as a whole answer's does, and says how in its last
-    // chunk. Nothing more is read: a request for the conversation would have no
-    // answer here, and fail the test.
-    fakeApi().on(TURNS, () => streamed("stopped.sse"));
+  it("shows an answer that was stopped from elsewhere as it ended, and asks once whether the conversation is there, which changes nothing where it is", async () => {
+    // Another window stopped it. The stream this page was reading ends as a whole
+    // answer's does, and says how in its last chunk. It would say the same had the
+    // conversation been deleted there (components/chat/deleted.test.tsx).
+    const api = fakeApi().on(TURNS, () => streamed("stopped.sse"));
+    api.on(CONVERSATION, (call) =>
+      json(
+        200,
+        conversation(conversationOf(call), [
+          question(sentQuestion(api), "Count to a hundred."),
+          answer(
+            RECORDED.answer,
+            "One, two, three",
+            sentQuestion(api),
+            turn({ status: "stopped", finish_reason: null }),
+          ),
+        ]),
+      ),
+    );
     const user = open();
 
     await ask(user, "Count to a hundred.");
@@ -1251,11 +1264,22 @@ describe("an answer that doesn't arrive whole", () => {
         "This answer was stopped before it was finished.",
       ),
     ).toBeInTheDocument();
+    await waitFor(() => {
+      expect(api.to(CONVERSATION)).toHaveLength(1);
+    });
+    await afterAMoment();
     expect(screen.getByRole("article", { name: "Actio" })).toHaveTextContent(
       "One, two, three",
     );
     expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "Send" })).toBeInTheDocument();
+    // Nothing is said beyond how it ended, and the question isn't back in the box.
+    expect(
+      screen.getByText("This answer was stopped before it was finished."),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
+    expect(screen.getByLabelText("Message")).toHaveValue("");
+    expect(api.to(CONVERSATION)).toHaveLength(1);
   });
 
   it("stops an answer of which nothing has arrived yet, by what the server says is running", async () => {
@@ -1409,8 +1433,11 @@ describe("a Stop before the server has answered the question", () => {
   /** The turn the server began for the question, which the page hasn't heard of. */
   const RUNNING = "01900000-0000-7000-8000-0000000000f1";
   const STOPPED = "This answer was stopped before it was finished.";
+  /** What the API refuses a question with that was sent too soon, and what the page says of
+   * it first. */
   const TOO_MANY =
     "Too many messages in a short time. Try again in 40 seconds.";
+  const TOO_SOON = "Too many messages in a short time.";
 
   /** The page's reads of a conversation and its stops of a turn, in the order it made
    * them. */
@@ -1683,7 +1710,7 @@ describe("a Stop before the server has answered the question", () => {
 
     answering.release();
 
-    expect(await screen.findByText(TOO_MANY)).toBeInTheDocument();
+    expect(await screen.findByText(TOO_SOON)).toBeInTheDocument();
     await waitFor(() => {
       expect(screen.getByLabelText("Message")).toHaveValue(
         "Why is the sky blue?",
@@ -1820,24 +1847,18 @@ describe("a Stop before the server has answered the question", () => {
 
 describe("a question the API refuses", () => {
   it("goes back into the box, with the reason", async () => {
+    // A refusal that names a wait is said in the page's own words, and counted down
+    // (components/chat/refused-for-now.test.tsx): this one is said in the API's.
+    const atOnce =
+      "2 answers are already being written for you, as many as your plan allows at once. Wait for one to finish, or stop one.";
     const api = fakeApi()
-      .on(TURNS, () =>
-        problem(
-          429,
-          "Too many messages in a short time. Try again in 40 seconds.",
-          { retry_after: 40 },
-        ),
-      )
+      .on(TURNS, () => problem(429, atOnce, { at_once: 2 }))
       .on(CONVERSATION, () => problem(404, "No such conversation."));
     const user = open();
 
     await ask(user, "Why is the sky blue?");
 
-    expect(
-      await screen.findByText(
-        "Too many messages in a short time. Try again in 40 seconds.",
-      ),
-    ).toBeInTheDocument();
+    expect(await screen.findByText(atOnce)).toBeInTheDocument();
     await waitFor(() => {
       expect(screen.getByLabelText("Message")).toHaveValue(
         "Why is the sky blue?",
@@ -1850,7 +1871,7 @@ describe("a question the API refuses", () => {
 
     await user.click(screen.getByRole("button", { name: "Dismiss" }));
 
-    expect(screen.queryByText(/Too many messages/)).not.toBeInTheDocument();
+    expect(screen.queryByText(atOnce)).not.toBeInTheDocument();
     // The button went with its notice: the keyboard is where the question waits.
     expect(screen.getByLabelText("Message")).toHaveFocus();
   });
@@ -2648,11 +2669,26 @@ describe("an answer that is being written, and that this page isn't reading", ()
     });
   });
 
-  it("is shown as stopped when it was stopped elsewhere, without asking again", async () => {
-    // The stream ends as a whole answer's does, and says how in its last chunk. A
-    // read of the conversation would find it as running here, and say so.
+  it("is shown as stopped when it was stopped elsewhere, and the conversation is read once more, which has it so", async () => {
+    // The stream ends as a whole answer's does, and says how in its last chunk.
     const api = fakeApi()
-      .on(CONVERSATION, () => json(200, beingWritten()))
+      .on(
+        CONVERSATION,
+        () => json(200, beingWritten()),
+        () =>
+          json(
+            200,
+            conversation(RECORDED.conversation, [
+              question(RECORDED.question, "Why is the sky blue?"),
+              answer(
+                RECORDED.answer,
+                "One, two, three",
+                RECORDED.question,
+                turn({ status: "stopped", finish_reason: null }),
+              ),
+            ]),
+          ),
+      )
       .on(STREAM, () => streamed("stopped.sse"));
     open(`/c/${RECORDED.conversation}`);
 
@@ -2661,12 +2697,17 @@ describe("an answer that is being written, and that this page isn't reading", ()
         "This answer was stopped before it was finished.",
       ),
     ).toBeInTheDocument();
+    await waitFor(() => {
+      expect(api.to(CONVERSATION)).toHaveLength(2);
+    });
+    await afterAMoment();
     expect(screen.getByRole("article", { name: "Actio" })).toHaveTextContent(
       "One, two, three",
     );
     expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
     expect(screen.queryByText(/still being written/)).not.toBeInTheDocument();
-    expect(api.to(CONVERSATION)).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
+    expect(api.to(CONVERSATION)).toHaveLength(2);
     expect(api.to(STREAM)).toHaveLength(1);
   });
 

@@ -3,7 +3,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { UserEvent } from "@testing-library/user-event";
-import { StrictMode, Suspense } from "react";
+import { Profiler, StrictMode, Suspense } from "react";
 import type { ReactElement } from "react";
 import { SWRConfig } from "swr";
 import { vi } from "vitest";
@@ -35,17 +35,33 @@ export const SUSPENDED = "The page is waiting.";
  * `suspense` renders it inside a Suspense boundary. When something on the page waits
  * for a promise (`use`), the boundary puts `SUSPENDED` in the page's place, unless the
  * update that drew it was a transition: React then leaves the page as it was until
- * the promise is kept. Without a boundary, it leaves the page as it was either way. */
+ * the promise is kept. Without a boundary, it leaves the page as it was either way.
+ *
+ * `onCommit` is called at each commit in which React drew something of the app, once the
+ * page has it: for what has to be there in one draw. Every one of them, also of several in
+ * one task, of which a `MutationObserver` tells once, after the last. */
 export function open(
   path = "/",
-  { strict = false, suspense = false } = {},
+  {
+    strict = false,
+    suspense = false,
+    onCommit,
+  }: { strict?: boolean; suspense?: boolean; onCommit?: () => void } = {},
 ): UserEvent {
   window.history.replaceState(null, "", path);
-  const page = suspense ? (
+  const whole = suspense ? (
     <Suspense fallback={<p>{SUSPENDED}</p>}>{app()}</Suspense>
   ) : (
     app()
   );
+  const page =
+    onCommit === undefined ? (
+      whole
+    ) : (
+      <Profiler id="app" onRender={onCommit}>
+        {whole}
+      </Profiler>
+    );
   render(strict ? <StrictMode>{page}</StrictMode> : page);
   return userEvent.setup();
 }

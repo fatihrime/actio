@@ -1,5 +1,5 @@
 // How a turn ended, and what went wrong with a request, in words for a person, how long
-// a question refused for now waits, and what a question to a model would meet now.
+// a refused question waits, and what a question to a model would meet now.
 import { ApiProblem } from "@/lib/api/client";
 import type { Model, Turn } from "@/lib/api/client";
 import { timeLeftRoughly } from "@/lib/time";
@@ -187,8 +187,20 @@ export function isUnreachable(error: unknown): boolean {
   return !(error instanceof ApiProblem) || error.status >= 500;
 }
 
-/** What went wrong with a request, as far as the page can tell. */
+/** Said once a read of a conversation that the server had finds none: it was deleted, in
+ * another window. In the place of what a refused request said that led to that read, as of
+ * a question asked there since, whose "No such conversation." says neither (ADR 0022,
+ * revision "a conversation that is gone says so"). The page holds it where it holds a
+ * request's error, and `explain` says it. */
+export const DELETED =
+  "This conversation was deleted. A question asked here starts a new one.";
+
+/** What went wrong with a request, as far as the page can tell, or that the conversation
+ * was deleted (`DELETED`). */
 export function explain(error: unknown): string {
+  if (error === DELETED) {
+    return DELETED;
+  }
   if (error instanceof ApiProblem) {
     if (error.status === 401) {
       return "Your session has ended.";
@@ -205,28 +217,31 @@ export function explain(error: unknown): string {
   return "Actio's server can't be reached. Check that it is running, and your connection.";
 }
 
-/** A question refused for now: the model it was refused, and when the wait is over. */
-export interface RefusalForNow {
-  /** The model the question asked, which was refused, by its id. */
-  model: string;
+/** The wait of a refused question that the page counts down (`waitOf`). */
+export interface Wait {
+  /** The model the question asked, by its id, where the refusal is that model's: a
+   * question refused for now. Nothing where the question was one of too many messages,
+   * which the pace of its account refuses, whichever model is asked. */
+  model: string | null;
   /** When the wait is over, by this browser's clock. */
   until: number;
 }
 
-/** The model a refusal for now refused, and when the wait it asks for is over, by this
- * browser's clock, if `error` is one; nothing otherwise. That is the API's 429 of a
- * question that no model with room for it has budget left for, by Actio's count of what
- * its models' providers take (ADR 0030, revision of 2026-11-26): it names the model
- * asked and how long to wait, and no window. A usage limit names a window, too many
- * messages names no model, and too many answers at once no wait.
+/** The wait that a refused question's notice counts down, if `error` is a refusal with
+ * one; nothing otherwise. It is the API's 429 that says how long to wait and names no
+ * window, and which of two it is, the model says:
+ *
+ * - it names one: a question refused for now, which no model with room for it has budget
+ *   left for, by Actio's count of what its models' providers take (ADR 0030, revision of
+ *   2026-11-26). The model is the one asked;
+ * - it says nothing of one: too many messages in a short time (ADR 0011).
+ *
+ * A usage limit names a window, and too many answers at once no wait.
  *
  * `now` is the moment the refusal arrived, and the wait is counted from there, as a
  * usage limit's is (`reachedBy` in `lib/usage.ts`): this browser's clock may be wrong by
  * minutes, and the length of a wait is the same on every clock. */
-export function refusedForNow(
-  error: unknown,
-  now: number,
-): RefusalForNow | null {
+export function waitOf(error: unknown, now: number): Wait | null {
   if (!(error instanceof ApiProblem) || error.status !== 429) {
     return null;
   }
@@ -234,12 +249,12 @@ export function refusedForNow(
   const wait = error.retryAfter;
   if (
     (named !== undefined && named !== null) ||
-    typeof model !== "string" ||
+    (model !== undefined && typeof model !== "string") ||
     wait === undefined
   ) {
     return null;
   }
-  return { model, until: now + wait * 1000 };
+  return { model: model ?? null, until: now + wait * 1000 };
 }
 
 /** Whether an error means the session is gone, so nothing will work until a new one

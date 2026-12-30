@@ -322,3 +322,80 @@ Three sentences no longer hold, each said of a question refused for now:
 ### 2026-12-29: a refused question outlives a reload, its countdown doesn't
 
 "After a reload, or after leaving the conversation and coming back, it knows nothing of it, and the box is empty", under the revision "a refusal for now is counted down"'s "Known, and left", holds of the wait alone. Since [ADR 0095](0095-a-question-not-yet-sent-is-kept-with-its-conversation.md) the refused question, back in the box, is there again in the same tab, and can be sent at once.
+
+### 2026-12-30: a refusal comes with the question back in the box, too many messages are counted down, and a countdown is kept with its question
+
+Three items of "Known, and left", under the revision "a refusal for now is counted down", are ended:
+
+- **"at the instant the notice appears, the refused question is still shown as a message,** and is back in the box a moment later". It was so of every refusal, for as long as the read of the conversation after it took: a frame or three on one machine, and hundreds of milliseconds over a slower network;
+- **""too many messages" names a wait too, and still says the API's sentence once,** which stays after its wait is over";
+- **"the page keeps the wait for the conversation on the page alone:** after a reload, or after leaving the conversation and coming back, it knows nothing of it", which the revision of 2026-12-29 left of the wait.
+
+The API is unchanged.
+
+**When a refusal is said:**
+
+1. **At once,** as before, with the question put back when the conversation is read.
+    - Con: a notice beside a question that stands on the page as one that was sent, and an empty box: the page says two things.
+2. **At once, with the question put back at once too,** from what the page holds.
+    - Con: the page would work out what the conversation is, the messages before the send, their versions, the files, the edit, which is the server's to say ([ADR 0015](0015-the-web-chat-calls-the-api-from-the-browser.md)).
+3. **In the draw that shows what the read said.** Chosen.
+    - Con: the notice comes one read later.
+
+**What is said of too many messages:**
+
+1. **The API's sentence, taken away when its wait is over.**
+    - Con: its "Try again in 24 seconds." stands still meanwhile.
+2. **The words of a refusal for now.**
+    - Con: they name a model, and advise another. The pace is the account's, whichever model answers.
+3. **The same notice with words of its own.** Chosen.
+
+**Where a countdown goes when its conversation leaves the page:**
+
+1. **Nowhere,** as before.
+    - Con: the question is in the box again, and nothing says that sending it now is refused, and counted.
+2. **For the session, by the conversation,** in a place of its own.
+    - Con: a second thing kept beside the draft, with the same ends, whose question may have gone meanwhile.
+3. **With the draft of its conversation.** Chosen: the wait is about the question in the box, and goes where that goes.
+
+**Decision: a refusal of which the server kept nothing is said in the very draw that shows the conversation as read after it; too many messages in a short time are counted down as a question refused for now is, in words of their own; and a wait that is counted down is kept with the question in the box, over a leave and a reload in the same tab.**
+
+**A refusal and the read after it** (`components/chat/chat.tsx`):
+
+- **which refusals:** those of a request for an answer, a question's or "Try again"'s, that the server was heard to make with nothing kept (`keptNothing`), and that a read of the conversation follows. The notice, the question's words back in the box, its files back, and its message gone are one commit; so are the answer that "Try again" had taken off the page, and the question that an edit had, with the box an edit of it again. That holds for all that the page says: a question's own problem, its wait, and a usage limit with the block of Send;
+- **what isn't such a refusal is said at once,** as before: no answer at all, a 500, a proxy's 502, since the server may have the question. And so is a refusal that no read follows;
+- **what the page notes of a refusal, it notes at once:** whose the question's files are, which of them the server no longer has, and that the models are to be read again, where the refusal is that its model can't answer;
+- **a wait is counted from the moment its refusal arrived,** a usage limit's too: the read's time is not added to it. One that is over by the time the read is in is not said: the question is in the box, and can be sent, as once a notice has gone by itself;
+- **where that draw doesn't come,** the refusal isn't said, as it was no longer to be seen there before: the read finds no server, or is refused, and the page says that; the reader does something that asks the server anew, which cleared the notice before; the conversation leaves the page. But a usage limit is told in each of these, at that moment, since it is the session's;
+- **the page has no timer of its own for the read:** one that is never answered holds the notice back with the question.
+
+**Too many messages** (`waitOf` in `lib/chat/outcomes.ts`, in the place of `refusedForNow`; `TooManyMessages` in `components/chat/refused-for-now.tsx`): the 429 that says how long to wait and names neither a window nor a model. The status says "Too many messages in a short time.", the API's own first sentence, which the channels say too, and beside it "Try again in 24 seconds.", the time left a timer. No model is named, and no other is advised. All else is as at a refusal for now, by the same code: what ends it, the time of day before a wait of hours, "Dismiss" and the keyboard, sending that stays open, and a page that sends nothing by itself.
+
+**A countdown kept** (`lib/chat/drafts.ts`, [ADR 0095](0095-a-question-not-yet-sent-is-kept-with-its-conversation.md), revision of 2026-12-30): the wait that is said when the conversation leaves the page, of either kind, is part of the draft of its box, in the page's memory and in the tab's copy, and is said again from the first draw when the conversation is next there, for what is left of it. The moment it is over is one of this browser's clock, which a reload keeps. A box that holds nothing keeps no draft, and so no wait; and a wait that was dismissed, that ended, or whose place another problem took isn't kept.
+
+**Measured** on 2026-12-30, before it was built, on the end-to-end stack, in Chromium, Firefox and WebKit, which showed the same:
+
+- **from the notice to the question back in the box and its message gone:** for a refusal for now, 1 to 3 frames, 18 to 48 ms, and for too many messages, answered by a route in the API's form, 1 to 2 frames, 8 to 33 ms. With the read of the conversation held back 300 ms, as over a real network, a refusal for now stood so for 19 to 38 frames, 309 to 317 ms;
+- **a reload, or a leave, in that gap** lost the refused question for good: the box was still empty when its draft was kept. With the question back in the box first, both kept it, and the countdown was gone either way;
+- **too many messages:** "Too many messages in a short time. Try again in 4 seconds.", with no timer, and still there 7 seconds later.
+
+**After,** on the end-to-end stack built from the tree with it, the same scenes in the three engines, which showed the same:
+
+- **no frame had a notice beside the question as a message or an empty box:** of the 28 to 133 frames sampled a scene, for a refusal for now, with the read as fast as it is and with it held back 300 ms; nor, with the read held back 300 ms, for too many answers at once and for a usage limit's refusal, answered by a route in the API's form, whose notice came with the question too; nor for too many messages. At the end of each scene the notice stood, the question was in the box, and no message of it was left;
+- **a countdown was there again** after a reload, "in 57 seconds" where "in 58 seconds" had stood, and after a leave and a return, a second less, the question in the box each time;
+- **too many messages** said "Too many messages in a short time." and "Try again in 4 seconds.", the time left a timer, and the notice was gone 7 seconds later, the question in the box.
+
+The scene of too many answers at once has no figure of before: its sampler took the question's own words for the notice's, which was found and mended after the build. And one run of the first scene in WebKit, on the first build, sampled no frame at all and said nothing either way: run three more times there, it sampled 28 to 30 frames and had none.
+
+**Known, and left:**
+
+- **a reload, or a leave, before the read is in still loses the refused question,** as before: the box holds nothing by then, and the server kept nothing. No notice stands there meanwhile that would say otherwise;
+- **between a refusal and the read, the question stands on the page with nothing said of it,** the line that waited for the model gone: on a slow network for as long as a read takes;
+- **after a refused edit the edited question mostly comes to stand at the window's lower edge,** and not where the new one stood: the notice and the edit's line come in the same draw, and the window is lower by them. Before, the notice came first, and moved the conversation up for it;
+- **another tab, window or device knows nothing of a wait,** nor does the page once its session changes hands;
+- **a wait kept in the tab is one of this browser's clock:** set forward meanwhile, the notice goes early, and set back by more than a day less what was left, it isn't said. The question is there either way;
+- **a wait is said again though it may no longer be true:** the reader may have been answered elsewhere since, or the pace's bucket filled otherwise. It keeps no question from being sent.
+
+**Tests:** `components/chat/refusal-said.test.tsx`, which looks at each commit of the page while the fake API's read is held: every kind of refusal, of a question, of "Try again", of an edit, and of a question that Stop was pressed for; the wait counted from the arrival; the read that shows nothing, the reader who went on, the conversation that left; and what is said at once. `lib/chat/outcomes.test.ts`, the two waits told apart, and every other refusal told as neither. `components/chat/refused-for-now.test.tsx`, the words, the timer, the end and the keyboard of too many messages. `lib/chat/drafts.test.ts` and `components/chat/draft.test.tsx`, the wait kept, and not believed, or not said, where it mustn't be. `e2e/refused.spec.ts`: the frames, with the read held back 300 ms; a wait of four seconds that counts down and goes; and a countdown after a reload. `e2e/versions.spec.ts`, where an edited question stands after its edit is refused.
+
+**How to reverse it:** in `components/chat/chat.tsx`, `unsaid` with `sayRefusal` and `dropRefusal`, `wentWrong` saying each failure at once again; `TooManyMessages`, and `waitOf` giving nothing for a refusal without a model; `wait` in `Draft` with what `lib/chat/drafts.ts` believes of it. The three rules in `conventions/web/answers.md` and `conversation.md`, and the tests above. Nothing at the server changes.
