@@ -617,3 +617,7 @@ A turn whose model calls the chat's tools asks its model again after them, five 
 A public demo with a Telegram bot has to raise the guests' limit in `.env`, and with it every visitor's, since the two are one setting: `docs/getting-started.md` says `30/day`.
 
 **Since the same day** a channel's new chats have a limit of their own, so a demo with a bot raises nothing: [ADR 0077](0077-a-telegram-chat-is-a-guest-whose-messages-are-fetched-by-the-apis-process.md), revision of 2026-12-25.
+
+### 2026-12-30: a page that was told of a limit hears of another plan
+
+"The page of a reader who was told of a limit holds that limit until its wait is over or the page is loaded again", the second item of "What it leaves" in the revision "an account has a plan of its own", holds no longer as written. A page that holds a limit reads the usage every minute while it is in view, and lets the limit go when a read names another plan, or another limit of the window the limit was reached in: so it takes questions again within a minute of the account's being put on another plan. "The page, left open, went on saying "Free plan" until its next answer", in that revision's "Measured", is still so of a page that holds no limit. What was weighed, and what is left, are in [ADR 0021](0021-usage-limits-in-the-page.md), revision "a limit that was told is let go when the plan changed, and the usage is read every minute while one is held". Nothing of the API changed.

@@ -227,3 +227,27 @@ On the machine of the [Context](#context), 2026-11-23, on the stack of `make up`
 ### 2026-11-27: a chosen model is loaded ahead as the model that answers
 
 The reader can now choose the model that answers, in a menu by the box, and the choice is this browser's ([ADR 0032](0032-the-reader-chooses-the-model-that-answers.md)). A chosen model is the model that answers, and is loaded ahead as the decision says of that model: once the page knows it and it is ready, so also when it is chosen, or read from an earlier visit, and when something is written into the box; through `warmUp` alone, at most once a minute for one session and model; never while it isn't ready. A model chosen and then chosen again within the minute is asked for once. The route and the API are unchanged.
+
+### 2026-12-30: no load ahead while a usage limit blocks the question, and a page loaded in the middle of an answer still asks
+
+**No load ahead at a usage limit.** "Only for the model that answers, … and only while its status is `ready`", in the decision, has one more condition: while a usage limit is held ([ADR 0021](0021-usage-limits-in-the-page.md)) and the model that answers isn't one of the models the refusal named that cost nothing, which is when Send is blocked for the limit, the page asks for no load. Not when something is written into the box, and not when the model that answers changes, as when a model that isn't free is chosen in the picker at the limit.
+
+- **Why:** a load keeps a local model in its server's memory for five minutes, and each minute of writing asks again ("Harder", above). At a limit that was memory held for a question that can't be sent. Seen on the end-to-end stack, in Chromium: 62 s after the page had last asked for a load, something written into the box asked for `standard` to be loaded, though Send was blocked for the limit.
+- **Once that is no longer so, the page asks** as when it first knew the model, at most once a minute for one session and model as ever: when a model that costs nothing comes to answer, the stand-in or the picker's choice; when the limit is over; and when it is let go, since the account is on another plan (ADR 0021, revision of the same day). What wasn't asked for at the limit starts no minute. Seen after, on the end-to-end stack, in Chromium, Firefox and WebKit: something written into the box at the limit, 62 s after the page's last ask, asked for nothing, and once the limit was let go, the account on another plan, the page asked for `standard` again.
+- **How:** `warmUp` is told whether a limit keeps a question to the model from being sent, by both of its callers, and asks nothing then. `limitBlocks` in `lib/usage.ts` says whether one does. `Current` asks again by that alone, and not by the limit's own object. The code that draws markdown is asked for at a key in the box as before.
+- **Tests:** in `components/chat/warm-up.test.tsx`, something written at a limit; a model chosen in the picker there, one that isn't free and one that is; the limit over, and let go, with nothing written; and `warmUp` alone. In `lib/usage.test.ts`, `limitBlocks`. End to end, in `e2e/usage.spec.ts`, which has an account at its limit already: of three models chosen in the picker there, the one that costs nothing alone is asked for.
+
+**A page loaded in the middle of an answer still asks,** and that stays as it is. It asks as soon as it has read the models, before it knows that an answer is under way in its conversation. Whether that costs anything was looked at on 2026-12-30, on the maintainer's machine, a MacBook Pro (M1 Pro), with Ollama and `qwen3.5:4b-q4_K_M`, on the stack of `make up` built from this tree, one guest in Chromium, and one answer of 801 characters. The gate of an Ollama server takes one answer at a time (`ProviderEntry.at_once` in `apps/api/src/actio/catalog.py`).
+
+| The page asks | It is answered | At the model's server |
+|---|---|---|
+| Opened, with nothing in the server's memory | 202, in 16.2 ms | The model was in memory within 4.3 s |
+| With the model loaded, and nothing being written | 202 | The moment the server lets the model go (`expires_at` of `/api/ps`) moved |
+| Once the turn had begun, before the answer's first words | 204, in 15.3 ms | `expires_at` stood as it was |
+| Four times while the answer was being written, one of them after the page was loaded again in the middle of it, and once by that page itself | 204 each time, in 12.6 to 28.1 ms | `expires_at` stood as it was: the gate was full, so `Catalog.load_ahead` started nothing, and the server was asked nothing |
+| Once the answer was over | 202, in 11.1 ms | `expires_at` moved |
+
+A first run the same day, on the stack before this change, whose first asks may have come before the answer's first words, said the same: 204 five times while the answer was under way, in 8.9 to 14.8 ms, and `expires_at` as it was.
+
+- **Kept, because** the ask costs one request, which the API answers in some ten to thirty milliseconds with nothing done.
+- **To leave it out,** `Current`, which asks as soon as the models are read, would have to wait for the conversation's read to know of an answer under way, and every other visit's load would wait with it. And at a key in the box during an answer, the model that answers may be another than the one that writes, whose load after that answer is what the ask is for (fact 4).

@@ -5,7 +5,7 @@ import type { Problem } from "@/lib/api/client";
 import { usageWindow } from "@/tests/fake-api";
 import { recorded } from "@/tests/recorded";
 
-import { passedIn, reachedBy, shareUsed } from "./usage";
+import { limitBlocks, passedIn, reachedBy, shareUsed } from "./usage";
 
 const NOW = Date.parse("2026-11-10T12:00:00Z");
 
@@ -67,6 +67,24 @@ describe("reachedBy", () => {
     expect(reachedBy(refusal({ alternatives: "local" }), NOW)?.free).toEqual(
       [],
     );
+  });
+});
+
+describe("limitBlocks", () => {
+  const reached = reachedBy(refusal(), NOW);
+
+  it("blocks every model at a limit, but one the refusal named, which costs nothing", () => {
+    expect(limitBlocks(reached, "standard")).toBe(true);
+    expect(limitBlocks(reached, "local")).toBe(false);
+  });
+
+  it("blocks while the page doesn't know which model answers", () => {
+    expect(limitBlocks(reached, null)).toBe(true);
+  });
+
+  it("blocks nothing where no limit is held", () => {
+    expect(limitBlocks(null, "standard")).toBe(false);
+    expect(limitBlocks(null, null)).toBe(false);
   });
 });
 

@@ -1,20 +1,30 @@
 // The usage limits in the page, driven as a person would: the meter under the list of
 // conversations, what happens when a limit is reached, the model that costs nothing,
-// and the warnings on the way there.
+// another plan while a limit is held, and the warnings on the way there.
 //
 // Against the fake API (tests/fake-api.ts). A question at a limit is answered with the
 // refusal the API was recorded giving (`limit_reached.json`): reached in a session
 // that starts over five hours after noon, with one model, `local`, that costs nothing.
-import { screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { act, screen, waitFor, within } from "@testing-library/react";
+import type { UserEvent } from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
 
-import { clockAt, MINUTE, SECOND } from "@/tests/clock";
+import type { Usage } from "@/lib/api/client";
+import {
+  clockAt,
+  HOUR,
+  MINUTE,
+  SECOND,
+  timersByHand,
+  timersPass,
+} from "@/tests/clock";
 import {
   account,
   fakeApi,
   freeModel,
   GUEST,
   json,
+  later,
   model,
   problem,
   refused,
@@ -22,7 +32,8 @@ import {
   usage,
   usageWindow,
 } from "@/tests/fake-api";
-import { ask, open } from "@/tests/open";
+import type { Answer, FakeApi } from "@/tests/fake-api";
+import { ask, open, windowIs } from "@/tests/open";
 
 const TURNS = "POST /api/conversations/*/turns";
 const CONVERSATION = "GET /api/conversations/*";
@@ -551,6 +562,479 @@ describe("a model that costs nothing", () => {
     await user.click(send());
     await screen.findByText("Echo: Why is the sky blue?");
     expect(api.to(TURNS)[1]?.body).not.toHaveProperty("model");
+  });
+});
+
+/** Another plan than the guest's, with the same limits: only its id and title differ. */
+const ANOTHER_PLAN = usage(undefined, {
+  plan: { id: "dev", title: "Developer" },
+});
+
+/** Give the page a turn with what has arrived: whatever it does with it, it has done. */
+async function settled(): Promise<void> {
+  await act(async () => {
+    await new Promise((done) => {
+      setTimeout(done, 20);
+    });
+  });
+}
+
+/** A minute goes by, and what it brings is on the page. The waits are the test's to move
+ * (`timersByHand`). */
+async function aMinutePasses(): Promise<void> {
+  await timersPass(MINUTE);
+  await settled();
+}
+
+/** Wait until the page has read the usage `count` times, and no more, and has heard what
+ * the last said. */
+async function hasReadUsage(api: FakeApi, count: number): Promise<void> {
+  await waitFor(() => {
+    expect(api.to(USAGE)).toHaveLength(count);
+  });
+  await settled();
+  expect(api.to(USAGE)).toHaveLength(count);
+}
+
+/** How often the page has read the usage once a question of its first conversation was
+ * refused at a limit: as it was opened, as the turn ended, and as the limit was told. */
+const READ_BY_THEN = 3;
+
+/** The page of someone whose question was refused at the session's limit, every read of
+ * the usage in, and the page's waits the test's to move. The usage says `before` until
+ * the question is refused, and `under` from then on, until the test has it answer
+ * otherwise (`usageAnswers`). `then` answers the questions after that one. */
+async function heldAtTheLimit({
+  under = usage(),
+  before = under,
+  then = [],
+  offers,
+}: {
+  under?: Usage;
+  before?: Usage;
+  then?: Answer[];
+  offers?: Answer;
+} = {}): Promise<{
+  api: FakeApi;
+  user: UserEvent;
+  usageAnswers: (answer: () => Response) => void;
+}> {
+  timersByHand();
+  let answer = () => json(200, before);
+  const api = fakeApi()
+    .on(USAGE, () => answer())
+    .on(
+      TURNS,
+      () => {
+        answer = () => json(200, under);
+        return refused(LIMIT);
+      },
+      ...then,
+    )
+    .on(CONVERSATION, missing);
+  if (offers !== undefined) {
+    api.on(MODELS, offers);
+  }
+  const user = open();
+  await screen.findByText(`${before.plan.title} plan`);
+  await ask(user, "Why is the sky blue?");
+  await screen.findByText(REACHED);
+  await backInTheBox("Why is the sky blue?");
+  await hasReadUsage(api, READ_BY_THEN);
+  return {
+    api,
+    user,
+    usageAnswers: (next) => {
+      answer = next;
+    },
+  };
+}
+
+/** The limit is held: said, and nothing is sent. */
+async function expectHeld(api: FakeApi, user: UserEvent): Promise<void> {
+  const asked = api.to(TURNS).length;
+  expect(screen.getByText(REACHED)).toBeInTheDocument();
+  expect(send()).toBeDisabled();
+  await user.type(box(), "{Enter}");
+  expect(api.to(TURNS)).toHaveLength(asked);
+}
+
+/** The limit is let go: nothing is said of it, and a question can be sent. */
+async function expectLetGo(): Promise<void> {
+  await waitFor(() => {
+    expect(screen.queryByText(REACHED)).not.toBeInTheDocument();
+  });
+  expect(screen.queryByRole("timer")).not.toBeInTheDocument();
+  expect(send()).toBeEnabled();
+}
+
+describe("a usage limit that is held, and another plan", () => {
+  it.each([
+    { what: "another plan", under: usage(), now: ANOTHER_PLAN },
+    {
+      what: "more allowed in that window, by the same plan",
+      under: usage(),
+      now: usage([
+        usageWindow("session", { limit: 50_000 }),
+        usageWindow("week"),
+      ]),
+    },
+    {
+      // The page can't rank plans: what the refusal was said under no longer holds.
+      what: "less allowed in that window, by the same plan",
+      under: usage(),
+      now: usage([
+        usageWindow("session", { limit: 10_000 }),
+        usageWindow("week"),
+      ]),
+    },
+    {
+      what: "no such window any more in the same plan",
+      under: usage(),
+      now: usage([usageWindow("week")]),
+    },
+    {
+      what: "such a window in the same plan, which had none",
+      under: usage([usageWindow("week")]),
+      now: usage(),
+    },
+  ])(
+    "is let go when a read of the usage names $what: the question is still in the box, and is asked when it is sent",
+    async ({ under, now }) => {
+      const { api, user, usageAnswers } = await heldAtTheLimit({
+        under,
+        then: [() => streamed("answer.sse")],
+      });
+      await expectHeld(api, user);
+
+      usageAnswers(() => json(200, now));
+      await aMinutePasses();
+
+      await expectLetGo();
+      // Nobody sent it meanwhile.
+      expect(box()).toHaveValue("Why is the sky blue?");
+      expect(api.to(TURNS)).toHaveLength(1);
+      await user.type(box(), "{Enter}");
+      expect(
+        await screen.findByText("Echo: Why is the sky blue?"),
+      ).toBeInTheDocument();
+      expect(api.to(TURNS)).toHaveLength(2);
+      expect(api.to(TURNS)[1]?.body).not.toHaveProperty("model");
+    },
+  );
+
+  it.each([
+    {
+      what: "less used than the limit",
+      now: usage([
+        usageWindow("session", { used: 2_500 }),
+        usageWindow("week"),
+      ]),
+      shows: "10% used",
+    },
+    {
+      what: "another moment at which the window starts over",
+      now: usage([
+        usageWindow("session", {
+          used: 25_000,
+          resets_at: "2026-11-10T14:30:00Z",
+        }),
+        usageWindow("week"),
+      ]),
+      shows: "Nov 10",
+    },
+    {
+      what: "another limit of the other window",
+      now: usage([
+        usageWindow("session", { used: 25_000 }),
+        usageWindow("week", { limit: 50_000, used: 10_000 }),
+      ]),
+      shows: "20% used",
+    },
+    {
+      what: "the same plan under another title",
+      now: usage(undefined, { plan: { id: "guest", title: "Visitor" } }),
+      shows: "Visitor plan",
+    },
+  ])("is held when a read of the usage says $what", async ({ now, shows }) => {
+    const { api, user, usageAnswers } = await heldAtTheLimit({
+      under: usage([
+        usageWindow("session", { used: 25_000 }),
+        usageWindow("week"),
+      ]),
+    });
+    const meters = screen.getByRole("region", { name: "Usage" });
+    expect(meters).not.toHaveTextContent(shows);
+
+    usageAnswers(() => json(200, now));
+    await aMinutePasses();
+
+    // That read is on the page.
+    await waitFor(() => {
+      expect(meters).toHaveTextContent(shows);
+    });
+    await settled();
+    await expectHeld(api, user);
+  });
+
+  it("is held under the plan that the first read after the refusal names, whatever the one before it named", async () => {
+    // Put back on a smaller plan, and refused under that one: the page has yet to hear.
+    const { api, user } = await heldAtTheLimit({
+      before: ANOTHER_PLAN,
+      under: usage(),
+    });
+
+    expect(screen.getByText("Guest plan")).toBeInTheDocument();
+    await expectHeld(api, user);
+
+    await aMinutePasses();
+    await hasReadUsage(api, READ_BY_THEN + 1);
+    await expectHeld(api, user);
+  });
+
+  it("isn't held under what a read says that began before the refusal was told, and came after it", async () => {
+    timersByHand();
+    const reading = later(missing);
+    const overlapping = later(() => json(200, ANOTHER_PLAN));
+    const after = later(() => json(200, usage()));
+    const api = fakeApi()
+      .on(
+        USAGE,
+        () => json(200, ANOTHER_PLAN),
+        overlapping.answer,
+        after.answer,
+        () => json(200, usage()),
+      )
+      .on(TURNS, () => refused(LIMIT))
+      .on(CONVERSATION, reading.answer);
+    const user = open();
+    await screen.findByText("Developer plan");
+    await ask(user, "Why is the sky blue?");
+    // The question was refused, which has the usage read. The limit is told once the
+    // conversation is read too.
+    await hasReadUsage(api, 2);
+    expect(screen.queryByText(REACHED)).not.toBeInTheDocument();
+    reading.release();
+    await screen.findByText(REACHED);
+
+    overlapping.release();
+    await settled();
+    after.release();
+    expect(await screen.findByText("Guest plan")).toBeInTheDocument();
+    await aMinutePasses();
+
+    await hasReadUsage(api, READ_BY_THEN + 1);
+    await expectHeld(api, user);
+  });
+
+  it("takes the model that stood in with it when it is let go: the usual one answers again", async () => {
+    const { api, user, usageAnswers } = await heldAtTheLimit({
+      offers: withFreeModel,
+      then: [() => streamed("answer.sse")],
+    });
+    await user.click(screen.getByRole("button", { name: "Use Local (free)" }));
+    expect(
+      screen.getByText("Local is answering, at no cost."),
+    ).toBeInTheDocument();
+
+    usageAnswers(() => json(200, ANOTHER_PLAN));
+    await aMinutePasses();
+
+    await waitFor(() => {
+      expect(
+        screen.queryByText("Local is answering, at no cost."),
+      ).not.toBeInTheDocument();
+    });
+    expect(screen.getByText("Answered by Qwen 3.5 4B.")).toBeInTheDocument();
+    await user.click(send());
+    await screen.findByText("Echo: Why is the sky blue?");
+    expect(api.to(TURNS)[1]?.body).not.toHaveProperty("model");
+  });
+
+  it("is held again when the next question is refused again, by what the first read after that says", async () => {
+    const { api, user, usageAnswers } = await heldAtTheLimit({
+      then: [() => refused(LIMIT)],
+    });
+    usageAnswers(() => json(200, ANOTHER_PLAN));
+    await aMinutePasses();
+    await expectLetGo();
+
+    await user.click(send());
+
+    expect(await screen.findByText(REACHED)).toBeInTheDocument();
+    await backInTheBox("Why is the sky blue?");
+    expect(api.to(TURNS)).toHaveLength(2);
+    // Read as before, then at the minute, and twice for the second refusal.
+    await hasReadUsage(api, READ_BY_THEN + 3);
+    // Under the plan it was refused under now, which every read names.
+    await aMinutePasses();
+    await hasReadUsage(api, READ_BY_THEN + 4);
+    await expectHeld(api, user);
+
+    usageAnswers(() => json(200, usage()));
+    await aMinutePasses();
+    await expectLetGo();
+  });
+
+  it("is held by what the first read after its newest refusal says, where it is told again while it is held", async () => {
+    // The model that stood in costs something by now, and its question is refused at the
+    // limit, the account on another plan since the page's last read. The read that the
+    // refused turn's end began is still under way when the limit is told again, so nothing
+    // has let the first limit go by then: what that one was reached under is not what this
+    // refusal was said under.
+    timersByHand();
+    const overtaken = later(() => json(200, ANOTHER_PLAN));
+    const api = fakeApi()
+      .on(
+        USAGE,
+        // As the page was opened, as the first refused turn ended, as its limit was told.
+        () => json(200, usage()),
+        () => json(200, usage()),
+        () => json(200, usage()),
+        // As the second refused turn ended: overtaken by the read of the second telling.
+        overtaken.answer,
+        () => json(200, ANOTHER_PLAN),
+      )
+      .on(TURNS, () => refused(LIMIT))
+      .on(CONVERSATION, missing)
+      .on(MODELS, withFreeModel);
+    const user = open();
+    await screen.findByText("Guest plan");
+    await ask(user, "Why is the sky blue?");
+    await screen.findByText(REACHED);
+    await backInTheBox("Why is the sky blue?");
+    await hasReadUsage(api, READ_BY_THEN);
+    await user.click(screen.getByRole("button", { name: "Use Local (free)" }));
+    expect(
+      screen.getByText("Local is answering, at no cost."),
+    ).toBeInTheDocument();
+
+    await user.click(send());
+
+    await waitFor(() => {
+      expect(api.to(TURNS)).toHaveLength(2);
+    });
+    // Two reads more, for the second refusal: as its turn ended, and as it was told.
+    await hasReadUsage(api, READ_BY_THEN + 2);
+    expect(await screen.findByText("Developer plan")).toBeInTheDocument();
+    overtaken.release();
+    await settled();
+    await expectHeld(api, user);
+    // And held on, by the plan that every read since that refusal names.
+    await aMinutePasses();
+    await hasReadUsage(api, READ_BY_THEN + 3);
+    await expectHeld(api, user);
+  });
+
+  it("is held when a read of the usage fails, and after it by a read that says the same", async () => {
+    const { api, user, usageAnswers } = await heldAtTheLimit();
+
+    usageAnswers(() => problem(503, "Usage can't be counted right now."));
+    await aMinutePasses();
+    await hasReadUsage(api, READ_BY_THEN + 1);
+    await expectHeld(api, user);
+
+    usageAnswers(() => json(200, usage()));
+    await aMinutePasses();
+    await hasReadUsage(api, READ_BY_THEN + 2);
+    await expectHeld(api, user);
+  });
+});
+
+describe("the usage, while a limit is held", () => {
+  it("is read every minute, and a read that names another plan lets the limit go", async () => {
+    const { api, usageAnswers } = await heldAtTheLimit();
+
+    // Not a moment sooner. In numbers, not by the constant's name: that it is a minute is
+    // what this holds.
+    await timersPass(59_999);
+    await hasReadUsage(api, READ_BY_THEN);
+    await timersPass(1);
+    await hasReadUsage(api, READ_BY_THEN + 1);
+    await timersPass(60_000);
+    await hasReadUsage(api, READ_BY_THEN + 2);
+    expect(send()).toBeDisabled();
+
+    usageAnswers(() => json(200, ANOTHER_PLAN));
+    await timersPass(60_000);
+    await hasReadUsage(api, READ_BY_THEN + 3);
+
+    expect(await screen.findByText("Developer plan")).toBeInTheDocument();
+    await expectLetGo();
+  });
+
+  it("isn't read by the minute where no limit is held", async () => {
+    timersByHand();
+    const api = fakeApi();
+    open();
+    await screen.findByRole("region", { name: "Usage" });
+    await hasReadUsage(api, 1);
+
+    for (let minute = 0; minute < 5; minute += 1) {
+      await aMinutePasses();
+    }
+
+    expect(api.to(USAGE)).toHaveLength(1);
+  });
+
+  it("isn't read by the minute while the window is hidden, and is once it is seen again", async () => {
+    const { api } = await heldAtTheLimit();
+
+    windowIs("hidden");
+    await aMinutePasses();
+    await aMinutePasses();
+    await aMinutePasses();
+    expect(api.to(USAGE)).toHaveLength(READ_BY_THEN);
+
+    windowIs("visible");
+    await aMinutePasses();
+    await hasReadUsage(api, READ_BY_THEN + 1);
+    await aMinutePasses();
+    await hasReadUsage(api, READ_BY_THEN + 2);
+  });
+
+  it("is read by the minute no more once the limit is over", async () => {
+    const { api } = await heldAtTheLimit();
+
+    // The clock alone, past the five hours: `clockAt` would take the timers over again.
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 6 * HOUR);
+    await timersPass(30 * SECOND); // the page looks at the clock that often
+    await expectLetGo();
+    // The counts, read again as the window starts over.
+    await hasReadUsage(api, READ_BY_THEN + 1);
+
+    await aMinutePasses();
+    await aMinutePasses();
+    await aMinutePasses();
+    expect(api.to(USAGE)).toHaveLength(READ_BY_THEN + 1);
+  });
+
+  it("is read by the minute no more once the limit is let go", async () => {
+    const { api, usageAnswers } = await heldAtTheLimit();
+    usageAnswers(() => json(200, ANOTHER_PLAN));
+    await aMinutePasses();
+    await expectLetGo();
+    await hasReadUsage(api, READ_BY_THEN + 1);
+
+    await aMinutePasses();
+    await aMinutePasses();
+    await aMinutePasses();
+    expect(api.to(USAGE)).toHaveLength(READ_BY_THEN + 1);
+  });
+
+  it("is read again a minute after a read that failed", async () => {
+    const { api, usageAnswers } = await heldAtTheLimit();
+
+    usageAnswers(() => problem(503, "Usage can't be counted right now."));
+    await aMinutePasses();
+    await hasReadUsage(api, READ_BY_THEN + 1);
+    await aMinutePasses();
+    await hasReadUsage(api, READ_BY_THEN + 2);
+
+    usageAnswers(() => json(200, ANOTHER_PLAN));
+    await aMinutePasses();
+    await hasReadUsage(api, READ_BY_THEN + 3);
+    await expectLetGo();
   });
 });
 

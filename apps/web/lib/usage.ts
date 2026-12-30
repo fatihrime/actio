@@ -5,7 +5,9 @@
 // reads them again after anything that costs credits: it never adds up what answers
 // cost. That a limit is reached it learns from the API refusing a question, with a 429
 // that names the window. It doesn't work that out from the counts: whether a question
-// fits depends on its length, and on rules only the server has.
+// fits depends on its length, and on rules only the server has. Nor does it take from
+// them that there is room again: a limit is held until its window starts over, or until
+// a read names another plan, or another limit of that window, than it was reached under.
 import { useCallback, useEffect, useState } from "react";
 import useSWR from "swr";
 
@@ -26,6 +28,10 @@ function isWindowName(value: unknown): value is WindowName {
 /** How often to look at the clock while waiting for a window to start over. A timer
  * set for hours ahead comes late when the computer has slept meanwhile. */
 const LOOK_AGAIN_MS = 30_000;
+
+/** How often the usage is read while a limit is held, and the page in view: whoever runs
+ * the installation may put its account on another plan meanwhile. */
+export const READ_AT_A_LIMIT_MS = 60_000;
 
 /** A usage limit the API refused a question for. */
 export interface Reached {
@@ -65,6 +71,16 @@ export function reachedBy(error: unknown, now: number): Reached | null {
       ? alternatives.filter((id): id is string => typeof id === "string")
       : [],
   };
+}
+
+/** Whether `reached`, the usage limit that is held, if one is, keeps a question to the
+ * model `id` from being sent: it does, but for the models the refusal named that cost
+ * nothing. */
+export function limitBlocks(
+  reached: Reached | null,
+  id: string | null,
+): boolean {
+  return reached !== null && (id === null || !reached.free.includes(id));
 }
 
 /** A share of a window that has been used up. The API says so once, in the stream of
@@ -123,7 +139,8 @@ export interface UsageLimits {
   error: unknown;
   /** Read them again: something has happened that costs credits. */
   refresh: () => void;
-  /** The limit that is reached, until its window starts over. */
+  /** The limit that is reached, until its window starts over, or a read names another plan
+   * than it was reached under, or another limit of that window. */
   reached: Reached | null;
   /** The API refused a question with `error`, which arrived at `arrived`, by this
    * browser's clock. Says whether that was a usage limit, which is then held as
@@ -132,7 +149,7 @@ export interface UsageLimits {
   /** The model that costs nothing and answers while the limit is reached, by id, once
    * the person has chosen one there, and until they choose a model in the picker. */
   standIn: string | null;
-  /** Carry on with a model that costs nothing, until the limit starts over. */
+  /** Carry on with a model that costs nothing, for as long as the limit is held. */
   carryOnWith: (model: string) => void;
   /** The person chose a model in the picker: the one that stood in no longer answers,
    * and the limit stays reached (ADR 0032). */
@@ -146,39 +163,85 @@ export interface UsageLimits {
   dismiss: () => void;
 }
 
+/** What a limit was reached under: the account's plan, by its id, and how much that plan
+ * allows in the limit's window, or nothing where it has no such window. */
+interface Under {
+  plan: string;
+  limit: number | null;
+}
+
 /** What a session was told about its limits, beside the counts. */
 interface Told {
   reached: Reached | null;
+  /** What `reached` was reached under, as the first read begun after its refusal was told
+   * says it. Nothing until that read is in. */
+  under: Under | null;
   standIn: string | null;
   passed: Passed[];
 }
 
-const NOTHING: Told = { reached: null, standIn: null, passed: [] };
+const NOTHING: Told = { reached: null, under: null, standIn: null, passed: [] };
+
+/** What `told` is once `read`, a read of the usage begun after all of it was told, is in.
+ *
+ * The first one after a limit's refusal says what the limit was reached under. A later
+ * one that names another plan, or another limit of that window, is the server's word that
+ * this no longer holds, and the limit is let go. Never by the counts: whether the next
+ * question fits is the server's to say, when it is asked. */
+function toldAfter(told: Told, read: Usage): Told {
+  const { reached, under } = told;
+  if (reached === null) {
+    return told;
+  }
+  const now: Under = {
+    plan: read.plan.id,
+    limit:
+      read.windows.find((window) => window.name === reached.window)?.limit ??
+      null,
+  };
+  if (under === null) {
+    return { ...told, under: now };
+  }
+  return under.plan === now.plan && under.limit === now.limit ? told : NOTHING;
+}
 
 /** The usage limits of whoever has the session. `holder` is what the session's data
  * is held under (`Session.holder`): nothing read or said for one session is shown in
  * the next. Nothing is read while there is no session. */
 export function useUsage(holder: string | null): UsageLimits {
-  const { data, error, mutate } = useSWR<Usage, unknown>(
-    holder === null ? null : (["usage", holder] as const),
-    getUsage,
-    // A failure is said under the meter, quietly. The counts are read again after
-    // every turn and whenever the window is returned to, which is retry enough.
-    { shouldRetryOnError: false },
-  );
   const [said, setSaid] = useState<{ holder: string; told: Told } | null>(null);
   const told = said !== null && said.holder === holder ? said.told : NOTHING;
 
   const tell = useCallback(
     (change: (told: Told) => Told) => {
       if (holder !== null) {
-        setSaid((before) => ({
-          holder,
-          told: change(before?.holder === holder ? before.told : NOTHING),
-        }));
+        setSaid((before) => {
+          const known = before?.holder === holder ? before.told : NOTHING;
+          const next = change(known);
+          // What changes nothing draws nothing: most reads of the usage.
+          return next === known ? before : { holder, told: next };
+        });
       }
     },
     [holder],
+  );
+
+  const { data, error, mutate } = useSWR<Usage, unknown>(
+    holder === null ? null : (["usage", holder] as const),
+    getUsage,
+    {
+      // A failure is said under the meter, quietly. The counts are read again after
+      // every turn, whenever the window is returned to, and every minute while a limit
+      // is held, which is retry enough.
+      shouldRetryOnError: false,
+      // Of every read that was answered, one that says what the last one said too, for
+      // which `data` stays the object it was; and of none that began before a `mutate()`,
+      // whose answer SWR leaves out. So of none that began before a limit was told
+      // (`refused`).
+      onSuccess: (read) => {
+        tell((before) => toldAfter(before, read));
+      },
+    },
   );
 
   const refresh = useCallback(() => {
@@ -200,7 +263,10 @@ export function useUsage(holder: string | null): UsageLimits {
         return true;
       }
       // What was passed on the way here, the limit itself says now.
-      tell(() => ({ reached, standIn: null, passed: [] }));
+      tell(() => ({ reached, under: null, standIn: null, passed: [] }));
+      // What it was reached under is what a read says that begins now: one under way, or
+      // the last one, may be older than a change of plan that the refusal was made under.
+      void mutate();
       return true;
     },
     [tell, mutate],
@@ -279,11 +345,33 @@ export function useUsage(holder: string | null): UsageLimits {
     };
   }, [reachedAt, data, tell, mutate]);
 
+  // While a limit is held, the usage is read every minute from its telling on, for a plan
+  // that was changed meanwhile, which lets the limit go (`toldAfter`). Not while nobody
+  // sees the page: the return to the window reads by itself. By a timer of its own and
+  // `mutate()`, not SWR's `refreshInterval`, which asks nothing more once a read has
+  // failed.
+  const { reached } = told;
+  useEffect(() => {
+    if (reached === null) {
+      return;
+    }
+    let timer = setTimeout(read, READ_AT_A_LIMIT_MS);
+    function read() {
+      if (document.visibilityState !== "hidden") {
+        void mutate();
+      }
+      timer = setTimeout(read, READ_AT_A_LIMIT_MS);
+    }
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [reached, mutate]);
+
   return {
     read: data ?? null,
     error: error ?? null,
     refresh,
-    reached: told.reached,
+    reached,
     refused,
     standIn: told.standIn,
     carryOnWith,

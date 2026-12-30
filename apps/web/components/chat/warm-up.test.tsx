@@ -5,11 +5,17 @@
 // The page asks at most once a minute for one session and model, and keeps when it
 // last asked for as long as it is open. So each test loads the app's modules anew, as
 // a page that has just been opened does.
-import { screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { clockAt, MINUTE, SECOND } from "@/tests/clock";
+import {
+  clockAt,
+  MINUTE,
+  SECOND,
+  timersByHand,
+  timersPass,
+} from "@/tests/clock";
 import {
   account,
   fakeApi,
@@ -21,8 +27,9 @@ import {
   refused,
   secondModel,
   streamed,
+  usage,
 } from "@/tests/fake-api";
-import type { Call } from "@/tests/fake-api";
+import type { Call, FakeApi } from "@/tests/fake-api";
 
 const WARM_UP = "POST /api/models/*/warm-up";
 const STANDARD = "/api/models/standard/warm-up";
@@ -30,7 +37,10 @@ const LOCAL = "POST /api/models/local/warm-up";
 const MODELS = "GET /api/models";
 const TURNS = "POST /api/conversations/*/turns";
 const CONVERSATION = "GET /api/conversations/*";
+const USAGE = "GET /api/usage";
 const LOG_IN = "POST /api/session";
+
+const REACHED = "You’ve reached your usage limit for this session.";
 
 /** How long the page takes, at the most, to read the models again while the one that
  * answers can't: it looks every five seconds. */
@@ -76,6 +86,30 @@ async function choose(user: UserEvent, name: string): Promise<void> {
       screen.getByRole("button", { name: `Model: ${name}` }),
     ).toBeInTheDocument();
   });
+}
+
+/** Give the page a turn with what has arrived: whatever it does with it, it has done. */
+async function settled(): Promise<void> {
+  await act(async () => {
+    await new Promise((done) => {
+      setTimeout(done, 20);
+    });
+  });
+}
+
+/** An installation with three models on offer, of which `local` costs nothing, that
+ * refuses every question at the session's limit. `changes` replaces members of the
+ * recorded refusal. */
+function atALimit(changes: Record<string, unknown> = {}): FakeApi {
+  return fakeApi()
+    .on(MODELS, () =>
+      json(200, {
+        default: "standard",
+        models: [model(), freeModel(), secondModel()],
+      }),
+    )
+    .on(TURNS, () => refused("limit_reached.json", changes))
+    .on(CONVERSATION, () => problem(404, "No such conversation."));
 }
 
 describe.each([
@@ -194,6 +228,98 @@ describe("a model that is asked to be loaded", () => {
       expect(loaded(api.to(WARM_UP))).toEqual([
         `POST ${STANDARD}`,
         "POST /api/models/local/warm-up",
+      ]);
+    });
+  });
+
+  it("isn't asked for when something is written at a usage limit that nothing free answers at", async () => {
+    const clock = clockAt();
+    const api = atALimit();
+    const { ask, open } = await newPage();
+    const user = open();
+    await ask(user, "Why is the sky blue?");
+    await screen.findByText(REACHED);
+    await settled();
+
+    // The minute is over: whatever asked now would be sent.
+    clock.advance(61 * SECOND);
+    await user.type(screen.getByLabelText("Message"), "And why is it red?");
+    await settled();
+
+    expect(loaded(api.to(WARM_UP))).toEqual([`POST ${STANDARD}`]);
+  });
+
+  it("isn't the one chosen in the picker at a usage limit, but where it costs nothing", async () => {
+    const clock = clockAt();
+    const api = atALimit();
+    const { ask, open } = await newPage();
+    const user = open();
+    await ask(user, "Why is the sky blue?");
+    await screen.findByText(REACHED);
+    clock.advance(61 * SECOND);
+
+    await choose(user, "Second model");
+    await settled();
+    expect(loaded(api.to(WARM_UP))).toEqual([`POST ${STANDARD}`]);
+
+    await choose(user, "Local");
+    await waitFor(() => {
+      expect(loaded(api.to(WARM_UP))).toEqual([`POST ${STANDARD}`, LOCAL]);
+    });
+
+    // Nor the one that answered before the limit, more than a minute after it was asked for.
+    await choose(user, "Qwen 3.5 4B");
+    await settled();
+    expect(loaded(api.to(WARM_UP))).toEqual([`POST ${STANDARD}`, LOCAL]);
+  });
+
+  it("is asked for again once a usage limit is over, with nothing written", async () => {
+    const clock = clockAt();
+    // The session starts over in a second.
+    const api = atALimit({ retry_after: 1 });
+    const { ask, open } = await newPage();
+    const user = open();
+    await ask(user, "Why is the sky blue?");
+    await screen.findByText(REACHED);
+    expect(loaded(api.to(WARM_UP))).toEqual([`POST ${STANDARD}`]);
+
+    clock.advance(61 * SECOND);
+
+    await waitFor(() => {
+      expect(screen.queryByText(REACHED)).not.toBeInTheDocument();
+    });
+    await waitFor(() => {
+      expect(loaded(api.to(WARM_UP))).toEqual([
+        `POST ${STANDARD}`,
+        `POST ${STANDARD}`,
+      ]);
+    });
+  });
+
+  it("is asked for once a usage limit is let go, since the account is on another plan", async () => {
+    timersByHand();
+    const api = atALimit();
+    const { ask, open } = await newPage();
+    const user = open();
+    await ask(user, "Why is the sky blue?");
+    await screen.findByText(REACHED);
+    // One that was never asked for, so that no minute of its own keeps it from being.
+    await choose(user, "Second model");
+    await settled();
+    expect(loaded(api.to(WARM_UP))).toEqual([`POST ${STANDARD}`]);
+
+    api.on(USAGE, () =>
+      json(200, usage(undefined, { plan: { id: "dev", title: "Developer" } })),
+    );
+    await timersPass(MINUTE); // the usage is read that often at a limit
+
+    await waitFor(() => {
+      expect(screen.queryByText(REACHED)).not.toBeInTheDocument();
+    });
+    await waitFor(() => {
+      expect(loaded(api.to(WARM_UP))).toEqual([
+        `POST ${STANDARD}`,
+        "POST /api/models/second/warm-up",
       ]);
     });
   });
@@ -382,6 +508,22 @@ it("waits a minute counted from the last time it asked, whatever came of it", as
     expect(api.to(WARM_UP)).toHaveLength(2);
   });
   expect(refusedThen).toBe(1);
+});
+
+it("asks nothing where a usage limit keeps a question to the model from being sent, which starts no minute", async () => {
+  clockAt();
+  const api = fakeApi();
+  const { warmUp } = await import("@/lib/chat/warm-up");
+
+  warmUp("a-session/0", model(), true);
+  await settled();
+  expect(api.to(WARM_UP)).toHaveLength(0);
+
+  // At the same moment by the clock.
+  warmUp("a-session/0", model(), false);
+  await waitFor(() => {
+    expect(loaded(api.to(WARM_UP))).toEqual([`POST ${STANDARD}`]);
+  });
 });
 
 it("asks again at once when the clock was set back, and doesn't wait for it to catch up", async () => {

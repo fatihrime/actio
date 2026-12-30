@@ -1,6 +1,6 @@
 // The usage limits, through the whole stack: the server counts what answers cost, the
-// page shows the counts, a limit that is reached is said with when it resets, and a
-// model that costs nothing carries on.
+// page shows the counts, a limit that is reached is said with when it resets, no model is
+// asked to be loaded ahead meanwhile but one that costs nothing, and that one carries on.
 //
 // On this stack a credit is one word of the fake model's, read or written, and an
 // account may use 500 in a session (deploy/e2e/config/plans.toml). So a test that
@@ -8,8 +8,11 @@
 // out of reach, as every other test needs it to be.
 import { randomUUID } from "node:crypto";
 
+import type { Page } from "@playwright/test";
+
 import { expect, test } from "./chat";
 import type { Chat } from "./chat";
+import { pickerOf } from "./models";
 
 const PASSWORD = "correct horse battery";
 
@@ -17,6 +20,21 @@ const PASSWORD = "correct horse battery";
  * "Echo:", so a turn costs about twice the question, and what was said before it. */
 function words(count: number): string {
   return Array.from({ length: count }, () => "word").join(" ");
+}
+
+/** Where the page asks for the model that costs nothing to be loaded ahead. */
+const LOAD_LOCAL = "/api/models/local/warm-up";
+
+/** The models the page asks to have loaded ahead from now on, by where it asks, in order. */
+function loadsAsked(page: Page): string[] {
+  const asked: string[] = [];
+  page.on("request", (request) => {
+    const { pathname } = new URL(request.url());
+    if (pathname.endsWith("/warm-up")) {
+      asked.push(pathname);
+    }
+  });
+  return asked;
 }
 
 /** The share of a limit that is used, in percent, as its meter says. */
@@ -91,6 +109,27 @@ test("a limit that is reached is said, with when it resets, and a model that cos
   await expect(chat.box).toHaveValue(words(30));
   await expect(chat.send).toBeDisabled();
   expect(await used(chat, "Session")).toBe(before);
+
+  // No model is asked to be loaded ahead while the limit keeps a question to it from being
+  // sent (ADR 0026): of three chosen in the picker, the one that costs nothing alone is.
+  // It is chosen last, so that a request for one of the others would be here by then.
+  // Neither of the two others was asked for in this session before, so the minute
+  // between two asks for one model holds nothing back here: the limit alone does.
+  const loads = loadsAsked(page);
+  const picker = pickerOf(page);
+  const answered = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === LOAD_LOCAL,
+  );
+  for (const name of ["Signed", "Namer", "Local"]) {
+    await picker.button.click();
+    await picker.row(name).click();
+    await expect(picker.button).toHaveAccessibleName(`Model: ${name}`);
+  }
+  expect((await answered).status()).toBe(204);
+  expect(loads).toEqual([LOAD_LOCAL]);
+  await picker.button.click();
+  await picker.row("Fake model").click();
+  await expect(chat.send).toBeDisabled();
 
   // The model that costs nothing takes the question that was refused.
   await page.getByRole("button", { name: "Use Local (free)" }).click();

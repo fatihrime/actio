@@ -8,6 +8,10 @@
 // server. A question asked meanwhile waits for it there, as it would have waited for
 // its own.
 //
+// Not while a usage limit keeps a question to that model from being sent: the server
+// would hold the model in its memory for a question nobody can ask. The page asks once
+// that is over.
+//
 // Asked often, it is asked at most once a minute for one session and model. The time
 // is kept here, in the module, and not in a component: React's StrictMode runs an
 // effect twice, and a component that appears again would ask again.
@@ -22,9 +26,11 @@ export const WARM_UP_EVERY_MS = 60_000;
 /** When each session and model was last asked for, by the clock: keyed by both. */
 const asked = new Map<string, number>();
 
-/** Ask for `model` to be loaded, unless it isn't ready, or it was asked for in this
- * session within the last `WARM_UP_EVERY_MS`. `holder` is what the session's data is
- * held under (`Session.holder`): a new session asks anew.
+/** Ask for `model` to be loaded, unless it isn't ready, a usage limit keeps a question to
+ * it from being sent (`atLimit`: `limitBlocks` in `lib/usage.ts`), or it was asked for in
+ * this session within the last `WARM_UP_EVERY_MS`. `holder` is what the session's data is
+ * held under (`Session.holder`): a new session asks anew. What isn't asked for at a limit
+ * starts no minute: once the limit is over, the model can be asked for at once.
  *
  * It says nothing of how that went. A refusal, or a request that fails, changes
  * nothing on the page: nobody asked for this, and the question will be asked anyway.
@@ -33,8 +39,9 @@ const asked = new Map<string, number>();
 export function warmUp(
   holder: string | null,
   model: Pick<Model, "id" | "status"> | null,
+  atLimit: boolean,
 ): void {
-  if (holder === null || model?.status !== "ready") {
+  if (holder === null || model?.status !== "ready" || atLimit) {
     return;
   }
   const key = JSON.stringify([holder, model.id]);

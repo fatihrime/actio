@@ -75,6 +75,7 @@ import type { Documents } from "@/lib/documents";
 import { newId } from "@/lib/ids";
 import { keyboardLost } from "@/lib/keyboard";
 import { useStoredSwitch } from "@/lib/stored-switch";
+import { limitBlocks } from "@/lib/usage";
 import type { UsageLimits } from "@/lib/usage";
 
 import { Composer } from "./composer";
@@ -936,8 +937,8 @@ export function Chat({
 
   const limitRefused = usage.refused;
   /** Say what a request for an answer failed with. A refusal at a usage limit is not this
-   * question's problem alone: it holds for every question until the limit starts over, and
-   * is told to `usage`. Anything else is this question's own, with its wait where it says
+   * question's problem alone: it holds for every question for as long as `usage` holds it,
+   * and is told to `usage`. Anything else is this question's own, with its wait where it says
    * one (`waitOf`), which takes the place of an older one. A wait that is over by now, since
    * the read that this was said with took longer than it, is said no more, as once its
    * notice has gone by itself: the question is in the box, and can be sent. */
@@ -1856,11 +1857,12 @@ export function Chat({
    * once the list of conversations is on the page, and a question can be written before
    * that. Asked for only when the answer is on the page, the answer's words would wait for
    * it there (ADR 0016, revisions of 2026-11-22). And its model is loaded at its server,
-   * unless it was asked for within the last minute: a question written in less than about
-   * four minutes finds it loaded (ADR 0026). */
+   * unless it was asked for within the last minute, or a usage limit keeps the question
+   * from being sent: a question written in less than about four minutes finds it loaded
+   * (ADR 0026). */
   function aboutToAsk() {
     fetchRenderer();
-    warmUp(holder, model);
+    warmUp(holder, model, limitBlocks(usage.reached, model?.id ?? null));
   }
 
   /** Write `text` into the box, and put the keyboard after its last character, with the

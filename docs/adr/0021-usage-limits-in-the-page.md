@@ -399,3 +399,58 @@ The scene of too many answers at once has no figure of before: its sampler took 
 **Tests:** `components/chat/refusal-said.test.tsx`, which looks at each commit of the page while the fake API's read is held: every kind of refusal, of a question, of "Try again", of an edit, and of a question that Stop was pressed for; the wait counted from the arrival; the read that shows nothing, the reader who went on, the conversation that left; and what is said at once. `lib/chat/outcomes.test.ts`, the two waits told apart, and every other refusal told as neither. `components/chat/refused-for-now.test.tsx`, the words, the timer, the end and the keyboard of too many messages. `lib/chat/drafts.test.ts` and `components/chat/draft.test.tsx`, the wait kept, and not believed, or not said, where it mustn't be. `e2e/refused.spec.ts`: the frames, with the read held back 300 ms; a wait of four seconds that counts down and goes; and a countdown after a reload. `e2e/versions.spec.ts`, where an edited question stands after its edit is refused.
 
 **How to reverse it:** in `components/chat/chat.tsx`, `unsaid` with `sayRefusal` and `dropRefusal`, `wentWrong` saying each failure at once again; `TooManyMessages`, and `waitOf` giving nothing for a refusal without a model; `wait` in `Draft` with what `lib/chat/drafts.ts` believes of it. The three rules in `conventions/web/answers.md` and `conversation.md`, and the tests above. Nothing at the server changes.
+
+### 2026-12-30: a limit that was told is let go when the plan changed, and the usage is read every minute while one is held
+
+"It holds that for the session until the wait is over", in the decision, has a second end: a read of the usage that names another plan than the limit was reached under, or another limit of the window it was reached in. And "the counts are read when a session begins, after every turn however it ended, when the window is returned to, and when a window starts over" has a fifth moment: every minute, while a limit is held and the page is in view. The API is unchanged.
+
+**Why now, and not at the start.** The first decision learned a limit from a refusal alone, and held it until its wait was over. That was all there was: every account had the one plan the file names for accounts, so nothing but the window's end could lift a limit. Since [ADR 0020](0020-usage-limits-on-turns.md)'s revision of 2026-11-28 an account can be put on a plan of its own, which holds from its next request, and that revision named what it left: the page of a reader who was told of a limit held it all the same, for up to five hours of a session's window or the rest of a week's, though the server would have taken the question.
+
+**What lets a held limit go:**
+
+1. **Room in the counts:** less used than the limit allows.
+    - Con: the page would work out whether a question fits, which this record decided against: it depends on the question's length, and on rules only the server has. A refused question's window mostly has room, only not enough of it, so the notice would go at the next read, and the question be refused again.
+2. **Another plan, or another limit of that window, than the last read before the refusal named.**
+    - Con: that read may be older than a change of plan that the refusal was already made under. An account put back on a smaller plan is refused under that one while the page's last read still names the larger: the notice would go the moment the next read came, and the next question be refused again.
+3. **Another plan, or another limit of that window, than the first read begun after the refusal was told named.** Chosen. It is the server's word that what the refusal was said under no longer holds. Whether the next question fits, the server says when it is asked.
+    - Con: one more read at a refusal, and a change of plan between the refusal and that read is missed (below).
+
+**When the usage is read for it:**
+
+1. **Every minute, on every page that is open.**
+    - Con: 1,440 requests a day from each tab, for a change that whoever runs the installation makes by hand. Where no limit is held, all that is out of date meanwhile is the plan's name in the meter, and with it the link to the inbox. At a limit, the read changes what the person can do.
+2. **Every minute while a limit is held, by SWR's own polling** (`refreshInterval`).
+    - Con: it asks nothing while the last read failed, and a failed read isn't tried again here, on purpose. So one read that failed at a limit would end the minute's reads until the window is returned to.
+3. **Every minute while a limit is held, by a timer of the hook's own.** Chosen: `mutate()` reads whatever the last read came to.
+
+**Decision: a usage limit that is held is let go when a read of the usage names another plan, or another limit of the window it was reached in, than the first read begun after its refusal was told; and while one is held, the usage is read every minute, the page in view.**
+
+**How** (`lib/usage.ts`):
+
+- **what the limit was reached under** (`under`, beside `reached` in what the session was told): the plan's `id`, and the `limit` of the window the refusal named, or nothing where the plan has no such window. `refused` has the usage read as it tells the limit, and the first read that is answered after that says it. A read that began before, and is answered after, is never taken for it: SWR leaves out the answer of a read that a later `mutate()` overtook. A first read that fails leaves it to the next one that is answered;
+- **a later read that says otherwise lets the limit go** (`toldAfter`), as the window's start does: the notice goes, Send is there again, a model that stood in answers no longer, and the question in the box stays where it is, sent by nobody. Nothing new is said: the meter names the plan;
+- **whichever way the plan changed,** to a smaller one too: the page can't rank plans, and a question that is refused again costs nothing and holds the limit again, by what the first read after that refusal says;
+- **never by anything else a read says:** less used, another moment at which the window starts over, another limit of the other window, the plan under another title. A read that fails changes nothing that is held;
+- **the minute** (`READ_AT_A_LIMIT_MS`) is counted from the telling, and from each look to the next. While the document is hidden nothing is read, and the return to the window reads at once, as before. A read that failed is made again at the next minute. The reads end with the limit, over or let go.
+
+**What it costs:** at a usage limit's refusal the usage is read twice, once as the turn ended and once as the limit is told, where it was read once; and 60 reads an hour from a page in view that holds a limit, of a route that answered in 5.1 ms, the median of 20, when this record was written ([Measured](#measured)).
+
+**Measured,** before it was built, on the end-to-end stack, in Chromium, with an account at its session's limit and the page in view and left alone: in 63 s the usage was read 0 times; and 75 s after the account was put on a plan with room, by the application's own command, the notice still stood, Send was blocked, the meter said "Free plan", and the usage had been read 0 times since.
+
+**Measured,** after, on the end-to-end stack built from this tree, in Chromium, Firefox and WebKit, the same in each, one account in each at its session's limit and the page in view:
+
+- **the minute's read:** in 63 s at the limit the usage was read once by itself;
+- **the plan changed:** the account was put on a plan with room about 4 s after that read. The notice went and Send was there 56.3 to 56.4 s later, at the next minute's read, the one read of the usage in that time, and the meter said "Guest plan". The refused question was still in the box, with what had been written after it meanwhile, and was answered once Enter was pressed;
+- **put back on the smaller plan,** the page, which held no limit then, went on saying "Guest plan" (below). Its next question was refused: the notice stood at every one of 54 to 58 looks in the 6 s after it, Send was blocked, and the meter said "Free plan", the usage read twice since, as the turn ended and as the limit was told. 65 s on, the minute's read made, the limit was still held.
+
+**Known, and left:**
+
+- **a change of plan between a refusal and the read after it,** some milliseconds, is taken for the plan the limit was reached under: that page holds the limit until its wait is over, the plan changes again, or it is loaded again. Where that read fails, the same goes for the time until the next one that is answered, up to a minute or the window's next return;
+- **a page that holds no limit hears of another plan as before,** at the next answer, a return to the window or a reload: until then the meter names the old one;
+- **credits granted within the same plan and limit,** which nothing does yet, wouldn't lift a limit that a page holds: that is room in the counts.
+
+**Tests:** `components/usage/usage.test.tsx`, through the whole app: each thing that lets a limit go, with the question still in the box, sent by nobody and asked at Enter with no model named; each that doesn't; the plan named before the refusal and another after it; a read that began before the limit was told and was answered after it; the model that stood in, gone with the limit; a second refusal, held by what the read after it says, also where the limit is told again while it is still held, as when the model that stood in costs something by now; a read that fails; and the minute: its length, none where no limit is held or while the window is hidden, none once the limit is over or let go, and again after a read that failed.
+
+22 mistakes were planted in a scratch copy of the tree, one at a time, 15 in what the page holds of a limit and 7 in the load ahead ([ADR 0026](0026-models-loaded-ahead-of-the-first-question.md), revision of the same day), and each failed a test in the end: 20 at once; one, the limit held under what the read before the refusal named, had been planted in a form that couldn't act, and failed two tests once it could; and one, a limit told again while it is held keeping what the first was reached under, failed nothing, and has had its test since. A stack built with one of them, the page asking for a model that comes to answer at a limit, failed the end-to-end test, which named the two models asked for.
+
+**How to reverse it:** in `lib/usage.ts`, `under` with `toldAfter` and the `onSuccess` that calls it, the read in `refused`, and the effect with `READ_AT_A_LIMIT_MS`; the rule's sentences in `apps/web/AGENTS.md`, and the tests above. A limit is then held until its wait is over again.

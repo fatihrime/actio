@@ -45,7 +45,7 @@ import { useMedia, WIDE } from "@/lib/media";
 import { followChoicesMadeElsewhere } from "@/lib/scheme";
 import { useSession } from "@/lib/session";
 import { useStoredSwitch } from "@/lib/stored-switch";
-import { useUsage } from "@/lib/usage";
+import { limitBlocks, useUsage } from "@/lib/usage";
 import type { UsageLimits } from "@/lib/usage";
 
 import { Chat } from "./chat";
@@ -517,17 +517,21 @@ function Current({
   // model answers. Nothing on the page waits for it, or says so (ADR 0026). By its id
   // and its status, and not by the list's object for it: a read of the list brings a
   // new one whenever anything in the list changed, as the wait of a model at its
-  // provider's limit does at every read, and none of that is a reason to ask again.
+  // provider's limit does at every read, and none of that is a reason to ask again. Nor
+  // while a usage limit keeps a question to it from being sent, and again once none does:
+  // by whether one does, and not by the limit's own object.
   const answersId = answers?.id ?? null;
   const answersStatus = answers?.status ?? null;
+  const atLimit = limitBlocks(usage.reached, answersId);
   useEffect(() => {
     warmUp(
       holder,
       answersId === null || answersStatus === null
         ? null
         : { id: answersId, status: answersStatus },
+      atLimit,
     );
-  }, [holder, answersId, answersStatus]);
+  }, [holder, answersId, answersStatus, atLimit]);
   // Made here, whole, and placed by the conversation: what the picker does on its own
   // never draws the conversation again, and the conversation's renders, one for each
   // piece of an answer, leave the picker alone (`ModelPicker`). With one model on offer
