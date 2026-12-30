@@ -1,44 +1,26 @@
 // What each conversation's box held when it left the page: kept for one session, for a
 // bounded number of conversations, none for a box that held nothing, in one place at a
 // time, and for the tab, written when the page is left or hidden, with what the box on the
-// page holds then. What the page does with a draft is the component tests'
-// (components/chat/draft.test.tsx).
+// page holds then. And the files attached in it (ADR 0096): kept with it, by their names
+// alone in the tab, and which of their documents the page deletes, and when. What the page
+// does with a draft is the component tests' (components/chat/draft.test.tsx).
 //
 // Each test loads the module anew, as a page that was just opened, and a test of the
 // tab's copy loads it anew again, as the page loaded again in the same tab.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { fakeApi, nothing, uploaded } from "@/tests/fake-api";
+import type { FakeApi } from "@/tests/fake-api";
+import { thePageBeforeIsGone } from "@/tests/page";
+
+import type { Attached } from "./attached";
 import type * as Drafts from "./drafts";
 import type { Draft } from "./drafts";
-
-/** What the page before this one listens for still, each as the way to end it. In a browser
- * a page that is gone hears nothing more. Here its module would hear that the page after it
- * is left, and write or remove the tab's copy before that page's own module does: a test of
- * what that one does with the copy would pass whatever it did. */
-let heard: (() => void)[] = [];
-let hearing: { mockRestore: () => void }[] = [];
 
 /** The module, as a page that was just opened has it: the page before it is gone, and
  * listens for nothing. */
 async function aPage(): Promise<typeof Drafts> {
-  for (const end of heard) {
-    end();
-  }
-  heard = [];
-  for (const spy of hearing) {
-    spy.mockRestore();
-  }
-  hearing = [window, document].map((target: EventTarget) => {
-    const add = target.addEventListener.bind(target);
-    return vi
-      .spyOn(target, "addEventListener")
-      .mockImplementation((type, listener, options) => {
-        add(type, listener, options);
-        heard.push(() => {
-          target.removeEventListener(type, listener, options);
-        });
-      });
-  });
+  thePageBeforeIsGone();
   vi.resetModules();
   return import("./drafts");
 }
@@ -60,8 +42,9 @@ function inTheTab(): unknown {
   return text === null ? null : (JSON.parse(text) as unknown);
 }
 
-/** Put `drafts` into the tab, as a page of the account `account` writes them. */
-function writeInTheTab(account: string, drafts: [string, Draft][]): void {
+/** Put `drafts` into the tab, as a page of the account `account` writes them: each with the
+ * names of its files in their place. */
+function writeInTheTab(account: string, drafts: [string, unknown][]): void {
   window.sessionStorage.setItem(
     "actio.drafts",
     JSON.stringify({ account, drafts }),
@@ -75,7 +58,7 @@ const BEN = "ben/0";
 
 /** A draft that is words alone. */
 function words(text: string): Draft {
-  return { text, edit: null, off: null };
+  return { text, edit: null, off: null, files: [] };
 }
 
 /** An edit under way, with one of its question's files taken off. */
@@ -83,7 +66,70 @@ const EDITED: Draft = {
   text: "Which tyre fits the Tern 3?",
   edit: { question: "q1", held: "And the rims " },
   off: { question: "q1", documents: ["d1"] },
+  files: [],
 };
+
+/** The row of a file that the server keeps, as the document `id`, as it is kept with its
+ * draft. `changes` says how it differs. */
+function file(id: string, changes: Partial<Attached> = {}): Attached {
+  return {
+    key: `row of ${id}`,
+    name: `${id}.md`,
+    stage: {
+      is: "kept",
+      document: uploaded(id, `${id}.md`, { state: "ready" }),
+      looksBefore: 0,
+      unseen: true,
+    },
+    ...changes,
+  };
+}
+
+/** The row of a file called `name` as a page that was loaded again has it. */
+function byItsName(name: string): unknown {
+  return {
+    key: expect.any(String) as unknown,
+    name,
+    stage: { is: "refused", refusal: { why: "loaded-again" } },
+  };
+}
+
+/** A draft of words, with one file of each kind that a box can have as it leaves: of the
+ * four, the page may delete `own` alone. */
+function withFiles(own: string): Draft {
+  return {
+    ...words("How do I oil it?"),
+    files: [
+      file(own),
+      // Of a question that the server may have stored.
+      file(`${own}-sent`, { maybeSent: true }),
+      file(`${own}-gone`, { stage: { is: "gone" } }),
+      file(`${own}-left`, {
+        stage: { is: "refused", refusal: { why: "left" } },
+      }),
+    ],
+  };
+}
+
+const DELETE = "DELETE /api/documents/*";
+
+/** The documents that the page asked to delete so far, by their ids, each with whether its
+ * request was to outlive the page. Once whatever it was about to ask is asked. */
+async function deleted(api: FakeApi): Promise<[string, boolean][]> {
+  await new Promise((done) => {
+    setTimeout(done, 0);
+  });
+  return api
+    .to(DELETE)
+    .map(({ path, keepalive }) => [path.split("/").at(-1) ?? "", keepalive]);
+}
+
+/** The page comes back from the browser's back/forward cache, and is told so. */
+function comeBack(): void {
+  window.dispatchEvent(
+    new PageTransitionEvent("pageshow", { persisted: true }),
+  );
+}
 
 /** A conversation that the server has, and a new chat, under an id of the page's own. */
 const stored = (id: string) => ({ id, exists: true });
@@ -133,7 +179,7 @@ describe("a draft", () => {
     { holds: "blank space alone", draft: words(" \n\t ") },
     {
       holds: "nothing, of a question of whose files none was taken off",
-      draft: { text: "", edit: null, off: { question: "q1", documents: [] } },
+      draft: { ...words(""), off: { question: "q1", documents: [] } },
     },
   ])(
     "is none where the box holds $holds, and the one before is let go",
@@ -149,14 +195,21 @@ describe("a draft", () => {
   it.each<{ what: string; draft: Draft }>([
     {
       what: "an edit whose words were taken out",
-      draft: { text: "", edit: { question: "q1", held: "" }, off: null },
+      draft: { ...words(""), edit: { question: "q1", held: "" } },
     },
     {
       what: "a file taken off",
+      draft: { ...words(" "), off: { question: "q1", documents: ["d1"] } },
+    },
+    {
+      what: "a file that is attached",
+      draft: { ...words(""), files: [file("f1")] },
+    },
+    {
+      what: "a file that can't be sent",
       draft: {
-        text: " ",
-        edit: null,
-        off: { question: "q1", documents: ["d1"] },
+        ...words(""),
+        files: [file("f1", { stage: { is: "gone" } })],
       },
     },
   ])("is kept without a word for $what", ({ draft }) => {
@@ -520,6 +573,29 @@ describe("the tab's copy", () => {
     });
   });
 
+  it("is taken when the page comes back from the browser's cache to one that is, to the letter, a copy it wrote once and has removed since", () => {
+    leave(ADA, stored("c1"), words("Which tyre fits?"));
+    leaveThePage(true);
+    const once = window.sessionStorage.getItem("actio.drafts") ?? "";
+    expect(once).not.toBe("");
+    comeBack();
+    // Put into its box, the draft is kept no longer: the page that is left then has none,
+    // and removes its copy.
+    expect(drafts.takeDraft(ADA, stored("c1"))).toEqual(
+      words("Which tyre fits?"),
+    );
+    leaveThePage(true);
+    expect(window.sessionStorage.getItem("actio.drafts")).toBeNull();
+    // A newer page of the tab wrote those very words again.
+    window.sessionStorage.setItem("actio.drafts", once);
+
+    comeBack();
+
+    expect(drafts.draftLeft(ADA, stored("c1"))).toEqual(
+      words("Which tyre fits?"),
+    );
+  });
+
   it("of another account gives none when the page comes back from the browser's cache, and is left alone", () => {
     leave(ADA, stored("c1"), EDITED);
     leaveThePage(true);
@@ -612,11 +688,26 @@ describe("the tab's copy", () => {
     { what: "has a draft that is text", copy: holding("And the saddle?") },
     {
       what: "has a draft without a member",
-      copy: holding({ text: "And the saddle?", edit: null }),
+      copy: holding({ text: "And the saddle?", edit: null, files: [] }),
+    },
+    {
+      what: "has a draft without its files, as it was written before they were kept",
+      copy: holding({ text: "And the saddle?", edit: null, off: null }),
     },
     {
       what: "has a draft with a member too many",
-      copy: holding({ ...EDITED, files: [] }),
+      copy: holding({ ...EDITED, at: 0 }),
+    },
+    {
+      what: "has a draft's files as text",
+      copy: holding({ ...EDITED, files: "manual.md" }),
+    },
+    {
+      what: "names a file by something other than text",
+      copy: holding({
+        ...EDITED,
+        files: ["manual.md", { id: "f1", name: "notes.md" }],
+      }),
     },
     {
       what: "has words that aren't text",
@@ -748,5 +839,273 @@ describe("the tab's copy", () => {
     leaveThePage();
 
     expect(drafts.draftLeft(ADA, stored("c1"))).toEqual(EDITED);
+  });
+});
+
+describe("the files of a draft", () => {
+  it("are kept with it as they were, are in one place with it, and nothing is asked for them", async () => {
+    // No delete is set up: one made would fail the test.
+    const api = fakeApi();
+    const draft = withFiles("f1");
+    leave(ADA, stored("c1"), draft);
+
+    expect(drafts.draftLeft(ADA, stored("c1"))).toEqual(draft);
+    expect(drafts.takeDraft(ADA, stored("c1"))).toEqual(draft);
+
+    expect(drafts.draftLeft(ADA, stored("c1"))).toBeNull();
+    expect(await deleted(api)).toEqual([]);
+  });
+
+  it("are deleted, those the page may, when its conversation is deleted while it is away, and the others' stay", async () => {
+    const api = fakeApi().on(DELETE, () => nothing());
+    leave(ADA, stored("c1"), withFiles("f1"));
+    leave(ADA, stored("c2"), withFiles("f2"));
+
+    drafts.letDraftGo(ADA, "c1");
+
+    // By a request as any other: the page goes on.
+    expect(await deleted(api)).toEqual([["f1", false]]);
+    expect(drafts.draftLeft(ADA, stored("c2"))).toEqual(withFiles("f2"));
+  });
+
+  it("are deleted, those the page may, when its conversation leaves after its delete, once, and not when it is asked for or written before that", async () => {
+    const api = fakeApi().on(DELETE, () => nothing());
+    const leaves = drafts.boxOnPage(ADA, () => [stored("c1"), withFiles("f1")]);
+
+    drafts.letDraftGo(ADA, "c1");
+    expect(drafts.draftLeft(ADA, stored("c1"))).toBeNull();
+    thePageIs("hidden");
+    expect(await deleted(api)).toEqual([]);
+
+    leaves();
+
+    expect(await deleted(api)).toEqual([["f1", false]]);
+  });
+
+  it("are deleted, those the page may, when it is the one left longest ago and there is no place for it any longer, and never for a copy of the drafts, read or written, that has none", async () => {
+    const api = fakeApi().on(DELETE, () => nothing());
+    for (let left = 0; left < drafts.DRAFTS_KEPT; left++) {
+      leave(
+        ADA,
+        stored(`c${String(left)}`),
+        withFiles(`f${String(left).padStart(3, "0")}`),
+      );
+    }
+    // The hundred and first is in the box on the page.
+    const leaves = drafts.boxOnPage(ADA, () => [
+      fresh("n1"),
+      withFiles("f100"),
+    ]);
+
+    expect(drafts.draftLeft(ADA, fresh("n2"))).toEqual(withFiles("f100"));
+    expect(drafts.draftLeft(ADA, stored("c0"))).toBeNull();
+    thePageIs("hidden");
+    leaveThePage(true);
+
+    // The control: neither had a place for the first.
+    expect(JSON.stringify(inTheTab())).not.toContain("f000.md");
+    expect(await deleted(api)).toEqual([]);
+
+    leaves();
+
+    expect(await deleted(api)).toEqual([["f000", false]]);
+    expect(drafts.draftLeft(ADA, stored("c1"))).toEqual(withFiles("f001"));
+  });
+
+  it("are left alone when the session changes hands, and so are those that are kept late, or let go late, for the one before", async () => {
+    // No delete is set up: one made would fail the test.
+    const api = fakeApi();
+    leave(ADA, stored("c1"), withFiles("f1"));
+    const leaves = drafts.boxOnPage(ADA, () => [stored("c2"), withFiles("f2")]);
+
+    drafts.holdDraftsFor("ada/1");
+
+    // With the last session's box on the page still, and once it has left.
+    leaveThePage();
+    leaves();
+    drafts.letDraftGo(ADA, "c1");
+    expect(drafts.draftLeft("ada/1", stored("c1"))).toBeNull();
+    leaveThePage();
+    expect(await deleted(api)).toEqual([]);
+  });
+
+  it("are deleted, those the page may, when the page is left for good, with those of the box on it, each once, by requests that outlive it", async () => {
+    const api = fakeApi().on(DELETE, () => nothing());
+    leave(ADA, stored("c1"), withFiles("f1"));
+    leave(ADA, stored("c2"), withFiles("f2"));
+    drafts.boxOnPage(ADA, () => [fresh("n1"), withFiles("f3")]);
+
+    leaveThePage();
+
+    expect(await deleted(api)).toEqual([
+      ["f1", true],
+      ["f2", true],
+      ["f3", true],
+    ]);
+  });
+
+  it("are deleted then too where the tab's copy has no place for it any longer, and where its conversation was deleted and is on the page still", async () => {
+    const api = fakeApi().on(DELETE, () => nothing());
+    for (let left = 0; left < drafts.DRAFTS_KEPT; left++) {
+      leave(ADA, stored(`c${String(left)}`), {
+        ...words("How do I oil it?"),
+        files: [file(`f${String(left)}`)],
+      });
+    }
+    drafts.boxOnPage(ADA, () => [stored("c100"), withFiles("f100")]);
+    drafts.letDraftGo(ADA, "c100");
+
+    leaveThePage();
+
+    const asked = await deleted(api);
+    expect(asked).toHaveLength(101);
+    expect(asked).toContainEqual(["f0", true]);
+    expect(asked).toContainEqual(["f100", true]);
+  });
+
+  it.each([
+    {
+      how: "goes into the browser's cache",
+      goes: () => {
+        leaveThePage(true);
+      },
+    },
+    {
+      how: "is hidden",
+      goes: () => {
+        thePageIs("hidden");
+      },
+    },
+  ])("stay where the page $how", async ({ goes }) => {
+    // No delete is set up: one made would fail the test.
+    const api = fakeApi();
+    leave(ADA, stored("c1"), withFiles("f1"));
+    drafts.boxOnPage(ADA, () => [fresh("n1"), withFiles("f2")]);
+
+    goes();
+
+    expect(await deleted(api)).toEqual([]);
+    expect(drafts.draftLeft(ADA, stored("c1"))).toEqual(withFiles("f1"));
+  });
+
+  it("are in the tab's copy by their names alone, in their order, and are rows that say so once the page is loaded again, for which nothing is asked", async () => {
+    // Its delete is the first page's, as it is left.
+    const api = fakeApi().on(DELETE, () => nothing());
+    leave(ADA, stored("c1"), withFiles("0190-f1"));
+    drafts.boxOnPage(ADA, () => [
+      fresh("n1"),
+      {
+        ...words(""),
+        files: [
+          file("0190-f2", { name: "notes.md" }),
+          file("0190-f3", { name: "manual.md" }),
+        ],
+      },
+    ]);
+
+    leaveThePage();
+
+    const names = [
+      "0190-f1.md",
+      "0190-f1-sent.md",
+      "0190-f1-gone.md",
+      "0190-f1-left.md",
+    ];
+    expect(inTheTab()).toEqual({
+      account: "ada",
+      drafts: [
+        ["c1", { ...words("How do I oil it?"), files: names }],
+        ["new", { ...words(""), files: ["notes.md", "manual.md"] }],
+      ],
+    });
+    // No document's id, nor a row's key, by the very text.
+    const text = window.sessionStorage.getItem("actio.drafts") ?? "";
+    expect(text).not.toMatch(/0190-f[23]|row of/);
+    const asked = await deleted(api);
+
+    const again = await aPage();
+
+    const draft = again.draftLeft(ADA, stored("c1"));
+    expect(draft).toEqual({
+      ...words("How do I oil it?"),
+      files: names.map(byItsName),
+    });
+    // Each a row of its own.
+    expect(new Set(draft?.files.map(({ key }) => key)).size).toBe(4);
+    expect(again.takeDraft(ADA, fresh("n2"))?.files).toEqual(
+      ["notes.md", "manual.md"].map(byItsName),
+    );
+    // Left in its turn: the names again, and nothing to delete.
+    leaveThePage();
+    expect(inTheTab()).toEqual({
+      account: "ada",
+      drafts: [["c1", { ...words("How do I oil it?"), files: names }]],
+    });
+    expect(await deleted(api)).toEqual(asked);
+  });
+
+  it("stay with the draft when the page comes back from the browser's cache to the copy it wrote", async () => {
+    // No delete is set up: one made would fail the test.
+    const api = fakeApi();
+    leave(ADA, stored("c1"), withFiles("f1"));
+    drafts.boxOnPage(ADA, () => [fresh("n1"), withFiles("f2")]);
+    leaveThePage(true);
+
+    comeBack();
+
+    expect(drafts.draftLeft(ADA, stored("c1"))).toEqual(withFiles("f1"));
+    expect(await deleted(api)).toEqual([]);
+  });
+
+  it.each<{ what: string; writes: () => void; names: string[] | null }>([
+    {
+      what: "another copy, which a newer page of the tab wrote",
+      writes: () => {
+        writeInTheTab("ada", [
+          ["c1", { ...words("And the saddle?"), files: ["f1.md"] }],
+        ]);
+      },
+      names: ["f1.md"],
+    },
+    {
+      what: "none, which a newer page of the tab took away",
+      writes: () => {
+        window.sessionStorage.removeItem("actio.drafts");
+      },
+      names: null,
+    },
+  ])(
+    "are deleted, those the page may, but for those of the box on the page, when the page comes back from the browser's cache to $what",
+    async ({ writes, names }) => {
+      const api = fakeApi().on(DELETE, () => nothing());
+      leave(ADA, stored("c1"), withFiles("f1"));
+      drafts.boxOnPage(ADA, () => [fresh("n1"), withFiles("f2")]);
+      leaveThePage(true);
+      writes();
+
+      comeBack();
+
+      expect(await deleted(api)).toEqual([["f1", false]]);
+      expect(drafts.draftLeft(ADA, stored("c1"))?.files ?? null).toEqual(
+        names === null ? null : names.map(byItsName),
+      );
+      // The box has its own still.
+      expect(drafts.draftLeft(ADA, fresh("n1"))).toEqual(withFiles("f2"));
+    },
+  );
+
+  it("stay where the browser refused the write before the page went into its cache", async () => {
+    // No delete is set up: one made would fail the test.
+    const api = fakeApi();
+    leave(ADA, stored("c1"), withFiles("f1"));
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("Full", "QuotaExceededError");
+    });
+    leaveThePage(true);
+
+    comeBack();
+
+    expect(drafts.draftLeft(ADA, stored("c1"))).toEqual(withFiles("f1"));
+    expect(await deleted(api)).toEqual([]);
   });
 });

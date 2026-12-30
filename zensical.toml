@@ -129,6 +129,7 @@ nav = [
     { "0093. An answered question is edited in the box" = "adr/0093-an-answered-question-is-edited-in-the-box.md" },
     { "0094. The files a question brings again are rows of its box" = "adr/0094-the-files-a-question-brings-again-are-rows-of-its-box.md" },
     { "0095. A question not yet sent is kept with its conversation" = "adr/0095-a-question-not-yet-sent-is-kept-with-its-conversation.md" },
+    { "0096. The files of a question not yet sent are kept with it while the page lives" = "adr/0096-the-files-of-a-question-not-yet-sent-are-kept-with-it-while-the-page-lives.md" },
     { "Template" = "adr/0000-template.md" },
   ] },
 ]

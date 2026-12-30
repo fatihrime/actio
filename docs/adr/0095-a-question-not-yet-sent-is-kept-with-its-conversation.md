@@ -119,3 +119,14 @@ On 2026-12-29, on the development machine (an M1 Pro), in Playwright's Chromium,
 - **A long conversation opened at its reader's place, with and without a draft:** 600 messages, left some screens above its end, a short conversation opened, and the long one opened again from the list, twice each way an engine, with the load at 5.7 to 7.1. With a draft of eight lines the box was 204 px high where the empty one is 36. In all twelve tries the same message stood at the window's top, at the same place to the pixel, and the box was as high as when it was left, from its first frame. From the press to two frames after the conversation was shown: 115 to 223 ms with the draft, 117 to 222 ms without; no frame longer than 34 ms either way, 17 in Chromium, and no long task.
 - **Mistakes planted in a scratch copy of the tree, each run against the module's tests and the page's:** 47, of which 47 failed a test. In a first run 43 of 44 did. The one that failed nothing was the copy left in the tab after a write that the browser refused: in the module's tests the pages of the tests before were listening still, and one of them removed the copy before the page under test could leave it. Each page of that file's tests now ends the listening of the one before it, as a browser does, and the mistake fails its test.
 - **Not measured:** a real back/forward cache; a page really hidden, behind another tab or by a phone's browser; a tab the browser duplicates, for which a tab opened by script stands here; a screen reader, at an edit that comes back with its files' rows; a phone.
+
+## Revisions
+
+### 2026-12-29: the files of the box's own are kept with the draft
+
+The first item under "What it leaves", that the files of the box's own go when their conversation leaves the page, is ended. Since [ADR 0096](0096-the-files-of-a-question-not-yet-sent-are-kept-with-it-while-the-page-lives.md) a draft holds them as a fourth thing beside the words, the edit and what was taken off, for as long as the page lives, and a box that holds a file leaves a draft whatever else it holds.
+
+- **The tab's copy** has a fourth member for each draft too, `files`, the names of its files and nothing else of them, and is believed only with it: a copy as this record's build wrote it is as if there were none. After a reload each name is a row that says that the file is no longer attached.
+- **A page that comes back from the browser's back/forward cache** reads the copy again only where that is another one than it wrote itself: to the letter the same, its drafts stay as it has them, with their files.
+- **"Nothing is asked of the server"** for a draft holds but for one reading of the account's documents, where files of its came back.
+- **A draft that is let go** takes its files with it, which the page deletes, but where the session changes hands.

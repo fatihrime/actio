@@ -16,60 +16,10 @@
 // names those that weren't taken off again (ADR 0094): the server keeps the others with
 // the earlier question. The other cases of those are components/chat/attached.test.tsx's,
 // components/chat/passages.test.tsx's and components/chat/markdown.test.tsx's.
-// Each test is a guest of its own, whom the stack lets keep 3 documents.
-import type { Locator } from "@playwright/test";
-
+// Each test is a guest of its own, whom the stack lets keep 3 documents. That a file is in
+// the box again when its conversation is, and goes with the page, is e2e/draft.spec.ts's.
 import { expect, test } from "./chat";
-import type { Chat } from "./chat";
-
-/** How long a short file takes to be read and embedded, at the most: a second or two,
- * once the stack's worker takes its job, as e2e/documents.spec.ts waits for it, inside
- * the 30 seconds Playwright gives a whole test. */
-const READ_WITHIN = { timeout: 20_000 };
-
-/** A file of two sections, a passage each, under a heading each: a question about the
- * chain shares its words with the second, whose sentence it doesn't hold. */
-const CARE = Buffer.from(
-  "# Saddle\n\nThe saddle clamp of the Tern takes five newton metres.\n\n" +
-    "# Chain\n\nOil the chain of the Tern every month with a dry lubricant.\n",
-);
-
-/** Press "Attach files", and choose a file of `name` holding `content` in the chooser
- * it opens. */
-async function attach(
-  chat: Chat,
-  name: string,
-  content: Buffer,
-  mimeType = "text/markdown",
-): Promise<void> {
-  const chooser = chat.page.waitForEvent("filechooser");
-  await chat.page.getByRole("button", { name: "Attach files" }).click();
-  await (await chooser).setFiles({ name, mimeType, buffer: content });
-}
-
-/** The row of the file called `name`, among those attached to the question in the box. */
-function row(chat: Chat, name: string): Locator {
-  return chat.page
-    .getByRole("list", { name: "Files attached" })
-    .getByRole("listitem")
-    .filter({ hasText: name });
-}
-
-/** The files under the questions on the page, each by its name. */
-function brought(chat: Chat): Locator {
-  return chat.page
-    .getByRole("list", { name: "Files with this question" })
-    .getByRole("listitem");
-}
-
-/** How many documents this page's guest has, as the API lists them, with the page's own
- * session. */
-async function kept(chat: Chat): Promise<number> {
-  const listed = (await (
-    await chat.page.request.get("/api/documents")
-  ).json()) as { documents: unknown[] };
-  return listed.documents.length;
-}
+import { attach, brought, CARE, kept, READ_WITHIN, row } from "./files";
 
 test("a file attached in the page is read, sent with the question, and its answer is written from it, the file under the question and the passages under the answer, each of which opens to its text, also after a reload, until the file is deleted", async ({
   chat,

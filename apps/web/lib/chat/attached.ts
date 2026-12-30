@@ -7,12 +7,18 @@
 // to say: while a file is being read, the page reads the account's documents again
 // every second (`Documents.look`), and a row follows what the list says of its id. The
 // question waits until every file is ready, and is sent naming them. A file that has an
-// id and won't be sent is deleted by the page: taken off, left with its conversation, or
-// with the page. The files of a question that was sent are the server's from then on,
-// until the page reads that the server hasn't got the question, and hands them back.
-// Handed back from a question the server was not heard to refuse, they are shown and can
-// be sent again, and the page deletes none of them: the server may store that question
-// yet (`maybeSent`).
+// id and won't be sent is deleted by the page (`letFilesGo`): taken off, or, with what else
+// its box held, once that is let go or the page is left (./drafts.ts). The files of a
+// question that was sent are the server's from then on, until the page reads that the
+// server hasn't got the question, and hands them back. Handed back from a question the
+// server was not heard to refuse, they are shown and can be sent again, and the page
+// deletes none of them: the server may store that question yet (`maybeSent`).
+//
+// When its conversation leaves the page, a question's files are kept with the rest of what
+// its box held (`asLeft`), and are its rows again when the conversation is next there (ADR
+// 0096). A file not uploaded by then is given up, and its row says so. The tab's copy of
+// them holds their names alone, and a page loaded again says of each that it is no longer
+// attached (`byName`).
 //
 // Before them in the box's list stand the documents of the earlier question, the one whose
 // place the box's question would take, which the new question names again (ADR 0094). They
@@ -54,7 +60,12 @@ export type Refusal =
   /** Its upload got no answer. */
   | { why: "no-answer" }
   /** Refused at its upload any other way, in the API's words. */
-  | { why: "said"; words: string };
+  | { why: "said"; words: string }
+  /** Not uploaded yet when its conversation left the page: its upload was given up, or
+   * never begun. */
+  | { why: "left" }
+  /** Attached before the page was loaded again, which has its name alone. */
+  | { why: "loaded-again" };
 
 /** Where a file is. */
 export type Stage =
@@ -63,8 +74,15 @@ export type Stage =
   /** Being uploaded: `stop` gives the upload up. */
   | { is: "uploading"; stop: AbortController }
   /** Kept by the server, as it last said: its id, and where its reading is. A look
-   * that began after `looksBefore` looks had begun says what is so of it since. */
-  | { is: "kept"; document: UploadedDocument; looksBefore: number }
+   * that began after `looksBefore` looks had begun says what is so of it since. `unseen`
+   * is there for one that came back with its conversation, until a look has said that: it
+   * was kept a while ago, and the documents are read for it at once. */
+  | {
+      is: "kept";
+      document: UploadedDocument;
+      looksBefore: number;
+      unseen?: true;
+    }
   /** The server no longer has it. */
   | { is: "gone" }
   | { is: "refused"; refusal: Refusal };
@@ -127,12 +145,18 @@ export function conditionOf({ stage }: Row): Condition {
   }
 }
 
-/** Whether the server is reading the file now: what the looks are for. */
+/** Whether the server is reading the file now: what the looks every second are for. */
 export function isRead({ stage }: Attached): boolean {
   return (
     stage.is === "kept" &&
     (stage.document.state === "waiting" || stage.document.state === "embedding")
   );
+}
+
+/** Whether the file came back with its conversation, and no look has said since what is so
+ * of it: what the one look at once is for, whatever its state was. */
+function isUnseen({ stage }: Attached): boolean {
+  return stage.is === "kept" && stage.unseen === true;
 }
 
 /** Why a document's reading failed, in the page's words, by the API's `failed_for`. */
@@ -197,13 +221,17 @@ function refusalInWords(refusal: Refusal): string {
     case "too-large":
       return `Too large: a file may be ${MEGABYTES.format(refusal.bytesAtMost / 1_000_000)} MB at the most.`;
     case "plan":
-      return `Not uploaded: your plan keeps ${String(refusal.atMost)} ${refusal.atMost === 1 ? "file" : "files"} at once. Take a file off this question, or delete a conversation whose questions brought files.`;
+      return `Not uploaded: your plan keeps ${String(refusal.atMost)} ${refusal.atMost === 1 ? "file" : "files"} at once. Take a file off a question you haven’t sent, or delete a conversation whose questions brought files.`;
     case "too-many":
       return `Not uploaded: a question brings ${String(ATTACHED_AT_MOST)} files at the most.`;
     case "no-answer":
       return "Not uploaded: the server didn’t answer. Check your connection, and attach it again.";
     case "said":
       return refusal.words;
+    case "left":
+      return "Not uploaded: you left before it was. Attach it again.";
+    case "loaded-again":
+      return "No longer attached: files aren’t kept when the page is loaded again. Attach it again.";
   }
 }
 
@@ -249,6 +277,55 @@ export function returned(
       ? { ...back, stage: { is: "gone" } }
       : back;
   });
+}
+
+/** `rows` as they are kept once their conversation leaves the page (./drafts.ts), in their
+ * order: a file that wasn't uploaded by then as one that never was, since its upload is
+ * given up, and so nothing of a `File` or of a request; and one the server keeps as the box
+ * that has it next begins with it, which no look of that box has said anything of. */
+export function asLeft(rows: readonly Attached[]): readonly Attached[] {
+  return rows.map((row): Attached => {
+    const { stage } = row;
+    switch (stage.is) {
+      case "queued":
+      case "uploading":
+        return { ...row, stage: { is: "refused", refusal: { why: "left" } } };
+      case "kept":
+        return {
+          ...row,
+          stage: {
+            is: "kept",
+            document: stage.document,
+            looksBefore: 0,
+            unseen: true,
+          },
+        };
+      case "gone":
+      case "refused":
+        return row;
+    }
+  });
+}
+
+/** The names of the rows' files, in the rows' order: all that the tab's copy holds of
+ * them. Never a document's id: a tab made from this one begins with a copy of what this one
+ * stored, so either could send the document's question, and the other delete the document,
+ * which takes it from that question too (ADR 0096). */
+export function namesOf(rows: readonly Attached[]): string[] {
+  return rows.map(({ name }) => name);
+}
+
+/** The rows of the files `names`, in their order, as a page that was loaded again has them,
+ * each made with a key of `key`'s: none is attached any longer. */
+export function byName(
+  names: readonly string[],
+  key: () => string,
+): readonly Attached[] {
+  return names.map((name) => ({
+    key: key(),
+    name,
+    stage: { is: "refused", refusal: { why: "loaded-again" } },
+  }));
 }
 
 /** The ids of the rows' documents, in the rows' order. */
@@ -427,9 +504,9 @@ export function withChosen(
 
 /** `rows` as the list of documents `list` says them, which look `look` read, counted
  * from 1: each kept file that look began after, with its document's state and why it
- * failed as the list says them, and gone where the list no longer has it. A file kept
- * after the look began may not be in it yet, and is left as it is. The same array when
- * nothing changed. */
+ * failed as the list says them, no longer `unseen`, and gone where the list no longer has
+ * it. A file kept after the look began may not be in it yet, and is left as it is. The same
+ * array when nothing changed. */
 export function followed(
   rows: readonly Attached[],
   list: DocumentList,
@@ -448,11 +525,15 @@ export function followed(
     }
     if (
       now.state === stage.document.state &&
-      now.failed_for === stage.document.failed_for
+      now.failed_for === stage.document.failed_for &&
+      !isUnseen(row)
     ) {
       return row;
     }
-    return { ...row, stage: { ...stage, document: now } };
+    return {
+      ...row,
+      stage: { is: "kept", document: now, looksBefore: stage.looksBefore },
+    };
   });
   return next.some((row, at) => row !== rows[at]) ? next : rows;
 }
@@ -511,6 +592,19 @@ function letGo(id: string, outlives = false): void {
   deleteDocument(id, { outlives }).catch(() => undefined);
 }
 
+/** Delete the documents of `rows` that the page may (`deletable`), since none of them will be
+ * sent: waited for by nothing. `outlives` asks by requests that go on after the page is gone,
+ * for a page that is being left. A file is a row of one box, or of one draft, and of no other:
+ * so whoever asks for all of them asks for each once. */
+export function letFilesGo(rows: readonly Row[], outlives = false): void {
+  for (const row of rows) {
+    const id = deletable(row);
+    if (id !== null) {
+      letGo(id, outlives);
+    }
+  }
+}
+
 const NONE: readonly Attached[] = [];
 
 /** What the box shows of the files of its question, and what can be done with them. */
@@ -562,26 +656,35 @@ export interface Attaching {
     gone: string | null,
     refused: boolean,
   ) => void;
+  /** The rows as they are kept if the conversation leaves the page now (`asLeft`). Asked
+   * of what the box holds, and not of a render. */
+  leaving: () => readonly Attached[];
+  /** Have `kept`, the rows that were kept as the conversation last left the page, in the
+   * place of those there. A screen reader is told nothing of it. */
+  bringBack: (kept: readonly Attached[]) => void;
 }
 
 /** The files attached to the question in the box, for as long as its conversation is
- * on the page. `read` is the account's documents as last read, and `look` reads them
- * again (`useDocuments`). `onSessionEnd` is told of an upload, or a look, refused
- * because the session has ended, as any other request's 401 is told. */
+ * on the page. `kept` is the rows that it begins with, those that were kept as the
+ * conversation last left the page, if any were. `read` is the account's documents as last
+ * read, and `look` reads them again (`useDocuments`). `onSessionEnd` is told of an upload,
+ * or a look, refused because the session has ended, as any other request's 401 is told. */
 export function useAttached({
+  kept = NONE,
   read,
   look,
   onSessionEnd,
 }: {
+  kept?: readonly Attached[];
   read: DocumentList | null;
   look: () => Promise<DocumentList>;
   onSessionEnd: (refusal: ApiProblem) => void;
 }): Attaching {
-  const [rows, setRows] = useState(NONE);
+  const [rows, setRows] = useState(kept);
   const [told, setTold] = useState("");
   // The rows as they are now, for what goes on after a request: the state of the render
   // a request began in is older by its answer, and so are the props.
-  const held = useRef(NONE);
+  const held = useRef(kept);
   const given = useRef({ read, onSessionEnd });
   useLayoutEffect(() => {
     given.current = { read, onSessionEnd };
@@ -684,10 +787,7 @@ export function useAttached({
       if (row.stage.is === "uploading") {
         row.stage.stop.abort();
       }
-      const id = deletable(row);
-      if (id !== null) {
-        letGo(id);
-      }
+      letFilesGo([row]);
       upload();
     },
     [change, upload],
@@ -707,13 +807,8 @@ export function useAttached({
       const back = returned(taken, gone, refused);
       if (left.current) {
         // The conversation left the page while the server was read: no row will show
-        // them, and they won't be sent from here.
-        for (const row of back) {
-          const id = deletable(row);
-          if (id !== null) {
-            letGo(id);
-          }
-        }
+        // them, they are in no draft of its, and they won't be sent from here.
+        letFilesGo(back);
         return;
       }
       change((rows) => [...back, ...rows], false);
@@ -721,17 +816,34 @@ export function useAttached({
     [change],
   );
 
+  const leaving = useCallback(() => asLeft(held.current), []);
+
+  const bringBack = useCallback(
+    (kept: readonly Attached[]) => {
+      // As a rule they are the rows that the conversation was first drawn with, and then
+      // nothing is drawn again. Compared as JSON: what is kept is plain values.
+      change(
+        (rows) => (JSON.stringify(rows) === JSON.stringify(kept) ? rows : kept),
+        false,
+      );
+    },
+    [change],
+  );
+
   // While a file is being read, the documents are read again every second, each look
   // once the one before has its answer. A look that changes nothing changes no state:
-  // nothing is drawn again for it.
-  const reading = rows.some(isRead);
+  // nothing is drawn again for it. And once at once for files that came back with their
+  // conversation, whatever each was then: its hour may be over, or it may have been
+  // deleted elsewhere. From a timer all the same, so that React's StrictMode, which undoes
+  // this in the very task that ran it and runs it again, has the documents read once.
+  const looking = rows.some((row) => isUnseen(row) || isRead(row));
   useEffect(() => {
-    if (!reading) {
+    if (!looking) {
       return;
     }
     let over = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const wait = () => {
+    const wait = (ms = LOOK_EVERY_MS) => {
       timer = setTimeout(() => {
         const number = ++looks.current;
         look().then(
@@ -755,49 +867,30 @@ export function useAttached({
             wait();
           },
         );
-      }, LOOK_EVERY_MS);
+      }, ms);
     };
-    wait();
+    wait(held.current.some(isUnseen) ? 0 : LOOK_EVERY_MS);
     return () => {
       over = true;
       clearTimeout(timer);
     };
-  }, [reading, look, change]);
+  }, [looking, look, change]);
 
-  // A file that has an id and won't be sent is deleted by the page: when its
-  // conversation leaves the page, its upload under way given up; and when the page is
-  // left for good, by a request that outlives it. A page that goes into the browser's
-  // back/forward cache (`persisted`) deletes nothing, and finds its files when it comes
-  // back. The files of a question that was sent are no longer here: they are the
-  // server's; and one that came back from a question the server may hold all the same
-  // is never deleted (`deletable`). React's StrictMode runs this twice when the
-  // conversation comes, before any file can be attached. So does Next's Fast Refresh at
-  // an edit of the code, under `make dev`, whatever is attached then: its files are
-  // deleted with their rows still shown.
-  useEffect(() => {
+  // When the conversation leaves the page, an upload under way is given up, and none is
+  // begun any more. Nothing is deleted here: its files are kept with what else its box held,
+  // and are deleted where that is let go, or where the page is left (./drafts.ts). In the
+  // commit in which it leaves, as they are kept, and not after it: an upload answered
+  // between the two would be a document that no row has. React's StrictMode, and Next's Fast
+  // Refresh at an edit of the code, undo this and run it again while the conversation
+  // stays: the uploads are given up then too, and the rows say so once they are brought
+  // back.
+  useLayoutEffect(() => {
     left.current = false;
-    const pageLeft = (event: PageTransitionEvent) => {
-      if (event.persisted) {
-        return;
-      }
-      for (const row of held.current) {
-        const id = deletable(row);
-        if (id !== null) {
-          letGo(id, true);
-        }
-      }
-    };
-    window.addEventListener("pagehide", pageLeft);
     return () => {
-      window.removeEventListener("pagehide", pageLeft);
       left.current = true;
-      for (const row of held.current) {
-        if (row.stage.is === "uploading") {
-          row.stage.stop.abort();
-        }
-        const id = deletable(row);
-        if (id !== null) {
-          letGo(id);
+      for (const { stage } of held.current) {
+        if (stage.is === "uploading") {
+          stage.stop.abort();
         }
       }
     };
@@ -811,5 +904,7 @@ export function useAttached({
     remove,
     take,
     giveBack,
+    leaving,
+    bringBack,
   };
 }

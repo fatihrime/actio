@@ -1,6 +1,7 @@
 // The files attached to a question, as plain values: what each row says, which keep the
-// question from being sent, what a choice and a look make of the rows, what a screen
-// reader is told, and whether the conversation has documents. And the documents of the
+// question from being sent, what a choice and a look make of the rows, what is kept of them
+// when their conversation leaves the page (ADR 0096), what a screen reader is told, and
+// whether the conversation has documents. And the documents of the
 // question whose place it takes (ADR 0094): the rows of the box's list with them, what was
 // taken off, and what the question then names. What the page does with them is
 // components/chat/attached.test.tsx's.
@@ -12,10 +13,12 @@ import { documentList, uploaded } from "@/tests/fake-api";
 
 import {
   announced,
+  asLeft,
   ATTACHED_AT_MOST,
   blockedBy,
   boxRows,
   brought,
+  byName,
   comingAlong,
   conditionOf,
   deletable,
@@ -23,6 +26,7 @@ import {
   hasDocuments,
   idsOf,
   LOOK_EVERY_MS,
+  namesOf,
   offAgain,
   refusalOf,
   returned,
@@ -161,10 +165,19 @@ describe("what a row says", () => {
 
   it("of a file the plan had no place for, by the plan's number", () => {
     expect(saidOf(refused("a", { why: "plan", atMost: 3 }))).toBe(
-      "Not uploaded: your plan keeps 3 files at once. Take a file off this question, or delete a conversation whose questions brought files.",
+      "Not uploaded: your plan keeps 3 files at once. Take a file off a question you haven’t sent, or delete a conversation whose questions brought files.",
     );
     expect(saidOf(refused("a", { why: "plan", atMost: 1 }))).toBe(
-      "Not uploaded: your plan keeps 1 file at once. Take a file off this question, or delete a conversation whose questions brought files.",
+      "Not uploaded: your plan keeps 1 file at once. Take a file off a question you haven’t sent, or delete a conversation whose questions brought files.",
+    );
+  });
+
+  it("of a file not uploaded before its conversation was left, and of one attached before the page was loaded again", () => {
+    expect(saidOf(refused("a", { why: "left" }))).toBe(
+      "Not uploaded: you left before it was. Attach it again.",
+    );
+    expect(saidOf(refused("a", { why: "loaded-again" }))).toBe(
+      "No longer attached: files aren’t kept when the page is loaded again. Attach it again.",
     );
   });
 
@@ -224,6 +237,8 @@ describe("blockedBy", () => {
       kept("f", A, { state: "failed", failed_for: "locked" }),
       row("g", { is: "gone" }),
       refused("x", { why: "too-many" }),
+      refused("l", { why: "left" }),
+      refused("n", { why: "loaded-again" }),
     ];
     for (const one of stuck) {
       expect(blockedBy([kept("r", B, { state: "ready" }), one])).toBe(
@@ -357,6 +372,8 @@ describe("withChosen", () => {
       kept("f", B, { state: "failed", failed_for: "no_text" }),
       row("g", { is: "gone" }),
       refused("x", { why: "too-large", bytesAtMost: 10 }),
+      refused("l", { why: "left" }),
+      refused("n", { why: "loaded-again" }),
     ];
 
     const rows = withChosen(
@@ -439,6 +456,78 @@ describe("followed", () => {
         1,
       ),
     ).toBe(rows);
+  });
+
+  it("has said what is so of a file that came back with its conversation, whatever that is, from the first look on", () => {
+    const back = asLeft([
+      kept("a", A, { state: "ready" }, 5),
+      kept("b", B, { state: "waiting" }, 5),
+    ]);
+    const list = documentList([uploaded(A, "a.md", { state: "ready" })]);
+
+    const after = followed(back, list, 1);
+
+    // As it was, and nothing more is to be looked at for it.
+    expect(after).toEqual([
+      kept("a", A, { state: "ready" }),
+      row("b", { is: "gone" }),
+    ]);
+    expect(followed(after, list, 2)).toBe(after);
+  });
+});
+
+describe("the rows of a conversation that leaves the page", () => {
+  it("are kept as they are, in their order, but for a file that isn't uploaded yet, which never will be", () => {
+    const rows = [
+      row("q", { is: "queued", file: file("q.md") }),
+      { ...kept("a", A, { state: "embedding" }, 5), maybeSent: true },
+      row("u", { is: "uploading", stop: new AbortController() }),
+      row("g", { is: "gone" }),
+      refused("x", { why: "too-many" }),
+    ];
+
+    const left = asLeft(rows);
+
+    expect(left).toEqual([
+      refused("q", { why: "left" }),
+      {
+        ...row("a", {
+          is: "kept",
+          document: uploaded(A, "a.md", { state: "embedding" }),
+          // No look of the box that has it next has begun.
+          looksBefore: 0,
+          unseen: true,
+        }),
+        maybeSent: true,
+      },
+      refused("u", { why: "left" }),
+      row("g", { is: "gone" }),
+      refused("x", { why: "too-many" }),
+    ]);
+    // Left again with nothing done since, they are as they were.
+    expect(asLeft(left)).toEqual(left);
+    expect(asLeft([])).toEqual([]);
+  });
+
+  it("are told by their names, whatever became of each, and made of them again as files that are no longer attached, each a row of its own", () => {
+    const names = namesOf([
+      row("q", { is: "queued", file: file("q.md") }),
+      kept("a", A, { state: "ready" }),
+      row("g", { is: "gone" }),
+      row("a2", { is: "gone" }, "a.md"),
+    ]);
+
+    expect(names).toEqual(["q.md", "a.md", "g.md", "a.md"]);
+    const rows = byName(names, keys());
+    expect(rows).toEqual([
+      { ...refused("k1", { why: "loaded-again" }), name: "q.md" },
+      { ...refused("k2", { why: "loaded-again" }), name: "a.md" },
+      { ...refused("k3", { why: "loaded-again" }), name: "g.md" },
+      { ...refused("k4", { why: "loaded-again" }), name: "a.md" },
+    ]);
+    // No document of any is the page's to delete, or a question's to name.
+    expect(rows.map(deletable)).toEqual([null, null, null, null]);
+    expect(idsOf(rows)).toEqual([]);
   });
 });
 

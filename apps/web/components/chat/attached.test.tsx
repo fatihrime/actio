@@ -2,7 +2,8 @@
 // the fake API (tests/fake-api.ts): chosen in the browser's own chooser, uploaded one at
 // a time, read by the server, which the page looks at every second, sent with their
 // question, and deleted by the page when they won't be. What each row says, as plain
-// values, is lib/chat/attached.test.ts's. Then, once the question is sent, its files
+// values, is lib/chat/attached.test.ts's, and that they are in the box again when their
+// conversation is (ADR 0096), draft.test.tsx's. Then, once the question is sent, its files
 // under it, and the documents a question names again in the place of one that got no
 // answer (ADR 0062), and of one that it edits (ADR 0093), which are rows of the box until
 // it is sent (ADR 0094): whose they are and when they are shown, what is taken off them,
@@ -102,6 +103,15 @@ async function settled(): Promise<void> {
     await new Promise((done) => {
       setTimeout(done, 0);
     });
+  });
+}
+
+/** The page is left for good, and is told so. */
+function leaveThePage(): void {
+  act(() => {
+    window.dispatchEvent(
+      new PageTransitionEvent("pagehide", { persisted: false }),
+    );
   });
 }
 
@@ -667,10 +677,10 @@ describe("the looks at a file being read", () => {
 
   it("end with their conversation: none is made once it has left the page", async () => {
     timersMovedByTheTest();
+    // No delete is set up: one made would fail the test.
     const api = fakeApi()
       .on(UPLOAD, () => json(201, uploaded(A, "a.md")))
-      .on(DOCUMENTS, ...looksSay(uploaded(A, "a.md")))
-      .on(DELETE, () => nothing());
+      .on(DOCUMENTS, ...looksSay(uploaded(A, "a.md")));
     const user = open();
     await attach(user, file("a.md"));
     await waitFor(() => {
@@ -681,11 +691,12 @@ describe("the looks at a file being read", () => {
       expect(api.to(DOCUMENTS)).toHaveLength(2);
     });
 
-    await user.click(screen.getByRole("button", { name: "New chat" }));
+    // To a place where no conversation is: the next new chat would have the file.
+    await user.click(
+      within(screen.getByRole("banner")).getByRole("link", { name: "Log in" }),
+    );
+    await screen.findByLabelText("Email address");
 
-    await waitFor(() => {
-      expect(deleted(api)).toEqual([A]);
-    });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(5 * LOOK_EVERY_MS);
     });
@@ -769,7 +780,7 @@ describe("an upload refused", () => {
       expect(rows()).toEqual([
         [
           "a.md",
-          "Not uploaded: your plan keeps 5 files at once. Take a file off this question, or delete a conversation whose questions brought files.",
+          "Not uploaded: your plan keeps 5 files at once. Take a file off a question you haven’t sent, or delete a conversation whose questions brought files.",
         ],
       ]);
     });
@@ -938,7 +949,10 @@ describe("Send, with files attached", () => {
  * new chat or at the address `at`. The turn, and the conversation's read, are the
  * test's own, and so are the rows that stand before theirs, `before`, where the
  * conversation ends with a question that got no answer. Nothing is set up to delete them:
- * once sent they are the server's, and the page deletes none. */
+ * once sent they are the server's, and the page deletes none. A conversation that leaves
+ * deletes no file of any kind, and nothing does as a test ends: a test that says a file is
+ * never deleted leaves the page for good too (`leaveThePage`), which deletes those that are
+ * the page's. */
 async function bothReady(
   turn: Answer,
   conversation?: Answer,
@@ -1063,12 +1077,11 @@ describe("a question with files", () => {
       () => json(200, reworded("q2", "Which tyre fits?")),
       `/c/${RECORDED.conversation}`,
     );
-    api
-      .on("PUT /api/conversations/*/branch", () =>
-        json(200, reworded("q1", "Which tyre?")),
-      )
-      // As the page leaves, once the test is over: they were never sent.
-      .on(DELETE, () => nothing());
+    // No delete is set up: one made would fail the test. The files are never sent, and
+    // nothing deletes them while their conversation is on the page.
+    api.on("PUT /api/conversations/*/branch", () =>
+      json(200, reworded("q1", "Which tyre?")),
+    );
 
     await user.click(screen.getByRole("button", { name: "Previous version" }));
 
@@ -1107,8 +1120,13 @@ describe("a question with files", () => {
       ]);
     });
     expect(box()).toHaveValue(QUESTION);
-    // Given back, they are the page's again, to delete when the conversation goes.
+    // Given back from a question that was refused, they are the page's again: it deletes
+    // them where it is left for good.
     api.on(DELETE, () => nothing());
+    leaveThePage();
+    await waitFor(() => {
+      expect(deleted(api)).toEqual([A, B]);
+    });
   });
 
   it("refused brings its files back whatever the box holds, before a file attached since", async () => {
@@ -1150,8 +1168,12 @@ describe("a question with files", () => {
     });
     // Words come back only into an empty box.
     expect(box()).toHaveValue("Other words");
-    // The three are the page's, to delete when the conversation goes.
+    // The three are the page's, which deletes them where it is left for good.
     api.on(DELETE, () => nothing());
+    leaveThePage();
+    await waitFor(() => {
+      expect(deleted(api)).toEqual([A, B, c.id]);
+    });
   });
 
   it("refused for a file no longer kept says so in the page's words, that row says so, and Send waits for it to be taken off", async () => {
@@ -1176,12 +1198,18 @@ describe("a question with files", () => {
       "title",
       "Take off the file that can’t be sent.",
     );
-    // a.md is the page's again, to delete when the conversation goes; b.md the server
-    // no longer has.
+    // a.md is the page's again, which deletes it where it is left for good; b.md the
+    // server no longer has.
     api.on(DELETE, () => nothing());
+    leaveThePage();
+    await waitFor(() => {
+      expect(deleted(api)).toEqual([A]);
+    });
+    await settled();
+    expect(deleted(api)).toEqual([A]);
   });
 
-  it("refused: its files are the page's again, one taken off is deleted, and the other with its conversation", async () => {
+  it("refused: its files are the page's again, one taken off is deleted, and the other is kept with its conversation, and goes with the page", async () => {
     const { api, user } = await bothReady(
       () => problem(429, TOO_MANY, { retry_after: 40 }),
       () => problem(404, "No such conversation."),
@@ -1202,6 +1230,13 @@ describe("a question with files", () => {
     });
 
     await user.click(screen.getByRole("button", { name: "New chat" }));
+    await screen.findByText("What would you like to know?");
+    await settled();
+
+    expect(rows()).toEqual([["b.md", "Ready"]]);
+    expect(deleted(api)).toEqual([A]);
+
+    leaveThePage();
 
     await waitFor(() => {
       expect(deleted(api)).toEqual([A, B]);
@@ -1246,6 +1281,11 @@ describe("a question with files", () => {
     await settled();
 
     // No delete is set up: one made would fail the test too.
+    expect(api.to(DELETE)).toHaveLength(0);
+
+    // Nor when the page is left for good, which deletes the files that no question has.
+    leaveThePage();
+    await settled();
     expect(api.to(DELETE)).toHaveLength(0);
   });
 
@@ -1749,9 +1789,14 @@ describe("a question that takes the place of one that got no answer", () => {
     expect(filesIn(files)).toEqual(["Tern 3 manual.pdf", "notes.md"]);
 
     await user.click(screen.getByRole("button", { name: "New chat" }));
+    await screen.findByText("What would you like to know?");
+    await settled();
+    expect(deleted(api)).toEqual([]);
 
-    // Left with their conversation, the page's own files are deleted, and those alone:
-    // the other two are the earlier question's, the server's.
+    leaveThePage();
+
+    // Kept with their conversation, the box's own files are deleted with the page, and
+    // those alone: the other two are the earlier question's, the server's.
     await waitFor(() => {
       expect(deleted(api)).toEqual([A, B]);
     });
@@ -2052,8 +2097,7 @@ describe("the edit of a question that was answered", () => {
         () => json(200, withDocuments()),
         `/c/${RECORDED.conversation}`,
       );
-      // Its own are never sent: they go as the page does, once the test is over.
-      api.on(DELETE, () => nothing());
+      // Its own are never sent, and no delete is set up: one made would fail the test.
       const own = [
         ["a.md", "Ready"],
         ["b.md", "Ready"],
@@ -2143,8 +2187,8 @@ describe("the edit of a question that was answered", () => {
       () => json(200, withDocuments()),
       `/c/${RECORDED.conversation}`,
     );
-    // Given back, they are the page's again, to delete when the conversation goes.
-    api.on(DELETE, () => nothing());
+    // Given back, they are the page's again, and stay in its box: no delete is set up, and
+    // one made would fail the test.
     await rewordTheFirst(user, "How often is the chain oiled?");
 
     await user.click(send());
@@ -2379,6 +2423,12 @@ describe("a file taken off the very question that brought it, which didn't arriv
     await screen.findByText("What would you like to know?");
     await settled();
     expect(api.to(DELETE)).toHaveLength(0);
+
+    // Kept with its conversation, it is not deleted with the page either, which deletes the
+    // files that no question may have.
+    leaveThePage();
+    await settled();
+    expect(api.to(DELETE)).toHaveLength(0);
   });
 
   it("is no row either where the read that says so is made at a press on a version, the one after its request having failed too", async () => {
@@ -2505,12 +2555,12 @@ describe("no row of an earlier question's documents", () => {
 
   it("is shown at any draw for a question refused at once, whose own files come back as its own", async () => {
     const reading = later(() => problem(404, "No such conversation."));
-    const { api, user } = await bothReady(
+    const { user } = await bothReady(
       () => problem(429, TOO_MANY, { retry_after: 40 }),
       reading.answer,
     );
-    // Given back, they are the page's again, to delete when the conversation goes.
-    api.on(DELETE, () => nothing());
+    // Given back, they are the page's again, and stay in its box: no delete is set up, and
+    // one made would fail the test.
     await user.type(box(), QUESTION);
     const { seen, stop } = atEachChange(comesAlong);
 
@@ -2916,9 +2966,8 @@ describe("a question that follows an answer the server is asked to show first", 
     const api = fakeApi()
       .on(CONVERSATION, () => json(200, leftOpen()))
       .on(BRANCH, showing.answer)
-      .on(UPLOAD, upload.answer)
-      // As the page leaves, once the test is over.
-      .on(DELETE, () => nothing());
+      // No delete is set up: one made would fail the test.
+      .on(UPLOAD, upload.answer);
     const user = open(`/c/${RECORDED.conversation}`);
     await screen.findByRole("list", { name: FILES });
     await ask(user, "And the saddle?");
@@ -3342,16 +3391,19 @@ describe("files left behind", () => {
     return { api, user };
   }
 
-  it("with their conversation are deleted, and an upload under way is given up", async () => {
+  // What becomes of them when the conversation is next there is draft.test.tsx's.
+  it("with their conversation are kept with it, and none is deleted, but an upload under way is given up", async () => {
     const { api, user } = await oneReadyOneUploading();
 
-    await user.click(screen.getByRole("button", { name: "New chat" }));
+    await user.click(
+      within(screen.getByRole("banner")).getByRole("link", { name: "Log in" }),
+    );
+    await screen.findByLabelText("Email address");
 
-    await waitFor(() => {
-      expect(deleted(api)).toEqual([A]);
-    });
     expect(api.to(UPLOAD)[1]?.signal?.aborted).toBe(true);
-    expect(rows()).toEqual([]);
+    await settled();
+    expect(deleted(api)).toEqual([]);
+    expect(api.to(UPLOAD)).toHaveLength(2);
   });
 
   it.each([
@@ -3400,6 +3452,12 @@ describe("files left behind", () => {
     await screen.findByText("What would you like to know?");
     await settled();
     // No delete is set up: one made would fail the test too.
+    expect(api.to(DELETE)).toHaveLength(0);
+
+    // Nor when the page is left for good, which deletes the files that no question has: a
+    // conversation that leaves deletes none of any kind.
+    leaveThePage();
+    await settled();
     expect(api.to(DELETE)).toHaveLength(0);
   });
 });

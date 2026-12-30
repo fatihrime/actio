@@ -2,8 +2,11 @@
 // again when the conversation is next there (ADR 0095): its words, the edit of a question
 // that was under way, and what had been taken off an earlier question's files. For the new
 // chat, whatever id the page gave it, and for each stored conversation; in the page's
-// memory, and in the tab's, so that it is there once the page was loaded again. Driven as a
-// person would, against the fake API (tests/fake-api.ts).
+// memory, and in the tab's, so that it is there once the page was loaded again. And the
+// files attached in it (ADR 0096), which are there while the page lives, and in the tab by
+// their names alone: that they are rows of the box from its first draw, looked at once, that
+// the page deletes them only where they are let go, and what a row says of one that is no
+// longer attached. Driven as a person would, against the fake API (tests/fake-api.ts).
 //
 // Which drafts are kept, for how many conversations and for whose session, and what of the
 // tab's copy is believed, is lib/chat/drafts.test.ts's. That the box has its height before
@@ -13,13 +16,19 @@ import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 
-import type { Conversation, StoredMessage } from "@/lib/api/client";
-import { clockAt, MINUTE } from "@/tests/clock";
+import type {
+  Conversation,
+  StoredMessage,
+  UploadedDocument,
+} from "@/lib/api/client";
+import { LOOK_EVERY_MS } from "@/lib/chat/attached";
+import { clockAt, MINUTE, timersByHand, timersPass } from "@/tests/clock";
 import {
   account,
   amongVersions,
   answer,
   conversation,
+  documentList,
   fakeApi,
   json,
   later,
@@ -29,10 +38,12 @@ import {
   streamed,
   summary,
   turn,
+  unanswered,
   uploaded,
 } from "@/tests/fake-api";
 import type { FakeApi } from "@/tests/fake-api";
 import { ask, windowIs } from "@/tests/open";
+import { thePageBeforeIsGone } from "@/tests/page";
 import { RECORDED } from "@/tests/recorded";
 
 const SESSION = "POST /api/session/guest";
@@ -43,6 +54,9 @@ const CONVERSATION = "GET /api/conversations/*";
 const DELETE = "DELETE /api/conversations/*";
 const TURNS = "POST /api/conversations/*/turns";
 const WARM_UP = "POST /api/models/*/warm-up";
+const DOCUMENTS = "GET /api/documents";
+const UPLOAD = "POST /api/documents";
+const DELETE_FILE = "DELETE /api/documents/*";
 
 // Two stored conversations, by the names the list has for them.
 const BIKES = RECORDED.conversation;
@@ -65,6 +79,19 @@ const TYRE = "Which tyre fits?";
 const TUBE = "And which tube?";
 const MANUAL = uploaded("d1", "manual.pdf", { state: "ready" });
 const NOTES = uploaded("d2", "notes.md", { state: "ready" });
+
+/** The documents of two files attached in the box, care.md and bell.md. */
+const CARE = "01900000-0000-7000-8000-0000000000da";
+const BELL = "01900000-0000-7000-8000-0000000000db";
+/** What a row says of a file that wasn't uploaded before its conversation was left, of one
+ * attached before the page was loaded again, and of one the server no longer has. */
+const LEFT = "Not uploaded: you left before it was. Attach it again.";
+const LOADED_AGAIN =
+  "No longer attached: files aren’t kept when the page is loaded again. Attach it again.";
+const GONE =
+  "No longer kept: a file waits an hour for its question. Attach it again.";
+/** Why Send waits for a file that will never be sent. */
+const TAKE_IT_OFF = "Take off the file that can’t be sent.";
 
 /** Two questions, each answered, the first of which brought two files. */
 function bikes(): StoredMessage[] {
@@ -207,10 +234,80 @@ function inTheTab(): string | null {
   return window.sessionStorage.getItem("actio.drafts");
 }
 
+/** The fake API of `withTwo`, which takes the files of `care.md` and `bell.md`, one after the
+ * other, and says at every look, after the page's own read with the session, what `looks`
+ * say, one after another, the last of them from then on. No delete of a file is set up: a
+ * test in which the page makes one fails, unless it says what that is answered. */
+function withFilesToo(...looks: UploadedDocument[][]): FakeApi {
+  return withTwo()
+    .on(
+      UPLOAD,
+      () => json(201, uploaded(CARE, "care.md")),
+      () => json(201, uploaded(BELL, "bell.md")),
+    )
+    .on(
+      DOCUMENTS,
+      () => json(200, documentList()),
+      ...looks.map((documents) => () => json(200, documentList(documents))),
+    );
+}
+
+const READY = uploaded(CARE, "care.md", { state: "ready" });
+
+/** Press "Attach files", and choose files of these names in the browser's chooser. */
+async function attach(user: UserEvent, ...names: string[]): Promise<void> {
+  await user.click(await screen.findByRole("button", { name: "Attach files" }));
+  const chooser = box()
+    .closest("form")
+    ?.querySelector<HTMLInputElement>('input[type="file"]');
+  if (chooser === null || chooser === undefined) {
+    throw new Error("no file chooser in the box's form");
+  }
+  await user.upload(
+    chooser,
+    names.map((name) => new File(["Oil it."], name, { type: "text/markdown" })),
+  );
+}
+
+/** Attach care.md, and wait until a look says that it is ready. The page's waits of a second
+ * are the test's by then (`timersByHand`). */
+async function attachCare(user: UserEvent): Promise<void> {
+  await attach(user, "care.md");
+  await waitFor(() => {
+    expect(rows()).toEqual([["care.md", "Reading…"]]);
+  });
+  await timersPass(LOOK_EVERY_MS);
+  await waitFor(() => {
+    expect(rows()).toEqual([["care.md", "Ready"]]);
+  });
+}
+
+/** The documents the page deleted, by their ids, each with whether its request was to
+ * outlive the page. */
+function deletedFiles(api: FakeApi): [string | undefined, boolean][] {
+  return api
+    .to(DELETE_FILE)
+    .map(({ path, keepalive }) => [path.split("/").at(-1), keepalive]);
+}
+
+/** The switch for the chat's tools, under the box. */
+function toolsSwitch(): HTMLElement {
+  return screen.getByRole("checkbox", { name: "Use tools" });
+}
+
+/** What a screen reader is told of the box's files. */
+function told(): string {
+  return (
+    within(box().closest("form") ?? document.body).getAllByRole("status")[0]
+      ?.textContent ?? ""
+  );
+}
+
 /** Open the app at `path` from modules loaded anew, as a page that was just loaded: what
  * the page keeps in its memory, and what it listens for as it is left, are this page's
- * own, and not those of a page of an earlier test. */
+ * own, and those of the page before it, or of an earlier test's, hear nothing more. */
 async function open(path = "/", { strict = false } = {}): Promise<UserEvent> {
+  thePageBeforeIsGone();
   vi.resetModules();
   const page = await import("@/tests/open");
   return page.open(path, { strict });
@@ -695,17 +792,404 @@ describe("a file taken off the last question, which got no answer", () => {
   });
 });
 
+describe("a file attached in a box", () => {
+  it.each<{
+    how: string;
+    at: string;
+    goes: (user: UserEvent) => Promise<void>;
+    parent: string | null;
+  }>([
+    {
+      how: "a stored conversation, after another one",
+      at: `/c/${BIKES}`,
+      goes: async (user) => {
+        await goTo(user, "Bread");
+        // Its own box has none of them.
+        expect(rows()).toEqual([]);
+        await goTo(user, "Bikes");
+      },
+      parent: "a2",
+    },
+    {
+      how: "the new chat, after a stored conversation, by “New chat”",
+      at: "/",
+      goes: async (user) => {
+        await goTo(user, "Bikes");
+        expect(rows()).toEqual([]);
+        await newChat(user);
+      },
+      parent: null,
+    },
+    {
+      how: "the new chat, after a stored conversation, by Back",
+      at: "/",
+      goes: async (user) => {
+        await goTo(user, "Bikes");
+        window.history.back();
+        await screen.findByText(EMPTY);
+      },
+      parent: null,
+    },
+    {
+      how: "the new chat, after “New chat” pressed there",
+      at: "/",
+      goes: async (user) => {
+        const before = box();
+        await newChat(user);
+        expect(box()).not.toBe(before);
+      },
+      parent: null,
+    },
+    {
+      how: "a stored conversation, after the account's place, by Back",
+      at: `/c/${BIKES}`,
+      goes: async (user) => {
+        await user.click(
+          await screen.findByRole("link", { name: /^Account: / }),
+        );
+        await screen.findByRole("button", { name: "Log out" });
+        window.history.back();
+        await screen.findByText("The same size.");
+      },
+      parent: "a2",
+    },
+  ])(
+    "is in it again, ready, with its words, and is sent with them: $how. The page deletes nothing, and uploads nothing twice",
+    async ({ at, goes, parent }) => {
+      timersByHand();
+      const api = withFilesToo([READY])
+        .on(SESSION, () => json(200, account()))
+        .on(TURNS, () => streamed("answer.sse"));
+      const user = await open(at);
+      await screen.findByText(at === "/" ? EMPTY : "The same size.");
+      await attachCare(user);
+      await user.type(box(), SKY);
+
+      await goes(user);
+
+      expect(rows()).toEqual([["care.md", "Ready"]]);
+      expect(box()).toHaveValue(SKY);
+      expect(send()).toBeEnabled();
+      await user.click(send());
+      await screen.findByText(ECHO);
+      expect(turnsAsked(api)).toEqual([
+        asking(SKY, parent, { documents: [CARE] }),
+      ]);
+      expect(rows()).toEqual([]);
+      const under = screen.getAllByRole("list", {
+        name: "Files with this question",
+      });
+      expect(under.at(-1)).toHaveTextContent("care.md");
+      expect(api.to(UPLOAD)).toHaveLength(1);
+    },
+  );
+
+  it("is gone from it once it was sent: the conversation's next coming has none", async () => {
+    timersByHand();
+    const api = withFilesToo([READY]).on(TURNS, () => streamed("answer.sse"));
+    const user = await open(`/c/${BIKES}`);
+    await screen.findByText("The same size.");
+    await attachCare(user);
+    await goTo(user, "Bread");
+    await goTo(user, "Bikes");
+    expect(rows()).toEqual([["care.md", "Ready"]]);
+    await ask(user, SKY);
+    await screen.findByText(ECHO);
+    // The page left for good right then, its conversation still on it: the file is its
+    // question's, in no draft and in no box, and nothing deletes it. No delete is set up:
+    // one made would fail the test.
+    leaveThePage();
+    await afterAMoment();
+    expect(deletedFiles(api)).toEqual([]);
+    await goTo(user, "Bread");
+
+    await goTo(user, "Bikes");
+
+    expect(rows()).toEqual([]);
+    leaveThePage();
+    await afterAMoment();
+    // It is its question's, the server's.
+    expect(deletedFiles(api)).toEqual([]);
+    expect(turnsAsked(api)).toEqual([asking(SKY, "a2", { documents: [CARE] })]);
+    expect(inTheTab()).toBeNull();
+  });
+
+  it("taken off once it came back is deleted, and is in the box no more", async () => {
+    timersByHand();
+    const api = withFilesToo([READY]).on(DELETE_FILE, () => nothing());
+    const user = await open(`/c/${BIKES}`);
+    await screen.findByText("The same size.");
+    await attachCare(user);
+    await goTo(user, "Bread");
+    await goTo(user, "Bikes");
+    expect(deletedFiles(api)).toEqual([]);
+
+    await user.click(screen.getByRole("button", { name: "Remove care.md" }));
+
+    await waitFor(() => {
+      expect(deletedFiles(api)).toEqual([[CARE, false]]);
+    });
+    await goTo(user, "Bread");
+    await goTo(user, "Bikes");
+    expect(rows()).toEqual([]);
+  });
+
+  it("goes with the page that is left for good, that of a conversation that is away and that of the one on the page, each once, by a request that outlives it", async () => {
+    timersByHand();
+    const api = withFilesToo(
+      [READY],
+      [READY, uploaded(BELL, "bell.md", { state: "ready" })],
+    ).on(DELETE_FILE, () => nothing());
+    const user = await open(`/c/${BIKES}`);
+    await screen.findByText("The same size.");
+    await attachCare(user);
+    await goTo(user, "Bread");
+    await attach(user, "bell.md");
+    await waitFor(() => {
+      expect(rows()).toEqual([["bell.md", "Reading…"]]);
+    });
+
+    leaveThePage();
+
+    await waitFor(() => {
+      expect(deletedFiles(api)).toEqual([
+        [CARE, true],
+        [BELL, true],
+      ]);
+    });
+    await afterAMoment();
+    expect(deletedFiles(api)).toHaveLength(2);
+  });
+
+  describe("when its conversation comes back", () => {
+    /** Attach care.md in the stored conversation, whose looks say `looks` one after
+     * another, the first of them that it is ready, and leave it for the other. */
+    async function attachAndLeave(...looks: UploadedDocument[][]) {
+      timersByHand();
+      const api = withFilesToo([READY], ...looks);
+      const user = await open(`/c/${BIKES}`);
+      await screen.findByText("The same size.");
+      await attachCare(user);
+      await goTo(user, "Bread");
+      return { api, user };
+    }
+
+    it("is looked at as it comes, by one look, and no more where it is ready, and nothing is told of it", async () => {
+      const { api, user } = await attachAndLeave();
+      // Nothing is looked at for a conversation that is away.
+      await timersPass(5 * LOOK_EVERY_MS);
+      expect(api.to(DOCUMENTS)).toHaveLength(2);
+
+      await goTo(user, "Bikes");
+
+      // No wait of a second has passed: only the test moves those.
+      await waitFor(() => {
+        expect(api.to(DOCUMENTS)).toHaveLength(3);
+      });
+      await afterAMoment();
+      await timersPass(5 * LOOK_EVERY_MS);
+      expect(api.to(DOCUMENTS)).toHaveLength(3);
+      expect(rows()).toEqual([["care.md", "Ready"]]);
+      expect(told()).toBe("");
+    });
+
+    it("and the server no longer has it, its row says so, and a screen reader is told", async () => {
+      const { user } = await attachAndLeave([]);
+
+      await goTo(user, "Bikes");
+
+      await waitFor(() => {
+        expect(rows()).toEqual([["care.md", GONE]]);
+      });
+      expect(told()).toBe(`care.md can’t be sent. ${GONE}`);
+      await user.type(box(), SKY);
+      expect(send()).toBeDisabled();
+      expect(send()).toHaveAttribute("title", TAKE_IT_OFF);
+    });
+
+    it("and the look gets no answer, it is looked at again a second later, until one does", async () => {
+      timersByHand();
+      const api = withTwo()
+        .on(UPLOAD, () => json(201, uploaded(CARE, "care.md")))
+        .on(
+          DOCUMENTS,
+          () => json(200, documentList()),
+          () => json(200, documentList([READY])),
+          (): Response => {
+            throw new TypeError("Failed to fetch");
+          },
+          () => json(200, documentList()),
+        );
+      const user = await open(`/c/${BIKES}`);
+      await screen.findByText("The same size.");
+      await attachCare(user);
+      await goTo(user, "Bread");
+      await goTo(user, "Bikes");
+      await waitFor(() => {
+        expect(api.to(DOCUMENTS)).toHaveLength(3);
+      });
+      await afterAMoment();
+      expect(rows()).toEqual([["care.md", "Ready"]]);
+      expect(api.to(DOCUMENTS)).toHaveLength(3);
+
+      await timersPass(LOOK_EVERY_MS);
+
+      await waitFor(() => {
+        expect(rows()).toEqual([["care.md", GONE]]);
+      });
+      await timersPass(5 * LOOK_EVERY_MS);
+      expect(api.to(DOCUMENTS)).toHaveLength(4);
+    });
+
+    it("and is read still, it is looked at every second from then on, until it is ready", async () => {
+      timersByHand();
+      const api = withFilesToo(
+        [uploaded(CARE, "care.md", { state: "embedding" })],
+        [READY],
+      );
+      const user = await open(`/c/${BIKES}`);
+      await screen.findByText("The same size.");
+      await attach(user, "care.md");
+      await waitFor(() => {
+        expect(rows()).toEqual([["care.md", "Reading…"]]);
+      });
+      await goTo(user, "Bread");
+
+      await goTo(user, "Bikes");
+
+      await waitFor(() => {
+        expect(api.to(DOCUMENTS)).toHaveLength(2);
+      });
+      await afterAMoment();
+      expect(rows()).toEqual([["care.md", "Reading…"]]);
+
+      await timersPass(LOOK_EVERY_MS);
+
+      await waitFor(() => {
+        expect(rows()).toEqual([["care.md", "Ready"]]);
+      });
+      expect(told()).toBe("care.md is ready.");
+      await timersPass(5 * LOOK_EVERY_MS);
+      expect(api.to(DOCUMENTS)).toHaveLength(3);
+    });
+
+    it("the first look then is said of one that was attached after many looks of its last coming", async () => {
+      const reading = uploaded(CARE, "care.md");
+      const { api, user } = await attachAfterFiveLooks(reading);
+      await goTo(user, "Bread");
+
+      await goTo(user, "Bikes");
+
+      // The list then has neither.
+      await waitFor(() => {
+        expect(rows()).toEqual([
+          ["care.md", GONE],
+          ["bell.md", GONE],
+        ]);
+      });
+      expect(api.to(DOCUMENTS)).toHaveLength(7);
+    });
+
+    /** Attach care.md, which is read through five looks, and then bell.md, which the next
+     * look would be the first to be said of. */
+    async function attachAfterFiveLooks(reading: UploadedDocument) {
+      timersByHand();
+      const api = withFilesToo(
+        ...Array.from({ length: 5 }, () => [reading]),
+        [],
+      );
+      const user = await open(`/c/${BIKES}`);
+      await screen.findByText("The same size.");
+      await attach(user, "care.md");
+      await waitFor(() => {
+        expect(rows()).toEqual([["care.md", "Reading…"]]);
+      });
+      for (let looks = 1; looks <= 5; looks++) {
+        await timersPass(LOOK_EVERY_MS);
+        await waitFor(() => {
+          expect(api.to(DOCUMENTS)).toHaveLength(1 + looks);
+        });
+        await afterAMoment();
+      }
+      await attach(user, "bell.md");
+      await waitFor(() => {
+        expect(rows()).toEqual([
+          ["care.md", "Reading…"],
+          ["bell.md", "Reading…"],
+        ]);
+      });
+      return { api, user };
+    }
+  });
+
+  it("that is being uploaded when the conversation is left, and one that waits for that, are given up, and their rows say so when it is next there, which nothing is asked for", async () => {
+    const api = withTwo().on(UPLOAD, unanswered());
+    const user = await open(`/c/${BIKES}`);
+    await screen.findByText("The same size.");
+    await attach(user, "care.md", "bell.md");
+    expect(rows()).toEqual([
+      ["care.md", "Uploading…"],
+      ["bell.md", "Waiting to upload…"],
+    ]);
+    const reads = api.to(DOCUMENTS).length;
+
+    await goTo(user, "Bread");
+    expect(api.to(UPLOAD)[0]?.signal?.aborted).toBe(true);
+    await goTo(user, "Bikes");
+    await afterAMoment();
+
+    expect(rows()).toEqual([
+      ["care.md", LEFT],
+      ["bell.md", LEFT],
+    ]);
+    expect(api.to(UPLOAD)).toHaveLength(1);
+    expect(api.to(DOCUMENTS)).toHaveLength(reads);
+    expect(told()).toBe("");
+    await user.type(box(), "And the rims");
+    expect(send()).toBeDisabled();
+    expect(send()).toHaveAttribute("title", TAKE_IT_OFF);
+
+    // Taken off, nothing is asked: neither is a document.
+    await user.click(screen.getByRole("button", { name: "Remove care.md" }));
+    await user.click(screen.getByRole("button", { name: "Remove bell.md" }));
+
+    expect(send()).toBeEnabled();
+  });
+
+  it("whose upload is answered after all once its conversation was left is deleted, and its row says that it wasn't uploaded", async () => {
+    // An answer that came as the upload was given up: the request ignores its signal.
+    const upload = later(() => json(201, uploaded(CARE, "care.md")));
+    const api = withTwo()
+      .on(UPLOAD, upload.answer)
+      .on(DELETE_FILE, () => nothing());
+    const user = await open(`/c/${BIKES}`);
+    await screen.findByText("The same size.");
+    await attach(user, "care.md");
+    await goTo(user, "Bread");
+    expect(deletedFiles(api)).toEqual([]);
+
+    upload.release();
+
+    await waitFor(() => {
+      expect(deletedFiles(api)).toEqual([[CARE, false]]);
+    });
+    await goTo(user, "Bikes");
+    expect(rows()).toEqual([["care.md", LEFT]]);
+  });
+});
+
 describe("the first draw of a conversation whose box holds a draft", () => {
-  /** From here on, what changes in the box's form, or on a button that edits a question,
-   * once it is on the page: what a draw after the first one drew otherwise, also where the
-   * two are made in one task. What comes onto the page as a whole is no such change. */
+  /** From here on, what changes in the box's form, on the switch for tools under it, or on a
+   * button that edits a question, once it is on the page: what a draw after the first one
+   * drew otherwise, also where the two are made in one task. What comes onto the page as a
+   * whole is no such change. */
   function changedLater(): () => string[] {
     const changed: string[] = [];
     const note = (changes: MutationRecord[]) => {
       for (const { type, target, attributeName } of changes) {
         const element =
           target instanceof Element ? target : target.parentElement;
-        if (element?.closest("form, main button[aria-pressed]")) {
+        if (element?.closest("form, main label, main button[aria-pressed]")) {
           changed.push(
             `${type} ${attributeName ?? ""} of ${element.outerHTML.slice(0, 80)}`,
           );
@@ -774,6 +1258,64 @@ describe("the first draw of a conversation whose box holds a draft", () => {
     expect(send()).toBeEnabled();
     expect(later()).toEqual([]);
   });
+
+  it.each<{ of: string; at: string; goes: (user: UserEvent) => Promise<void> }>(
+    [
+      {
+        of: "a stored conversation",
+        at: `/c/${BIKES}`,
+        goes: async (user) => {
+          await goTo(user, "Bread");
+          // The control: there it is on, as it is kept.
+          expect(toolsSwitch()).toBeChecked();
+          await goTo(user, "Bikes");
+        },
+      },
+      {
+        of: "the new chat, whose file was in another one's box until that very moment",
+        at: "/",
+        goes: newChat,
+      },
+    ],
+  )(
+    "has the rows of its files, and the switch for tools off for them: $of",
+    async ({ at, goes }) => {
+      window.localStorage.setItem("actio.tools", "on");
+      timersByHand();
+      // The look at the file as it comes, which is answered once the draws before it were
+      // looked at.
+      const look = later(() => json(200, documentList([READY])));
+      const api = withFilesToo().on(
+        DOCUMENTS,
+        () => json(200, documentList()),
+        () => json(200, documentList([READY])),
+        look.answer,
+      );
+      const user = await open(at);
+      await screen.findByText(at === "/" ? EMPTY : "The same size.");
+      await attachCare(user);
+      await user.type(box(), SKY);
+      const before = box();
+      const changes = changedLater();
+
+      await goes(user);
+      await waitFor(() => {
+        expect(api.to(DOCUMENTS)).toHaveLength(3);
+      });
+      await afterAMoment();
+
+      expect(box()).not.toBe(before);
+      expect(rows()).toEqual([["care.md", "Ready"]]);
+      expect(send()).toBeEnabled();
+      expect(toolsSwitch()).not.toBeChecked();
+      expect(changes()).toEqual([]);
+
+      look.release();
+      await afterAMoment();
+      expect(rows()).toEqual([["care.md", "Ready"]]);
+      expect(send()).toBeEnabled();
+    },
+  );
 });
 
 describe("under React's StrictMode, which runs the page's effects, undoes them and runs them again", () => {
@@ -802,6 +1344,39 @@ describe("under React's StrictMode, which runs the page's effects, undoes them a
     await goTo(user, "Bread");
     await goTo(user, "Bikes");
     expect(box()).toHaveValue("");
+  });
+
+  it("a draft's file is in the box each time, none is deleted or uploaded twice, it is looked at once a coming, and another can be attached beside it", async () => {
+    timersByHand();
+    // No delete is set up: one made would fail the test.
+    const api = withFilesToo([READY]);
+    const user = await open(`/c/${BIKES}`, { strict: true });
+    await screen.findByText("The same size.");
+    await attachCare(user);
+    const looks = api.to(DOCUMENTS).length;
+
+    for (let times = 1; times <= 2; times++) {
+      await goTo(user, "Bread");
+      expect(rows()).toEqual([]);
+      await goTo(user, "Bikes");
+      expect(rows()).toEqual([["care.md", "Ready"]]);
+      await waitFor(() => {
+        expect(api.to(DOCUMENTS)).toHaveLength(looks + times);
+      });
+      await afterAMoment();
+      expect(api.to(DOCUMENTS)).toHaveLength(looks + times);
+    }
+
+    expect(api.to(UPLOAD)).toHaveLength(1);
+    await attach(user, "bell.md");
+    await waitFor(() => {
+      expect(rows()).toEqual([
+        ["care.md", "Ready"],
+        ["bell.md", "Reading…"],
+      ]);
+    });
+    expect(api.to(UPLOAD)).toHaveLength(2);
+    expect(api.to(DELETE_FILE)).toHaveLength(0);
   });
 });
 
@@ -882,14 +1457,49 @@ describe("when the page is loaded again in the same tab", () => {
 
     expect(await screen.findByLabelText("Message")).toHaveValue(SKY);
   });
+
+  it("a row says of each file that it is no longer attached, the page that was left deleted it, and once it is taken off the question can be sent", async () => {
+    timersByHand();
+    const api = withFilesToo([READY])
+      .on(DELETE_FILE, () => nothing())
+      .on(TURNS, () => streamed("answer.sse"));
+    const first = await open(`/c/${BIKES}`);
+    await screen.findByText("The same size.");
+    await attachCare(first);
+    await first.type(box(), SKY);
+
+    const user = await loadAgain(`/c/${BIKES}`);
+
+    await screen.findByText("The same size.");
+    expect(rows()).toEqual([["care.md", LOADED_AGAIN]]);
+    expect(deletedFiles(api)).toEqual([[CARE, true]]);
+    expect(inTheTab()).toContain("care.md");
+    expect(inTheTab()).not.toContain(CARE);
+    // The page's own two reads with the session, the first page's look, and no other.
+    await afterAMoment();
+    await timersPass(5 * LOOK_EVERY_MS);
+    expect(api.to(DOCUMENTS)).toHaveLength(3);
+    expect(box()).toHaveValue(SKY);
+    expect(send()).toBeDisabled();
+    expect(send()).toHaveAttribute("title", TAKE_IT_OFF);
+
+    await user.click(screen.getByRole("button", { name: "Remove care.md" }));
+
+    expect(rows()).toEqual([]);
+    expect(send()).toBeEnabled();
+    await user.click(send());
+    await screen.findByText(ECHO);
+    expect(turnsAsked(api)).toEqual([asking(SKY, "a2")]);
+    expect(deletedFiles(api)).toHaveLength(1);
+  });
 });
 
 describe("when the session changes hands", () => {
-  it.each<{
+  const HANDS: {
     how: string;
     before: () => Response;
     goes: (user: UserEvent) => Promise<void>;
-  }>([
+  }[] = [
     {
       how: "by logging out",
       before: () => json(200, account()),
@@ -923,7 +1533,34 @@ describe("when the session changes hands", () => {
         await screen.findByRole("link", { name: "Account: ada@example.com" });
       },
     },
-  ])(
+  ];
+
+  it.each(HANDS)(
+    "$how, no box has a file of before, and the page asks nothing about them",
+    async ({ before, goes }) => {
+      timersByHand();
+      const api = withFilesToo([READY])
+        .on(SESSION, before, () => nobodysSession())
+        .on(LOG_OUT, () => nothing())
+        .on(LOG_IN, () => json(200, account()));
+      const user = await open(`/c/${BIKES}`);
+      await screen.findByText("The same size.");
+      await attachCare(user);
+      await newChat(user);
+
+      await goes(user);
+
+      await screen.findByText(EMPTY);
+      expect(rows()).toEqual([]);
+      await goTo(user, "Bikes");
+      expect(rows()).toEqual([]);
+      leaveThePage();
+      await afterAMoment();
+      expect(api.to(DELETE_FILE)).toHaveLength(0);
+    },
+  );
+
+  it.each(HANDS)(
     "$how, no box holds a draft of before, and the tab has none",
     async ({ before, goes }) => {
       withTwo()
@@ -1003,6 +1640,41 @@ describe("when a conversation is deleted from the list", () => {
     expect(inTheTab()).not.toContain("And the rims");
     expect(inTheTab()).toContain("And the salt");
   });
+
+  it.each<{ where: string; goes: (user: UserEvent) => Promise<void> }>([
+    { where: "that is on the page", goes: () => Promise.resolve() },
+    {
+      where: "that isn't on the page",
+      goes: async (user) => {
+        await newChat(user);
+      },
+    },
+  ])(
+    "$where, the files of its draft are deleted, once, and the new chat's box has none",
+    async ({ goes }) => {
+      timersByHand();
+      const api = withFilesToo([READY])
+        .on(DELETE, () => nothing())
+        .on(DELETE_FILE, () => nothing());
+      const user = await open(`/c/${BIKES}`);
+      await screen.findByText("The same size.");
+      await attachCare(user);
+      await goes(user);
+      expect(deletedFiles(api)).toEqual([]);
+
+      await deleteBikes(user);
+
+      await screen.findByText(EMPTY);
+      await waitFor(() => {
+        expect(deletedFiles(api)).toEqual([[CARE, false]]);
+      });
+      expect(rows()).toEqual([]);
+      leaveThePage();
+      await afterAMoment();
+      expect(deletedFiles(api)).toHaveLength(1);
+      expect(inTheTab()).toBeNull();
+    },
+  );
 
   it("while its first question waits for its answer, what its box held goes with it all the same", async () => {
     const answering = later(() => streamed("answer.sse"));

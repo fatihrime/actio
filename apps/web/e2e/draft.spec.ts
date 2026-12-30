@@ -3,12 +3,15 @@
 // browser shows. That it is there once the page was loaded again, which the browser's own
 // storage and its own word that the page is left bring about; and that the box, which takes
 // its height from the window, is as high as its draft makes it before the conversation is
-// put at its reader's place. Which draft is whose, and when one is let go, is the component
-// tests' (components/chat/draft.test.tsx, lib/chat/drafts.test.ts).
+// put at its reader's place. And of the files attached in it (ADR 0096), what only the whole
+// stack shows: that the server has them still when they are in the box again, and that the
+// page that is left for good has deleted them. Which draft is whose, and when one is let go,
+// is the component tests' (components/chat/draft.test.tsx, lib/chat/drafts.test.ts).
 import type { Locator, Page } from "@playwright/test";
 
 import { expect, test } from "./chat";
 import type { Chat } from "./chat";
+import { attach, brought, CARE, kept, READ_WITHIN, row } from "./files";
 
 /** What the box says while a question is being edited. */
 function editing(page: Page): Locator {
@@ -264,4 +267,81 @@ test("an edit under way is there once the page was loaded again, with its line a
   await expect(chat.box).toHaveValue("And the rims?");
   await expect(editing(page)).toBeHidden();
   await expect(edit).toHaveAttribute("aria-pressed", "false");
+});
+
+test("a file attached in a new chat is ready in its box again after a stored conversation was on the page, and its question is answered from it", async ({
+  chat,
+}) => {
+  await chat.open();
+  await chat.ask("Flat tyres");
+  await expect(chat.answers).toHaveText("Echo: Flat tyres");
+  await chat.answered();
+  await chat.newChat.click();
+  await expect(chat.questions).toHaveCount(0);
+  await attach(chat, "Velora Tern care.md", CARE);
+  await expect(row(chat, "Velora Tern care.md")).toContainText(
+    "Ready",
+    READ_WITHIN,
+  );
+  await chat.box.fill("How often must I oil my chain?");
+
+  await chat.listed.first().click();
+
+  await expect(chat.answers).toHaveText("Echo: Flat tyres");
+  await expect(row(chat, "")).toHaveCount(0);
+
+  await chat.newChat.click();
+
+  await expect(chat.questions).toHaveCount(0);
+  await expect(row(chat, "Velora Tern care.md")).toContainText("Ready");
+  await expect(chat.box).toHaveValue("How often must I oil my chain?");
+  expect(await kept(chat)).toBe(1);
+  await chat.send.click();
+
+  // The fake model echoes the passage it was shown, and then the question.
+  await expect(chat.answers).toContainText(
+    "Oil the chain of the Tern every month with a dry lubricant.",
+  );
+  await expect(chat.answers).toContainText("How often must I oil my chain?");
+  await chat.answered();
+  await expect(brought(chat)).toHaveText(["Velora Tern care.md"]);
+  await expect(row(chat, "")).toHaveCount(0);
+});
+
+test("a file attached is no longer attached once the page was loaded again, and its row says so: the server has it no more, and once it is taken off the question can be sent", async ({
+  chat,
+  page,
+}) => {
+  await chat.open();
+  await attach(chat, "Velora Tern care.md", CARE);
+  await expect(row(chat, "Velora Tern care.md")).toContainText(
+    "Ready",
+    READ_WITHIN,
+  );
+  await chat.box.fill("How often must I oil my chain?");
+  expect(await kept(chat)).toBe(1);
+
+  await page.reload();
+
+  await expect(row(chat, "Velora Tern care.md")).toContainText(
+    "No longer attached: files aren’t kept when the page is loaded again. Attach it again.",
+  );
+  await expect(chat.box).toHaveValue("How often must I oil my chain?");
+  await expect(chat.send).toBeDisabled();
+  await expect(chat.send).toHaveAttribute(
+    "title",
+    "Take off the file that can’t be sent.",
+  );
+  // The page that was left asked for its delete as it went.
+  await expect.poll(() => kept(chat)).toBe(0);
+
+  await page
+    .getByRole("button", { name: "Remove Velora Tern care.md" })
+    .click();
+
+  await expect(row(chat, "")).toHaveCount(0);
+  await chat.send.click();
+  await expect(chat.answers).toHaveText("Echo: How often must I oil my chain?");
+  await chat.answered();
+  await expect(brought(chat)).toHaveCount(0);
 });

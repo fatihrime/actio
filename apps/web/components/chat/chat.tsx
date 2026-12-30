@@ -426,10 +426,11 @@ async function readConversation(id: string): Promise<Conversation | null> {
  * came after that one leaves the page with it, and the control under the new one leads
  * back.
  *
- * What the box holds when the conversation leaves the page, its words, the edit under way
- * and what was taken off an earlier question's files, is kept as a draft, and is in the
- * box again from the first draw when the conversation is next there, also once the page was
- * loaded again (`lib/chat/drafts.ts`, ADR 0095).
+ * What the box holds when the conversation leaves the page, its words, the edit under way,
+ * what was taken off an earlier question's files and the files attached in it, is kept as a
+ * draft, and is in the box again from the first draw when the conversation is next there
+ * (`lib/chat/drafts.ts`, ADR 0095, ADR 0096). Also once the page was loaded again, but for
+ * the files, which are then rows that say that they are no longer attached.
  */
 export function Chat({
   id,
@@ -567,8 +568,9 @@ export function Chat({
   );
   const [exists, setExists] = useState(stored !== null);
   // What this conversation's box held when it last left the page (ADR 0095). What is drawn
-  // of it, the three states below, begins with it, so that the first draw is as the box is:
-  // its words are put into it in that draw's own commit (`writeBox`, below).
+  // of it, the three states below and the rows of its files (`useAttached`), begins with it,
+  // so that the first draw is as the box is: its words are put into it in that draw's own
+  // commit (`writeBox`, below).
   const [draft] = useState(() =>
     draftLeft(holder, { id, exists: stored !== null }),
   );
@@ -627,14 +629,16 @@ export function Chat({
     gone: string | null;
     refused: boolean;
   } | null>(null);
-  // The files attached to the question in the box. An upload refused because the
-  // session has ended is said as any other request's refusal for that is.
+  // The files attached to the question in the box, those of its draft from the first draw
+  // on. An upload refused because the session has ended is said as any other request's
+  // refusal for that is.
   const attaching = useAttached({
+    kept: draft?.files,
     read: documents.read,
     look: documents.look,
     onSessionEnd: setProblem,
   });
-  const { giveBack, remove } = attaching;
+  const { giveBack, remove, leaving, bringBack } = attaching;
   // Counts what the person did. Something the server said about an earlier state is
   // dropped when it arrives after the next action.
   const actions = useRef(0);
@@ -707,22 +711,23 @@ export function Chat({
     setWritten(text.trim() !== "");
   }, []);
   // What the newest render says of the box's draft, but for its words, which are the
-  // element's to say: whose it is, the edit under way, and what was taken off. Filled as
-  // each render is put on the page (below).
-  const drafted = useRef<{ of: Drafted } & Omit<Draft, "text">>({
+  // element's to say, and its files, which are `useAttached`'s: whose it is, the edit under
+  // way, and what was taken off. Filled as each render is put on the page (below).
+  const drafted = useRef<{ of: Drafted } & Omit<Draft, "text" | "files">>({
     of: { id, exists: stored !== null },
     edit,
     off,
   });
   // The words of the draft go into the box as the conversation comes onto the page, in the
-  // commit of its first draw, and are kept no longer: a draft is in one place at a time. And
-  // what the box holds is kept as the conversation leaves, whatever takes it off the page,
-  // while its elements are still there: from the element, which can hold words that the page
-  // hasn't heard of. In between, the module asks for the same whenever it writes the tab's
-  // copy. The draft is asked for anew here, and not taken from the first draw's state: the
-  // new chat's may have been kept in this very commit, by the one before it. And React may
-  // undo this and run it again while the conversation stays (StrictMode, Fast Refresh):
-  // what the box held is then kept, and put back.
+  // commit of its first draw, and are kept no longer: a draft is in one place at a time. Its
+  // files, which that draw has already, are the box's own from then on too. And what the box
+  // holds is kept as the conversation leaves, whatever takes it off the page, while its
+  // elements are still there: from the element, which can hold words that the page hasn't
+  // heard of. In between, the module asks for the same whenever it writes the tab's copy.
+  // The draft is asked for anew here, and not taken from the first draw's state: the new
+  // chat's may have been kept in this very commit, by the one before it. And React may undo
+  // this and run it again while the conversation stays (StrictMode, Fast Refresh): what the
+  // box held is then kept, and put back.
   //
   // Before `useFollow`, whose own effects put the reader at their place, or at the end: the
   // box takes its height from the window, and has it by then.
@@ -730,12 +735,16 @@ export function Chat({
     const left = takeDraft(holder, drafted.current.of);
     if (left !== null) {
       writeBox(left.text);
+      bringBack(left.files);
     }
     return boxOnPage(holder, () => {
       const { of, ...rest } = drafted.current;
-      return [of, { text: box.current?.value ?? "", ...rest }];
+      return [
+        of,
+        { text: box.current?.value ?? "", ...rest, files: leaving() },
+      ];
     });
-  }, [holder, writeBox]);
+  }, [holder, writeBox, bringBack, leaving]);
   // Where the reader is in this conversation, as the page last read it, is noted for
   // whoever has the session: it opens there when they come back to it.
   const remember = useCallback(
