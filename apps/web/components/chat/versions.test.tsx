@@ -21,6 +21,8 @@ import {
 import { describe, expect, it } from "vitest";
 
 import type { Conversation, StoredMessage, Turn } from "@/lib/api/client";
+import { KEEPS_TRYING } from "@/lib/chat/outcomes";
+import { timersByHand } from "@/tests/clock";
 import {
   amongVersions,
   answer,
@@ -832,7 +834,8 @@ describe("a press the server doesn't answer with the version", () => {
     expect(box()).toHaveValue("");
   });
 
-  it("because the message is gone says why the conversation couldn't be read again, and changes nothing", async () => {
+  it("because the message is gone says why the conversation couldn't be read again, which the page keeps trying: until then no version can be gone to, and the keyboard is on the box", async () => {
+    timersByHand();
     fakeApi()
       .on(
         CONVERSATION,
@@ -847,11 +850,12 @@ describe("a press the server doesn't answer with the version", () => {
 
     await user.click(button(group(OF_AN_ANSWER), NEXT));
 
-    expect(await screen.findByText(UNREACHABLE)).toBeVisible();
+    expect(await screen.findByText(KEEPS_TRYING)).toBeVisible();
     await afterAMoment();
-    expect(screen.getByText(UNREACHABLE)).toBeVisible();
+    expect(screen.getByText(KEEPS_TRYING)).toBeVisible();
     expect(screen.getByText("This is a2.")).toBeVisible();
-    expect(button(group(OF_AN_ANSWER), NEXT)).toHaveFocus();
+    expect(usable(group(OF_AN_ANSWER))).toEqual([false, false]);
+    expect(box()).toHaveFocus();
   });
 });
 
@@ -1084,14 +1088,18 @@ describe("a question that takes the place of one that got no answer", () => {
 });
 
 // A turn whose reading ended in any way but well, and the read that asks the server how it
-// stands couldn't be made: the page doesn't know whether the server has the question, nor
+// stands was refused: the page doesn't know whether the server has the question, nor
 // whether its answer is still being written. A press asks first, while the server still
 // shows the branch the question was sent on: asked once another branch is shown, a
-// question that isn't on it would read as one that never arrived.
+// question that isn't on it would read as one that never arrived. A read that found no
+// server the page makes again by itself, and no version can be gone to until it is made
+// (components/chat/keeps-trying.test.tsx).
 describe("a press while the page is still to hear how the last turn stands", () => {
   const lost = (): Response => {
     throw new TypeError("fetch failed");
   };
+  const NOT_NOW = "Too many requests. Try again in 40 seconds.";
+  const refusedRead = () => problem(429, NOT_NOW, { retry_after: 40 });
 
   /** The id the page gave the question it sent. */
   function sentAs(api: FakeApi): string {
@@ -1115,8 +1123,8 @@ describe("a press while the page is still to hear how the last turn stands", () 
       .on(
         CONVERSATION,
         () => json(200, answeredThrice("a2")),
-        // The read after the question that got no answer: none either.
-        lost,
+        // The read after the question that got no answer.
+        refusedRead,
         // Asked at the press: the server has no such question.
         () => json(200, answeredThrice("a2")),
       )
@@ -1125,7 +1133,7 @@ describe("a press while the page is still to hear how the last turn stands", () 
     const user = open(AT);
     await screen.findByText("This is a2.");
     await ask(user, "And how tight is the clamp?");
-    await screen.findByText(UNREACHABLE);
+    await screen.findByText(NOT_NOW);
     await waitFor(() => {
       expect(usable(group(OF_AN_ANSWER))).toEqual([true, true]);
     });
@@ -1149,8 +1157,8 @@ describe("a press while the page is still to hear how the last turn stands", () 
       .on(
         CONVERSATION,
         () => json(200, answeredThrice("a2")),
-        // The read after the answer that broke off: no answer.
-        lost,
+        // The read after the answer that broke off.
+        refusedRead,
         // Asked at the press: the server has the question, and wrote its answer to the
         // end, as it does whoever reads.
         () =>
@@ -1168,11 +1176,11 @@ describe("a press while the page is still to hear how the last turn stands", () 
     const user = open(AT);
     await screen.findByText("This is a2.");
     await ask(user, "Why is the sky blue?");
-    // Its first words arrive, then the connection is gone, and the server can't be asked.
+    // Its first words arrive, then the connection is gone, and the server doesn't say.
     await waitFor(() => {
       expect(api.to(CONVERSATION)).toHaveLength(2);
     });
-    await screen.findByText(UNREACHABLE);
+    await screen.findByText(NOT_NOW);
     await waitFor(() => {
       expect(usable(group(OF_AN_ANSWER))).toEqual([true, true]);
     });
@@ -1201,7 +1209,7 @@ describe("a press while the page is still to hear how the last turn stands", () 
       .on(
         CONVERSATION,
         () => json(200, answeredThrice("a2")),
-        lost,
+        refusedRead,
         // Asked at the press: the server has the question, and is writing its answer.
         () =>
           json(
@@ -1222,11 +1230,11 @@ describe("a press while the page is still to hear how the last turn stands", () 
     const user = open(AT);
     await screen.findByText("This is a2.");
     await ask(user, "Why is the sky blue?");
-    // Its first words arrive, then the connection is gone, and the server can't be asked.
+    // Its first words arrive, then the connection is gone, and the server doesn't say.
     await waitFor(() => {
       expect(api.to(CONVERSATION)).toHaveLength(2);
     });
-    await screen.findByText(UNREACHABLE);
+    await screen.findByText(NOT_NOW);
     await waitFor(() => {
       expect(usable(group(OF_AN_ANSWER))).toEqual([true, true]);
     });
@@ -1251,33 +1259,60 @@ describe("a press while the page is still to hear how the last turn stands", () 
     expect(asked(api)).toEqual([]);
   });
 
-  it("goes to no version where the server still can't be read, and says so", async () => {
-    const api = fakeApi()
-      .on(CONVERSATION, () => json(200, answeredThrice("a2")), lost)
-      .on(TURNS, lost)
-      // Answered, so that a branch asked for would be among the requests made.
-      .on(BRANCH, asPressed);
-    const user = open(AT);
-    await screen.findByText("This is a2.");
-    await ask(user, "And how tight is the clamp?");
-    await screen.findByText(UNREACHABLE);
-    await waitFor(() => {
-      expect(usable(group(OF_AN_ANSWER))).toEqual([true, true]);
-    });
+  it.each([
+    {
+      how: "refuses that read too",
+      fails: refusedRead,
+      says: NOT_NOW,
+      again: [true, true],
+    },
+    {
+      how: "can't be reached for it, which the page keeps trying from then on",
+      fails: lost,
+      says: KEEPS_TRYING,
+      again: [false, false],
+    },
+  ])(
+    "goes to no version where the server $how, and says so",
+    async ({ fails, says, again }) => {
+      timersByHand();
+      const api = fakeApi()
+        .on(
+          CONVERSATION,
+          () => json(200, answeredThrice("a2")),
+          refusedRead,
+          fails,
+        )
+        .on(TURNS, lost)
+        // Answered, so that a branch asked for would be among the requests made.
+        .on(BRANCH, asPressed);
+      const user = open(AT);
+      await screen.findByText("This is a2.");
+      await ask(user, "And how tight is the clamp?");
+      await screen.findByText(NOT_NOW);
+      await waitFor(() => {
+        expect(usable(group(OF_AN_ANSWER))).toEqual([true, true]);
+      });
 
-    await user.click(button(group(OF_AN_ANSWER), PREVIOUS));
+      await user.click(button(group(OF_AN_ANSWER), PREVIOUS));
 
-    await waitFor(() => {
-      expect(api.to(CONVERSATION)).toHaveLength(3);
-    });
-    await afterAMoment();
-    expect(asked(api)).toEqual([]);
-    expect(screen.getByText(UNREACHABLE)).toBeVisible();
-    expect(screen.getByText("This is a2.")).toBeVisible();
-    // The question is on the page still, and nothing of it in the box: where it is, the
-    // page doesn't know.
-    expect(screen.getByText("And how tight is the clamp?")).toBeVisible();
-    expect(box()).toHaveValue("");
-    expect(button(group(OF_AN_ANSWER), PREVIOUS)).toHaveFocus();
-  });
+      await waitFor(() => {
+        expect(api.to(CONVERSATION)).toHaveLength(3);
+      });
+      await afterAMoment();
+      expect(asked(api)).toEqual([]);
+      expect(screen.getByText(says)).toBeVisible();
+      expect(screen.getByText("This is a2.")).toBeVisible();
+      // The question is on the page still, and nothing of it in the box: where it is, the
+      // page doesn't know.
+      expect(screen.getByText("And how tight is the clamp?")).toBeVisible();
+      expect(box()).toHaveValue("");
+      // The keyboard stays on the button where it can be pressed again, and is on the box
+      // where it can't.
+      expect(usable(group(OF_AN_ANSWER))).toEqual(again);
+      expect(
+        again.includes(true) ? button(group(OF_AN_ANSWER), PREVIOUS) : box(),
+      ).toHaveFocus();
+    },
+  );
 });

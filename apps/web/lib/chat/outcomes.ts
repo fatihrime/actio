@@ -174,6 +174,19 @@ export function canRetry(turn: Turn): boolean {
   return true;
 }
 
+/** Said of a read of the conversation that found no server, for as long as the page tries
+ * again by itself, in the place of what `explain` says of its failure: the API's words
+ * for that, "Try again in a moment.", would have the reader do what the page does. */
+export const KEEPS_TRYING =
+  "Actio's server can't be reached. The page keeps trying, and goes on once it answers.";
+
+/** Whether a request found no server: it got no answer at all, or one that says that the
+ * server isn't answering or has failed, a 500 or more, as the proxy's own 502 and 504
+ * do. */
+export function isUnreachable(error: unknown): boolean {
+  return !(error instanceof ApiProblem) || error.status >= 500;
+}
+
 /** What went wrong with a request, as far as the page can tell. */
 export function explain(error: unknown): string {
   if (error instanceof ApiProblem) {

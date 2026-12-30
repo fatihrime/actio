@@ -10,7 +10,7 @@ import type {
   Turn,
 } from "@/lib/api/client";
 import { isId } from "@/lib/ids";
-import { clockAt } from "@/tests/clock";
+import { clockAt, timersByHand, timersPass } from "@/tests/clock";
 import {
   answer,
   brokenAfter,
@@ -29,7 +29,7 @@ import {
   streamed,
   turn,
 } from "@/tests/fake-api";
-import type { Call, FakeApi } from "@/tests/fake-api";
+import type { Answer, Call, FakeApi } from "@/tests/fake-api";
 import { ask, open } from "@/tests/open";
 import { recorded, RECORDED } from "@/tests/recorded";
 
@@ -1621,6 +1621,52 @@ describe("a Stop before the server has answered the question", () => {
     expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
   });
 
+  // Another window asked for another answer to the same question a moment before, which
+  // this page wasn't told of: the server refuses this page's request, and began no turn for
+  // it. The answer that is being written is the other window's, and no cancel is set up
+  // here: one asked for would fail the test.
+  it("stops nothing where “Try again” was refused because another answer was being written, which is read along with", async () => {
+    const stored = "01900000-0000-7000-8000-0000000000c1";
+    const asked = "01900000-0000-7000-8000-0000000000c2";
+    const BEING_ANSWERED = "This conversation is still being answered.";
+    const refusing = later(() => problem(409, BEING_ANSWERED));
+    const withTurn = (by: Turn) => () =>
+      json(
+        200,
+        conversation(stored, [question(asked, "Why is the sky blue?")], by),
+      );
+    const api = fakeApi()
+      .on(
+        CONVERSATION,
+        withTurn(turn({ status: "failed", error: "model_too_slow" })),
+        withTurn(
+          turn({
+            id: RUNNING,
+            status: "running",
+            finish_reason: null,
+            credits: null,
+          }),
+        ),
+      )
+      .on(TURNS, refusing.answer)
+      .on(STREAM, () => streamed("answer.sse"));
+    const user = open(`/c/${stored}`);
+    await user.click(await screen.findByRole("button", { name: "Try again" }));
+    await user.click(await screen.findByRole("button", { name: "Stop" }));
+    expect(await screen.findByText("Stopping…")).toBeInTheDocument();
+
+    refusing.release();
+
+    expect(
+      await screen.findByText("Echo: Why is the sky blue?"),
+    ).toBeInTheDocument();
+    expect(screen.getByText(BEING_ANSWERED)).toBeInTheDocument();
+    expect(readsAndStops(api)).toEqual(["read", "read"]);
+    expect(api.to(STREAM).map((call) => call.path.split("/")[5])).toEqual([
+      RUNNING,
+    ]);
+  });
+
   it("says the refusal that comes instead, as without a Stop, and puts the question back", async () => {
     const answering = later(() => problem(429, TOO_MANY, { retry_after: 40 }));
     const api = fakeApi()
@@ -1647,6 +1693,49 @@ describe("a Stop before the server has answered the question", () => {
     expect(readsAndStops(api)).toEqual(["read"]);
     expect(screen.queryByText("Stopping…")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Dismiss" })).toBeEnabled();
+  });
+
+  it("stops nothing where the question was refused and the answer to another one, asked elsewhere, is being written", async () => {
+    const answering = later(() =>
+      problem(409, "Another answer is still being written."),
+    );
+    const before = [
+      question(RECORDED.question, "Why is the sky blue?"),
+      answer(RECORDED.answer, "Because of scattering.", RECORDED.question),
+    ];
+    const api = fakeApi()
+      .on(TURNS, answering.answer)
+      .on(
+        CONVERSATION,
+        () => json(200, conversation(RECORDED.conversation, before)),
+        () =>
+          json(
+            200,
+            conversation(
+              RECORDED.conversation,
+              [
+                ...before,
+                question("q-other", "Why is grass green?", RECORDED.answer),
+              ],
+              turn({ id: RUNNING, status: "running", finish_reason: null }),
+            ),
+          ),
+      )
+      .on(STREAM, () => streamed("answer.sse", SECOND_ANSWER));
+    const user = open(`/c/${RECORDED.conversation}`);
+    await screen.findByText("Because of scattering.");
+    await ask(user, "And at sunset?");
+    await user.click(await screen.findByRole("button", { name: "Stop" }));
+    await screen.findByText("Stopping…");
+
+    answering.release();
+
+    // No cancel is set up: one asked for would fail the test. That answer is read along
+    // with, and the question that was refused is back in the box.
+    expect(await screen.findByText("Why is grass green?")).toBeVisible();
+    expect(await screen.findByText("Echo: Why is the sky blue?")).toBeVisible();
+    expect(screen.getByLabelText("Message")).toHaveValue("And at sunset?");
+    expect(readsAndStops(api)).toEqual(["read", "read"]);
   });
 
   it("hands a usage limit's refusal that comes instead to the usage limits, as without a Stop", async () => {
@@ -2159,6 +2248,39 @@ describe("an answer that is being written, and that this page isn't reading", ()
     expect(api.to(STREAM)).toHaveLength(1);
   });
 
+  it("is what Stop is pressed for from the moment it is joined: another answer asked for to the same question elsewhere is not stopped, and is read along with", async () => {
+    const other = "01900000-0000-7000-8000-0000000000f9";
+    const api = fakeApi()
+      .on(
+        CONVERSATION,
+        () => json(200, beingWritten()),
+        () =>
+          json(
+            200,
+            conversation(
+              RECORDED.conversation,
+              [question(RECORDED.question, "Why is the sky blue?")],
+              turn({ id: other, status: "running", finish_reason: null }),
+            ),
+          ),
+      )
+      // Joined, and not a word of it yet, nor its first event.
+      .on(STREAM, heldAfter("answer.sse", 0), () => streamed("again.sse"));
+    const user = open(`/c/${RECORDED.conversation}`);
+
+    await user.click(await screen.findByRole("button", { name: "Stop" }));
+
+    // No cancel is set up: one asked for would fail the test.
+    expect(
+      await screen.findByText("Echo: Why is the sky blue?"),
+    ).toBeInTheDocument();
+    expect(api.to(STREAM).map((call) => call.path.split("/")[5])).toEqual([
+      RECORDED.turn,
+      other,
+    ]);
+    expect(api.to(CONVERSATION)).toHaveLength(2);
+  });
+
   it("is shown as it was left when it ended before the page could read along", async () => {
     // The server answers that there is nothing to read along with any more.
     const reading = later(nothing);
@@ -2244,9 +2366,15 @@ describe("an answer that is being written, and that this page isn't reading", ()
       expect(
         await screen.findByText(/An answer to this is still being written/),
       ).toBeInTheDocument();
-      // The box is blocked, as for any answer that is being written.
-      await user.type(screen.getByLabelText("Message"), "And at sunset?");
-      expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+      // The box is as for any answer that is being written: Stop is there in the place of
+      // Send, and Enter sends nothing. No turn is set up: one asked for would fail the test.
+      await user.type(
+        screen.getByLabelText("Message"),
+        "And at sunset?{Enter}",
+      );
+      expect(screen.getByLabelText("Message")).toHaveValue("And at sunset?");
+      expect(screen.getByRole("button", { name: "Stop" })).toBeEnabled();
+      expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
       expect(
         await screen.findByText(
           "Because of scattering.",
@@ -2261,6 +2389,264 @@ describe("an answer that is being written, and that this page isn't reading", ()
       expect(api.to(STREAM)).toHaveLength(1);
     },
   );
+
+  describe("which it only looks for", () => {
+    const LOOKS_AGAIN = 1500;
+    const STILL = /An answer to this is still being written/;
+    const STOPPED = "This answer was stopped before it was finished.";
+    const isStopped = turn({ status: "stopped", finish_reason: null });
+    const stoppedThere = () =>
+      json(
+        200,
+        conversation(RECORDED.conversation, [
+          question(RECORDED.question, "Why is the sky blue?"),
+          answer(SECOND_ANSWER, "Echo: Why", RECORDED.question, isStopped),
+        ]),
+      );
+
+    /** The page, once it looks: it has read the conversation as it was opened, and after
+     * its stream was refused. `reads` answer it from there on. The next look comes only
+     * when the test has it come. */
+    async function lookingFor(...reads: Answer[]) {
+      timersByHand();
+      const api = fakeApi()
+        .on(
+          CONVERSATION,
+          () => json(200, beingWritten()),
+          () => json(200, beingWritten()),
+          ...reads,
+        )
+        .on(STREAM, () => problem(503, "This can't be done right now."));
+      const user = open(`/c/${RECORDED.conversation}`);
+      expect(await screen.findByText(STILL)).toBeInTheDocument();
+      return { api, user };
+    }
+
+    it("is stopped by Stop there too, by the server alone, and shows what was kept", async () => {
+      const stopping = later(() => json(200, isStopped));
+      const { api, user } = await lookingFor(
+        () => json(200, beingWritten()),
+        stoppedThere,
+      );
+      api.on(CANCEL, stopping.answer);
+      const usageRead = api.to(USAGE).length;
+      const listRead = api.to(LIST).length;
+      expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+      await user.type(screen.getByLabelText("Message"), "And at sunset?");
+
+      await user.click(screen.getByRole("button", { name: "Stop" }));
+
+      await waitFor(() => {
+        expect(api.to(CANCEL)).toHaveLength(1);
+      });
+      expect(screen.getByRole("button", { name: "Stop" })).toHaveFocus();
+      // Until what was kept is read, the page says what it knows. A second press asks
+      // nothing more, nor does the look whose time comes meanwhile.
+      await user.click(screen.getByRole("button", { name: "Stop" }));
+      await timersPass(LOOKS_AGAIN);
+      await afterAMoment();
+      expect(screen.getByText(STILL)).toBeInTheDocument();
+      expect(api.to(CONVERSATION)).toHaveLength(3);
+      stopping.release();
+
+      expect(await screen.findByText(STOPPED)).toBeInTheDocument();
+      expect(await screen.findByText("Echo: Why")).toBeInTheDocument();
+      expect(screen.queryByText(STILL)).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+      // The keyboard is where the press left it, as after a Stop of an answer that the
+      // page reads: on the box's one button, which is Send again.
+      expect(screen.getByRole("button", { name: "Send" })).toBeEnabled();
+      expect(screen.getByRole("button", { name: "Send" })).toHaveFocus();
+      await timersPass(LOOKS_AGAIN);
+      await afterAMoment();
+      expect(api.to(CONVERSATION)).toHaveLength(4);
+      expect(api.to(CANCEL).map((call) => call.path)).toEqual([
+        `/api/conversations/${RECORDED.conversation}/turns/${RECORDED.turn}/cancel`,
+      ]);
+      // What it cost, and where its conversation stands in the list, are read once.
+      expect(api.to(USAGE)).toHaveLength(usageRead + 1);
+      expect(api.to(LIST)).toHaveLength(listRead + 1);
+    });
+
+    it("is shown as it ended where it was over when Stop was pressed, and nothing is stopped", async () => {
+      const { api, user } = await lookingFor(() =>
+        json(200, written("Because of scattering.")),
+      );
+      const usageRead = api.to(USAGE).length;
+      const listRead = api.to(LIST).length;
+
+      await user.click(screen.getByRole("button", { name: "Stop" }));
+
+      // No cancel is set up: one asked for would fail the test.
+      expect(
+        await screen.findByText("Because of scattering."),
+      ).toBeInTheDocument();
+      expect(screen.queryByText(STILL)).not.toBeInTheDocument();
+      expect(screen.queryByText(STOPPED)).not.toBeInTheDocument();
+      // The page didn't read it: what it cost, and where its conversation stands in the
+      // list, are read now, once.
+      await afterAMoment();
+      expect(api.to(CONVERSATION)).toHaveLength(3);
+      expect(api.to(USAGE)).toHaveLength(usageRead + 1);
+      expect(api.to(LIST)).toHaveLength(listRead + 1);
+    });
+
+    it.each([
+      {
+        how: "says that it is still being written",
+        late: () => json(200, beingWritten()),
+      },
+      {
+        how: "finds no server",
+        late: () => {
+          throw new TypeError("fetch failed");
+        },
+      },
+    ])(
+      "stays stopped where a look that was under way at the press $how afterwards",
+      async ({ late }) => {
+        const look = later(late);
+        const { api, user } = await lookingFor(
+          look.answer,
+          () => json(200, beingWritten()),
+          stoppedThere,
+        );
+        api.on(CANCEL, () => json(200, isStopped));
+        await timersPass(LOOKS_AGAIN);
+        await waitFor(() => {
+          expect(api.to(CONVERSATION)).toHaveLength(3); // asked, and not yet told
+        });
+
+        await user.click(screen.getByRole("button", { name: "Stop" }));
+
+        expect(await screen.findByText(STOPPED)).toBeInTheDocument();
+        look.release();
+        await afterAMoment();
+        expect(screen.getByText(STOPPED)).toBeInTheDocument();
+        expect(screen.queryByText(STILL)).not.toBeInTheDocument();
+        expect(screen.queryByText(/can't be reached/)).not.toBeInTheDocument();
+        await timersPass(LOOKS_AGAIN);
+        await afterAMoment();
+        expect(api.to(CONVERSATION)).toHaveLength(5);
+      },
+    );
+
+    it("isn't stopped where it is over at the press and another one is being written, asked elsewhere: that one is read along with", async () => {
+      const other = "01900000-0000-7000-8000-0000000000f9";
+      const { api, user } = await lookingFor(() =>
+        json(
+          200,
+          conversation(
+            RECORDED.conversation,
+            [
+              question(RECORDED.question, "Why is the sky blue?"),
+              answer(
+                RECORDED.answer,
+                "Because of scattering.",
+                RECORDED.question,
+              ),
+              question("q-other", "Why is grass green?", RECORDED.answer),
+            ],
+            turn({ id: other, status: "running", finish_reason: null }),
+          ),
+        ),
+      );
+      api.on(STREAM, () => streamed("answer.sse", SECOND_ANSWER));
+
+      await user.click(screen.getByRole("button", { name: "Stop" }));
+
+      // No cancel is set up: one asked for would fail the test.
+      expect(await screen.findByText("Why is grass green?")).toBeVisible();
+      expect(
+        await screen.findByText("Echo: Why is the sky blue?"),
+      ).toBeVisible();
+      expect(api.to(STREAM).map((call) => call.path.split("/")[5])).toEqual([
+        RECORDED.turn,
+        other,
+      ]);
+      expect(api.to(CONVERSATION)).toHaveLength(3);
+    });
+
+    it.each([
+      { when: "while a look is under way", underWay: true },
+      { when: "between two looks", underWay: false },
+    ])(
+      "is looked for on where the Stop was refused, pressed $when",
+      async ({ underWay }) => {
+        const look = later(() => json(200, beingWritten()));
+        const refusing = later(() => problem(429, "Too many requests."));
+        const { api, user } = await lookingFor(
+          ...(underWay ? [look.answer] : []),
+          refusing.answer,
+          () => json(200, written("Because of scattering.")),
+        );
+        const before = underWay ? 3 : 2;
+        if (underWay) {
+          await timersPass(LOOKS_AGAIN);
+          await waitFor(() => {
+            expect(api.to(CONVERSATION)).toHaveLength(before);
+          });
+        }
+        await user.click(screen.getByRole("button", { name: "Stop" }));
+        look.release();
+        // The time of a look comes while the Stop has no answer: nothing is looked for.
+        await timersPass(LOOKS_AGAIN);
+        await afterAMoment();
+        expect(api.to(CONVERSATION)).toHaveLength(before + 1);
+        refusing.release();
+        expect(await screen.findByText("Too many requests.")).toBeVisible();
+        expect(screen.getByText(STILL)).toBeVisible();
+
+        await timersPass(LOOKS_AGAIN);
+
+        expect(await screen.findByText("Because of scattering.")).toBeVisible();
+        expect(api.to(CONVERSATION)).toHaveLength(before + 2);
+      },
+    );
+
+    it("says so where it couldn't be stopped, and is looked for on", async () => {
+      const { api, user } = await lookingFor(
+        () => json(200, beingWritten()),
+        () => json(200, written("Because of scattering.")),
+      );
+      api.on(CANCEL, () => problem(503, "This can't be stopped right now."));
+
+      await user.click(screen.getByRole("button", { name: "Stop" }));
+
+      expect(
+        await screen.findByText("This can't be stopped right now."),
+      ).toBeInTheDocument();
+      expect(screen.getByText(STILL)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Stop" })).toBeEnabled();
+      await timersPass(LOOKS_AGAIN);
+      expect(
+        await screen.findByText("Because of scattering."),
+      ).toBeInTheDocument();
+      expect(api.to(CANCEL)).toHaveLength(1);
+    });
+
+    it("leaves no note for the next answer, which is written on when its conversation is merely left", async () => {
+      const { api, user } = await lookingFor(
+        () => json(200, beingWritten()),
+        stoppedThere,
+      );
+      api
+        .on(CANCEL, () => json(200, isStopped))
+        .on(TURNS, heldAfter("cut_off.sse", 4));
+      await user.click(screen.getByRole("button", { name: "Stop" }));
+      await screen.findByText(STOPPED);
+      await ask(user, "Count to five.");
+      await screen.findByText(/^One/);
+
+      await user.click(screen.getByRole("button", { name: "New chat" }));
+      await screen.findByText("What would you like to know?");
+      await afterAMoment();
+
+      expect(api.to(TURNS)[0]?.signal?.aborted).toBe(true);
+      expect(api.to(CANCEL)).toHaveLength(1);
+      expect(api.to(CONVERSATION)).toHaveLength(4);
+    });
+  });
 
   it("is shown as stopped when it was stopped elsewhere, without asking again", async () => {
     // The stream ends as a whole answer's does, and says how in its last chunk. A

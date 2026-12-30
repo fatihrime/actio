@@ -131,3 +131,11 @@ On 2026-12-28, on the stack of `make e2e`, whose model is the fake one, in Playw
 ### 2026-12-29: what was taken off is kept with its conversation
 
 "Nothing of it outlives a reload, or the conversation's leaving the page: what was taken off is there again", under "What it leaves", no longer holds for the same tab. Since [ADR 0095](0095-a-question-not-yet-sent-is-kept-with-its-conversation.md) what was taken off is kept with the box's words and the edit under way, and is off again when the conversation is next on the page, also after a reload. It counts as before only while the earlier question is still that one, and is let go when an edit begins or ends and when a question is sent. In another tab, and once the session changed hands, every file is there again.
+
+### 2026-12-30: no row while the page owes a read of the conversation
+
+"Where the read couldn't be made, the page goes by the question it has, and its files are rows then", under "No row while the page doesn't know", holds now only for a read that the server refused. A read that found no server, one that got no answer at all or one of 500 or more, is one the page still owes: it makes it again by itself until a server answers ([ADR 0022](0022-turns-that-run-apart-from-their-request.md), revision of 2026-12-30), and until then it doesn't know whether its last question arrived, as while the first read was under way. So no document is a row as that question's meanwhile, and the rows come in the draw that shows the read that was answered.
+
+**What it costs.** "One moment in which a question can be sent and the rows aren't shown", under "What it leaves", was the length of one read. It is as long now as the page owes the read: until a server answers and the next try is made, which in a window that is seen comes up to 30 seconds after that, the longest wait between two tries. A question sent in it takes the last question's place and names all of that one's documents, as before, and its reader can neither see them nor take one off.
+
+**Why now.** Until that revision the page asked once and went by what it had from then on, for good: the rows were the one way to send the question again with its files. Now the server's word comes by itself, seconds after the server is back, and rows shown before it would be taken away again where the question had arrived after all.

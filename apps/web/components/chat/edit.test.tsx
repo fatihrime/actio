@@ -22,7 +22,8 @@ import {
 import { describe, expect, it } from "vitest";
 
 import type { Conversation, StoredMessage, Turn } from "@/lib/api/client";
-import { clockAt, MINUTE } from "@/tests/clock";
+import { KEEPS_TRYING } from "@/lib/chat/outcomes";
+import { clockAt, MINUTE, timersByHand } from "@/tests/clock";
 import {
   amongVersions,
   answer,
@@ -744,8 +745,9 @@ describe("an edit that didn't arrive", () => {
       .on(
         CONVERSATION,
         () => json(200, saved(EXCHANGES)),
-        // The read after the edit that got no answer: none either.
-        lost,
+        // The read after the edit that got no answer: refused. One that found no server
+        // the page would make again by itself, and no version could be pressed until then.
+        () => problem(429, "Too many requests.", { retry_after: 40 }),
         // Asked at the press: the server has no such question.
         () => json(200, saved(EXCHANGES)),
       )
@@ -756,7 +758,7 @@ describe("an edit that didn't arrive", () => {
     await user.click(editOf(CLAMP));
     await reword(user, REWORDED);
     await user.click(send());
-    await screen.findByText(UNREACHABLE);
+    await screen.findByText("Too many requests.");
     // The page is still to hear how the conversation stands. The edit is on it, the second
     // of two, and its own button puts its words back into the box.
     const previous = () =>
@@ -1511,11 +1513,13 @@ describe("a question sent where the conversation ends with an answer that has no
     );
     // No branch is set up: one asked for would fail the test, and at the server it would
     // take the question, and the answer under way, off the branch that is shown.
+    timersByHand();
     const api = fakeApi()
       .on(
         CONVERSATION,
         () => json(200, saved([asked, first])),
-        // The read after the try whose reading broke off: no answer.
+        // The read after the try whose reading broke off: no answer. The page would make it
+        // again a second later, which never passes here.
         lost,
       )
       .on(
@@ -1530,7 +1534,7 @@ describe("a question sent where the conversation ends with an answer that has no
     await waitFor(() => {
       expect(api.to(CONVERSATION)).toHaveLength(2);
     });
-    await screen.findByText(UNREACHABLE);
+    await screen.findByText(KEEPS_TRYING);
     // Nothing is said of versions under an answer that may still be being written.
     expect(screen.queryByRole("group", { name: /^Versions of/ })).toBeNull();
 

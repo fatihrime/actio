@@ -2,14 +2,15 @@
 // reader, also before the server had answered its question's request, refused by the
 // model's server, broken off half-way. After each, the page shows what the server kept,
 // and a reload shows the same. And the one thing that doesn't end an answer: its reader
-// going away. Whoever comes back reads along.
+// going away. Whoever comes back reads along, or where that can't be, looks for its end and
+// can stop it, and goes on by itself after a while in which the server couldn't be reached.
 //
 // Then what is refused before an answer begins: one answer more than a guest may have
 // written at once, and a request too large for the proxy in front of the API.
 import { randomUUID } from "node:crypto";
 
 import { Chat, expect, test } from "./chat";
-import { stored } from "./turns";
+import { lastTurn, stored } from "./turns";
 
 /** Twenty words: at half a second each, an answer still on its way after a reload
  * or a second window, with seconds to spare. */
@@ -186,6 +187,79 @@ test("a second window reads along, and Stop there ends the answer in both", asyn
   await expect(chat.answers).toHaveText(kept);
   await expect(stopped(chat)).toBeVisible();
   expect(broken, "errors in the second window's scripts").toEqual([]);
+});
+
+test("an answer that the page can only look for is stopped from there, and what was written is kept", async ({
+  chat,
+  page,
+}) => {
+  await chat.open();
+  await chat.ask(`[[pace: 0.5]] ${TWENTY}`);
+  await expect(chat.answers).toContainText("three");
+  // The page that comes back can't read along: its request for the answer's stream gets
+  // no answer.
+  await page.route("**/api/conversations/*/turns/*/stream", (route) =>
+    route.abort(),
+  );
+  await page.reload();
+  const looking = page.getByText(/still being written/);
+  await expect(looking).toBeVisible();
+  await expect(chat.send).toBeHidden();
+
+  await chat.stop.click();
+
+  const stopped = page.getByText(
+    "This answer was stopped before it was finished.",
+  );
+  await expect(stopped).toBeVisible();
+  await expect(looking).toBeHidden();
+  await expect(chat.send).toBeVisible();
+  await expect(chat.answers).toContainText("Echo: one two three");
+  await expect(chat.answers).not.toContainText("twenty");
+  const kept = await chat.answers.innerText();
+  expect((await lastTurn(page)).status).toBe("stopped");
+
+  await page.reload();
+  await expect(chat.answers).toHaveText(kept);
+  await expect(stopped).toBeVisible();
+});
+
+test("a page that can't reach the server keeps trying, and goes on by itself once it answers", async ({
+  chat,
+  page,
+}) => {
+  await chat.open();
+  await chat.ask(`[[pace: 0.5]] ${TWENTY}`);
+  await expect(chat.answers).toContainText("three");
+  // The page that comes back can't read along, and looks.
+  await page.route("**/api/conversations/*/turns/*/stream", (route) =>
+    route.abort(),
+  );
+  await page.reload();
+  const looking = page.getByText(/still being written/);
+  await expect(looking).toBeVisible();
+
+  // Then no read of the conversation is answered, until the page has said so.
+  let away = true;
+  await page.route("**/api/conversations/*", (route) =>
+    away && route.request().method() === "GET"
+      ? route.abort()
+      : route.continue(),
+  );
+  const trying = page.getByText(
+    "Actio's server can't be reached. The page keeps trying, and goes on once it answers.",
+  );
+  await expect(trying).toBeVisible();
+  await expect(looking).toBeVisible();
+  away = false;
+
+  // Nothing is pressed, and nothing loaded again.
+  await expect(trying).toBeHidden();
+  await expect(chat.answers).toHaveText(`Echo: ${TWENTY}`, {
+    timeout: 20_000,
+  });
+  await expect(looking).toBeHidden();
+  await chat.answered();
 });
 
 test("a model that fails is said so, and the question can be tried again or reworded", async ({

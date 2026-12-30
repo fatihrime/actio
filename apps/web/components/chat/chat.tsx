@@ -56,6 +56,8 @@ import {
   canRetry,
   explain,
   isSessionEnd,
+  isUnreachable,
+  KEEPS_TRYING,
   keptNothing,
   notReady,
   outcomeOf,
@@ -99,6 +101,11 @@ const TOOLS_KEY = "actio.tools";
 /** How often to look whether an answer that is being written, and that this page
  * couldn't read along with, is done. */
 const ELSEWHERE_MS = 1500;
+
+/** How long the page waits before it reads the conversation again, once a read of it found
+ * no server: after that read, and then after each try that found none either. The last
+ * wait is every one from then on, for as long as the conversation is on the page. */
+const TRIED_AGAIN_MS = [1000, 2000, 4000, 8000, 15_000, 30_000];
 
 // A stored conversation is drawn newest first: this many of its newest messages at
 // once, and then its older ones out of sight, this many at a step, the newest of them
@@ -350,11 +357,47 @@ function openIn(conversation: Conversation | null): Open | null {
     : { turn, earlier: conversation.earlier_answers };
 }
 
+/** What a Stop was pressed for: the turn whose answer was being written, by its id, or,
+ * where the page hadn't heard of the turn by then, the question that was to be answered, by
+ * its id: so for a Stop before the server had answered the request for the answer, a
+ * question's or "Try again"'s, whose stream names the turn in its first event. A Stop stops
+ * that: by the turn, nothing that was asked since, and by the question, no answer to another
+ * one (`pressedFor`). A request that the server was heard to refuse began no turn, and a Stop
+ * of it stops nothing (`onFinish`). */
+type StopFor = { turn: string } | { question: string };
+
+/** Whether the turn that `conversation` says of the question it ends with is the one that
+ * Stop was pressed for. Told by the question alone, another answer to the same question
+ * that another window asked for meanwhile can't be told from the one that was to be stopped,
+ * and is stopped in its place: so where this page's own was over by the time a server is
+ * heard, or where the page never heard what came of its request. */
+function pressedFor(stop: StopFor, conversation: Conversation): boolean {
+  return "turn" in stop
+    ? conversation.unanswered?.id === stop.turn
+    : conversation.messages.at(-1)?.id === stop.question;
+}
+
+/** A read of the conversation that found no server, and that the page still owes: it makes
+ * it again until the server answers (ADR 0022, revision "the page keeps trying while the
+ * server can't be reached"). */
+interface Owed {
+  /** What the Stop was pressed for that the read was made for, if it was made for one: that
+   * is stopped once a server answers, where it is still being written, and nothing else. */
+  stop: StopFor | false;
+  /** What the first of the reads failed with: the one the page's notice is of. */
+  failure: unknown;
+  /** How many tries have found no server since. */
+  failed: number;
+}
+
 /** The conversation as the server has it, or nothing when it has none: its first
- * question never arrived. */
-async function readConversation(id: string): Promise<Conversation | null> {
+ * question never arrived. `stop` gives the read up. */
+async function readConversation(
+  id: string,
+  stop?: AbortSignal,
+): Promise<Conversation | null> {
   try {
-    return await getConversation(id);
+    return await getConversation(id, stop);
   } catch (error) {
     if (error instanceof ApiProblem && error.status === 404) {
       return null;
@@ -378,7 +421,11 @@ async function readConversation(id: string): Promise<Conversation | null> {
  * another window asked for it, or this page did and was then reloaded, showed another
  * conversation, or lost its connection. The page reads along with it, from its first
  * event, as with an answer it asked for itself. It tries that once for each turn. When
- * the try fails, the page looks every so often until the answer is done.
+ * the try fails, the page looks every so often until the answer is done, with Stop in the
+ * box meanwhile.
+ *
+ * Where a read that asks the server what it has finds no server, the page says so, keeps
+ * trying by itself until one answers, and goes on from what that says (`Owed`).
  *
  * What answers cost is the server's to count too. A question refused at a usage limit
  * is handed to `usage`, which holds the limit until it starts over: nothing is sent
@@ -650,9 +697,9 @@ export function Chat({
   // is once the server has answered it, or `GIVEN_UP_AFTER_MS` after the press
   // (`turnTransport`). The line that waits for the model says so meanwhile.
   const [halting, setHalting] = useState(false);
-  // The try at reading along that the library is making, and whether it got to read
-  // the turn's stream: then the library says how that ended, as for any answer.
-  const trying = useRef<{ read: boolean } | null>(null);
+  // The try at reading along that the library is making, with which turn, and whether it got
+  // to read the turn's stream: then the library says how that ended, as for any answer.
+  const trying = useRef<{ turn: string; read: boolean } | null>(null);
   // What the library's last error put on the page, until the reading it ended is
   // over (`onFinish`).
   const reported = useRef<unknown>(null);
@@ -661,10 +708,19 @@ export function Chat({
   // its answer is still being written, as it is right after a Stop.
   const [unsure, setUnsure] = useState(0);
   // Whether the page is still to hear from the server how the conversation stands, since
-  // a turn's reading ended in any way but well: from that end until a read of the
-  // conversation is shown (`resync`). Where that read couldn't be made it stays so, and a
-  // press that shows another version asks first (`showVersion`).
+  // a turn's reading ended in any way but well, or a read of it found no server: from then
+  // until a read of the conversation is shown (`resync`). Where that read was refused, or
+  // dropped for what the reader did meanwhile, it stays so, and a press that shows another
+  // version asks first (`showVersion`).
   const unsettled = useRef(false);
+  // The read of the conversation that found no server, and that the page makes again until
+  // one answers (below). Until then the page is as unsure how the conversation stands as
+  // while the first read was under way. Over once any read is heard, once a try is refused,
+  // and once the reader does something that asks the server anew (`act`).
+  const [owed, setOwed] = useState<Owed | null>(null);
+  // Whether a Stop of an answer that the page only looks for is under way (`stopUnread`):
+  // the page doesn't look meanwhile, and a second press asks nothing.
+  const [stoppingUnread, setStoppingUnread] = useState(false);
   // What the server is being asked to show another branch for, while it hasn't answered: a
   // press that shows another version of a message, or a question that follows an answer
   // which isn't on the page (`sendAfter`). A press asks nothing while either waits. A
@@ -682,14 +738,15 @@ export function Chat({
   // waited for the server to show the answer it follows (`sendAfter`), and a press on
   // "Edit", whose buttons are given one function for as long as the conversation is on the
   // page. And, for a read of the conversation (`resync`), what is taken off by then (`off`),
-  // where it says that a question didn't arrive, and the messages the page has by then,
-  // where it has another one in the place of one of them. Filled as each render is put on
-  // the page (below).
+  // where it says that a question didn't arrive, the messages the page has by then, where
+  // it has another one in the place of one of them, and the read the page owes by then
+  // (`owed`), which it is a try at. Filled as each render is put on the page (below).
   const latest = useRef<{
     sendOn: (after: string) => void;
     pressEdit: (question: ChatMessage) => void;
     off: TakenOff | null;
     messages: readonly ChatMessage[];
+    owed: Owed | null;
   } | null>(null);
   const box = useRef<HTMLTextAreaElement>(null);
   // The box's text is the browser's own, and no draw writes it (`Composer`). The page
@@ -924,7 +981,7 @@ export function Chat({
         usage.pass(part.data);
       }
     },
-    onFinish: ({ message, isAbort, isError }) => {
+    onFinish: ({ message, messages: shown, isAbort, isError }) => {
       // A refusal that came once the request had been asked to be given up: said as
       // one the library reports is, before the conversation is read.
       const refusal = unheard();
@@ -958,10 +1015,28 @@ export function Chat({
         // when the conversation left the page instead, it is written on.
         if (stopping.current) {
           stopping.current = false;
-          findOut({ stop: true });
+          // What was being read, which alone is stopped: its turn, which a join knows from
+          // its start, and the answer carries from its stream's first event on. The join's
+          // first: until that event the library still holds the answer of the reading
+          // before, with that one's turn. Without one, the question whose answer was asked
+          // for: the last there is.
+          const turn = trying.current?.turn ?? turnOf(message)?.id;
+          const question = shown.findLast((each) => each.role === "user")?.id;
+          void findOut({
+            stop:
+              // Refused, with nothing kept: the server began no turn for this request, so
+              // nothing of this page's is there to stop. A turn that is being written for
+              // the same question by then is another window's, as where "Try again" was
+              // refused because that one was running.
+              refusal !== null && keptNothing(refusal)
+                ? false
+                : turn !== undefined
+                  ? { turn }
+                  : question !== undefined && { question },
+          });
         }
       } else if (isError) {
-        findOut({ stop: false });
+        void findOut({ stop: false });
       } else {
         // Its answer was read to its end: the server has the question. Kept any longer, a
         // read of a branch the question isn't on would have it back in the box.
@@ -1036,8 +1111,11 @@ export function Chat({
   );
 
   const refreshUsage = usage.refresh;
-  /** Ask the server what it has of this conversation, and show that. With `stop`, an
-   * answer that is still being written is stopped first: the person asked for it.
+  /** Ask the server what it has of this conversation, and show that. With `stop`, what the
+   * person pressed Stop for, that answer is stopped first where it is still being written,
+   * and no other: by the time the server is heard, that one may be over, and another one
+   * asked for, as in another window. So at the first read as at a try, though it is the try
+   * that may come long after the press.
    * An answer that is being written after all that is read along with, unless that
    * was tried already. Says whether one is being written, or nothing when the server
    * couldn't be asked, or its answer came too late to matter.
@@ -1052,43 +1130,99 @@ export function Chat({
    * then too, whole, with all that follows it.
    *
    * `heard` is called where what is read is shown, for what is to change in that very
-   * draw (`findOut`). */
+   * draw (`findOut`).
+   *
+   * With `uncounted`, the page wasn't reading the answer it asks about: where that is
+   * over, what it cost and where its conversation stands in the list were not read since,
+   * and are read then, once.
+   *
+   * Where the first read finds no server, the page owes it, and makes it again by itself
+   * (`Owed`, and the effect that tries, below). `signal` is a try's: given up, it asks and
+   * changes nothing more. A try that finds no server either says nothing new. One that is
+   * heard takes the notice of the read that failed away, and that notice alone, and the
+   * usage and the list, whose reads failed with that one, are read again, once. */
   const resync = useCallback(
     async ({
       stop,
       around,
       heard,
+      uncounted = false,
+      signal,
     }: {
-      stop: boolean;
+      stop: StopFor | false;
       around?: Element;
       heard?: () => void;
+      uncounted?: boolean;
+      signal?: AbortSignal;
     }): Promise<boolean | undefined> => {
       const action = actions.current;
+      // Whether what the server says now is about an earlier state: the reader did
+      // something since, or the try was given up, as when its conversation left the page.
+      const late = () => action !== actions.current || signal?.aborted === true;
       let conversation: Conversation | null;
       try {
-        conversation = await readConversation(id);
+        conversation = await readConversation(id, signal);
       } catch (error) {
+        const unreachable = isUnreachable(error);
+        if (late()) {
+          // What the reader did since asks the server itself, and says whether it can be
+          // reached: this read isn't owed any more, and says nothing of that.
+          if (!unreachable && signal === undefined) {
+            setProblem(error);
+          }
+          return undefined;
+        }
+        if (unreachable) {
+          unsettled.current = true;
+          const owes = latest.current?.owed ?? null;
+          // Drawn at once, so that a button that was pressed is asked for as it is now:
+          // no version can be gone to while the page owes a read.
+          flushSync(() => {
+            if (owes === null) {
+              setProblem(error);
+              setOwed({ stop, failure: error, failed: 0 });
+            } else {
+              setOwed({ ...owes, failed: owes.failed + 1 });
+            }
+          });
+          return undefined;
+        }
         setProblem(error);
+        setOwed(null);
+        return undefined;
+      }
+      // A try that was given up stops nothing either.
+      if (signal !== undefined && late()) {
         return undefined;
       }
       const writing = conversation?.unanswered;
-      if (stop && writing?.status === "running") {
+      let counted = false;
+      if (
+        stop !== false &&
+        conversation !== null &&
+        writing?.status === "running" &&
+        pressedFor(stop, conversation)
+      ) {
         try {
           // The API answers once the stop is recorded: what the conversation says
           // after that is how the answer ended, and what was kept of it.
           await cancelTurn(id, writing.id);
-          conversation = await readConversation(id);
+          conversation = await readConversation(id, signal);
           // A stopped answer is counted for what its model read and wrote, and is the
           // conversation's newest message now.
           refreshUsage();
           onActivity();
+          counted = true;
         } catch (error) {
+          if (signal !== undefined && late()) {
+            return undefined;
+          }
           // It couldn't be stopped, so it is written on. The page says both: what
           // went wrong, and below, that an answer is still on its way.
           setProblem(error);
         }
       }
-      if (action !== actions.current) {
+      if (late()) {
         return undefined;
       }
       const last = sent.current;
@@ -1096,6 +1230,16 @@ export function Chat({
       // The server has said how the conversation stands.
       unsettled.current = false;
       heard?.();
+      const owes = latest.current?.owed ?? null;
+      if (owes !== null) {
+        setOwed(null);
+        setProblem((now: unknown) => (now === owes.failure ? null : now));
+      }
+      const goesOn = conversation?.unanswered?.status === "running";
+      if (!counted && (owes !== null || (uncounted && !goesOn))) {
+        refreshUsage();
+        onActivity();
+      }
       const arrived =
         last === null ||
         (conversation?.messages.some((message) => message.id === last.id) ??
@@ -1198,6 +1342,7 @@ export function Chat({
       // is what stays, unless it goes with the message it stood under.
       const pressed = around === undefined ? null : holding(around);
       const stood = replaced === null ? null : holding(replaced);
+      const keyboardWasOn = !keyboardLost();
       flushSync(show);
       if (pressed !== null && around?.isConnected === true) {
         changedAround(pressed, around);
@@ -1208,7 +1353,12 @@ export function Chat({
       } else if (pressed !== null) {
         changedAround(pressed, null);
       }
-      return conversation?.unanswered?.status === "running";
+      // The notice of the read that failed went by itself, and may have taken the button
+      // that the keyboard was on with it.
+      if (owes !== null && keyboardWasOn && keyboardLost()) {
+        box.current?.focus({ preventScroll: true });
+      }
+      return goesOn;
     },
     [
       id,
@@ -1229,8 +1379,12 @@ export function Chat({
    * that (`resync`), and keep the page unsure of it until then: until the draw that shows
    * what was read, in which what waits for the server's word is there too, as the files of
    * a question that got no answer are in the box (below); or until the read is over, where
-   * nothing of it is shown. */
-  function findOut(how: { stop: boolean }): void {
+   * nothing of it is shown, and then for as long as the page owes that read (`Owed`). Done
+   * once the read is over. */
+  function findOut(how: {
+    stop: StopFor | false;
+    uncounted?: boolean;
+  }): Promise<unknown> {
     unsettled.current = true;
     setUnsure((reads) => reads + 1);
     let waits = true;
@@ -1240,7 +1394,38 @@ export function Chat({
         setUnsure((reads) => reads - 1);
       }
     };
-    void resync({ ...how, heard }).finally(heard);
+    return resync({ ...how, heard }).finally(heard);
+  }
+
+  /** The reader does something that asks the server anew. What the server says about an
+   * earlier state is dropped from now on (`actions`), and a read of that state that found
+   * no server isn't owed any more. */
+  function act(): void {
+    actions.current++;
+    setOwed(null);
+  }
+
+  /** Stop the answer that the page only looks for (`elsewhere`), that of `turn`, by its id:
+   * the server is asked how it stands, and it is stopped where it is still being written, as
+   * after a Stop of an answer that the page reads (`findOut`). The library reads nothing
+   * then, and has no part in this: its `stop` isn't called, nor is a note left for the end
+   * of its reading (`stopping`), which would stop the next answer when its conversation is
+   * merely left. A look or a try under way gives way to it, and the looking goes on once it
+   * is over, whatever came of it (below). A second press asks nothing more, while the first
+   * is under way or the page owes the read it was for. */
+  function stopUnread(turn: string): void {
+    if (stoppingUnread || (owed !== null && owed.stop !== false)) {
+      return;
+    }
+    setStoppingUnread(true);
+    act();
+    // What this press asks says anew whether the server can be reached.
+    if (owed !== null && problem === owed.failure) {
+      setProblem(null);
+    }
+    void findOut({ stop: { turn }, uncounted: true }).finally(() => {
+      setStoppingUnread(false);
+    });
   }
 
   /** Ask the server to show the branch of `version`, a message by its id, and hand back the
@@ -1299,10 +1484,21 @@ export function Chat({
       // else, the reader put it there meanwhile, and it stays.
       const keyboardIsOurs = () =>
         keyboardLost() || document.activeElement === pressed;
+      // Where the button can no longer be pressed, disabled or gone, the keyboard goes from
+      // where the press left it on the box. Not where the reader did something since.
+      const keyboardFromButton = () => {
+        if (
+          action === actions.current &&
+          keyboardIsOurs() &&
+          (!pressed.isConnected || pressed.disabled)
+        ) {
+          box.current?.focus();
+        }
+      };
       const show = async () => {
         // The page is still to hear how the conversation stands: the read that asks, after
-        // a turn whose reading ended in any way but well, couldn't be made, or was dropped
-        // for what the reader did meanwhile. It is made first, while the server still shows
+        // a turn whose reading ended in any way but well, was refused, or was dropped for
+        // what the reader did meanwhile. It is made first, while the server still shows
         // the branch that turn is on, and shown, what was pressed in its place in the
         // window: a question the server has stays the server's, and one it hasn't comes
         // back into the box, where that holds nothing. Asked once another branch is shown,
@@ -1315,11 +1511,9 @@ export function Chat({
             around: pressed.closest('[role="group"]') ?? pressed,
           });
           if (writing !== false || action !== actions.current) {
-            // Being written: the buttons are disabled once that is drawn, and the
-            // keyboard, where the press left it, goes on the box.
-            if (writing === true && keyboardIsOurs()) {
-              box.current?.focus();
-            }
+            // Being written, or owed since it found no server: the buttons are disabled
+            // once that is drawn.
+            keyboardFromButton();
             return;
           }
           // The turn is over, and ended without this page reading it: what it cost, and
@@ -1328,13 +1522,8 @@ export function Chat({
           onActivity();
         }
         const conversation = await branchOf(version);
-        if (conversation === undefined) {
-          return;
-        }
-        if (conversation === null) {
-          if (keyboardIsOurs() && (!pressed.isConnected || pressed.disabled)) {
-            box.current?.focus();
-          }
+        if (conversation === null || conversation === undefined) {
+          keyboardFromButton();
           return;
         }
         // One task, before the browser paints: where what was pressed is, the version,
@@ -1471,7 +1660,7 @@ export function Chat({
       gone: null,
       refused: false,
     };
-    actions.current++;
+    act();
     // It goes after the last of the messages it follows, and those after that one leave the
     // page.
     toTheEnd(before);
@@ -1529,7 +1718,7 @@ export function Chat({
     }
     const wait = { for: "question" as const };
     asking.current = wait;
-    actions.current++;
+    act();
     setFollowing(true);
     try {
       const conversation = await branchOf(answer);
@@ -1615,7 +1804,7 @@ export function Chat({
   }
 
   function retry() {
-    actions.current++;
+    act();
     follow();
     setProblem(null);
     setOpen(null);
@@ -1675,10 +1864,11 @@ export function Chat({
   const elsewhere = unread !== null && !joining;
   // Whether another version of a message can be shown: not while an answer is being
   // written, whether the page reads it, reads along with it or knows of it from the server
-  // alone, nor while the page is still to hear whether one is. The server would take the
-  // request all the same, and show the answer's own branch again once it is stored: the
-  // page would change under its reader twice.
-  const canShowVersion = !answering && !joining && !elsewhere && unsure === 0;
+  // alone, nor while the page is still to hear whether one is, by a read that is under way
+  // or that it owes. The server would take the request all the same, and show the answer's
+  // own branch again once it is stored: the page would change under its reader twice.
+  const canShowVersion =
+    !answering && !joining && !elsewhere && unsure === 0 && owed === null;
 
   // Read along with it: the turn's stream, from the answer's first event, which the
   // library takes for the whole answer. However that ends, the library says so as
@@ -1698,7 +1888,7 @@ export function Chat({
     if (asked === null) {
       return;
     }
-    const attempt = { read: false };
+    const attempt = { turn: asked.turn, read: false };
     trying.current = attempt;
     let shown = true;
     const joined: JoinOptions = { turn: asked.turn };
@@ -1722,8 +1912,13 @@ export function Chat({
     };
   }, [asked, resumeStream]);
 
+  // Not while a Stop asks the server the same, nor while the page owes a read, which asks it
+  // by its own waits: once that is over, the page looks on, also where nothing of it was
+  // shown, as where the server refused it. Nor once the session has ended.
+  const looks =
+    elsewhere && !stoppingUnread && owed === null && !isSessionEnd(problem);
   useEffect(() => {
-    if (!elsewhere) {
+    if (!looks) {
       return;
     }
     const timer = setTimeout(() => {
@@ -1739,7 +1934,44 @@ export function Chat({
     return () => {
       clearTimeout(timer);
     };
-  }, [elsewhere, open, resync, refreshUsage, onActivity]);
+  }, [looks, open, resync, refreshUsage, onActivity]);
+
+  // The read that the page owes is made again: once its wait is over, and at once when the
+  // window is seen again or the browser says that it is online again. A page that isn't
+  // seen makes no try: a wait that is over by then leaves its try to the window's return.
+  // One try at a time, whatever asks for it. One that finds no server either is owed anew,
+  // with the next wait (`resync`). Once the read isn't owed any more, or its conversation
+  // left the page, nothing of this is left: no timer, no listener, and a try under way is
+  // given up.
+  const tryOwed = useEffectEvent((read: Owed, signal: AbortSignal) => {
+    void resync({ stop: read.stop, signal });
+  });
+  useEffect(() => {
+    if (owed === null) {
+      return;
+    }
+    const giveUp = new AbortController();
+    let tried = false;
+    const tryNow = () => {
+      if (!tried && document.visibilityState !== "hidden") {
+        tried = true;
+        clearTimeout(timer);
+        tryOwed(owed, giveUp.signal);
+      }
+    };
+    const timer = setTimeout(
+      tryNow,
+      TRIED_AGAIN_MS[owed.failed] ?? TRIED_AGAIN_MS.at(-1),
+    );
+    document.addEventListener("visibilitychange", tryNow);
+    window.addEventListener("online", tryNow);
+    return () => {
+      giveUp.abort();
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", tryNow);
+      window.removeEventListener("online", tryNow);
+    };
+  }, [owed]);
 
   const last = messages.at(-1);
   const turn = last?.role === "assistant" ? turnOf(last) : (open?.turn ?? null);
@@ -1768,9 +2000,9 @@ export function Chat({
   // files (ADR 0094). Whose they are is worked out anew at each draw, from the messages, the
   // edit and what the page knows of an answer under way, and never kept. The question at the
   // end is asked for them only while a version can be gone to: so not for a question that was
-  // just sent, nor while a read that says how its turn stands is under way. Once such a read
-  // couldn't be made, the page goes by the question it has, whatever the server has of it.
-  // Nor is it asked while the box's question waits to follow an answer (`following`).
+  // just sent, nor while a read that says how its turn stands is under way, or is owed. Once
+  // such a read was refused, the page goes by the question it has, whatever the server has of
+  // it. Nor is it asked while the box's question waits to follow an answer (`following`).
   const inPlaceOf = earlierQuestion(messages, {
     edited: edit?.question,
     known: canShowVersion && !following,
@@ -1825,6 +2057,7 @@ export function Chat({
       pressEdit,
       off,
       messages,
+      owed,
     };
     // The server has the conversation where it said so, or where an answer came, as for its
     // address (above), and from then on: an answer leaves the page again where another one
@@ -2092,7 +2325,9 @@ export function Chat({
                 )
               }
             >
-              {explain(problem)}
+              {owed !== null && problem === owed.failure
+                ? KEEPS_TRYING
+                : explain(problem)}
             </Notice>
           )
         )}
@@ -2150,6 +2385,10 @@ export function Chat({
             }}
             onSend={send}
             onStop={() => {
+              if (elsewhere) {
+                stopUnread(unread.id);
+                return;
+              }
               // The page stops reading: at once where the server has answered the
               // question's request, and otherwise once it has, the library waiting for
               // that answer while the page says that it is stopping (`halting`). When
@@ -2167,7 +2406,10 @@ export function Chat({
             }}
             editing={edit !== null}
             onCancel={endEdit}
-            answering={answering}
+            // Stop is there too while the page only looks for the answer. Not while it asks
+            // to read along with it (`joining`): that is a round trip, and Stop comes with
+            // the reading.
+            answering={answering || elsewhere}
             blocked={held}
             thinking={
               model?.thinking === true

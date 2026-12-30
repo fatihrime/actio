@@ -249,3 +249,11 @@ The revision before this one no longer holds, and neither does "an answer that h
 - **a question sent while the empty answer was shown** had the page ask the server for the first answer's branch, and then named that answer as the one it follows: both exchanges were on the page, after a reload too.
 
 **To reverse it:** in `message.tsx`, `Answer` draws nothing again for an answer that is over and `isBlank`, and `nothing` goes from `Took`, with `alone` in `versions.tsx`; in `sending.ts`, `otherAnswers` goes, with the server's own word, `open.earlier`, in its place in `chat.tsx`. `placeOf` can stay as it is: without `otherAnswers`, a question sent after such an answer takes its question's place. Then the tests of both, the rules in `conventions/web/`, and the item on the page of known limitations.
+
+### 2026-12-30: no version can be gone to while the page owes a read of the conversation
+
+"The read made first", under "Measured", was measured with the stack's proxy stopped while an answer arrived: the page said that the server couldn't be reached, and once the proxy was back a press under an earlier answer read the conversation and then asked for the branch. That is no longer what happens there. A read that found no server is one the page still owes, and makes again by itself until a server answers ([ADR 0022](0022-turns-that-run-apart-from-their-request.md), revision of 2026-12-30): until then no version can be gone to, both buttons disabled, as while the first read is under way, and once it is answered the page has the server's word before any press.
+
+A press still makes the read first where the read that asks how a turn stands was refused, or was dropped for what the reader did meanwhile: nothing makes that one again.
+
+**Why now.** While the page asked once and never again, a press was the first thing that could ask. With the page trying by itself, a press beside a try would have two reads of the conversation under way, each showing what it read.

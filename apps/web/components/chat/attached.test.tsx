@@ -23,7 +23,7 @@ import type {
   UploadedDocument,
 } from "@/lib/api/client";
 import { LOOK_EVERY_MS } from "@/lib/chat/attached";
-import { NOT_KEPT } from "@/lib/chat/outcomes";
+import { KEEPS_TRYING, NOT_KEPT } from "@/lib/chat/outcomes";
 import { GIVEN_UP_AFTER_MS } from "@/lib/chat/turns";
 import { SECOND } from "@/tests/clock";
 import {
@@ -2431,7 +2431,7 @@ describe("a file taken off the very question that brought it, which didn't arriv
     expect(api.to(DELETE)).toHaveLength(0);
   });
 
-  it("is no row either where the read that says so is made at a press on a version, the one after its request having failed too", async () => {
+  it("is no row either where the read that says so is made at a press on a version, the one after its request having been refused", async () => {
     const versions = [RECORDED.question, "q9"];
     const stored = {
       ...withDocuments(),
@@ -2449,7 +2449,8 @@ describe("a file taken off the very question that brought it, which didn't arriv
       .on(
         CONVERSATION,
         () => json(200, stored),
-        LOST,
+        // Refused, and so not made again by the page itself, as one that found no server is.
+        REFUSED,
         () => json(200, stored),
       )
       .on("PUT /api/conversations/*/branch", () =>
@@ -2463,8 +2464,8 @@ describe("a file taken off the very question that brought it, which didn't arriv
       )
       .on(TURNS, LOST, () => streamed("answer.sse"));
     await ask(user, "And the saddle?");
-    // Neither the request nor the read after it was answered: the question on the page is
-    // the last one, and got no answer.
+    // Neither the request nor the read after it says whether the server has the question:
+    // the one on the page is the last one, and got no answer.
     await waitFor(() => {
       expect(rows()).toEqual([
         ["a.md", UNANSWERED],
@@ -2831,12 +2832,14 @@ describe("the rows of an earlier question's documents", () => {
     expect(seen.flat()).toEqual([]);
   });
 
-  it("are those of the question on the page where the server couldn't be asked either how its turn ended, and one taken off is never deleted: the server may have it", async () => {
+  it("are those of the question on the page where the server refused to say how its turn ended, and one taken off is never deleted: the server may have it", async () => {
     const lost = (): Response => {
       throw new TypeError("Failed to fetch");
     };
     // No delete is set up: one made would fail the test.
-    const { api, user } = await bothReady(lost, lost);
+    const { api, user } = await bothReady(lost, () =>
+      problem(429, TOO_MANY, { retry_after: 40 }),
+    );
     api.on(TURNS, lost, () => streamed("answer.sse"));
 
     await ask(user, QUESTION);
@@ -2853,6 +2856,65 @@ describe("the rows of an earlier question's documents", () => {
     await screen.findByText("Echo: Why is the sky blue?");
     expect(namedIn(api, 1)).toEqual([B]);
     expect(api.to(DELETE)).toHaveLength(0);
+  });
+
+  it("are not there while the page keeps trying to ask how its turn ended, and a question sent then names them all", async () => {
+    const lost = (): Response => {
+      throw new TypeError("Failed to fetch");
+    };
+    const { api, user } = await bothReady(lost, lost);
+    api.on(TURNS, lost, () => streamed("answer.sse"));
+
+    await ask(user, QUESTION);
+
+    // No server answers: the page is as unsure of the question as while it first asked.
+    await screen.findByText(KEEPS_TRYING);
+    await settled();
+    expect(rows()).toEqual([]);
+    await ask(user, "How often is the chain oiled?");
+    await screen.findByText("Echo: Why is the sky blue?");
+    expect(namedIn(api, 1)).toEqual([A, B]);
+    expect(api.to(DELETE)).toHaveLength(0);
+  });
+
+  it("come in the very draw that shows what the page read once a server answered it again: none before, and no draw without them after", async () => {
+    const lost = (): Response => {
+      throw new TypeError("Failed to fetch");
+    };
+    const { api, user } = await bothReady(lost, lost);
+    await ask(user, QUESTION);
+    await screen.findByText(KEEPS_TRYING);
+    await settled();
+    expect(rows()).toEqual([]);
+    const { seen, stop } = atEachChange(() => ({
+      trying: screen.queryByText(KEEPS_TRYING) !== null,
+      ended: screen.queryByText(STOPPED) !== null,
+      rows: rows(),
+    }));
+    // The server has the question, whose turn was stopped elsewhere.
+    api.on(CONVERSATION, sentWithBoth(api));
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SECOND);
+    });
+    await screen.findByText(STOPPED);
+    await settled();
+    stop();
+
+    // The notice of the read that failed goes, how the turn ended is said, and the rows
+    // come, all in one change of the page.
+    const both = [
+      ["a.md", UNANSWERED],
+      ["b.md", UNANSWERED],
+    ];
+    const shown = seen.findIndex(({ trying }) => !trying);
+    expect(shown).toBeGreaterThan(-1);
+    for (const change of seen.slice(0, shown)) {
+      expect(change).toEqual({ trying: true, ended: false, rows: [] });
+    }
+    for (const change of seen.slice(shown)) {
+      expect(change).toEqual({ trying: false, ended: true, rows: both });
+    }
   });
 
   it("are not there for a document that is a file of the box's own too, which came back from a question the server stored after all: one row, and taken off, none", async () => {

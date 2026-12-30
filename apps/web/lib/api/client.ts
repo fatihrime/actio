@@ -258,11 +258,16 @@ export async function revokeKey(id: string): Promise<void> {
   );
 }
 
-/** A conversation, with the messages of the branch that is shown. */
-export async function getConversation(id: string): Promise<Conversation> {
+/** A conversation, with the messages of the branch that is shown. `stop` gives the read
+ * up. */
+export async function getConversation(
+  id: string,
+  stop?: AbortSignal,
+): Promise<Conversation> {
   return answered(
     await api().GET("/api/conversations/{conversation_id}", {
       params: { path: { conversation_id: id } },
+      signal: stop,
     }),
   );
 }

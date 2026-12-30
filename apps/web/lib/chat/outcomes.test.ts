@@ -8,6 +8,7 @@ import { recorded } from "@/tests/recorded";
 import {
   canRetry,
   explain,
+  isUnreachable,
   keptNothing,
   meetsInShort,
   NOT_KEPT,
@@ -88,6 +89,21 @@ describe("keptNothing", () => {
     expect(keptNothing(new TypeError("Failed to fetch"))).toBe(false);
     expect(keptNothing(new DOMException("Aborted", "AbortError"))).toBe(false);
     expect(keptNothing(null)).toBe(false);
+  });
+});
+
+describe("isUnreachable", () => {
+  it("is so of a request that got no answer, and of one a proxy or a failing server answered", () => {
+    expect(isUnreachable(new TypeError("Failed to fetch"))).toBe(true);
+    for (const status of [500, 502, 503, 504]) {
+      expect(isUnreachable(problem(status, "Not now."))).toBe(true);
+    }
+  });
+
+  it("is not so of what the server refused by its rules, the session's end among it", () => {
+    for (const status of [400, 401, 403, 404, 409, 422, 429, 499]) {
+      expect(isUnreachable(problem(status, "Refused."))).toBe(false);
+    }
   });
 });
 
