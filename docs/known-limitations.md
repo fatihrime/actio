@@ -249,6 +249,10 @@ The page is long. These are the items to know before relying on Actio for someth
 - **The menu of models keeps the size it had when it opened.** Its height and width are measured as it opens: a window resized while it is open keeps the menu as it was, which can then be cut or reach past the window. Close it and open it again ([ADR 0032](adr/0032-the-reader-chooses-the-model-that-answers.md)).
 - **A window resized, or light and dark changed, stops the page for one frame under a long conversation.** Under 600 messages, in the run before `v0.6.0`, that frame was up to 167 ms in Chromium for a window made narrower or wider, and in Safari's engine, for the system's light and dark, up to 308 ms, and up to 322 ms where every answer had called tools, where 350 ms is held; where every question brought a document it was up to 217 ms in Chromium for a window, and up to 352 ms in Safari's engine for light and dark, where 400 is held. A part of it is the rule that gives a block of code its real height, which keeps the page from jumping under a reader ([performance](performance.md); [ADR 0016](adr/0016-answers-shown-as-markdown.md), revision "what the rule costs a window resized, or light and dark changed").
 
+### The page's language
+
+- **The page is in English alone.** Every label, notice and sentence of the chat's page is English, whatever language your browser asks for, and there is no choice of another. What a model answers is its own: as a rule it answers in the language you ask in, or in the one your instructions name. A time has twelve hours or twenty-four as your browser's language counts them, in English words ([ADR 0101](adr/0101-the-pages-words-stay-in-its-code-in-english-until-a-second-language-is-built.md)).
+
 ## The models and their limits
 
 ### Which model answers
