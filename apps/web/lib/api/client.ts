@@ -72,6 +72,9 @@ export type InboxLine = Schemas["InboxLine"];
 export type TakenOver = Schemas["TakenOver"];
 /** A chat handed back, and whether it could be told so. */
 export type HandedBack = Schemas["HandedBack"];
+/** What an account, a guest's too, wrote for every answer to go by: as it is kept, empty
+ * for none. */
+export type Instructions = Schemas["Instructions"];
 export type Problem = Schemas["Problem"];
 
 /** The API refused a request. Carries the problem document it answered with. */
@@ -241,6 +244,19 @@ export async function warmUpModel(modelId: string): Promise<void> {
 /** The caller's plan, and how much of each of its usage limits is used. */
 export async function getUsage(): Promise<Usage> {
   return answered(await api().GET("/api/usage"));
+}
+
+/** The account's instructions, a guest's too: what it wrote for every answer in its
+ * conversations to go by. */
+export async function getInstructions(): Promise<Instructions> {
+  return answered(await api().GET("/api/instructions"));
+}
+
+/** Replace the account's instructions with `text`; an empty one, or one of white space
+ * alone, takes them away. Answers them as they were kept, without the white space at their
+ * ends. Refused 422 for a text longer than the API takes, counted as it was sent. */
+export async function replaceInstructions(text: string): Promise<Instructions> {
+  return answered(await api().PUT("/api/instructions", { body: { text } }));
 }
 
 /** The account's API keys, oldest first, and how many its plan lets it have at once;

@@ -65,6 +65,7 @@ Then open <http://localhost:8080> and ask something. No account is needed: a fir
     - Deleting a conversation stops the answer that is being written in it.
     - The button at the top left puts the list away. In a narrow window it brings the list up over the chat.
     - A guest's conversations last as long as the guest: a day.
+- **Instructions,** under the list of conversations, is where you write once what you want of every answer, or what the model should know about you, such as "Always answer in Turkish.", up to 2,000 characters. Once saved, it is told to the model with every question you ask, in your earlier conversations too, and counts as part of each; an emptied box, saved, takes it away. A guest has them too, for a day, and keeps them by signing up ([ADR 0098](adr/0098-an-account-keeps-instructions-of-its-own-which-every-turn-of-the-page-tells-its-model.md)).
 - **Sign up to keep them.** The account takes over what you did as a guest, and you are back where you were ([ADR 0019](adr/0019-accounts-in-the-one-screen.md)).
     - An account is an email address and a password of at least 10 characters. No email is sent, so the address isn't checked, and a forgotten password can't be reset by its owner.
     - **Log in** from another browser, or after logging out. What you started there as a guest comes along.

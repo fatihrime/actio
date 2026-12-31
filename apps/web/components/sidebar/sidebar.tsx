@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { ReactNode } from "react";
 
 import { InAppLink } from "@/components/in-app-link";
 import { Notice, NoticeButton } from "@/components/notice";
@@ -10,7 +11,8 @@ import type { Conversations } from "@/lib/chat/list";
 import { explain } from "@/lib/chat/outcomes";
 import type { Search } from "@/lib/chat/search";
 import { keyboardLost } from "@/lib/keyboard";
-import { conversationPath, INBOX, SIGNUP } from "@/lib/location";
+import { conversationPath, INBOX, INSTRUCTIONS, SIGNUP } from "@/lib/location";
+import type { Place } from "@/lib/location";
 import type { UsageLimits } from "@/lib/usage";
 
 import { Row } from "./row";
@@ -20,8 +22,8 @@ import { ThemeChoice } from "./theme";
 /** The list of the caller's conversations, most recently active first: open one,
  * rename it, delete it. Over it, a box to search them, and while words are searched for,
  * what was found in the list's place. Under it, the link to the inbox, for whoever may
- * open it, how much of the usage limits is used, and last, whether the page is light or
- * dark.
+ * open it, how much of the usage limits is used, the link to the instructions, which are
+ * a guest's too, and last, whether the page is light or dark.
  *
  * The list, the search and the usage are read by the page around it, which also knows
  * when to read them again (`lib/chat/list.ts`, `lib/chat/search.ts`, `lib/usage.ts`).
@@ -32,12 +34,12 @@ export function Sidebar({
   search,
   usage,
   current,
-  atInbox,
+  at,
   takesFocus = false,
   guest,
   onChosen,
   onSought,
-  onInbox,
+  onPlace,
   onDeleted,
 }: {
   list: Conversations;
@@ -45,8 +47,9 @@ export function Sidebar({
   usage: UsageLimits;
   /** The conversation on the page, if the server has it. */
   current: string | null;
-  /** Whether the inbox is on the page, its list or one of its chats. */
-  atInbox: boolean;
+  /** What is on the page: the inbox, its list or one of its chats, and the instructions
+   * have their link here. */
+  at: Place["kind"];
   /** Whether the keyboard goes to the list when it appears: when it was just asked
    * for, and lies over everything else. */
   takesFocus?: boolean;
@@ -57,8 +60,9 @@ export function Sidebar({
   /** Called when a found row has taken the page to its conversation, with the message of it
    * that was found, where one was: the conversation is to open at that. */
   onSought: (conversation: string, message: string) => void;
-  /** Called when the link to the inbox has taken the page there. */
-  onInbox: () => void;
+  /** Called when the link to the inbox, or the one to the instructions, has taken the page
+   * there. */
+  onPlace: () => void;
   /** Called after a conversation was deleted, with its id. */
   onDeleted: (id: string) => void;
 }) {
@@ -141,12 +145,15 @@ export function Sidebar({
     <>
       {/* Its outline, inside its edge, which what is around it would cut off, shows
           where the browser says that the keyboard is to be shown: after a key, not
-          after a press of the pointer. */}
+          after a press of the pointer. It keeps a height of its own, for its heading, the
+          search's box and a row: in a window too low for that and for what stands under
+          the list, that part gives way and scrolls (below), and the heading and the box
+          never lie over it. */}
       <nav
         ref={region}
         aria-labelledby="conversations-heading"
         tabIndex={-1}
-        className="flex min-h-0 flex-1 flex-col focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+        className="flex min-h-32 flex-1 flex-col focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
       >
         <h2
           id="conversations-heading"
@@ -251,39 +258,76 @@ export function Sidebar({
           )}
         </div>
       </nav>
-      {/* Under the list, not in it: the list holds conversations and nothing else. The
-          link comes with the usage's reading, as the meter does, between the list and the
-          choice of a light or dark page, which is last from the first: the list never
-          starts or stops being last. */}
-      {usage.read?.inbox === true && (
-        <div className="shrink-0 border-t border-border px-2 py-2">
-          <InAppLink
-            href={INBOX}
-            onFollow={onInbox}
-            aria-current={atInbox ? "page" : undefined}
-            // Its ground and its line, as the current conversation's row has them
-            // (row.tsx).
-            className="block rounded-lg px-3 py-2 text-sm hover:bg-muted focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring aria-[current=page]:bg-muted aria-[current=page]:font-medium forced-colors:aria-[current=page]:border"
-          >
+      {/* Under the list, not in it: the list holds conversations and nothing else. As high
+          as what it holds, and where the window is too low for that and for the list's own
+          height, it gives way and scrolls by itself: left to run past the column, it made
+          the page itself scroll, a guest's in a window under 405 px high. A box of its own
+          only in a low window (the variant in app/globals.css): in a higher one its parts
+          stand in the column themselves, as they did, so that no box grows upward when the
+          usage arrives, which a browser counts as a shift of the layout. */}
+      <div className="contents low:block low:min-h-0 low:overflow-y-auto">
+        {/* The inbox's link comes with the usage's reading, as the meter does, between the
+            list and the choice of a light or dark page, which is last from the first: the
+            list never starts or stops being last. */}
+        {usage.read?.inbox === true && (
+          <PlaceLink href={INBOX} here={at === "inbox"} onFollow={onPlace}>
             Inbox
-          </InAppLink>
-        </div>
-      )}
-      <UsageMeter usage={usage} />
-      {guest && (
-        <p className="shrink-0 border-t border-border px-5 py-3 text-xs text-muted-foreground">
-          You are a guest: these conversations are kept for a day.{" "}
-          <InAppLink
-            href={SIGNUP}
-            onFollow={onChosen}
-            className="font-medium text-foreground underline underline-offset-2"
-          >
-            Sign up
-          </InAppLink>{" "}
-          to keep them.
-        </p>
-      )}
-      <ThemeChoice />
+          </PlaceLink>
+        )}
+        <UsageMeter usage={usage} />
+        {guest && (
+          <p className="shrink-0 border-t border-border px-5 py-3 text-xs text-muted-foreground">
+            You are a guest: these conversations are kept for a day.{" "}
+            <InAppLink
+              href={SIGNUP}
+              onFollow={onChosen}
+              className="font-medium text-foreground underline underline-offset-2"
+            >
+              Sign up
+            </InAppLink>{" "}
+            to keep them.
+          </p>
+        )}
+        {/* There from the list's first draw, for a guest too, and under everything that
+            comes later: nothing that arrives moves it. */}
+        <PlaceLink
+          href={INSTRUCTIONS}
+          here={at === "instructions"}
+          onFollow={onPlace}
+        >
+          Instructions
+        </PlaceLink>
+        <ThemeChoice />
+      </div>
     </>
+  );
+}
+
+/** A link under the list to a place of its own beside it, which is the current page while
+ * the page is there (`here`). */
+function PlaceLink({
+  href,
+  here,
+  onFollow,
+  children,
+}: {
+  href: string;
+  here: boolean;
+  onFollow: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <div className="shrink-0 border-t border-border px-2 py-2">
+      <InAppLink
+        href={href}
+        onFollow={onFollow}
+        aria-current={here ? "page" : undefined}
+        // Its ground and its line, as the current conversation's row has them
+        // (row.tsx).
+        className="block rounded-lg px-3 py-2 text-sm hover:bg-muted focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring aria-[current=page]:bg-muted aria-[current=page]:font-medium forced-colors:aria-[current=page]:border"
+      >
+        {children}
+      </InAppLink>
+    </div>
   );
 }

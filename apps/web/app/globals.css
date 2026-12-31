@@ -18,6 +18,18 @@
    `list-away:hidden` outweigh `md:block`, wherever each is written in the styles. */
 @custom-variant list-away (html[data-list-away] &);
 
+/* `low:…`: in a window 40rem high or lower, where the list of conversations and all that
+   stands under it may not fit one over the other. There what stands under the list is a
+   box of its own, which gives way and scrolls (components/sidebar/sidebar.tsx). In a
+   higher window it is no box at all, and its parts stand in the column as the list does:
+   a box around them grows upward as the usage arrives, which a browser counts as a shift
+   of the page's layout, though nothing in it moves (e2e/frame.spec.ts). */
+@custom-variant low {
+  @media (max-height: 40rem) {
+    @slot;
+  }
+}
+
 /* Light or dark: as the reader chose, or as the operating system is set, the default.
    The page's root element says a choice from before the first paint (lib/frame.ts),
    and the colours below follow. */

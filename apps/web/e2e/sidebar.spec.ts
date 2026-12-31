@@ -292,3 +292,58 @@ test.describe("in a narrow window", () => {
     await expect(chat.list).toBeHidden();
   });
 });
+
+test.describe("in a low window, a phone on its side", () => {
+  test.use({ viewport: { width: 844, height: 390 } });
+
+  test("the page itself doesn't scroll: what is under the list does, and the search's box stands clear of it", async ({
+    chat,
+    page,
+  }) => {
+    await chat.open();
+    const column = page.getByRole("complementary");
+    const instructions = column.getByRole("link", {
+      name: "Instructions",
+      exact: true,
+    });
+    // A guest's column is the tallest, once the usage has come.
+    await expect(column.getByRole("region", { name: "Usage" })).toBeVisible();
+    await expect(column.getByText(/You are a guest/)).toBeVisible();
+
+    const read = await column.evaluate((aside) => {
+      const search = aside.querySelector("nav input");
+      const under = aside.querySelector("nav")?.nextElementSibling;
+      if (search === null || under === null || under === undefined) {
+        throw new Error(
+          "The column has no search box, or nothing under its list.",
+        );
+      }
+      return {
+        pageScrolls: document.documentElement.scrollHeight - window.innerHeight,
+        columnScrolls: aside.scrollHeight - aside.clientHeight,
+        underScrolls: under.scrollHeight - under.clientHeight,
+        sideways: under.scrollWidth - under.clientWidth,
+        // How far the search's box reaches under the top of what follows the list.
+        over:
+          search.getBoundingClientRect().bottom -
+          under.getBoundingClientRect().top,
+      };
+    });
+
+    expect(read.pageScrolls).toBeLessThanOrEqual(0);
+    expect(read.columnScrolls).toBeLessThanOrEqual(0);
+    // The control: the window is too low for all that stands under the list.
+    expect(read.underScrolls).toBeGreaterThan(0);
+    expect(read.sideways).toBeLessThanOrEqual(0);
+    expect(read.over).toBeLessThanOrEqual(0);
+
+    // And the last of it can be reached, there.
+    await instructions.click();
+    await expect(page).toHaveURL(/\/instructions$/);
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollHeight - window.innerHeight,
+      ),
+    ).toBeLessThanOrEqual(0);
+  });
+});

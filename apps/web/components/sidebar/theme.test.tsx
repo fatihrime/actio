@@ -91,9 +91,9 @@ describe("the choice of a light or dark page", () => {
     fakeApi();
     const user = open();
     const group = await theChoice();
-    // What comes before it: the guest's link to sign up, under the usage meter.
+    // What comes before it: the link to the instructions.
     within(screen.getByRole("complementary"))
-      .getByRole("link", { name: "Sign up" })
+      .getByRole("link", { name: "Instructions" })
       .focus();
 
     await user.tab();

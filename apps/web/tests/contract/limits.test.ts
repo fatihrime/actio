@@ -8,6 +8,7 @@ import { expect, it } from "vitest";
 import { TITLE_MAX } from "@/components/sidebar/row";
 import {
   EMAIL_MAX,
+  INSTRUCTIONS_MAX,
   KEY_NAME_MAX,
   KEY_NAME_MIN,
   PASSWORD_MAX,
@@ -88,6 +89,12 @@ it("lets the password a key is made with be as long as the API does, and asks no
 it("lets an email address be as long as the API does", () => {
   expect(EMAIL_MAX).toBe(field("SignUp", "email").maxLength);
   expect(EMAIL_MAX).toBe(field("LogIn", "email").maxLength);
+});
+
+it("lets instructions be as long as the API does, and as short: none takes them away", () => {
+  const text = field("InstructionsChange", "text");
+  expect(INSTRUCTIONS_MAX).toBe(text.maxLength);
+  expect(text.minLength).toBeUndefined();
 });
 
 it("lets a question bring as many files as the API does", () => {

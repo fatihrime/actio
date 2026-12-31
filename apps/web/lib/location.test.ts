@@ -5,6 +5,7 @@ import {
   conversationPath,
   go,
   inboxChatPath,
+  INSTRUCTIONS,
   placeIn,
 } from "./location";
 
@@ -16,6 +17,17 @@ describe("placeIn", () => {
     expect(placeIn("/signup")).toEqual({ kind: "signup" });
     expect(placeIn("/account")).toEqual({ kind: "account" });
     expect(placeIn("/login/")).toEqual({ kind: "login" });
+  });
+
+  it("knows the instructions' place", () => {
+    expect(placeIn("/instructions")).toEqual({ kind: "instructions" });
+    expect(placeIn("/instructions/")).toEqual({ kind: "instructions" });
+    expect(placeIn(INSTRUCTIONS)).toEqual({ kind: "instructions" });
+    // It alone: nothing is under its address.
+    expect(placeIn("/instructions/more")).toEqual({
+      kind: "chat",
+      conversation: null,
+    });
   });
 
   it("knows the inbox, and the chat of it an address names", () => {

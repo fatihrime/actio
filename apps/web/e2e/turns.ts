@@ -23,6 +23,8 @@ export interface Turn {
   status: string;
   /** For a failed turn, what went wrong, as a code, such as `model_unavailable`. */
   error: string | null;
+  /** How many tokens its model read: everything it was sent. */
+  input_tokens: number | null;
   context_tokens: number | null;
   /** When the turn was asked, by the server's clock. */
   started_at: string;

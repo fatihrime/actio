@@ -10,6 +10,7 @@ import {
 import type { ReactElement } from "react";
 import useSWR from "swr";
 
+import { Instructions } from "@/components/account/instructions";
 import { SessionPlace } from "@/components/account/session-place";
 import { PanelIcon, PersonIcon, PlusIcon } from "@/components/icons";
 import { InAppLink } from "@/components/in-app-link";
@@ -80,6 +81,7 @@ const TITLES: Record<Place["kind"], string> = {
   login: "Log in · Actio",
   signup: "Sign up · Actio",
   account: "Your account · Actio",
+  instructions: "Your instructions · Actio",
   inbox: "Inbox · Actio",
 };
 
@@ -110,6 +112,8 @@ interface Sought {
  *   whatever the page shows by then, and opens it at the message that was found (ADR 0018,
  *   revision "a press on what was found leads to its message").
  * - At "/login", "/signup" and "/account" it is the form for that (ADR 0019).
+ * - At "/instructions" it is what whoever has the session, a guest too, wrote for every
+ *   answer to go by, to read, write and save (ADR 0098).
  * - At "/inbox" it is the chats on the installation's channels that asked for a person,
  *   and at "/inbox/<id>" one of them (ADR 0088).
  *
@@ -129,8 +133,8 @@ export function ChatApp() {
   const showsItsOwn =
     place.kind === "chat" && (inAddress === null || inAddress === fresh);
   const [lastPath, setLastPath] = useState(path);
-  // Where the page was left for one of the places for the session, the chat or the
-  // inbox: where to go back to after logging in.
+  // Where the page was left for one of the places for the session, the chat, the
+  // instructions or the inbox: where to go back to after logging in.
   const [leftAt, setLeftAt] = useState<string | null>(null);
   if (lastPath !== path) {
     setLastPath(path);
@@ -397,7 +401,7 @@ export function ChatApp() {
                   search={search}
                   usage={usage}
                   current={inAddress}
-                  atInbox={place.kind === "inbox"}
+                  at={place.kind}
                   // Over the chat it was just asked for: the keyboard goes there.
                   takesFocus={!wide}
                   guest={me.is_guest}
@@ -405,7 +409,7 @@ export function ChatApp() {
                     setOver(false);
                   }}
                   onSought={onSought}
-                  onInbox={() => {
+                  onPlace={() => {
                     setOver(false);
                     if (!wide) {
                       // The list goes, and the link the keyboard is on with it. Beside
@@ -443,7 +447,7 @@ export function ChatApp() {
               onStartOver={startOver}
               keyboardToMain={keyboardToMain}
             />
-          ) : place.kind !== "chat" ? (
+          ) : place.kind !== "chat" && place.kind !== "instructions" ? (
             <SessionPlace
               place={place.kind}
               session={session}
@@ -454,6 +458,14 @@ export function ChatApp() {
             />
           ) : me === undefined ? (
             <SessionStatus session={session} keyboardToMain={keyboardToMain} />
+          ) : place.kind === "instructions" ? (
+            // One session's: nothing typed in it outlives the session.
+            <Instructions
+              key={session.holder}
+              holder={session.holder}
+              guest={me.is_guest}
+              onSessionEnded={startOver}
+            />
           ) : (
             <Current
               id={id}

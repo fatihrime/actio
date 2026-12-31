@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import { emailProblem, keyNameProblem, newPasswordProblem } from "./account";
+import {
+  emailProblem,
+  instructionsProblem,
+  keyNameProblem,
+  newPasswordProblem,
+} from "./account";
 
 describe("emailProblem", () => {
   it("finds nothing wrong with what has the form of an address", () => {
@@ -69,5 +74,29 @@ describe("keyNameProblem", () => {
     expect(bicycles).toHaveLength(128);
     expect(keyNameProblem(bicycles)).toBeNull();
     expect(keyNameProblem(`${bicycles}🚲`)).toBe("Use 1 to 64 characters.");
+  });
+});
+
+describe("instructionsProblem", () => {
+  it("asks for 2,000 characters at the most, and nothing else", () => {
+    expect(instructionsProblem("")).toBeNull(); // takes them away
+    expect(instructionsProblem(" \n ")).toBeNull();
+    expect(instructionsProblem("a".repeat(2_000))).toBeNull();
+    expect(instructionsProblem("a".repeat(2_001))).toBe(
+      "Use at most 2,000 characters.",
+    );
+  });
+
+  it("counts the white space at the ends, as the API does before it takes it off", () => {
+    expect(instructionsProblem(`${"a".repeat(1_999)} `)).toBeNull();
+    expect(instructionsProblem(` ${"a".repeat(1_999)} `)).not.toBeNull();
+  });
+
+  it("counts characters as the API does, not as JavaScript stores them", () => {
+    // 2,000 emoji are 2,000 characters to the API, and 4,000 to `length`.
+    const faces = "😀".repeat(2_000);
+    expect(faces).toHaveLength(4_000);
+    expect(instructionsProblem(faces)).toBeNull();
+    expect(instructionsProblem(`${faces}😀`)).not.toBeNull();
   });
 });

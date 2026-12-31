@@ -49,6 +49,12 @@ test("no page of the app has anything refused by its policy", async ({
   await expect(chat.email).toBeEditable();
   expect(await refused(page), "refused at the login").toEqual([]);
 
+  await chat.open("/instructions");
+  await expect(
+    chat.main.getByLabel("Instructions", { exact: true }),
+  ).toBeEditable();
+  expect(await refused(page), "refused at the instructions").toEqual([]);
+
   await chat.open("/inbox");
   await expect(
     chat.main.getByText("The inbox is for an account whose plan includes it."),

@@ -149,6 +149,28 @@ test("what was searched for is underlined, and the found row of the conversation
   expect(await ground(mark)).not.toBe(await ground(row));
 });
 
+test("the link to the instructions has a line around it at their place, as the current conversation's row has, and nowhere else", async ({
+  chat,
+  page,
+}) => {
+  await chat.open();
+  const link = page.getByRole("link", { name: "Instructions", exact: true });
+  await expect(link).toBeVisible();
+  expect(await line(link)).toBe("0px");
+
+  await link.click();
+
+  await expect(link).toHaveAttribute("aria-current", "page");
+  expect(await line(link)).toBe("1px");
+
+  // With the page's own colours, its ground says it: the current page's, and not the one
+  // a link has under the pointer, which the press left there.
+  await page.mouse.move(0, 0);
+  await page.emulateMedia({ forcedColors: "none" });
+  await expect.poll(() => line(link)).toBe("0px");
+  expect(await ground(link)).not.toBe("rgba(0, 0, 0, 0)");
+});
+
 test("the dialog that shows a link's address has a line around the button that opens it", async ({
   chat,
   page,

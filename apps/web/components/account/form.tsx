@@ -1,7 +1,7 @@
 "use client";
 
-// What the three forms for a session are made of: a column to stand in, a labelled
-// box, a button that says when it is busy.
+// What the three forms for a session, and the instructions', are made of: a column to
+// stand in, a labelled box, a button that says when it is busy.
 import { useId, useState } from "react";
 import type { InputHTMLAttributes, ReactNode } from "react";
 
@@ -9,16 +9,19 @@ import type { InputHTMLAttributes, ReactNode } from "react";
  * around it never does. */
 export function Panel({
   title,
+  wide = false,
   children,
 }: {
   title: string;
+  /** Whether it is a column for a text of some length, and not for boxes of one line. */
+  wide?: boolean;
   children: ReactNode;
 }) {
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
       <section
         aria-labelledby="place-heading"
-        className="mx-auto w-full max-w-sm space-y-6 px-4 py-10"
+        className={`mx-auto w-full space-y-6 px-4 py-10 ${wide ? "max-w-xl" : "max-w-sm"}`}
       >
         <h2
           id="place-heading"
@@ -32,8 +35,9 @@ export function Panel({
   );
 }
 
-// The ring says where the keyboard is, also on a box whose edge is red already.
-const BOX =
+/** How a box of a form looks. The ring says where the keyboard is, also on a box whose
+ * edge is red already. */
+export const BOX =
   "w-full rounded-lg border border-input bg-card px-3 py-2 outline-none focus:border-ring focus:ring-2 focus:ring-ring/30 aria-[invalid=true]:border-destructive";
 
 /** A labelled box of a form. What is wrong with what was typed stands underneath, and

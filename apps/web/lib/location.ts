@@ -1,7 +1,8 @@
 // What the address bar names, and how the page changes it.
 //
 // "/" is a new conversation; "/c/<id>" is a stored one. "/login", "/signup" and
-// "/account" are the three places for whose session this is. "/inbox" is the inbox, and
+// "/account" are the three places for whose session this is. "/instructions" is where
+// whoever has the session writes what every answer is to go by. "/inbox" is the inbox, and
 // "/inbox/<id>" one of its chats. Moving between any of them never loads a new page: the
 // app changes the address through the browser's history, and reads it back from there,
 // so Back and Forward work and a reload shows the same place. Next.js keeps its router
@@ -63,6 +64,9 @@ export const LOGIN = "/login";
 export const SIGNUP = "/signup";
 export const ACCOUNT = "/account";
 
+/** Where whoever has the session, a guest too, writes what every answer is to go by. */
+export const INSTRUCTIONS = "/instructions";
+
 /** The inbox: the chats of the installation's channels that asked for a person. */
 export const INBOX = "/inbox";
 
@@ -78,10 +82,12 @@ function inboxChatIn(path: string): string | null {
 }
 
 /** What the app shows at an address: the chat, with a conversation or a new one, one of
- * the places for the session, or the inbox, its list or one of its chats. */
+ * the places for the session, the instructions, or the inbox, its list or one of its
+ * chats. */
 export type Place =
   | { kind: "chat"; conversation: string | null }
   | { kind: "login" | "signup" | "account" }
+  | { kind: "instructions" }
   | { kind: "inbox"; chat: string | null };
 
 /** The place a path names. Whatever names nothing else is the chat, and whatever names
@@ -94,6 +100,8 @@ export function placeIn(path: string): Place {
       return { kind: "signup" };
     case ACCOUNT:
       return { kind: "account" };
+    case INSTRUCTIONS:
+      return { kind: "instructions" };
     case INBOX:
       return { kind: "inbox", chat: null };
     default:

@@ -1,7 +1,8 @@
-// What the API asks of an account's email address and password, and of the name of an
-// API key, so a form can say it before anything is sent. The API has the last word:
-// these only save a round trip. A test holds the numbers to the API's own
-// (tests/contract/limits.test.ts).
+// What the API asks of an account's email address and password, of the name of an API
+// key, and of an account's instructions, so a form can say it before anything is sent.
+// The API has the last word: these only save a round trip. A test holds the numbers to
+// the API's own (tests/contract/limits.test.ts).
+import { WHOLE } from "@/lib/chat/figures";
 
 /** The longest email address the API takes. */
 export const EMAIL_MAX = 254;
@@ -12,6 +13,9 @@ export const PASSWORD_MAX = 256;
  * no other rule. */
 export const KEY_NAME_MIN = 1;
 export const KEY_NAME_MAX = 64;
+/** The longest instructions the API takes, in characters, the white space at their ends
+ * among them (ADR 0098): no other rule. */
+export const INSTRUCTIONS_MAX = 2000;
 
 /** What is wrong with an email address, in words for its owner. Nothing if it has the
  * form of one. Whether it is anyone's, only the API can say. */
@@ -52,4 +56,21 @@ export function keyNameProblem(name: string): string | null {
     return `Use ${String(KEY_NAME_MIN)} to ${String(KEY_NAME_MAX)} characters.`;
   }
   return null;
+}
+
+/** Said of instructions that are too long, by the page's count or by the API's. */
+export const INSTRUCTIONS_TOO_LONG = `Use at most ${WHOLE.format(INSTRUCTIONS_MAX)} characters.`;
+
+/** How many more characters instructions may have, as they are sent: less than none, by
+ * how many they are too long. */
+export function instructionsLeft(text: string): number {
+  // By code point, as the API counts, and as a new password is counted above.
+  return INSTRUCTIONS_MAX - Array.from(text).length;
+}
+
+/** What is wrong with instructions, as they are sent: with the white space at their ends,
+ * which the API counts before it takes it off. Nothing if the API will take them: also
+ * where there are none, which takes away the ones that were kept. */
+export function instructionsProblem(text: string): string | null {
+  return instructionsLeft(text) < 0 ? INSTRUCTIONS_TOO_LONG : null;
 }
