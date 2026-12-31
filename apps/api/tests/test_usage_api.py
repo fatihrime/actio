@@ -192,6 +192,22 @@ async def test_what_a_turn_cost_is_on_the_turn_in_the_usage_and_in_the_ledger(
     assert set(entry.windows) == {"session", "week"}
 
 
+async def test_what_one_account_used_is_none_of_anothers(scripted: Any) -> None:
+    """`GET /api/usage` names no row: it says the asker's own figures, and a second guest
+    of the same installation, who asked nothing, reads none of the first one's."""
+    _, browser = await scripted(TextDelta("A derailleur."), used(read=40, written=3))
+    another = httpx.AsyncClient(transport=browser._transport, base_url=browser.base_url)
+    assert (await another.post("/api/session/guest")).status_code == 201
+
+    await Chat(browser).ask()
+
+    assert (await windows(browser))["session"] == (43, 0, "2026-11-10T17:00:00Z")
+    assert await windows(another) == {
+        "session": (0, 0, None),
+        "week": (0, 0, "2026-11-16T00:00:00Z"),
+    }
+
+
 async def test_the_fake_model_counts_words_and_a_turn_costs_them(api: httpx.AsyncClient) -> None:
     """The same through the model the end-to-end stack runs, which reports its counts
     the way a real server does."""

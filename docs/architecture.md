@@ -151,6 +151,79 @@ The containers follow the same rules in both modes. Tests in `deploy/tests/` che
 - every container runs as a non-root user, on a read-only filesystem, without Linux capabilities, with a memory limit and a health check;
 - only the worker is started again by Docker, and only when it failed. A public installation adds `compose.demo.yaml`, with which every service is, after a reboot too.
 
+## Who may ask what
+
+Every operation the API holds, a method and a path, is on one list, which says by one word who may ask it. A test fails at a route that isn't on the list, and another asks every operation for real, as nobody, as a guest, as the owner of what is asked for and as six others, and holds each answer to the operation's word ([ADR 0102](adr/0102-who-may-ask-each-route-is-on-one-list-and-every-route-is-asked-as-each-asker.md)). The words:
+
+| Word | Who may ask | What the others are answered |
+|---|---|---|
+| `anyone` | Whoever asks, with a session, an API key or neither | Nobody is refused for having no session. A route may still have an answer of its own for some: an account that asks to sign up is told that it has an account already, 409 |
+| `signed` | Meta's servers, by the installation's verify token or a delivery's signature | 403. An installation that has no WhatsApp number answers everyone 404, Meta too |
+| `session` | Whoever has a session, a guest's too | 401 |
+| `account` | An account, in a session of its own | 401 without a session, and for a guest the route's own refusal, 409 |
+| `keys` | An account whose plan allows API keys | 401 without a session, and 403 for a guest and for an account on another plan |
+| `owner` | The session whose conversation, document or API key the path names | 401 without a session, and for every other session 404, in the words of an id that nobody has |
+| `inbox` | An account whose plan includes the inbox | 401 without a session, and 403 for a guest and for an account on another plan |
+| `program` | Whoever sends an API key that works. A session's cookie isn't looked at | 401, and 403 for a key of an account whose plan no longer allows any |
+
+A session that was ended is answered as none, a revoked key as one that never was, and a key is no session: where one is needed, it is answered 401. A word says who may ask, and never how much: what a plan allows is the route's own to refuse by, as the upload of a document is, 403, on a plan that keeps none. Whatever its word, an operation under `/api/` that may change something, every method but `GET`, `HEAD` and `OPTIONS`, answers 403 to a request that a page of another site sent.
+
+| Operation | Who may ask |
+|---|---|
+| `GET /api/healthz` | `anyone` |
+| `GET /api/readyz` | `anyone` |
+| `GET /metrics` | `anyone` |
+| `GET /api/docs` | `anyone` |
+| `HEAD /api/docs` | `anyone` |
+| `GET /api/openapi.json` | `anyone` |
+| `HEAD /api/openapi.json` | `anyone` |
+| `POST /api/session/guest` | `anyone` |
+| `POST /api/session` | `anyone` |
+| `DELETE /api/session` | `anyone` |
+| `DELETE /api/sessions` | `session` |
+| `POST /api/account` | `anyone` |
+| `PUT /api/account/password` | `account` |
+| `GET /api/me` | `session` |
+| `GET /api/instructions` | `session` |
+| `PUT /api/instructions` | `session` |
+| `GET /api/usage` | `session` |
+| `GET /api/keys` | `session` |
+| `POST /api/keys` | `keys` |
+| `DELETE /api/keys/{key_id}` | `owner` |
+| `GET /api/key` | `program` |
+| `GET /api/conversations` | `session` |
+| `POST /api/conversations/search` | `session` |
+| `GET /api/conversations/{conversation_id}` | `owner` |
+| `PATCH /api/conversations/{conversation_id}` | `owner` |
+| `DELETE /api/conversations/{conversation_id}` | `owner` |
+| `PUT /api/conversations/{conversation_id}/branch` | `owner` |
+| `PUT /api/conversations/{conversation_id}/messages/{message_id}/feedback` | `owner` |
+| `POST /api/conversations/{conversation_id}/turns` | `owner` |
+| `GET /api/conversations/{conversation_id}/turns/{turn_id}/stream` | `owner` |
+| `POST /api/conversations/{conversation_id}/turns/{turn_id}/cancel` | `owner` |
+| `GET /api/documents` | `session` |
+| `POST /api/documents` | `session` |
+| `GET /api/documents/{document_id}` | `owner` |
+| `DELETE /api/documents/{document_id}` | `owner` |
+| `GET /api/documents/{document_id}/passages/{position}` | `owner` |
+| `GET /api/models` | `session` |
+| `POST /api/models/{model_id}/warm-up` | `session` |
+| `GET /api/inbox` | `inbox` |
+| `GET /api/inbox/{chat_id}` | `inbox` |
+| `POST /api/inbox/{chat_id}/take-over` | `inbox` |
+| `POST /api/inbox/{chat_id}/lines` | `inbox` |
+| `POST /api/inbox/{chat_id}/hand-back` | `inbox` |
+| `GET /api/channels/whatsapp/webhook` | `signed` |
+| `POST /api/channels/whatsapp/webhook` | `signed` |
+| `GET /v1/models` | `program` |
+| `GET /v1/models/{model}` | `program` |
+| `POST /v1/chat/completions` | `program` |
+| `POST /v1/messages` | `program` |
+| `POST /v1/messages/count_tokens` | `program` |
+| `POST /v1/responses` | `program` |
+
+A first question, `POST …/turns` under an id that nobody has, begins a conversation of the asker's own, and one under the id of someone else's conversation is refused, 409, since the id is taken: only a question that follows an answer is the 404 of the table. And `/metrics` is asked at the API's own port alone: Caddy sends the API `/api/*` and `/v1/*`, and nothing else.
+
 ## Planned
 
 The rest of Phase 3 comes next, more of the chat in the page. See the [roadmap](https://github.com/fatihrime/actio#roadmap).

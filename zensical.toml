@@ -135,6 +135,7 @@ nav = [
     { "0099. An account chooses a style, a ready-made way of answering, which every turn of the page tells its model" = "adr/0099-an-account-chooses-a-style-a-ready-made-way-of-answering-which-every-turn-of-the-page-tells-its-model.md" },
     { "0100. Whoever reads an answer can say that it was good or bad" = "adr/0100-whoever-reads-an-answer-can-say-that-it-was-good-or-bad.md" },
     { "0101. The page's words stay in its code, in English, until a second language is built" = "adr/0101-the-pages-words-stay-in-its-code-in-english-until-a-second-language-is-built.md" },
+    { "0102. Who may ask each route is on one list, and every route is asked as each asker" = "adr/0102-who-may-ask-each-route-is-on-one-list-and-every-route-is-asked-as-each-asker.md" },
     { "Template" = "adr/0000-template.md" },
   ] },
 ]
