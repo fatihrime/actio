@@ -27,6 +27,7 @@ import type {
   ModelTitle,
   NewKey,
   Problem,
+  Rating,
   RevokedKey,
   StoredMessage,
   Style,
@@ -154,7 +155,8 @@ function matches(route: string, call: Call): boolean {
  * documents, and may keep 3, as the shipped plans give guests. Nobody has instructions,
  * nor a style, and ones that are saved are answered as the API keeps them, the text without
  * the white space at its ends, the style as it was sent; what is read afterwards, a test
- * says. A request the test didn't set up fails the test. */
+ * says. So is what is said of an answer, that it was good or bad: answered as kept, as it
+ * was sent. A request the test didn't set up fails the test. */
 export function fakeApi(): FakeApi {
   const api = new FakeApi()
     .on("POST /api/session/guest", () => json(201, GUEST))
@@ -168,7 +170,8 @@ export function fakeApi(): FakeApi {
     .on("PUT /api/instructions", (call) => {
       const { text, style } = call.body as { text: string; style?: Style };
       return json(200, instructions(text.trim(), style));
-    });
+    })
+    .on("PUT /api/conversations/*/messages/*/feedback", asKept);
   vi.stubGlobal("fetch", api.fetch);
   onTestFinished(() => {
     expect(api.unexpected, "requests the test set up no answer for").toEqual(
@@ -218,6 +221,13 @@ export function refused(
     status: body.status,
     headers: { "content-type": "application/problem+json" },
   });
+}
+
+/** What the API answers whoever says that an answer was good or bad, or takes that back:
+ * what it keeps of it now, which is what it was sent. */
+export function asKept(call: Call): Response {
+  const { rating } = call.body as { rating: Rating | null };
+  return json(200, { rating });
 }
 
 /** An answer with nothing in it: 204. For a turn that has ended, there is nothing to
@@ -624,6 +634,18 @@ export function amongVersions(
   versions: string[],
 ): StoredMessage {
   return { ...message, metadata: { ...message.metadata, versions } };
+}
+
+/** `message`, an answer, with what was said of it: `rating`, as the API says it with each
+ * answer that is shown. */
+export function saidToBe(
+  message: StoredMessage,
+  rating: Rating | null,
+): StoredMessage {
+  return {
+    ...message,
+    metadata: { ...message.metadata, feedback: rating },
+  };
 }
 
 /** A conversation as the list has it. Its title is on its way only when `changes`

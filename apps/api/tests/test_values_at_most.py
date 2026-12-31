@@ -20,7 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from actio.api.anthropic_format import AnthropicCountTokensRequest, AnthropicCreateMessageRequest
 from actio.api.body import Body
-from actio.api.conversations import ConversationSearch, Rename, ShowBranch
+from actio.api.conversations import ConversationSearch, GiveFeedback, Rename, ShowBranch
 from actio.api.identity import InstructionsChange, LogIn, PasswordChange, SignUp
 from actio.api.inbox import InboxAnswer
 from actio.api.keys import MakeKey
@@ -146,6 +146,7 @@ LARGEST: dict[type[Body], tuple[dict[str, Any], int]] = {
     ConversationSearch: ({"query": "saddle clamp", "limit": 100, "cursor": "MjAyNg"}, ORDINARY),
     Rename: ({"title": "Saddle clamp"}, ORDINARY),
     ShowBranch: ({"message_id": str(new_id())}, ORDINARY),
+    GiveFeedback: ({"rating": "good"}, ORDINARY),
     MakeKey: ({"name": "Script", "password": "a long password"}, ORDINARY),
     InboxAnswer: ({"text": "Six Nm."}, ORDINARY),
     # As many short messages as fit: nothing else bounds a program's conversation.

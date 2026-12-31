@@ -367,10 +367,16 @@ describe("what an answer took", () => {
     const shown = await screen.findByRole("article", { name: "Actio" });
     expect(await within(shown).findByText("The saddle, which")).toBeVisible();
     await afterAMoment();
-    // Not an empty one: nothing follows the answer but the last element of its step,
-    // which is never displayed and holds nothing (ADR 0091, revision of 2026-12-29).
+    // Not an empty one: nothing follows the answer but the buttons that say it was good or
+    // bad (ADR 0100), and the last element of its step, which is never displayed and holds
+    // nothing (ADR 0091, revision of 2026-12-29).
     expect(line()).not.toBeInTheDocument();
-    const after = shown.nextElementSibling;
+    const buttons = shown.nextElementSibling;
+    expect(buttons?.children).toHaveLength(2);
+    expect(buttons).toContainElement(
+      screen.getByRole("button", { name: "Good answer" }),
+    );
+    const after = buttons?.nextElementSibling;
     expect(after).toBe(shown.parentElement?.lastElementChild);
     expect(after).not.toBeVisible();
     expect(after?.childElementCount).toBe(0);

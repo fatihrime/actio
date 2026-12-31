@@ -22,28 +22,21 @@ export const ShowsVersion = createContext<ShowVersion | null>(null);
  * It stands under its message, never in its article, which is the message's words alone:
  * under a question after the files it brought, at the right as they are, the last thing in
  * the line it shares with the button that edits the question (`Message`), and under an
- * answer after what the page says of it, last, at the left. Quiet, and brought close under
- * its message as those lines are, by a margin of less than nothing in the log's gap
- * (`Figures` in message.tsx), which under a question is that line's. Its two buttons have
- * no ground of their own, so nothing here is told apart by one alone where a system's
- * colours take the place of the page's.
+ * answer after what the page says of it, at the left, the first thing in the line it shares
+ * with the buttons that say it was good or bad (`Took` in message.tsx). Quiet, and brought
+ * close under its message by that line, whose margin it is. Its two buttons have no ground
+ * of their own, so nothing here is told apart by one alone where a system's colours take
+ * the place of the page's.
  *
- * Of an answer with nothing to read it is all the page draws (`alone`): it stands where the
- * answer would, with nothing of its own above it to be brought close under, and keeps the
- * log's gap (ADR 0091, revision "an answer with nothing to read says which of its versions
- * it is").
+ * Of an answer with nothing to read it is all the page draws: it stands where the answer
+ * would, in no line, with nothing of its own above it to be brought close under, and keeps
+ * the log's gap (ADR 0091, revision "an answer with nothing to read says which of its
+ * versions it is").
  *
  * The group carries its message's id, by which the page finds it again under the version
  * it then shows (`versionsUnder`): an attribute, and nothing that is said. So it is found
  * where its message has no article too. */
-export function Versions({
-  message,
-  alone = false,
-}: {
-  message: ChatMessage;
-  /** Whether nothing of the message stands above it. */
-  alone?: boolean;
-}) {
+export function Versions({ message }: { message: ChatMessage }) {
   const versions = versionsOf(message);
   if (versions.length < 2) {
     return null;
@@ -61,7 +54,7 @@ export function Versions({
       aria-live="off"
       data-versions-of={message.id}
       // The gap leaves the words clear of the outline of a button that has the keyboard.
-      className={`flex w-fit items-center gap-1.5 text-xs text-muted-foreground ${asked || alone ? "" : "-mt-4"}`}
+      className="flex w-fit items-center gap-1.5 text-xs text-muted-foreground"
     >
       <ToVersion name="Previous version" mark="‹" version={versions[at - 1]} />
       <span>{`${String(at + 1)} of ${String(versions.length)}`}</span>

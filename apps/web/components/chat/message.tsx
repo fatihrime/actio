@@ -32,6 +32,7 @@ import type { PassagesSaid } from "@/lib/chat/passages";
 import { waitingBehind, waitsBehind } from "@/lib/chat/waits";
 
 import { EditQuestion } from "./edit";
+import { Feedback } from "./feedback";
 // Its type alone: the code comes apart from the page, below.
 import type Markdown from "./markdown";
 import { usePaced } from "./paced";
@@ -227,8 +228,9 @@ const SET_APART =
  * of an answer arriving below it. So nothing that is made anew at every render may be
  * passed to it: `found` is the same for as long as the message is there. What the control
  * under it that goes between its versions needs of the conversation, `Versions` reads by
- * itself (ADR 0091), and what the button that edits a question needs of it, `EditQuestion`
- * does (ADR 0093). */
+ * itself (ADR 0091), what the button that edits a question needs of it, `EditQuestion`
+ * does (ADR 0093), and what the buttons that say an answer was good or bad need of it,
+ * `Feedback` does (ADR 0100). */
 export const Message = memo(function Message({
   message,
   writing = false,
@@ -316,7 +318,8 @@ function Brought({ documents }: { documents: readonly UploadedDocument[] }) {
 }
 
 /** A model's answer: what it thought, its words, what its tools did, the passages it was
- * shown, what it took, and which of its question's answers it is, where there are more.
+ * shown, what it took, which of its question's answers it is, where there are more, and
+ * whether it was said to be good or bad.
  *
  * Until something of it is drawn, it says that it waits for the model, or, while its
  * stream says so, behind how many other answers it waits at its model's gate
@@ -333,10 +336,11 @@ function Brought({ documents }: { documents: readonly UploadedDocument[] }) {
  * page, before its first word.
  *
  * What its tools did, the passages of documents its model was shown, what the answer
- * took, and which of its versions it is come under it, after its article and in that
- * order, once its words are shown and its turn has ended, as its parts and its record say
- * (`Took`, `Calls`, `Passages`, `Figures`, `Versions`): nothing of them while the answer
- * arrives, and for an answer that arrived here, a frame after its last words.
+ * took, and in one line which of its versions it is and the buttons that say it was good
+ * or bad come under it, after its article and in that order, once its words are shown and
+ * its turn has ended, as its parts and its record say (`Took`, `Calls`, `Passages`,
+ * `Figures`, `Versions`, `Feedback`): nothing of them while the answer arrives, and for an
+ * answer that arrived here, a frame after its last words.
  *
  * Where its words name one of those passages by its number, `[3]`, the number is a
  * button that leads to it, once its turn has ended and its words no longer arrive, and
@@ -581,16 +585,16 @@ function toThePassageOf(line: HTMLDetailsElement, passage: number): void {
 }
 
 /** What an answer's tools did, the passages its model was shown, what the answer took, and
- * which of its versions it is, with the way to the others (`Versions`), last, once they
- * are to be said: its words are shown, its turn has ended, and, for an answer that
- * arrived on this page, the frame with its last words has been painted (`useSettled`,
- * which says why). All by that one wait, so that they come in the same
- * frame, and none waits for another: a turn shown passages with no figure to say says
- * the passages all the same. That wait is kept here, and not in `Answer`: a frame later
- * this is drawn again, and the answer's words are not. So are the models on offer, which
- * name the model that wrote the answer (`ModelsOnOffer`): read here, they draw this
- * again when they change, as when the list of models takes the place of a stored
- * conversation's own, and nothing else of the answer.
+ * last, in one line, which of its versions it is, with the way to the others (`Versions`),
+ * and the buttons that say it was good or bad (`Feedback`), once they are to be said: its
+ * words are shown, its turn has ended, and, for an answer that arrived on this page, the
+ * frame with its last words has been painted (`useSettled`, which says why). All by that
+ * one wait, so that they come in the same frame, and none waits for another: a turn shown
+ * passages with no figure to say says the passages all the same. That wait is kept here,
+ * and not in `Answer`: a frame later this is drawn again, and the answer's words are not.
+ * So are the models on offer, which name the model that wrote the answer
+ * (`ModelsOnOffer`): read here, they draw this again when they change, as when the list of
+ * models takes the place of a stored conversation's own, and nothing else of the answer.
  *
  * What the tools did is said from the answer's parts, the message's own, and how fast
  * its model wrote is said of an answer that called a tool by its server's time alone
@@ -604,9 +608,12 @@ function toThePassageOf(line: HTMLDetailsElement, passage: number): void {
  * are said anew in it (`passagesOf`), which has the line read the answer's buttons again
  * in its commit (`Passages`).
  *
- * Of an answer with nothing to read (`nothing`), which has no article, the control of its
- * versions is said alone, by the same wait: so it comes with the notice of how its turn
- * ended, which stands under it.
+ * The last line, of the versions and the two buttons, is there under every answer with
+ * something to read, the buttons alone in it where the answer has one version, and is
+ * brought close under what stands above it, as each of the others is. Of an answer with
+ * nothing to read (`nothing`), which has no article, the control of its versions is said
+ * alone, in no line, by the same wait: so it comes with the notice of how its turn ended,
+ * which stands under it.
  *
  * `lead` is `Answer`'s ref, handed down to the line, which gives it its handle while it
  * is on the page: what a press on a number in the answer calls. */
@@ -639,14 +646,25 @@ function Took({
     ended === null ? [] : figuresOf(ended, models, called !== null);
   // An answer whose turn the page last heard of as running, as one it stopped reading
   // and hasn't asked the server about yet, may still be written: nothing is said of its
-  // versions either.
+  // versions either, and nothing can be said of it, which the server may not have yet.
   const over = settled && !waits && turn?.status !== "running";
   return (
     <>
       {called !== null && <Calls said={called} />}
       {shown !== null && <Passages said={shown} lead={lead} />}
       {figures.length > 0 && <Figures figures={figures} />}
-      {over && <Versions message={message} alone={nothing} />}
+      {over && nothing && <Versions message={message} />}
+      {over && !nothing && (
+        <div
+          // The log is a live region, which says what is added to it. This is no news, as
+          // what the answer took isn't.
+          aria-live="off"
+          className="-mt-4 flex w-fit items-center gap-1.5"
+        >
+          <Versions message={message} />
+          <Feedback answer={message} />
+        </div>
+      )}
     </>
   );
 }

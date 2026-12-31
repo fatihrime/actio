@@ -1048,10 +1048,11 @@ describe("an answer that arrives while the code is on its way", () => {
     expect(
       screen.queryByRole("list", { name: "What this answer took" }),
     ).not.toBeInTheDocument();
-    // Nor is another answer offered under words that aren't shown yet (ADR 0092).
-    expect(
-      screen.queryByRole("button", { name: "Try again" }),
-    ).not.toBeInTheDocument();
+    // Nor is another answer offered under words that aren't shown yet (ADR 0092), nor can
+    // they be said to be good or bad (ADR 0100).
+    for (const name of ["Try again", "Good answer", "Bad answer"]) {
+      expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
+    }
 
     arrive();
 
@@ -1059,7 +1060,9 @@ describe("an answer that arrives while the code is on its way", () => {
       await screen.findByRole("list", { name: "What this answer took" }),
     ).toBeVisible();
     expect(shown).toHaveTextContent("Thirty-four tokens, in four seconds.");
-    expect(screen.getByRole("button", { name: "Try again" })).toBeVisible();
+    for (const name of ["Try again", "Good answer", "Bad answer"]) {
+      expect(screen.getByRole("button", { name })).toBeVisible();
+    }
   });
 
   it("is shown as written at once when the code turns out not to be had", async () => {

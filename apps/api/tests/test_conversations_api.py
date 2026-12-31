@@ -112,6 +112,7 @@ def texts(conversation: dict[str, Any]) -> list[str]:
         ("GET", "/api/conversations/{id}"),
         ("PATCH", "/api/conversations/{id}"),
         ("PUT", "/api/conversations/{id}/branch"),
+        ("PUT", "/api/conversations/{id}/messages/{id}/feedback"),
         ("DELETE", "/api/conversations/{id}"),
     ],
 )
@@ -128,6 +129,7 @@ async def test_conversations_need_a_session(api: httpx.AsyncClient, method: str,
         ("GET", "/api/conversations/{id}", None),
         ("PATCH", "/api/conversations/{id}", {"title": "Mine now"}),
         ("PUT", "/api/conversations/{id}/branch", {"message_id": str(new_id())}),
+        ("PUT", f"/api/conversations/{{id}}/messages/{new_id()}/feedback", {"rating": "good"}),
         ("DELETE", "/api/conversations/{id}", None),
     ],
 )
@@ -308,6 +310,7 @@ async def test_a_conversation_comes_with_the_branch_that_is_shown(
                     "versions": [str(question.id)],
                     "turn": None,
                     "documents": [],  # it brought none
+                    "feedback": None,
                 },
             },
             {
@@ -323,6 +326,7 @@ async def test_a_conversation_comes_with_the_branch_that_is_shown(
                     "versions": [str(answer.id)],
                     "turn": None,  # written by this test, not by a model
                     "documents": [],
+                    "feedback": None,  # nothing was said of it
                 },
             },
         ],

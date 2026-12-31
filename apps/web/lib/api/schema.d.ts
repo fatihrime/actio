@@ -413,6 +413,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/conversations/{conversation_id}/messages/{message_id}/feedback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Give Feedback
+         * @description Say of an answer that it was good or bad, and answer with what is kept.
+         *
+         *     Any answer of the conversation, on whatever branch, shown or not. One opinion an
+         *     answer: another one takes its place, and `null` takes it back, also where there was
+         *     none. The conversation says it with the answer, as its `feedback`, whenever it is read.
+         *     404 for a question, and for an answer that is still being written. 422 for another
+         *     word, or for a body without `rating`, and nothing changes.
+         */
+        put: operations["give_feedback"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/conversations/{conversation_id}/turns": {
         parameters: {
             query?: never;
@@ -2495,6 +2521,17 @@ export interface components {
             failed_for: ("locked" | "unreadable" | "no_text" | "too_long" | "too_slow" | "error") | null;
         };
         /**
+         * FeedbackOut
+         * @description What is said of an answer.
+         */
+        FeedbackOut: {
+            /**
+             * Rating
+             * @description `good` or `bad`, as it is kept now. `null`: nothing is said of the answer.
+             */
+            rating: ("good" | "bad") | null;
+        };
+        /**
          * FoundConversation
          * @description A conversation that a search found, by its title, by a message, or by both.
          */
@@ -2585,6 +2622,15 @@ export interface components {
              * @description A part of its text, 200 characters at the most, around the first word that was found, in pieces to be put side by side: every run of white space one space, and `…` at an end where the text goes on. The text's beginning, with nothing marked, where the words stand far into a long message. Of a search of more than 12 words, the 12 longest are marked, here and in a title.
              */
             excerpt: components["schemas"]["TextPiece"][];
+        };
+        /** GiveFeedback */
+        GiveFeedback: {
+            /**
+             * Rating
+             * @description What you say of the answer: `good` or `bad`. `null` takes back what you said of it.
+             *     It can't be left out.
+             */
+            rating: ("good" | "bad") | null;
         };
         /**
          * HandedBack
@@ -3046,6 +3092,12 @@ export interface components {
              *     among them.
              */
             documents?: components["schemas"]["DocumentOut"][];
+            /**
+             * Feedback
+             * @description For an answer: what you said of it, `good` or `bad`, with `PUT …/feedback`. Empty
+             *     for an answer you said nothing of, and for a question.
+             */
+            feedback?: ("good" | "bad") | null;
         };
         /**
          * MessageOut
@@ -6309,6 +6361,60 @@ export interface operations {
                 };
             };
             /** @description No such conversation, or no such message in it. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request doesn't have the expected form. `errors` lists what is wrong, and where. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    give_feedback: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                message_id: string;
+                conversation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GiveFeedback"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FeedbackOut"];
+                };
+            };
+            /** @description No session, or it has ended. Start one with `POST /api/session/guest`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No such conversation, or no such answer in it. */
             404: {
                 headers: {
                     [name: string]: unknown;

@@ -3,13 +3,23 @@
 // is on carries a label.
 import type { ReactNode } from "react";
 
-function Icon({ children }: { children: ReactNode }) {
+function Icon({
+  children,
+  filled = false,
+  turned = false,
+}: {
+  children: ReactNode;
+  /** Whether what the lines enclose is filled with their colour. */
+  filled?: boolean;
+  /** Whether it is turned upside down. */
+  turned?: boolean;
+}) {
   return (
     <svg
       viewBox="0 0 16 16"
       aria-hidden="true"
-      className="size-4 shrink-0"
-      fill="none"
+      className={turned ? "size-4 shrink-0 rotate-180" : "size-4 shrink-0"}
+      fill={filled ? "currentColor" : "none"}
       stroke="currentColor"
       strokeWidth="1.5"
       strokeLinecap="round"
@@ -101,6 +111,22 @@ export function PaperclipIcon() {
   return (
     <Icon>
       <path d="M6.75 5.25v5a1.5 1.5 0 0 0 3 0V4a2.5 2.5 0 0 0-5 0v7a3.5 3.5 0 0 0 7 0V5.5" />
+    </Icon>
+  );
+}
+
+/** A thumb, with the hand it is on and its cuff: up, or the same turned down. What is
+ * said of an answer, and filled where it is said. */
+export function ThumbIcon({
+  down = false,
+  filled = false,
+}: {
+  down?: boolean;
+  filled?: boolean;
+}) {
+  return (
+    <Icon filled={filled} turned={down}>
+      <path d="M5 7v6.25M2.25 7H5l2.35-4.7a1.6 1.6 0 0 1 1.65 1.6V6.25h3.4a1.35 1.35 0 0 1 1.3 1.7l-1.15 4.3a1.35 1.35 0 0 1-1.3 1H2.25z" />
     </Icon>
   );
 }

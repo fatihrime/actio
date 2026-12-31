@@ -7,6 +7,8 @@
   that is shown;
 - `PATCH /api/conversations/{id}`: rename it;
 - `PUT /api/conversations/{id}/branch`: show another branch;
+- `PUT /api/conversations/{id}/messages/{id}/feedback`: say of an answer that it was good
+  or bad, or take that back (ADR 0100);
 - `DELETE /api/conversations/{id}`: delete it, with its messages, and the documents its
   questions brought that no other conversation holds (ADR 0060).
 
@@ -22,7 +24,8 @@ server is asked, and the read waits for none. Whether a model can answer now is
 
 A question says the documents it brought, and a turn's record says where each passage
 its model was shown came from, never its text (ADR 0059): the record from the turn's own
-row, and the documents of the whole branch in one statement.
+row, and the documents of the whole branch in one statement. An answer says what was said
+of it, that of the whole branch in one statement too (ADR 0100).
 
 A search is a `POST`, its words in its body: the server's access line writes a request's
 address with its query, and what a person searches for is what people wrote. It changes
@@ -45,10 +48,10 @@ from actio.api.dependencies import NO_SESSION, CurrentPrincipal, Database, Model
 from actio.api.described import Described
 from actio.api.documents import DocumentOut
 from actio.api.problems import Problem
-from actio.chat import attachments, context, conversations, history, titles, tree, turns
+from actio.chat import attachments, context, conversations, feedback, history, titles, tree, turns
 from actio.chat.conversations import TITLE_MAX, Cursor
 from actio.chat.history import EXCERPT_CHARS, MARKED_AT_MOST, QUERY_MAX
-from actio.chat.models import Conversation, Message, Role, Turn, TurnStatus
+from actio.chat.models import Conversation, Message, Rating, Role, Turn, TurnStatus
 from actio.chat.parts import Part, from_stored
 from actio.knowledge.models import Document, Kind
 
@@ -62,6 +65,9 @@ NOT_YOURS: dict[int | str, dict[str, Any]] = {
 }
 NO_SUCH: dict[int | str, dict[str, Any]] = {
     404: {"description": "No such conversation, or no such message in it."}
+}
+NO_SUCH_ANSWER: dict[int | str, dict[str, Any]] = {
+    404: {"description": "No such conversation, or no such answer in it."}
 }
 
 
@@ -357,6 +363,9 @@ class MessageMetadata(Described):
     that brought none: a later question of the branch says none, though its answer was
     written from the documents an earlier one brought. A document deleted is no longer
     among them."""
+    feedback: Rating | None = None
+    """For an answer: what you said of it, `good` or `bad`, with `PUT …/feedback`. Empty
+    for an answer you said nothing of, and for a question."""
 
 
 class MessageOut(Described):
@@ -422,6 +431,19 @@ class Rename(Body):
 
 class ShowBranch(Body):
     message_id: uuid.UUID = Field(description="Any message of the branch to show.")
+
+
+class GiveFeedback(Body):
+    rating: Rating | None
+    """What you say of the answer: `good` or `bad`. `null` takes back what you said of it.
+    It can't be left out."""
+
+
+class FeedbackOut(Described):
+    """What is said of an answer."""
+
+    rating: Rating | None
+    """`good` or `bad`, as it is kept now. `null`: nothing is said of the answer."""
 
 
 async def get_own_conversation(
@@ -514,6 +536,29 @@ async def show_branch(
     return await _with_messages(db, conversation, catalog, now)
 
 
+@router.put("/{conversation_id}/messages/{message_id}/feedback", responses=NO_SUCH_ANSWER)
+async def give_feedback(
+    message_id: uuid.UUID,
+    body: GiveFeedback,
+    conversation: OwnConversation,
+    db: Database,
+    now: Now,
+) -> FeedbackOut:
+    """Say of an answer that it was good or bad, and answer with what is kept.
+
+    Any answer of the conversation, on whatever branch, shown or not. One opinion an
+    answer: another one takes its place, and `null` takes it back, also where there was
+    none. The conversation says it with the answer, as its `feedback`, whenever it is read.
+    404 for a question, and for an answer that is still being written. 422 for another
+    word, or for a body without `rating`, and nothing changes."""
+    try:
+        await feedback.keep(db, conversation, message_id, body.rating, now=now)
+    except feedback.NoSuchAnswerError:
+        raise Problem(404, "This conversation has no such answer.") from None
+    await db.commit()
+    return FeedbackOut(rating=body.rating)
+
+
 @router.delete("/{conversation_id}", status_code=204, responses=NOT_YOURS)
 async def delete_conversation(conversation: OwnConversation, db: Database, runner: Runner) -> None:
     """Delete the conversation and every message in it, on every branch, and the
@@ -550,6 +595,8 @@ async def _with_messages(
     brought = await attachments.by_message(db, branch)
     answers = [message.id for message in branch if message.role == "assistant"]
     wrote = await turns.that_wrote(db, conversation, answers)
+    # What was said of each answer: one statement too.
+    said = await feedback.said_of(db, answers)
     unanswered = None
     earlier_answers: list[uuid.UUID] = []
     if branch and branch[-1].role == "user":
@@ -565,7 +612,13 @@ async def _with_messages(
         last_active_at=conversation.last_active_at,
         current_leaf_id=conversation.current_leaf_id,
         messages=[
-            _message(message, versions[message.id], wrote.get(message.id), brought.get(message.id))
+            _message(
+                message,
+                versions[message.id],
+                wrote.get(message.id),
+                brought.get(message.id),
+                said.get(message.id),
+            )
             for message in branch
         ],
         # A turn that wrote an answer put it after the question, at the end of the branch
@@ -583,6 +636,7 @@ def _message(
     versions: list[uuid.UUID],
     turn: Turn | None,
     documents: Sequence[Document] | None,
+    rating: Rating | None,
 ) -> MessageOut:
     parts = from_stored(message.parts)  # once: the message's turn reads them too
     return MessageOut(
@@ -595,6 +649,7 @@ def _message(
             versions=versions,
             turn=TurnOut.of(turn, answer=parts) if turn else None,
             documents=[DocumentOut.of(document) for document in documents or ()],
+            feedback=rating,
         ),
     )
 

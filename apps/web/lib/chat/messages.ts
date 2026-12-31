@@ -3,6 +3,7 @@ import type { UIMessage } from "ai";
 
 import type {
   MessageMetadata,
+  Rating,
   StoredMessage,
   Turn,
   UploadedDocument,
@@ -22,17 +23,17 @@ export interface ChatData extends Record<string, unknown> {
   waits: unknown;
 }
 
-/** What the page reads of a message's metadata: for an answer the turn that wrote it,
- * for a question the documents it brought (ADR 0062), and for both their versions, the
- * messages that follow the same one (ADR 0091). A stored message's metadata, as the API
- * says it, is one: it says more, the message it follows and when it was written, which
- * the page doesn't read. And so is a question made on the page, with the documents it
- * brings, and, where it takes the place of another, that one's versions and itself: what
- * the page's own request makes of it. The page makes up nothing else that the server
- * alone knows of a message, until the next read of the conversation replaces it with the
- * server's. */
+/** What the page reads of a message's metadata: for an answer the turn that wrote it, and
+ * what was said of it, good or bad (ADR 0100), for a question the documents it brought
+ * (ADR 0062), and for both their versions, the messages that follow the same one (ADR
+ * 0091). A stored message's metadata, as the API says it, is one: it says more, the
+ * message it follows and when it was written, which the page doesn't read. And so is a
+ * question made on the page, with the documents it brings, and, where it takes the place
+ * of another, that one's versions and itself: what the page's own request makes of it. The
+ * page makes up nothing else that the server alone knows of a message, until the next read
+ * of the conversation replaces it with the server's. */
 export type ChatMetadata = Pick<MessageMetadata, "turn" | "documents"> &
-  Partial<Pick<MessageMetadata, "versions">>;
+  Partial<Pick<MessageMetadata, "versions" | "feedback">>;
 
 /** A message as the `ai` library holds it. Everything of Actio's own is under
  * `metadata` (`ChatMetadata`). The API stores messages in this shape and streams answers
@@ -142,4 +143,26 @@ export function documentsOf(message: ChatMessage): readonly UploadedDocument[] {
 export function versionsOf(message: ChatMessage): readonly string[] {
   const versions = message.metadata?.versions;
   return versions?.includes(message.id) === true ? versions : [message.id];
+}
+
+/** What was said of an answer, good or bad, as the server last said it: in a read of the
+ * conversation, in the answer's own stream, or in answer to a press (`withFeedback`, ADR
+ * 0100). Nothing for an answer that nothing was said of, and for a question. */
+export function feedbackOf(message: ChatMessage): Rating | null {
+  return message.metadata?.feedback ?? null;
+}
+
+/** `shown`, with `rating` as what was said of the answer `id`: what the server answered
+ * that it keeps. Every other message is the page's own object still, and isn't drawn
+ * again; and so is every one of them where that answer is no longer on the page. */
+export function withFeedback(
+  shown: readonly ChatMessage[],
+  id: string,
+  rating: Rating | null,
+): ChatMessage[] {
+  return shown.map((message) =>
+    message.id === id
+      ? { ...message, metadata: { ...message.metadata, feedback: rating } }
+      : message,
+  );
 }

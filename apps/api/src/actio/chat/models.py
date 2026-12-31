@@ -1,5 +1,6 @@
 """The tables behind conversations: the conversations, their messages, the turns in
-which a model answered, and the documents a question brought."""
+which a model answered, the documents a question brought, and what was said of an
+answer."""
 
 import uuid
 from datetime import datetime
@@ -27,6 +28,9 @@ from actio.knowledge.models import Document
 Role = Literal["user", "assistant"]
 TurnStatus = Literal["running", "completed", "stopped", "failed", "interrupted"]
 TitleBy = Literal["question", "model", "person"]
+Rating = Literal["good", "bad"]
+"""What can be said of an answer (`Feedback`). The database holds the same two words
+(`rating_is_known`): another one needs a migration."""
 
 FOLDED, FOLDED_TO = "İIı-_/@<&.+~", "iii         "
 """What Postgres's `translate` makes of a text before its words are made, character for
@@ -305,3 +309,33 @@ class Attachment(Base):
     position: Mapped[int]
     """Where the document stands among those its question brought, in the question's
     order, from 0."""
+
+
+class Feedback(Base):
+    """What was said of an answer, that it was good or bad (ADR 0100): one row an answer,
+    which a second opinion writes over, and none for an answer nothing is said of. Written
+    and read through `actio.chat.feedback` alone.
+
+    It names the answer and its conversation, and no account: the conversation says whose
+    it is, so what a guest said is its account's once the conversation is. It goes with its
+    answer, and so with its conversation."""
+
+    __tablename__ = "feedback"
+    __table_args__ = (
+        # The answer is a message of the conversation named beside it.
+        ForeignKeyConstraint(
+            ["conversation_id", "message_id"],
+            ["messages.conversation_id", "messages.id"],
+            ondelete="CASCADE",
+        ),
+        CheckConstraint("rating IN ('good', 'bad')", name="rating_is_known"),
+    )
+
+    conversation_id: Mapped[uuid.UUID]
+    message_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    """The answer it is said of. The database holds that it is a message of the
+    conversation, and `actio.chat.feedback` that it is no question."""
+    rating: Mapped[Rating] = mapped_column(String)
+    """`good` or `bad`."""
+    given_at: Mapped[datetime]
+    """When it was last said: a second opinion dates the row anew."""

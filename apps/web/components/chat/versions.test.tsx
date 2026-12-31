@@ -179,7 +179,7 @@ function nothingIn(
 }
 
 describe("a message that has versions", () => {
-  it("says under an answer which one is shown, last of what is said of it, with a button to the one before and to the one after", async () => {
+  it("says under an answer which one is shown, first in the last line under it, with a button to the one before and to the one after", async () => {
     fakeApi().on(CONVERSATION, () => json(200, answeredThrice("a2")));
     open(AT);
 
@@ -199,11 +199,16 @@ describe("a message that has versions", () => {
     }
     // The log says what is added to it, and this is no news.
     expect(its).toHaveAttribute("aria-live", "off");
-    // After the answer's words and what it took, and no part of them.
+    // After the answer's words and what it took, and no part of them: in one line with the
+    // buttons that say the answer was good or bad, and before them (ADR 0100).
     expect(answered.textContent).toBe("This is a2.");
     const took = screen.getByRole("list", { name: "What this answer took" });
     expect(answered.nextElementSibling).toBe(took);
-    expect(took.nextElementSibling).toBe(its);
+    expect([...(took.nextElementSibling?.children ?? [])]).toEqual([
+      its,
+      screen.getByRole("button", { name: "Good answer" }),
+      screen.getByRole("button", { name: "Bad answer" }),
+    ]);
     // The question has one version, and says nothing of it.
     expect(groups()).toEqual([its]);
   });

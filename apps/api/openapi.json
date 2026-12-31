@@ -1112,6 +1112,90 @@
         }
       }
     },
+    "/api/conversations/{conversation_id}/messages/{message_id}/feedback": {
+      "put": {
+        "tags": [
+          "conversations"
+        ],
+        "summary": "Give Feedback",
+        "description": "Say of an answer that it was good or bad, and answer with what is kept.\n\nAny answer of the conversation, on whatever branch, shown or not. One opinion an\nanswer: another one takes its place, and `null` takes it back, also where there was\nnone. The conversation says it with the answer, as its `feedback`, whenever it is read.\n404 for a question, and for an answer that is still being written. 422 for another\nword, or for a body without `rating`, and nothing changes.",
+        "operationId": "give_feedback",
+        "parameters": [
+          {
+            "name": "message_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Message Id"
+            }
+          },
+          {
+            "name": "conversation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Conversation Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GiveFeedback"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedbackOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session, or it has ended. Start one with `POST /api/session/guest`.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such conversation, or no such answer in it.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request doesn't have the expected form. `errors` lists what is wrong, and where.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/conversations/{conversation_id}/turns": {
       "post": {
         "tags": [
@@ -5112,6 +5196,32 @@
         "title": "DocumentOut",
         "description": "A document you uploaded: what it is, never what it holds."
       },
+      "FeedbackOut": {
+        "properties": {
+          "rating": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "good",
+                  "bad"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rating",
+            "description": "`good` or `bad`, as it is kept now. `null`: nothing is said of the answer."
+          }
+        },
+        "type": "object",
+        "required": [
+          "rating"
+        ],
+        "title": "FeedbackOut",
+        "description": "What is said of an answer."
+      },
       "FoundConversation": {
         "properties": {
           "id": {
@@ -5253,6 +5363,31 @@
         ],
         "title": "FoundMessage",
         "description": "The newest message of a conversation that holds every word of a search."
+      },
+      "GiveFeedback": {
+        "properties": {
+          "rating": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "good",
+                  "bad"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rating",
+            "description": "What you say of the answer: `good` or `bad`. `null` takes back what you said of it.\nIt can't be left out."
+          }
+        },
+        "type": "object",
+        "required": [
+          "rating"
+        ],
+        "title": "GiveFeedback"
       },
       "HandedBack": {
         "properties": {
@@ -5921,6 +6056,22 @@
             "type": "array",
             "title": "Documents",
             "description": "For a question: the documents of yours it brought, in the order it named them, as\n`GET /api/documents/{document_id}` says each. Empty for an answer, and for a question\nthat brought none: a later question of the branch says none, though its answer was\nwritten from the documents an earlier one brought. A document deleted is no longer\namong them."
+          },
+          "feedback": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "good",
+                  "bad"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Feedback",
+            "description": "For an answer: what you said of it, `good` or `bad`, with `PUT …/feedback`. Empty\nfor an answer you said nothing of, and for a question."
           }
         },
         "type": "object",

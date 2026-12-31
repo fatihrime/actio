@@ -4,12 +4,14 @@ import type { Conversation } from "@/lib/api/client";
 import { recorded } from "@/tests/recorded";
 
 import {
+  feedbackOf,
   forkOf,
   fromStored,
   hasWords,
   isBlank,
   keepUnchanged,
   versionsOf,
+  withFeedback,
 } from "./messages";
 import type { ChatMessage, ChatMetadata } from "./messages";
 
@@ -78,6 +80,39 @@ describe("versionsOf", () => {
     // question had before.
     expect(versionsOf(asked({ versions: ["q1", "q3"] }))).toEqual(["q2"]);
     expect(versionsOf(asked({ versions: [] }))).toEqual(["q2"]);
+  });
+});
+
+describe("withFeedback", () => {
+  it("says of the one answer what the server keeps, as the next read of it would, and leaves every other message the object it was", () => {
+    const stored = withTools().messages;
+    const shown = fromStored(stored);
+    const id = stored[1]?.id ?? "";
+    expect(shown.map(feedbackOf)).toEqual([null, null]);
+
+    const good = withFeedback(shown, id, "good");
+    const none = withFeedback(good, id, null);
+
+    expect(good.map(feedbackOf)).toEqual([null, "good"]);
+    expect(none.map(feedbackOf)).toEqual([null, null]);
+    expect(good[0]).toBe(shown[0]);
+    // To the letter: a read that says it draws nothing again (`keepUnchanged`).
+    const read = withTools().messages;
+    if (read[1] !== undefined) {
+      read[1].metadata.feedback = "good";
+    }
+    expect(keepUnchanged(good, fromStored(read))[1]).toBe(good[1]);
+  });
+
+  it("changes nothing where the answer isn't among the messages", () => {
+    const shown = fromStored(withTools().messages);
+
+    const now = withFeedback(shown, "a9", "bad");
+
+    expect(now.map((message, at) => message === shown[at])).toEqual([
+      true,
+      true,
+    ]);
   });
 });
 

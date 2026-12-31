@@ -34,6 +34,8 @@ export type FoundMessage = Schemas["FoundMessage"];
 export type TextPiece = Schemas["TextPiece"];
 export type StoredMessage = Schemas["MessageOut"];
 export type MessageMetadata = Schemas["MessageMetadata"];
+/** What can be said of an answer: that it was good, or bad. */
+export type Rating = NonNullable<MessageMetadata["feedback"]>;
 export type Turn = Schemas["TurnOut"];
 /** A passage of a document a turn's model was shown, as the turn's record says where
  * it is from: never its text. */
@@ -320,6 +322,29 @@ export async function showBranch(
       body: { message_id: messageId },
     }),
   );
+}
+
+/** Say of an answer that it was good or bad, in the place of whatever was said of it
+ * before, or take that back with `null`. Answers what the server keeps of it now, which the
+ * conversation says with the answer from then on. Refused 404 for an answer the
+ * conversation hasn't got. */
+export async function rateAnswer(
+  conversationId: string,
+  answerId: string,
+  rating: Rating | null,
+): Promise<Rating | null> {
+  const kept = answered(
+    await api().PUT(
+      "/api/conversations/{conversation_id}/messages/{message_id}/feedback",
+      {
+        params: {
+          path: { conversation_id: conversationId, message_id: answerId },
+        },
+        body: { rating },
+      },
+    ),
+  );
+  return kept.rating;
 }
 
 /** One page of the caller's conversations, most recently active first. Without a

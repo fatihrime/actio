@@ -23,9 +23,16 @@ import {
   ApiProblem,
   cancelTurn,
   getConversation,
+  rateAnswer,
   showBranch,
 } from "@/lib/api/client";
-import type { Conversation, Model, ModelTitle, Turn } from "@/lib/api/client";
+import type {
+  Conversation,
+  Model,
+  ModelTitle,
+  Rating,
+  Turn,
+} from "@/lib/api/client";
 import {
   blockedBy,
   boxRows,
@@ -50,6 +57,7 @@ import {
   textOf,
   turnOf,
   versionsOf,
+  withFeedback,
 } from "@/lib/chat/messages";
 import type { ChatMessage } from "@/lib/chat/messages";
 import {
@@ -82,6 +90,8 @@ import { Composer } from "./composer";
 import { ContextMeter } from "./context-meter";
 import { Edits } from "./edit";
 import type { Editing } from "./edit";
+import { GivesFeedback } from "./feedback";
+import type { GiveFeedback } from "./feedback";
 import { messageShown, useFollow } from "./follow";
 import {
   fetchRenderer,
@@ -498,6 +508,11 @@ async function readConversation(
  * came after that one leaves the page with it, and the control under the new one leads
  * back.
  *
+ * An answer that is over and has something to read can be said to be good or bad, by two
+ * buttons under it (`Feedback`, ADR 0100), also while another answer is being written. A
+ * press asks the server to keep that, and the page shows what the server answers, on that
+ * answer alone: nothing else of the conversation changes for it.
+ *
  * What the box holds when the conversation leaves the page, its words, the edit under way,
  * what was taken off an earlier question's files and the files attached in it, is kept as a
  * draft, and is in the box again from the first draw when the conversation is next there
@@ -790,19 +805,29 @@ export function Chat({
   // It takes no question's place, though the branch that is shown for it may go on from that
   // answer, and end with a question that got none.
   const [following, setFollowing] = useState(false);
+  // The answers under which a press on "Good answer" or "Bad answer" waits for the server, by
+  // their ids (`giveFeedback`): another press there asks nothing until it has answered.
+  const beingRated = useRef(new Set<string>());
+  // What the last such press that the server didn't keep was said to have failed with, where
+  // that itself is what the page said: a press that it does keep takes that notice away,
+  // where it still stands, and no other.
+  const unkept = useRef<unknown>(null);
   // What the newest render does, for what an older one began: the rest of a question that
   // waited for the server to show the answer it follows (`sendAfter`), and a press on
   // "Edit", whose buttons are given one function for as long as the conversation is on the
   // page. And, for a read of the conversation (`resync`), what is taken off by then (`off`),
   // where it says that a question didn't arrive, the messages the page has by then, where
   // it has another one in the place of one of them, and the read the page owes by then
-  // (`owed`), which it is a try at. Filled as each render is put on the page (below).
+  // (`owed`), which it is a try at. And, for a press on "Good answer" that is refused by
+  // then, whether the page knows how the conversation stands, with no answer being written
+  // in it (`canShowVersion`). Filled as each render is put on the page (below).
   const latest = useRef<{
     sendOn: (after: string) => void;
     pressEdit: (question: ChatMessage) => void;
     off: TakenOff | null;
     messages: readonly ChatMessage[];
     owed: Owed | null;
+    canShowVersion: boolean;
   } | null>(null);
   const box = useRef<HTMLTextAreaElement>(null);
   // The box's text is the browser's own, and no draw writes it (`Composer`). The page
@@ -1572,12 +1597,36 @@ export function Chat({
     });
   }
 
+  /** Say why the server couldn't do what it was asked of a message of this conversation:
+   * `error`, as the page's problem. Where the message is gone, or the conversation is, what
+   * there is of it is read first, and shown with that. Whether it was said: not where the
+   * conversation couldn't be read either, which `resync` says, and not where the reader did
+   * something meanwhile. */
+  const sayWhyNot = useCallback(
+    async (error: unknown): Promise<boolean> => {
+      if (
+        error instanceof ApiProblem &&
+        error.status === 404 &&
+        (await resync({ stop: false })) === undefined
+      ) {
+        return false;
+      }
+      // Drawn at once, with what was read, so that a button that was pressed is asked for
+      // as it is now. But where the read has said that all of it is gone, that stands.
+      flushSync(() => {
+        setProblem((now: unknown) => (now === DELETED ? now : error));
+      });
+      return true;
+    },
+    [resync],
+  );
+
   /** Ask the server to show the branch of `version`, a message by its id, and hand back the
    * conversation as it says it then, for the page to show. Where it can't, the page says
-   * why, with what there is of the conversation where that message, or all of it, is gone,
-   * and `null` is handed back once that is drawn. Nothing where there is nothing to do with
-   * its answer, a refusal too: what the reader did since, a question sent or another try,
-   * comes first, or the conversation couldn't be read either, which `resync` says. */
+   * why (`sayWhyNot`), with what there is of the conversation where that message, or all of
+   * it, is gone, and `null` is handed back once that is drawn. Nothing where there is
+   * nothing to do with its answer, a refusal too: what the reader did since, a question sent
+   * or another try, comes first, or the conversation couldn't be read either. */
   const branchOf = useCallback(
     async (version: string): Promise<Conversation | null | undefined> => {
       const action = actions.current;
@@ -1588,26 +1637,92 @@ export function Chat({
         if (action !== actions.current) {
           return undefined;
         }
-        // The conversation is gone, or the message is: what there is, is read, and said
-        // with the problem. What keeps it from being read is said by `resync`.
-        if (
-          error instanceof ApiProblem &&
-          error.status === 404 &&
-          (await resync({ stop: false })) === undefined
-        ) {
-          return undefined;
-        }
-        // Drawn at once, with what was read, so that a button that was pressed is asked for
-        // as it is now. But where the read has said that all of it is gone, that stands.
-        flushSync(() => {
-          setProblem((now: unknown) => (now === DELETED ? now : error));
-        });
-        return null;
+        return (await sayWhyNot(error)) ? null : undefined;
       }
       // What the reader did since comes first: a question sent, or another try.
       return action === actions.current ? conversation : undefined;
     },
-    [id, resync],
+    [id, sayWhyNot],
+  );
+
+  // A press on "Good answer" or "Bad answer" under an answer (`Feedback`): the server is
+  // asked to keep that, or, where the button was pressed already, to let it go, and the
+  // answer says what the server then keeps, nothing before that. Under one answer, one
+  // request at a time. It asks nothing anew of the conversation (`act`), and holds nothing
+  // back: another answer may be arriving meanwhile, which the library writes into the
+  // messages it holds then, those this changed among them.
+  const giveFeedback = useCallback<GiveFeedback>(
+    (answer, rating, pressed) => {
+      if (beingRated.current.has(answer)) {
+        return;
+      }
+      beingRated.current.add(answer);
+      const action = actions.current;
+      const ask = async () => {
+        let kept: Rating | null;
+        try {
+          kept = await rateAnswer(id, answer, rating);
+        } catch (error) {
+          // The reader has gone on: by something that asks the server itself, or elsewhere,
+          // and the conversation has left the page, its box with it.
+          const left = box.current === null;
+          if (left || action !== actions.current) {
+            return;
+          }
+          // While an answer is being written, the conversation isn't read for this, whatever
+          // the refusal: what is read has no arriving answer, which would leave the page,
+          // and be read along with a second time. Nor while the page asks already how the
+          // conversation stands, or owes that read. Where it was deleted, what is under way
+          // finds that out: a delete stops the answer first.
+          if (latest.current?.canShowVersion !== true) {
+            // Where the page owes a read, since it found no server, and this found none
+            // either, the notice of that read stands, or is there again where it was
+            // dismissed: the page keeps trying, and a try that is heard takes that notice
+            // away and no other. Said as this press's own, the words would have the reader
+            // do what the page does, and would stay once a server answers.
+            const owes = latest.current?.owed ?? null;
+            const said =
+              owes !== null && isUnreachable(error) ? owes.failure : error;
+            unkept.current = said === error ? error : null;
+            setProblem((now: unknown) => (now === DELETED ? now : said));
+            return;
+          }
+          if (await sayWhyNot(error)) {
+            unkept.current = error;
+          }
+          // The button may have gone with its answer, and the keyboard with it.
+          if (
+            action === actions.current &&
+            !pressed.isConnected &&
+            keyboardLost()
+          ) {
+            box.current?.focus();
+          }
+          return;
+        }
+        // What the press before this one failed with is said no longer, where it is what
+        // stands above the box still: the server keeps what was asked of it now. Its
+        // "Dismiss" goes with it, and the keyboard goes on the box where it was on that.
+        const failed = unkept.current;
+        unkept.current = null;
+        if (failed === null) {
+          setMessages((shown) => withFeedback(shown, answer, kept));
+          return;
+        }
+        const keyboardWasOn = !keyboardLost();
+        flushSync(() => {
+          setProblem((now: unknown) => (now === failed ? null : now));
+          setMessages((shown) => withFeedback(shown, answer, kept));
+        });
+        if (keyboardWasOn && keyboardLost()) {
+          box.current?.focus();
+        }
+      };
+      void ask().finally(() => {
+        beingRated.current.delete(answer);
+      });
+    },
+    [id, setMessages, sayWhyNot],
   );
 
   // A press on the control under a message that has versions (`Versions`), or on the way
@@ -2208,6 +2323,7 @@ export function Chat({
       off,
       messages,
       owed,
+      canShowVersion,
     };
     // The server has the conversation where it said so, or where an answer came, as for its
     // address (above), and from then on: an answer leaves the page again where another one
@@ -2315,63 +2431,70 @@ export function Chat({
             )}
             {/* What a press on the controls under the messages does, or nothing while no
                 version can be shown: read by them alone (versions.tsx), so that no
-                message's words are drawn again when an answer begins or ends. And the edit
-                under way, read by the buttons that begin one alone (edit.tsx). */}
+                message's words are drawn again when an answer begins or ends. The edit
+                under way, read by the buttons that begin one alone (edit.tsx). And what a
+                press on the buttons that say an answer was good or bad does, read by them
+                alone (feedback.tsx). */}
             <ShowsVersion value={canShowVersion ? showVersion : null}>
               <Edits value={edits}>
-                {steps.map((start, step) => {
-                  const its = messages.slice(start, steps[step + 1] ?? stepped);
-                  // Each step's messages have an element of their own, theirs for good:
-                  // a message given another parent would be drawn anew. It lays them out
-                  // as the log lays out its own, and has a box, whose place says how much
-                  // was shown above the reader (`standing`). A step not drawn yet, or of
-                  // which nothing is left, has none.
-                  return drawn[step] !== true || its.length === 0 ? null : (
-                    <div
-                      key={start}
-                      hidden={step < from || step >= to}
-                      className="flex flex-col gap-6"
-                    >
-                      {its.map((message, index) => (
+                <GivesFeedback value={giveFeedback}>
+                  {steps.map((start, step) => {
+                    const its = messages.slice(
+                      start,
+                      steps[step + 1] ?? stepped,
+                    );
+                    // Each step's messages have an element of their own, theirs for good:
+                    // a message given another parent would be drawn anew. It lays them out
+                    // as the log lays out its own, and has a box, whose place says how much
+                    // was shown above the reader (`standing`). A step not drawn yet, or of
+                    // which nothing is left, has none.
+                    return drawn[step] !== true || its.length === 0 ? null : (
+                      <div
+                        key={start}
+                        hidden={step < from || step >= to}
+                        className="flex flex-col gap-6"
+                      >
+                        {its.map((message, index) => (
+                          <Message
+                            key={message.id}
+                            message={message}
+                            writing={
+                              answering && start + index === messages.length - 1
+                            }
+                            found={message.id === opening.found}
+                          />
+                        ))}
+                        {/* The step's last element from its first render, never displayed,
+                            as the log's own is (below): a question can come to stand in a
+                            step, after an edit or once a shorter branch is shown, and it,
+                            its answer and what is said of that come before this. Without it
+                            the message before them stopped being the last in its parent. */}
+                        <div hidden />
+                      </div>
+                    );
+                  })}
+                  {/* What came after the messages that the steps hold is drawn after the
+                      last of them, once that is shown: an answer that arrives meanwhile is
+                      read along with, and waits for the steps to reach it. All of it, but
+                      while a branch that begins there still comes in: then as much as is
+                      drawn of that by now. */}
+                  {to === steps.length &&
+                    messages
+                      .slice(
+                        stepped,
+                        beyond === null ? undefined : stepped + beyond,
+                      )
+                      .map((message, index) => (
                         <Message
                           key={message.id}
                           message={message}
                           writing={
-                            answering && start + index === messages.length - 1
+                            answering && stepped + index === messages.length - 1
                           }
                           found={message.id === opening.found}
                         />
                       ))}
-                      {/* The step's last element from its first render, never displayed,
-                          as the log's own is (below): a question can come to stand in a
-                          step, after an edit or once a shorter branch is shown, and it, its
-                          answer and what is said of that come before this. Without it the
-                          message before them stopped being the last in its parent. */}
-                      <div hidden />
-                    </div>
-                  );
-                })}
-                {/* What came after the messages that the steps hold is drawn after the last
-                    of them, once that is shown: an answer that arrives meanwhile is read
-                    along with, and waits for the steps to reach it. All of it, but while a
-                    branch that begins there still comes in: then as much as is drawn of
-                    that by now. */}
-                {to === steps.length &&
-                  messages
-                    .slice(
-                      stepped,
-                      beyond === null ? undefined : stepped + beyond,
-                    )
-                    .map((message, index) => (
-                      <Message
-                        key={message.id}
-                        message={message}
-                        writing={
-                          answering && stepped + index === messages.length - 1
-                        }
-                        found={message.id === opening.found}
-                      />
-                    ))}
+                </GivesFeedback>
               </Edits>
             </ShowsVersion>
             {/* What is said of the conversation's last message stands under it: not

@@ -22,7 +22,8 @@
           "01900000-0000-7000-8000-0000000000a1"
         ],
         "turn": null,
-        "documents": []
+        "documents": [],
+        "feedback": null
       }
     },
     {
@@ -113,7 +114,8 @@
           "finished_at": "2026-11-10T12:00:00Z",
           "passages": []
         },
-        "documents": []
+        "documents": [],
+        "feedback": null
       }
     }
   ],

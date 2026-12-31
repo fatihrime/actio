@@ -1214,6 +1214,75 @@ def test_the_accounts_there_were_have_no_style_and_going_back_drops_the_styles_a
         assert connection.execute(kept).fetchall() == [(DENIZ_ID, "Answer in Turkish.", None)]
 
 
+ANSWER_ID = "01900000-0000-7000-8000-000000000035"
+
+
+def test_feedback_comes_with_its_migration_and_goes_with_it(database_url: str) -> None:
+    """Migration 0035 makes `feedback`, empty (ADR 0100): nothing was said of any answer
+    before. What is said is one of two words, of a message of the conversation it names,
+    once a message; and it goes with its message, and with the conversation, by the
+    database's own doing. Going back drops the table, its rows with it, and keeps the
+    conversations and their messages; going forward again makes it, empty."""
+    say = (
+        "INSERT INTO feedback (conversation_id, message_id, rating, given_at)"
+        " VALUES (%s, %s, %s, now())"
+    )
+    kept = (
+        "SELECT (SELECT count(*) FROM feedback), (SELECT count(*) FROM conversations),"
+        " (SELECT count(*) FROM messages)"
+    )
+    schema.upgrade(database_url)
+    schema.downgrade(database_url, "0034")
+    with psycopg.connect(database_url) as connection:
+        connection.execute(
+            "INSERT INTO users (id, is_guest, created_at, expires_at)"
+            " VALUES (%s, true, now(), now())",
+            (DENIZ_ID,),
+        )
+        connection.execute(
+            "INSERT INTO conversations (id, user_id, title, title_by, created_at,"
+            " last_active_at) VALUES (%s, %s, 'Chain', 'question', now(), now())",
+            (CONVERSATION_ID, DENIZ_ID),
+        )
+        for message_id, parent_id, role in (
+            (QUESTION_ID, None, "user"),
+            (ANSWER_ID, QUESTION_ID, "assistant"),
+        ):
+            connection.execute(
+                "INSERT INTO messages (id, conversation_id, parent_id, role, parts, created_at)"
+                """ VALUES (%s, %s, %s, %s, '[{"type": "text", "text": "Oil."}]', now())""",
+                (message_id, CONVERSATION_ID, parent_id, role),
+            )
+
+    schema.upgrade(database_url)
+    with psycopg.connect(database_url) as connection:
+        assert connection.execute(kept).fetchone() == (0, 1, 2)
+        with pytest.raises(psycopg.errors.CheckViolation, match="rating_is_known"):
+            connection.execute(say, (CONVERSATION_ID, ANSWER_ID, "great"))
+        connection.rollback()
+        with pytest.raises(psycopg.errors.ForeignKeyViolation, match="messages"):
+            connection.execute(say, (str(uuid.uuid4()), ANSWER_ID, "good"))
+        connection.rollback()
+        connection.execute(say, (CONVERSATION_ID, ANSWER_ID, "good"))
+        connection.commit()
+        with pytest.raises(psycopg.errors.UniqueViolation, match="pk_feedback"):
+            connection.execute(say, (CONVERSATION_ID, ANSWER_ID, "bad"))
+        connection.rollback()
+        for going in ("DELETE FROM messages WHERE role = 'assistant'", "DELETE FROM conversations"):
+            assert connection.execute(kept).fetchone() == (1, 1, 2)
+            connection.execute(going)
+            assert connection.execute("SELECT count(*) FROM feedback").fetchone() == (0,)
+            connection.rollback()
+
+    schema.downgrade(database_url, "0034")
+    with psycopg.connect(database_url) as connection:
+        assert connection.execute("SELECT to_regclass('feedback')").fetchone() == (None,)
+        assert connection.execute(KEPT_AT_0022).fetchone() == (0, 1, 2)
+    assert schema.upgrade(database_url) == schema.head()
+    with psycopg.connect(database_url) as connection:
+        assert connection.execute(kept).fetchone() == (0, 1, 2)
+
+
 ALEMBIC_INI = Path(__file__).resolve().parents[1] / "alembic.ini"
 """The configuration `make migration` writes a new migration through."""
 

@@ -41,7 +41,8 @@
             "state": "ready",
             "failed_for": null
           }
-        ]
+        ],
+        "feedback": null
       }
     },
     {
@@ -110,7 +111,8 @@
             }
           ]
         },
-        "documents": []
+        "documents": [],
+        "feedback": null
       }
     }
   ],
