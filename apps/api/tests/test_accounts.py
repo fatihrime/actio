@@ -448,6 +448,39 @@ async def test_putting_an_account_on_a_plan_commits_nothing(
     assert await accounts.own_plan(db, email=EMAIL) is None
 
 
+async def test_an_accounts_instructions_are_kept_for_it_alone_and_nothing_is_committed(
+    db: AsyncSession, passwords: Passwords
+) -> None:
+    """What was kept is what is given back, and what is read then. The caller decides when
+    it is done."""
+    _, guest = await sessions.start_guest_session(db, now=NOON)
+    _, deniz = await sign_up(db, passwords)
+    await db.commit()
+
+    kept = await accounts.keep_instructions(db, deniz.user_id, " Answer in Turkish.\n")
+    each = [await accounts.instructions_of(db, who.user_id) for who in (deniz, guest)]
+    await db.rollback()
+
+    assert kept == "Answer in Turkish."
+    assert each == ["Answer in Turkish.", None]
+    assert await accounts.instructions_of(db, deniz.user_id) is None
+
+
+async def test_an_account_that_is_gone_keeps_no_instructions_and_has_none(
+    db: AsyncSession,
+) -> None:
+    """Between a session's read and what it asked for, an account can go: nothing is kept,
+    which the keeping says by its own error, never as "none kept", a text taken away; and
+    the read says none."""
+    gone = new_id()
+
+    with pytest.raises(accounts.AccountGoneError):
+        await accounts.keep_instructions(db, gone, "Answer in Turkish.")
+    with pytest.raises(accounts.AccountGoneError):
+        await accounts.keep_instructions(db, gone, "")
+    assert await accounts.instructions_of(db, gone) is None
+
+
 async def test_no_account_is_found_at_an_address_nobody_has_and_no_guest_at_any(
     db: AsyncSession, passwords: Passwords
 ) -> None:

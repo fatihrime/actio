@@ -1,5 +1,6 @@
 """Lasting accounts: signing up, logging in, whether a password is an account's,
-changing the password, and the plan an account is on of its own.
+changing the password, and the plan an account is on of its own. And of any account, a
+guest's too, its instructions: what its owner wrote for every answer to go by (ADR 0098).
 
 There is no email sending here, so no "confirm your address" and no "forgot my
 password" link: whoever knows the password owns the account.
@@ -12,7 +13,7 @@ import uuid
 from collections.abc import Callable
 from datetime import datetime
 
-from sqlalchemy import ColumnElement, select
+from sqlalchemy import ColumnElement, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -23,6 +24,15 @@ from actio.identity.passwords import Passwords, TooManyWaitingError
 from actio.identity.sessions import Principal
 
 _UNIQUE_VIOLATION = "23505"  # Postgres's code for "this value is already taken"
+
+INSTRUCTIONS_AT_MOST = 2_000
+"""The most characters an account's instructions may have, as they are sent. They are part
+of the prompt of every turn of the page: by Actio's guess about 500 tokens of English
+prose, and 2,000 at the very most, a digit, a sign or an emoji each, in a window of 8,192
+on the shipped model. And however JSON spells their characters, a request with so many
+fits the 32 KB the proxy lets through on a short path: 2,000 pairs of escaped surrogates
+are 24,000 bytes. The database holds no bound: the route's body is the gate
+(`actio.api.identity`)."""
 
 
 class EmailTakenError(Exception):
@@ -39,6 +49,11 @@ class WrongPasswordError(Exception):
 
 class NoSuchAccountError(Exception):
     """No account has this email address. A guest has none, so it is never found by one."""
+
+
+class AccountGoneError(Exception):
+    """The account whose instructions were to be kept is gone: a guest logged in to its
+    account from another tab, or the sweep deleted it, after its session was read."""
 
 
 def normalize_email(email: str) -> str:
@@ -221,6 +236,33 @@ async def put_on_plan(db: AsyncSession, *, email: str, plan: str | None) -> str 
         user.plan = plan
         await db.flush()
     return before
+
+
+async def keep_instructions(db: AsyncSession, user_id: uuid.UUID, text: str) -> str | None:
+    """Keep `text` as the instructions of the account with this id, in the place of what
+    it had, without the white space at its ends: a text that is empty then is none, and
+    takes them away. Returns what was kept, or `None` for none, as `instructions_of` says
+    it. Raises `AccountGoneError` for an account that is gone, which keeps nothing: an
+    answer that said "none kept" there would read as a text taken away. How long `text`
+    may be is the caller's to hold (`INSTRUCTIONS_AT_MOST`)."""
+    kept = (
+        await db.execute(
+            update(User)
+            .where(User.id == user_id)
+            .values(instructions=text.strip() or None)
+            .returning(User.instructions)
+        )
+    ).one_or_none()
+    if kept is None:
+        raise AccountGoneError
+    return kept[0]
+
+
+async def instructions_of(db: AsyncSession, user_id: uuid.UUID) -> str | None:
+    """What the owner of the account with this id, a guest too, wrote for every answer in
+    its conversations to go by, as it was kept: `None` for an account without any, and for
+    one that is gone. A statement of its own: a session's read doesn't load them."""
+    return await db.scalar(select(User.instructions).where(User.id == user_id))
 
 
 async def _account(db: AsyncSession, email: str, *, held: bool = False) -> User:

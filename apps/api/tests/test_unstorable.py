@@ -178,6 +178,19 @@ async def test_a_rename_with_such_a_character_names_the_conversation_with_the_ma
 
 
 @UNSTORABLE
+async def test_an_accounts_instructions_with_such_a_character_are_kept_with_the_mark(
+    bad: str, api: httpx.AsyncClient
+) -> None:
+    await api.post("/api/session/guest")
+
+    kept = await api.put("/api/instructions", **spelled({"text": f"Answer{bad} in Turkish."}))
+    read = await api.get("/api/instructions")
+
+    assert (kept.status_code, read.status_code) == (200, 200)
+    assert kept.json() == read.json() == {"text": f"Answer{MARK} in Turkish."}
+
+
+@UNSTORABLE
 async def test_an_account_whose_password_holds_such_a_character_logs_in_with_it(
     bad: str, start_app: Any, settings: Settings
 ) -> None:

@@ -24,6 +24,7 @@ from typing import Any
 import pytest
 from apps.api.tests.test_channels import admitted, an_account, lines_kept
 from apps.api.tests.test_documents import NOON
+from apps.api.tests.test_handover import statements
 from apps.api.tests.test_keys_api import DENIZ
 from apps.api.tests.test_search import a_document
 from apps.api.tests.test_telegram import SECRET, TOKEN, StandIn, client_of, refusal
@@ -368,6 +369,35 @@ async def test_a_chats_model_is_told_it_is_the_assistant_of_whom_the_installatio
     ]
     assert context.HELPFUL not in request.messages[0].content
     assert (name or context.NOBODY) in request.messages[0].content
+
+
+async def test_a_chats_model_is_told_no_accounts_instructions_and_none_are_read_for_it(
+    bot: Any, stand_in: StandIn, lineup: Any, db: AsyncSession, clock: Any
+) -> None:
+    """A chat's guest has no session to write any in. Given some in the database all the
+    same, its model is told a chat's words, to the character, and the turn's start never
+    asks for them (ADR 0098)."""
+    model = lineup.add("standard", TextDelta("A saddle."), DONE)
+    await bot()
+    stand_in.message(ADA, "Name a bike part.")
+    await until(lambda: len(stand_in.drawn(ADA)) == 1)
+    await settled(db)
+    await db.execute(update(User).values(instructions="Always answer in Turkish."))
+    await db.commit()
+
+    with statements() as sent:
+        stand_in.message(ADA, "And another?")
+        await until(lambda: len(stand_in.drawn(ADA)) == 2)
+        await settled(db)
+
+    assert model.requests[1].messages == [
+        System(context.instructions(clock.now, chat=context.Chat())),
+        Asked("Name a bike part."),
+        Assistant("A saddle."),
+        Asked("And another?"),
+    ]
+    assert any("FROM users" in statement or "UPDATE users" in statement for statement in sent)
+    assert [statement for statement in sent if "users.instructions" in statement] == []
 
 
 OF_A_PERSON = "Is there someone at Velora who can take over this chat?"

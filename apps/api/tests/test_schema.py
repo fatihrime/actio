@@ -1125,6 +1125,55 @@ def test_the_messages_there_were_get_their_words_and_going_back_drops_them(
         assert connection.execute(KEPT_WORDS).fetchall() == [words]
 
 
+def test_the_accounts_there_were_have_no_instructions_and_going_back_drops_them(
+    database_url: str,
+) -> None:
+    """Migration 0033 keeps an account's instructions with it (ADR 0098): an account that
+    was there has none, a guest's too, and the database refuses an empty text, so that
+    there is one way to say none. Going back drops the column, and keeps the accounts;
+    going forward again starts with none."""
+    has_them = (
+        "SELECT count(*) FROM information_schema.columns WHERE table_schema = current_schema()"
+        " AND table_name = 'users' AND column_name = 'instructions'"
+    )
+    kept = "SELECT id, instructions FROM users ORDER BY id"
+    account_id = uuid.UUID(ACCOUNT_ID)
+    schema.upgrade(database_url)
+    schema.downgrade(database_url, "0032")
+    with psycopg.connect(database_url) as connection:
+        assert connection.execute(has_them).fetchone() == (0,)
+        connection.execute(
+            "INSERT INTO users (id, is_guest, created_at, expires_at)"
+            " VALUES (%s, true, now(), now())",
+            (DENIZ_ID,),
+        )
+        connection.execute(
+            "INSERT INTO users (id, is_guest, created_at, email, password_hash)"
+            " VALUES (%s, false, now(), 'ece@example.com', 'a hash')",
+            (account_id,),
+        )
+
+    schema.upgrade(database_url)
+    with psycopg.connect(database_url) as connection:
+        assert connection.execute(kept).fetchall() == [(DENIZ_ID, None), (account_id, None)]
+        connection.execute("UPDATE users SET instructions = 'Answer in Turkish.'")
+        connection.commit()
+        with pytest.raises(psycopg.errors.CheckViolation, match="instructions_are_never_empty"):
+            connection.execute("UPDATE users SET instructions = ''")
+        connection.rollback()
+        assert connection.execute(kept).fetchall() == [
+            (DENIZ_ID, "Answer in Turkish."),
+            (account_id, "Answer in Turkish."),
+        ]
+
+    schema.downgrade(database_url, "0032")
+    with psycopg.connect(database_url) as connection:
+        assert connection.execute(has_them).fetchone() == (0,)
+    assert schema.upgrade(database_url) == schema.head()
+    with psycopg.connect(database_url) as connection:
+        assert connection.execute(kept).fetchall() == [(DENIZ_ID, None), (account_id, None)]
+
+
 ALEMBIC_INI = Path(__file__).resolve().parents[1] / "alembic.ini"
 """The configuration `make migration` writes a new migration through."""
 

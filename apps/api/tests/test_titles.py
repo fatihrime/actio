@@ -40,7 +40,7 @@ from actio.core.budget import Budgets
 from actio.core.ids import new_id
 from actio.core.resources import Resources, open_resources
 from actio.core.settings import Settings
-from actio.identity import sessions
+from actio.identity import accounts, sessions
 from actio_llm import (
     ChatRequest,
     ConnectionFailedError,
@@ -486,11 +486,13 @@ async def test_the_model_is_asked_as_a_turn_asks_it_with_the_first_question_alon
     reasoning off when it can reason and nothing said of it when it can't. The
     conversation has gone on by the time its title is asked for: the first question is
     all the model is shown, quoted after the instructions, in one message. It is never
-    a message of its own, which a model would answer."""
+    a message of its own, which a model would answer. What the account wrote for every
+    answer to go by is not among it (ADR 0098)."""
     model, catalog = offer(
         TextDelta("Fixing a flat tyre"), DONE, thinking=can_reason, titles="standard"
     )
     begun = await started(db)
+    await accounts.keep_instructions(db, begun.conversation.user_id, "Always answer in Turkish.")
     answer_id = await ended(db, begun, ask_for_title=False)
     later = await asked_after(db, begun, answer_id, "And a puncture in a tubeless tyre?")
     await ended(db, later, at=LATER)

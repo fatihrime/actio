@@ -21,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from actio.api.anthropic_format import AnthropicCountTokensRequest, AnthropicCreateMessageRequest
 from actio.api.body import Body
 from actio.api.conversations import ConversationSearch, Rename, ShowBranch
-from actio.api.identity import LogIn, PasswordChange, SignUp
+from actio.api.identity import InstructionsChange, LogIn, PasswordChange, SignUp
 from actio.api.inbox import InboxAnswer
 from actio.api.keys import MakeKey
 from actio.api.openai_format import ChatCompletionRequest
@@ -142,6 +142,7 @@ LARGEST: dict[type[Body], tuple[dict[str, Any], int]] = {
         {"current_password": "a long password", "new_password": "another long password"},
         ORDINARY,
     ),
+    InstructionsChange: ({"text": "Always answer in Turkish."}, ORDINARY),
     ConversationSearch: ({"query": "saddle clamp", "limit": 100, "cursor": "MjAyNg"}, ORDINARY),
     Rename: ({"title": "Saddle clamp"}, ORDINARY),
     ShowBranch: ({"message_id": str(new_id())}, ORDINARY),

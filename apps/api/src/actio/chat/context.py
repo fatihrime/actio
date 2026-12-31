@@ -18,6 +18,11 @@ in a chat's words (`CHAT_PASSAGES`), with no outline: a page's turn is told what
 to the character (ADR 0081). One whose question speaks of a person is told too that it
 can't bring one into the chat, and how one is asked for (`CHAT_PERSON`, ADR 0090).
 
+A turn of the page is told what its account's owner wrote for every answer to go by, the
+account's instructions, as they were typed, under a sentence that says whose they are
+(`PERSONAL`, ADR 0098). An account without any is told what it was, to the character, and
+a channel's chat is never told them.
+
 How much of the model's context window a conversation takes after a turn follows from
 the same rule, what goes back to a model and what doesn't, and is worked out here
 beside it (`tokens_after`). Change what goes back in `_goes_back`, and both change.
@@ -76,6 +81,40 @@ every turn's prompt 36 or 37 tokens by Actio's guess, by the date before it. See
 0037's revision of 2026-12-03. A model offered the chat's tools is told `TOOLS` in its
 place (ADR 0068).
 """
+
+PERSONAL = (
+    "The person you are talking to has written the following, for all of their "
+    "conversations with you. Follow it where it applies, and don't mention it unless they "
+    "ask about it:"
+)
+"""What a turn of the page is told before its account's instructions, where the account
+has some: then a blank line, and the text as the person typed it (ADR 0098). It stands
+after the paragraph about the date and before the one about tools, `NO_TOOLS` or `TOOLS`,
+a blank line before and after, so that Actio's own paragraphs keep the last word they were
+measured with, the one about passages comes last still, and `told_no_more` finds the end
+it looks for.
+
+The text goes in no block (`actio.core.blocks`): a block is for what neither Actio nor the
+person wrote, a document's passage or a page, and these are the person's own words to
+their own model, as a question is. A channel's chat is told neither (`Chat`).
+
+Measured on the shipped model, `qwen3.5:4b-q4_K_M` on Ollama, not asked to reason, with
+five instructions of a person's, a language, a length, a name, a trade and a form, and
+seven questions: here, 28 of the 29 answers that a rule can judge followed the text, and
+none of 30 spoke of what the model was told; after everything Actio says, 28 of 29 and
+none of 30 too. Offered the chat's three tools, it called the right one for 8 of 8
+questions that need one and none for 6 of 6 that don't, at either place, as it does
+without such a text; and of the 6 it answered in words, 5 followed the text here, and 4
+after everything. In a later run here, with a third text, 1 of 9 questions that need no
+tool brought a search of the web all the same, where none of 3 did without a text. Shown
+passages, an answer named one by its number in 15 of 16 with the text here, and in 11 of
+16 with it after the paragraph about passages, where 8 of 8 without a text. Three other
+sentences here, none, a shorter one and a longer one, were a single answer from this one
+without tools, 28 or 29 of 29 followed, as a second run of this one was; with tools two
+of them were asked, on too few answers to tell them apart: so this one, the first tried,
+which says whose the text is for 37 tokens. With one of the texts it made a prompt 48 to
+50 tokens longer in the mean, by the server's count. ADR 0098, "Measured", has the
+figures: change a word of it only with such a measurement."""
 
 TOOLS = (
     "You have the tools listed with this conversation, and no others: no way to run code. "
@@ -393,6 +432,7 @@ def instructions(
     tools: bool = False,
     chat: Chat | None = None,
     of_a_person: bool = False,
+    personal: str | None = None,
 ) -> str:
     """The instructions for a turn that starts at `now`, and with `passages` for one that
     is shown passages of documents (`PASSAGES`), or with `outline` too for one that is
@@ -408,6 +448,11 @@ def instructions(
     speaks of a person, `CHAT_PERSON` follows `CHAT`, a space between: a page's turn is
     never told it, whatever `of_a_person` says.
 
+    With `personal`, the account's instructions, `PERSONAL`, a blank line and the text
+    stand between the paragraph about the date and the one about tools, a blank line
+    before and after; the text as it is, a brace in it a brace. Without, with an empty
+    one, and with `chat`, which is never told them, nothing of them.
+
     - They give the day, not the time: the same instructions all day let the model's
       server reuse what it has already read.
     - They give the day of the week too. Left to work it out, a small model gets it
@@ -418,6 +463,10 @@ def instructions(
     if chat is not None:
         who = f"{_named(CHAT, chat)} {CHAT_PERSON}" if of_a_person else _named(CHAT, chat)
         told = f"{who}{told.removeprefix(HELPFUL)}"
+    elif personal:
+        # Put in after the date, and never read again, as a chat's name is. An empty text
+        # is none: no sentence announces nothing.
+        told = f"{told.removesuffix(NO_TOOLS)}{PERSONAL}\n\n{personal}\n\n{NO_TOOLS}"
     if tools:
         told = f"{told.removesuffix(NO_TOOLS)}{TOOLS}\n\n{FROM_THE_WEB}"
     if not passages:
@@ -458,6 +507,7 @@ def for_model(
     outlines: Sequence[Outline] = (),
     tools: bool = False,
     chat: Chat | None = None,
+    personal: str | None = None,
 ) -> list[ModelMessage]:
     """The messages to send: the instructions, then the branch, oldest first.
 
@@ -474,6 +524,9 @@ def for_model(
     message, speaks of a person by its own words (`Chat.speaks_of_a_person`), never by its
     passages' or an earlier message's, the instructions say what to do when one is wanted
     (`CHAT_PERSON`).
+
+    `personal`: what the account's owner wrote for every answer to go by, if anything,
+    which the instructions of a page's turn hold (`PERSONAL`), and a chat's never.
 
     `found` are the passages a search found for the question, the branch's last message,
     best first: they stand in its message, before its words, as marked blocks and a blank
@@ -495,6 +548,7 @@ def for_model(
         tools=tools,
         chat=chat,
         of_a_person=chat is not None and chat.speaks_of_a_person(_question_of(history)),
+        personal=personal,
     )
     said: list[ModelMessage] = [System(told)]
     last = len(history) - 1

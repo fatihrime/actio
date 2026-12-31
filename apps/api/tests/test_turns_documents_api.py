@@ -1077,6 +1077,28 @@ async def test_a_turn_with_documents_is_shown_their_passages_before_its_question
     )
 
 
+async def test_a_turn_with_documents_tells_its_model_the_accounts_instructions_before_them(
+    guest: Any, lineup: Any, db: AsyncSession, embedding: Embedding, clock: Any
+) -> None:
+    """After the date, with the documents' paragraph last still (ADR 0098); the question's
+    message is what it is without them, and so is what its search asks with."""
+    model = lineup.add("standard", TextDelta("An answer."), DONE)
+    browser, me = await guest()
+    handbook = await a_document(db, me, *HANDBOOK)
+    without = await Chat(browser).ask(CHAIN, documents=[handbook])
+    kept = await browser.put("/api/instructions", json={"text": "Always answer in Turkish."})
+
+    with_them = await Chat(browser).ask(CHAIN, documents=[handbook])
+
+    assert [response.status_code for response in (without, kept, with_them)] == [200, 200, 200]
+    before, after = model.requests
+    told = context.instructions(clock.now, personal="Always answer in Turkish.")
+    assert after.messages[0] == System(f"{told}\n\n{context.OUTLINED}")
+    assert after.messages[1:] == before.messages[1:]
+    assert last_said(after).startswith(HANDBOOKS_OUTLINE)
+    assert embedding.asked == [[CHAIN], [CHAIN]]
+
+
 async def test_a_turn_without_documents_is_asked_as_ever_and_nothing_is_embedded(
     guest: Any, lineup: Any, embedding: Embedding, clock: Any
 ) -> None:

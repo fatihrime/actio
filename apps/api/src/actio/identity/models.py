@@ -28,6 +28,8 @@ class User(Base):
         ),
         # Only a lasting account is put on a plan of its own: a guest has the guests'.
         CheckConstraint("plan IS NULL OR NOT is_guest", name="only_an_account_has_a_plan"),
+        # An account without instructions has none, written in one way alone.
+        CheckConstraint("instructions <> ''", name="instructions_are_never_empty"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
@@ -44,6 +46,12 @@ class User(Base):
     """The plan the account is on of its own, by its name in the plans file. Empty: the
     plan the file names for accounts. Whether the file has it is the plans' to say
     (`actio.usage.plans`), when a request is counted: nothing here reads the file."""
+    instructions: Mapped[str | None] = mapped_column(deferred=True)
+    """What its owner wrote for every answer in its conversations to go by, told to the
+    model of each turn of the page (ADR 0098), a guest's too. Null: none, and never the
+    empty text. Kept and read through `accounts.keep_instructions` and
+    `accounts.instructions_of` alone, never through a loaded row: a session's read takes
+    the whole row at every request, and this isn't loaded with it."""
 
 
 class BrowserSession(Base):

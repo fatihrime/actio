@@ -9,7 +9,8 @@ stream that is opened, written once for whoever begins turns, a route or a chann
    asked of one that can't;
 2. whether the turn has documents, and the words its search asks with, read holding
    nothing, and for a channel's turn the installation's knowledge base's `ready`
-   documents (ADR 0080); then the session's transaction is ended, its first read's,
+   documents (ADR 0080), and for a page's the account's instructions, which its models
+   are told (ADR 0098); then the session's transaction is ended, its first read's,
    which wrote nothing, so that no database connection is held while the question is
    embedded (ADR 0058): refused when the installation has no model that embeds texts, or
    the question can't be embedded, never answered without its documents;
@@ -60,6 +61,7 @@ from actio.chat.tools import Toolbox
 from actio.chat.turns import Begun
 from actio.core.budget import Budgets, BudgetsUnavailableError
 from actio.core.text import in_words
+from actio.identity import accounts
 from actio.knowledge import base, search
 from actio.knowledge.models import VECTOR_LENGTH
 from actio.usage.limits import Account, LimitReachedError, Reserved, UsageLimits
@@ -352,7 +354,9 @@ async def begin(
     of the knowledge base's: a channel's turn, never a page's. `chat`: the turn is a
     channel's chat's, and its model is told so (`context.CHAT`, `CHAT_PASSAGES`, ADR
     0081), and, where the question speaks of a person, what to do when one is wanted
-    (`CHAT_PERSON`, ADR 0090); a page's turn never.
+    (`CHAT_PERSON`, ADR 0090); a page's turn never. A page's turn, without `chat`, is told
+    its account's instructions as they are now (`context.PERSONAL`, ADR 0098): the turn's
+    row keeps nothing of them, and for a chat's turn none are read.
 
     Nothing of the turn is committed: its caller commits it, and gives `reserved` back
     when it can't. The one commit here ends the session's first transaction, of reads
@@ -387,6 +391,10 @@ async def begin(
     words = await _words_searched(
         db, question, conversation_id, account.user_id, searched_anyway=bool(known)
     )
+    # What the account's owner wrote for every answer to go by (ADR 0098): a page's alone.
+    # A chat's guest has no session to write any in, and what its model is told is the
+    # installation's.
+    personal = await accounts.instructions_of(db, account.user_id) if chat is None else None
     await db.commit()
     searching = None
     if words is not None:
@@ -417,7 +425,9 @@ async def begin(
     # Where each passage its model is shown came from, on the turn's row, said from the
     # stream's first chunk on (ADR 0059).
     turns.show(begun.turn, found)
-    messages = context.for_model(begun.history, now=now, found=found, outlines=outlines, chat=chat)
+    messages = context.for_model(
+        begun.history, now=now, found=found, outlines=outlines, chat=chat, personal=personal
+    )
     # Actio's guess at the prompt: what the credits are held by, what each model's room
     # is held against, and what a request is first counted as in a model's budget.
     tokens = prompt_tokens(messages)
@@ -427,7 +437,9 @@ async def begin(
     # larger of the two readings.
     offering = tools and bool(toolbox) and not found
     told_of_tools = (
-        context.for_model(begun.history, now=now, tools=True, chat=chat) if offering else messages
+        context.for_model(begun.history, now=now, tools=True, chat=chat, personal=personal)
+        if offering
+        else messages
     )
     if offering and any(status.tools for _, status in chain.ready):
         tokens = max(tokens, prompt_tokens(told_of_tools, toolbox.specs))

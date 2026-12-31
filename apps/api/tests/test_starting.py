@@ -1,7 +1,8 @@
 """A turn begun and answered through `actio.chat.starting` alone, with no HTTP in the
 way: what the route's tests can't show, since each of them goes through the route. One
 turn begun, committed by its caller and run, with a `lineup`'s model, recorded
-`completed`; and a refusal, which leaves nothing behind once its caller rolls back.
+`completed`; a refusal, which leaves nothing behind once its caller rolls back; and the
+guess at a prompt that holds its account's instructions, with the credits held by it.
 
 The rest of the order, each refusal and what each turn is asked with, the route's tests
 hold (`test_turns_*.py`), through the module."""
@@ -15,7 +16,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from valkey.asyncio import Valkey
 
-from actio.chat import answering, starting
+from actio.chat import answering, context, starting
 from actio.chat.answering import Closed, Opened, Wrote
 from actio.chat.models import Conversation, Message, Turn
 from actio.chat.parts import TextPart
@@ -23,9 +24,18 @@ from actio.chat.tools import Toolbox
 from actio.core.budget import Budgets
 from actio.core.database import create_engine, create_session_factory
 from actio.core.ids import new_id
-from actio.identity import sessions
-from actio.usage.limits import Account, LimitReachedError, UsageLimits
-from actio_llm import Finish, FinishReason, TextDelta, Usage, User
+from actio.identity import accounts, sessions
+from actio.usage.limits import Account, LimitReachedError, UsageLimits, held_for_prompt
+from actio_llm import (
+    Finish,
+    FinishReason,
+    System,
+    TextDelta,
+    Usage,
+    User,
+    prompt_tokens,
+    tokens_in,
+)
 from actio_quota.engine import ValkeyQuota
 
 pytestmark = pytest.mark.anyio
@@ -157,3 +167,54 @@ async def test_a_refusal_leaves_nothing_behind_once_its_caller_rolls_back(
     )
     assert model.requests == []
     assert held == 0
+
+
+async def test_an_accounts_instructions_count_in_the_guess_and_in_the_credits_held(
+    db: AsyncSession, valkey_url: str, lineup: Any, plans_with: Any
+) -> None:
+    """The same question begun twice, before the account has any and after (ADR 0098): the
+    guess grows by what they add to the turn's system text, by no count of their own, and
+    the credits are held by that guess, a credit a token."""
+    text = "Always answer in Turkish.\n\nMy name is Deniz."
+    lineup.add("standard", TextDelta("Never."), STOP)
+    account = await a_guest(db)
+    prefix = f"test-{uuid.uuid4().hex[:16]}"
+
+    async with Valkey.from_url(valkey_url) as valkey:
+        usage = UsageLimits(ValkeyQuota(valkey, prefix=prefix), plans_with())
+
+        async def begun() -> tuple[int, int]:
+            """The guess at the turn's prompt, and the credits held for it: then the turn
+            is given up, and nothing of it is kept."""
+            started = await starting.begin(
+                db,
+                account,
+                new_id(),
+                starting.NewQuestion(new_id(), [TextPart(text=QUESTION)]),
+                model=None,
+                thinking=False,
+                tools=False,
+                now=NOON,
+                catalog=lineup.catalog(),
+                usage=usage,
+                budgets=Budgets(valkey, prefix=f"{prefix}:b"),
+                toolbox=Toolbox(),
+                new_id=new_id,
+            )
+            held = await held_now(usage, db, account)
+            await usage.release(started.reserved, now=NOON)
+            await db.rollback()
+            return started.tokens, held
+
+        without, held_without = await begun()
+        await accounts.keep_instructions(db, account.user_id, text)
+        await db.commit()
+        with_them, held_with_them = await begun()
+
+    told = context.instructions(NOON, personal=text)
+    assert with_them == prompt_tokens([System(told), User(QUESTION)])
+    assert with_them - without == tokens_in(told) - tokens_in(context.instructions(NOON))
+    assert with_them - without > tokens_in(text)
+    longest = 512  # the longest answer of a `lineup`'s model
+    assert held_without == held_for_prompt(without) + longest
+    assert held_with_them == held_for_prompt(with_them) + longest

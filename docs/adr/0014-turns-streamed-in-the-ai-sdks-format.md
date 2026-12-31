@@ -399,3 +399,7 @@ The revision "a turn says how much of the window its conversation takes" reckons
 ### 2026-12-25: the proxy's 2 MB is a question's path's, not every path's
 
 In the revision of 2026-11-18, "The proxy refuses a body over 2 MB on the API's routes" holds since 2026-12-24 for the paths where the API takes a long body alone: a question's, the developer gateway's and the WhatsApp webhook's. A document's upload takes 10 MB, and every other path of the API's 32 KB. The largest question the API takes still fits. Why, and what was measured: [ADR 0023](0023-answers-that-wait-their-turn.md), revision of 2026-12-24.
+
+### 2026-12-31: a turn is told its account's own instructions
+
+What no longer holds of every turn: that the paragraph about tools follows the date's (revisions of 2026-12-03 and of 2026-12-14). An account may keep a text of its own, what its owner wants every answer to go by, and every turn of the page of such an account is told it between the two, under one sentence (`actio.chat.context.PERSONAL`). It counts in Actio's guess at the prompt, and in `context_tokens`, by the server's count. An account without one has its turns told what they were, to the character, and no recorded stream changed. Where it stands, in which words, who has one, and what was measured are in [ADR 0098](0098-an-account-keeps-instructions-of-its-own-which-every-turn-of-the-page-tells-its-model.md).

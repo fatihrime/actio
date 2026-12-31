@@ -770,6 +770,25 @@ async def test_the_messages_go_to_the_model_as_they_were_sent_and_nothing_is_add
     assert (second.temperature, second.top_p, second.seed) == (None, None, None)
 
 
+async def test_what_the_account_wrote_for_its_chat_is_told_to_no_programs_model(
+    gateway: Gateway, lineup: Any
+) -> None:
+    """The account's instructions are for the page's turns (ADR 0098): a program says its
+    own, or none, and its model is asked with its messages alone."""
+    model = lineup.add("standard", TextDelta("Fine."), DONE)
+    opened = await gateway.opened(lineup.catalog())
+    kept = await opened.browser.put("/api/instructions", json={"text": "Always answer in Turkish."})
+    told = [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "Hello"}]
+
+    answered = [await opened.ask(asked("Hello")), await opened.ask(asked() | {"messages": told})]
+
+    assert [response.status_code for response in (kept, *answered)] == [200, 200, 200]
+    assert [request.messages for request in model.requests] == [
+        [User("Hello")],
+        [System("Be brief."), User("Hello")],
+    ]
+
+
 async def test_a_member_passed_over_changes_nothing(gateway: Gateway, lineup: Any) -> None:
     """Members OpenAI's API knows and this installation has no use for, one it doesn't
     know, and those taken for what they say when they ask for nothing that isn't done."""

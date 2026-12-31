@@ -4,10 +4,12 @@
 - A lasting account: `POST /api/account` to sign up, `POST /api/session` to log in,
   `PUT /api/account/password` to change the password.
 - Either: `GET /api/me`, `DELETE /api/session` to log out here, `DELETE /api/sessions`
-  to log out everywhere.
+  to log out everywhere, and `GET` and `PUT /api/instructions`, what the account wrote
+  for every answer in its conversations to go by (ADR 0098).
 
 The routes that create something or try a password count the attempt first, against
-the limits in `actio.api.rate_limits`, and answer 429 when there is no room.
+the limits in `actio.api.rate_limits`, and answer 429 when there is no room. The two of
+the instructions count nothing: they make nothing new, and write one row over.
 """
 
 import logging
@@ -21,6 +23,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from actio.api.body import Body
 from actio.api.dependencies import (
+    NEEDS_A_SESSION,
     NO_SESSION,
     AppResources,
     AppSettings,
@@ -113,6 +116,21 @@ class LogIn(Body):
 class PasswordChange(Body):
     current_password: str = Field(max_length=MAX_LENGTH)
     new_password: str = Field(min_length=MIN_LENGTH, max_length=MAX_LENGTH)
+
+
+class Instructions(Described):
+    """What you wrote for every answer in your conversations to go by."""
+
+    text: str
+    """Your instructions as they are kept, without the white space at their ends. Empty:
+    you have none."""
+
+
+class InstructionsChange(Body):
+    text: str = Field(max_length=accounts.INSTRUCTIONS_AT_MOST)
+    """What every answer is to go by, in your own words, such as "Always answer in
+    Turkish". It is kept without the white space at its ends. An empty text, or one of
+    white space alone, takes your instructions away."""
 
 
 @router.post("/api/session/guest", status_code=201, responses={200: {"model": Me}, **TOO_MANY})
@@ -214,7 +232,8 @@ async def log_in(
 
     401 for an unknown address and for a wrong password alike. The session this browser
     had before, if any, ends. A guest's is deleted with the guest, whose conversations
-    and documents move to the account.
+    and documents move to the account. Its instructions don't: the account's own stay as
+    they were.
 
     429 after too many attempts from the client's address, or for this email address
     from anywhere. Every attempt counts, right or wrong, and a refused one isn't checked
@@ -292,6 +311,37 @@ async def change_password(
 async def me(principal: CurrentPrincipal) -> Me:
     """Who you are, according to your session cookie. 401 without a live session."""
     return Me.of(principal)
+
+
+@router.get("/api/instructions", responses=NO_SESSION)
+async def get_instructions(current: CurrentPrincipal, db: Database) -> Instructions:
+    """Your instructions: what you wrote for every answer in your conversations to go by.
+
+    A guest has its own too, and keeps them when it signs up. A guest that logs in to an
+    account leaves them behind, and the account's stay as they were."""
+    return Instructions(text=await accounts.instructions_of(db, current.user_id) or "")
+
+
+@router.put("/api/instructions", responses=NO_SESSION)
+async def replace_instructions(
+    body: InstructionsChange, current: CurrentPrincipal, db: Database
+) -> Instructions:
+    """Replace your instructions, and answer with them as they were kept.
+
+    From then on they are told to the model of every question you ask in the chat, in an
+    earlier conversation too, and for an answer asked again. They count as part of every
+    question's prompt, in what it costs and in the model's context window. They are never
+    told to a chat of the installation's channels, nor to a request of the developer
+    gateway. 422 for a text that is too long, and nothing changes. 401 too when your
+    account went while the text came, as a guest's does when it logs in from another tab:
+    nothing was kept."""
+    try:
+        kept = await accounts.keep_instructions(db, current.user_id, body.text)
+    except accounts.AccountGoneError:
+        # Its session was there when it came, and went with its account meanwhile.
+        raise Problem(401, NEEDS_A_SESSION) from None
+    await db.commit()
+    return Instructions(text=kept or "")
 
 
 @router.delete("/api/session", status_code=204)

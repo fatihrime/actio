@@ -190,7 +190,7 @@
           "identity"
         ],
         "summary": "Log In",
-        "description": "Log in with an email address and a password, and set a new session's cookie.\n\n401 for an unknown address and for a wrong password alike. The session this browser\nhad before, if any, ends. A guest's is deleted with the guest, whose conversations\nand documents move to the account.\n\n429 after too many attempts from the client's address, or for this email address\nfrom anywhere. Every attempt counts, right or wrong, and a refused one isn't checked\nat all: the right password gets a 429 too.",
+        "description": "Log in with an email address and a password, and set a new session's cookie.\n\n401 for an unknown address and for a wrong password alike. The session this browser\nhad before, if any, ends. A guest's is deleted with the guest, whose conversations\nand documents move to the account. Its instructions don't: the account's own stay as\nthey were.\n\n429 after too many attempts from the client's address, or for this email address\nfrom anywhere. Every attempt counts, right or wrong, and a refused one isn't checked\nat all: the right password gets a 429 too.",
         "operationId": "log_in",
         "requestBody": {
           "content": {
@@ -375,6 +375,88 @@
           },
           "401": {
             "description": "No session, or it has ended. Start one with `POST /api/session/guest`.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/instructions": {
+      "get": {
+        "tags": [
+          "identity"
+        ],
+        "summary": "Get Instructions",
+        "description": "Your instructions: what you wrote for every answer in your conversations to go by.\n\nA guest has its own too, and keeps them when it signs up. A guest that logs in to an\naccount leaves them behind, and the account's stay as they were.",
+        "operationId": "get_instructions",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Instructions"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session, or it has ended. Start one with `POST /api/session/guest`.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "identity"
+        ],
+        "summary": "Replace Instructions",
+        "description": "Replace your instructions, and answer with them as they were kept.\n\nFrom then on they are told to the model of every question you ask in the chat, in an\nearlier conversation too, and for an answer asked again. They count as part of every\nquestion's prompt, in what it costs and in the model's context window. They are never\ntold to a chat of the installation's channels, nor to a request of the developer\ngateway. 422 for a text that is too long, and nothing changes. 401 too when your\naccount went while the text came, as a guest's does when it logs in from another tab:\nnothing was kept.",
+        "operationId": "replace_instructions",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InstructionsChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Instructions"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session, or it has ended. Start one with `POST /api/session/guest`.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request doesn't have the expected form. `errors` lists what is wrong, and where.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5410,6 +5492,36 @@
         ],
         "title": "InboxLine",
         "description": "What one side wrote in a chat."
+      },
+      "Instructions": {
+        "properties": {
+          "text": {
+            "type": "string",
+            "title": "Text",
+            "description": "Your instructions as they are kept, without the white space at their ends. Empty:\nyou have none."
+          }
+        },
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "title": "Instructions",
+        "description": "What you wrote for every answer in your conversations to go by."
+      },
+      "InstructionsChange": {
+        "properties": {
+          "text": {
+            "type": "string",
+            "maxLength": 2000,
+            "title": "Text",
+            "description": "What every answer is to go by, in your own words, such as \"Always answer in\nTurkish\". It is kept without the white space at its ends. An empty text, or one of\nwhite space alone, takes your instructions away."
+          }
+        },
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "title": "InstructionsChange"
       },
       "KeyAccount": {
         "properties": {

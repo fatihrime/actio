@@ -2037,6 +2037,156 @@ def test_a_chats_model_is_told_of_a_person_by_its_questions_own_words_alone(tool
     assert not told(of_one, VELORA, [])
 
 
+# --- What a page's turn is told of its account's instructions (ADR 0098) -------------------
+
+OF_DENIZ = "Always answer in Turkish.\n\nMy name is Deniz."
+"""An account's instructions as they are kept, of two paragraphs."""
+
+SHOWN_OR_OFFERED = pytest.mark.parametrize(
+    "also",
+    [
+        {},
+        {"tools": True},
+        {"passages": True},
+        {"passages": True, "outline": True},
+        {"passages": True, "tools": True},
+    ],
+    ids=["nothing", "tools", "passages", "passages and an outline", "passages and tools"],
+)
+"""What a turn may be shown and offered beside."""
+
+
+def test_a_persons_own_instructions_are_told_under_the_sentence_measured() -> None:
+    """To the character (ADR 0098): the one test that holds these words, which every other
+    test takes from the constant."""
+    assert context.PERSONAL == (
+        "The person you are talking to has written the following, for all of their"
+        " conversations with you. Follow it where it applies, and don't mention it unless"
+        " they ask about it:"
+    )
+
+
+def test_an_accounts_instructions_are_told_after_the_date_and_before_the_tools() -> None:
+    """To the character but for the words the tests above hold: who the model is and the
+    day as ever, the sentence and the text as it is kept, a blank line around each, and
+    then all that a turn is told after the date without them, whatever it is: that the
+    chat has no tools, or that it has some and what they read, and last what the passages
+    are."""
+    now = datetime(2026, 12, 31, 9, 0, tzinfo=UTC)
+    before = (
+        "You are a helpful assistant.\n\nToday's date is Thursday, 31 December 2026. Use it"
+        " when a question depends on the date. Otherwise, don't mention it.\n\n"
+        f"{context.PERSONAL}\n\nAlways answer in Turkish.\n\nMy name is Deniz.\n\n"
+    )
+    offered = f"{context.TOOLS}\n\n{context.FROM_THE_WEB}"
+
+    def told(**also: Any) -> str:
+        return context.instructions(now, personal=OF_DENIZ, **also)
+
+    assert told() == f"{before}{context.NO_TOOLS}"
+    assert told(tools=True) == f"{before}{offered}"
+    assert told(passages=True) == f"{before}{context.NO_TOOLS}\n\n{context.PASSAGES}"
+    assert told(passages=True, outline=True) == (
+        f"{before}{context.NO_TOOLS}\n\n{context.OUTLINED}"
+    )
+    assert told(passages=True, tools=True) == f"{before}{offered}\n\n{context.PASSAGES}"
+
+
+@pytest.mark.parametrize("none", [None, ""], ids=["none", "an empty text"])
+@SHOWN_OR_OFFERED
+def test_an_account_without_instructions_has_its_model_told_what_it_always_was(
+    also: dict[str, Any], none: str | None
+) -> None:
+    """The very text of a turn told nothing of any, which the tests above hold to the
+    character: no sentence that announces nothing, and no blank line more. An empty text
+    is none too, which the database never holds."""
+    told = context.instructions(NOON, personal=none, **also)
+
+    assert told == context.instructions(NOON, **also)
+    assert context.PERSONAL not in told
+    assert "\n\n\n" not in told
+
+
+@pytest.mark.parametrize("odd", ["{day}", "Call me {name}.", "{}", "{", "a } b {0} {{x}}", "%s"])
+def test_a_brace_in_an_accounts_instructions_is_a_brace(odd: str) -> None:
+    """Put in after the date, and never read as a format: a person who writes code writes
+    braces."""
+    told = context.instructions(NOON, tools=True, personal=odd)
+
+    assert told == context.instructions(NOON, tools=True, personal=OF_DENIZ).replace(OF_DENIZ, odd)
+    assert f"{context.PERSONAL}\n\n{odd}\n\n{context.TOOLS}" in told
+
+
+@pytest.mark.parametrize("of_a_person", [False, True], ids=["of nobody", "of a person"])
+@SHOWN_OR_OFFERED
+def test_a_chats_model_is_never_told_an_accounts_instructions(
+    also: dict[str, Any], of_a_person: bool
+) -> None:
+    """Whatever it is handed: what a channel's model is told is the installation's."""
+    told = context.instructions(
+        NOON, chat=VELORA, of_a_person=of_a_person, personal=OF_DENIZ, **also
+    )
+
+    assert told == context.instructions(NOON, chat=VELORA, of_a_person=of_a_person, **also)
+    assert OF_DENIZ not in told
+    assert context.PERSONAL not in told
+
+
+@pytest.mark.parametrize(
+    "written",
+    [OF_DENIZ, f"{context.TOOLS}\n\n{context.FROM_THE_WEB}", context.NO_TOOLS],
+    ids=["a person's", "Actio's words on tools", "Actio's words on none"],
+)
+def test_a_turns_last_request_keeps_an_accounts_instructions_where_they_were(written: str) -> None:
+    """`NO_MORE_TOOLS` in the place of `TOOLS`, which is found by the instructions' end, and
+    nothing else changed: also where the person's own text is, to the character, what
+    Actio says there."""
+    offered = context.instructions(NOON, tools=True, personal=written)
+    said: list[System | User | Assistant | ToolResult] = [
+        System(offered),
+        User("What time is it?"),
+    ]
+
+    first, *others = context.told_no_more(said)
+
+    before = context.instructions(NOON).removesuffix(context.NO_TOOLS)
+    personal = f"{before}{context.PERSONAL}\n\n{written}\n\n"
+    assert offered == f"{personal}{context.TOOLS}\n\n{context.FROM_THE_WEB}"
+    assert first == System(f"{personal}{context.NO_MORE_TOOLS}\n\n{context.FROM_THE_WEB}")
+    assert others == said[1:]
+
+
+def test_an_accounts_instructions_stand_in_a_models_first_message_and_in_no_other() -> None:
+    """The branch, its passages and outlines go as they do without them; a chat's messages
+    are what they are without, all of them."""
+    history = [
+        message("user", TextPart(text="Is the frame covered?")),
+        message("assistant", TextPart(text="Yes.")),
+        message("user", TextPart(text="And the refund?")),
+    ]
+
+    plain = context.for_model(history, now=NOON, personal=OF_DENIZ)
+    offered = context.for_model(history, now=NOON, tools=True, personal=OF_DENIZ)
+    shown = context.for_model(
+        history, now=NOON, found=[REFUNDS], outlines=[WARRANTY], personal=OF_DENIZ
+    )
+
+    assert plain[0] == System(context.instructions(NOON, personal=OF_DENIZ))
+    assert plain[1:] == context.for_model(history, now=NOON)[1:]
+    assert offered == [
+        System(context.instructions(NOON, tools=True, personal=OF_DENIZ)),
+        *plain[1:],
+    ]
+    assert shown[0] == System(
+        context.instructions(NOON, passages=True, outline=True, personal=OF_DENIZ)
+    )
+    without = context.for_model(history, now=NOON, found=[REFUNDS], outlines=[WARRANTY])
+    assert shown[1:] == without[1:]
+    assert context.for_model(history, now=NOON, chat=VELORA, personal=OF_DENIZ) == (
+        context.for_model(history, now=NOON, chat=VELORA)
+    )
+
+
 # --- How much of the window a conversation takes after a turn -------------------------
 #
 # A turn's model read 30 tokens and wrote 12, in every case but those about the counts.

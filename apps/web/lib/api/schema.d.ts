@@ -108,7 +108,8 @@ export interface paths {
          *
          *     401 for an unknown address and for a wrong password alike. The session this browser
          *     had before, if any, ends. A guest's is deleted with the guest, whose conversations
-         *     and documents move to the account.
+         *     and documents move to the account. Its instructions don't: the account's own stay as
+         *     they were.
          *
          *     429 after too many attempts from the client's address, or for this email address
          *     from anywhere. Every attempt counts, right or wrong, and a refused one isn't checked
@@ -163,6 +164,41 @@ export interface paths {
          */
         get: operations["me"];
         put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/instructions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Instructions
+         * @description Your instructions: what you wrote for every answer in your conversations to go by.
+         *
+         *     A guest has its own too, and keeps them when it signs up. A guest that logs in to an
+         *     account leaves them behind, and the account's stay as they were.
+         */
+        get: operations["get_instructions"];
+        /**
+         * Replace Instructions
+         * @description Replace your instructions, and answer with them as they were kept.
+         *
+         *     From then on they are told to the model of every question you ask in the chat, in an
+         *     earlier conversation too, and for an answer asked again. They count as part of every
+         *     question's prompt, in what it costs and in the model's context window. They are never
+         *     told to a chat of the installation's channels, nor to a request of the developer
+         *     gateway. 422 for a text that is too long, and nothing changes. 401 too when your
+         *     account went while the text came, as a guest's does when it logs in from another tab:
+         *     nothing was kept.
+         */
+        put: operations["replace_instructions"];
         post?: never;
         delete?: never;
         options?: never;
@@ -2715,6 +2751,28 @@ export interface components {
              * Text
              * @description What was written, whole. The assistant's answer is in the Markdown its model wrote,
              *     without its reasoning.
+             */
+            text: string;
+        };
+        /**
+         * Instructions
+         * @description What you wrote for every answer in your conversations to go by.
+         */
+        Instructions: {
+            /**
+             * Text
+             * @description Your instructions as they are kept, without the white space at their ends. Empty:
+             *     you have none.
+             */
+            text: string;
+        };
+        /** InstructionsChange */
+        InstructionsChange: {
+            /**
+             * Text
+             * @description What every answer is to go by, in your own words, such as "Always answer in
+             *     Turkish". It is kept without the white space at its ends. An empty text, or one of
+             *     white space alone, takes your instructions away.
              */
             text: string;
         };
@@ -5666,6 +5724,77 @@ export interface operations {
             };
             /** @description No session, or it has ended. Start one with `POST /api/session/guest`. */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_instructions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Instructions"];
+                };
+            };
+            /** @description No session, or it has ended. Start one with `POST /api/session/guest`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    replace_instructions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InstructionsChange"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Instructions"];
+                };
+            };
+            /** @description No session, or it has ended. Start one with `POST /api/session/guest`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request doesn't have the expected form. `errors` lists what is wrong, and where. */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
