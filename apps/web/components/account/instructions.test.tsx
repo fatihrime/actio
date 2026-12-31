@@ -1,6 +1,7 @@
 // The instructions' place on the page, and the link that leads there (ADR 0098, revision
 // "the instructions' place in the page"), driven as a person would: through the whole
-// page, against the fake API (tests/fake-api.ts). The words of the count are
+// page, against the fake API (tests/fake-api.ts). And, last, the styles to choose from
+// there (ADR 0099). The words of the count, and of what a save kept, are
 // lib/instructions.test.ts's.
 import {
   act,
@@ -12,7 +13,7 @@ import {
 import type { UserEvent } from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
-import type { Me } from "@/lib/api/client";
+import type { Me, Style } from "@/lib/api/client";
 import { SECOND, timersByHand, timersPass } from "@/tests/clock";
 import {
   account,
@@ -58,9 +59,9 @@ const unreachable = (): Response => {
 const ended = (): Response =>
   problem(401, "This needs a session. Start one with POST /api/session/guest.");
 const saying =
-  (text: string): Answer =>
+  (text: string, style?: Style): Answer =>
   () =>
-    json(200, instructions(text));
+    json(200, instructions(text, style));
 
 function main(): HTMLElement {
   return screen.getByRole("main");
@@ -293,10 +294,10 @@ describe("the instructions' place", () => {
     ).toBeInTheDocument();
     const [about, asGuest] = place.querySelectorAll(":scope > p");
     expect(about?.textContent).toBe(
-      "What you write here is told to the model with every question you ask in the chat, in all of your conversations: how you want to be answered, or what it should know about you. For example, “Always answer in Turkish.”",
+      "What you write here is told to the model with every question you ask in the chat, in all of your conversations: how you want to be answered, or what it should know about you. For example, “Always answer in Turkish.” The style you choose is told with it.",
     );
     expect(asGuest?.textContent).toBe(
-      "You are using Actio as a guest: your instructions are kept for a day, as your conversations are. They stay yours when you sign up, and are left behind when you log in to an account you already have.",
+      "You are using Actio as a guest: your instructions and your style are kept for a day, as your conversations are. They stay yours when you sign up, and are left behind when you log in to an account you already have.",
     );
     expect(document.title).toBe("Your instructions · Actio");
 
@@ -614,7 +615,7 @@ describe("saving the instructions", () => {
     await user.click(saveButton());
 
     expect(await screen.findByText(SAVED)).toBeInTheDocument();
-    expect(sent(api)).toEqual([{ text: `  ${TURKISH} \n` }]);
+    expect(sent(api)).toEqual([{ text: `  ${TURKISH} \n`, style: null }]);
     expect(box()).toHaveValue(TURKISH);
     expect(screen.getByText("1,975 characters left")).toBeInTheDocument();
     expect(box()).toHaveFocus();
@@ -646,7 +647,7 @@ describe("saving the instructions", () => {
 
     expect(await screen.findByText(NONE_NOW)).toBeInTheDocument();
     expect(screen.queryByText(SAVED)).not.toBeInTheDocument();
-    expect(sent(api)).toEqual([{ text }]);
+    expect(sent(api)).toEqual([{ text, style: null }]);
     expect(box()).toHaveValue("");
     expect(screen.getByText("2,000 characters left")).toBeInTheDocument();
     expect(box()).toHaveFocus();
@@ -715,7 +716,7 @@ describe("saving the instructions", () => {
     await user.click(saveButton());
 
     await screen.findByText(SAVED);
-    expect(sent(api)).toEqual([{ text: "a".repeat(2_000) }]);
+    expect(sent(api)).toEqual([{ text: "a".repeat(2_000), style: null }]);
   });
 
   it("sends 2,000 emoji, which are 2,000 characters to the API and 4,000 to a string's length, and not one more", async () => {
@@ -733,7 +734,7 @@ describe("saving the instructions", () => {
     await user.click(saveButton());
 
     await screen.findByText(SAVED);
-    expect(sent(api)).toEqual([{ text: "😀".repeat(2_000) }]);
+    expect(sent(api)).toEqual([{ text: "😀".repeat(2_000), style: null }]);
   });
 
   it("counts the white space at the ends against the 2,000, as the API does", async () => {
@@ -904,8 +905,8 @@ describe("saving the instructions", () => {
       expect(await screen.findByText(SAVED)).toBeInTheDocument();
       expect(screen.queryByText(words)).not.toBeInTheDocument();
       expect(sent(api)).toEqual([
-        { text: ` ${TURKISH}` },
-        { text: ` ${TURKISH}!` },
+        { text: ` ${TURKISH}`, style: null },
+        { text: ` ${TURKISH}!`, style: null },
       ]);
     },
   );
@@ -919,7 +920,7 @@ describe("saving the instructions", () => {
     fireEvent.submit(theForm());
 
     await screen.findByText(SAVED);
-    expect(sent(api)).toEqual([{ text: TURKISH }]);
+    expect(sent(api)).toEqual([{ text: TURKISH, style: null }]);
     expect(box()).toHaveValue(TURKISH);
   });
 
@@ -1026,7 +1027,7 @@ describe("the instructions read again when the window is returned to", () => {
       await user.click(saveButton());
 
       await screen.findByText(SAVED);
-      expect(sent(api)).toEqual([{ text }]);
+      expect(sent(api)).toEqual([{ text, style: null }]);
       expect(box()).toHaveValue(text);
     },
   );
@@ -1140,5 +1141,347 @@ describe("the instructions read again when the window is returned to", () => {
     });
     expect(box()).toHaveFocus();
     expect(box()).toHaveValue(`${TURKISH}!`);
+  });
+});
+
+describe("the style", () => {
+  const STYLE_SAVED = "Your style is saved. It holds from your next question.";
+  const BOTH_SAVED =
+    "Your instructions and your style are saved. They hold from your next question.";
+  const EVERY: [string, Style][] = [
+    ["Default", null],
+    ["Concise", "concise"],
+    ["Explanatory", "explanatory"],
+    ["Formal", "formal"],
+  ];
+
+  function theStyles(): Promise<HTMLElement> {
+    return screen.findByRole("group", { name: "Style" });
+  }
+
+  /** A style's radio button, by the page's name for it. */
+  function radio(name: string): HTMLElement {
+    return screen.getByRole("radio", { name: new RegExp(`^${name}: `) });
+  }
+
+  /** The styles that are chosen, by the page's names: one, or the group is broken. */
+  function chosen(): string[] {
+    return EVERY.map(([name]) => name).filter(
+      (name) => (radio(name) as HTMLInputElement).checked,
+    );
+  }
+
+  it("is chosen before the box, from four of the browser's own radio buttons, each with what it asks for, once the form is there", async () => {
+    const reading = later(saying("", null));
+    fakeApi().on(READ, reading.answer);
+    open(PLACE);
+    await screen.findByText(READING);
+    expect(screen.queryByRole("group", { name: "Style" })).toBeNull();
+
+    reading.release();
+
+    const group = await theStyles();
+    expect(group.tagName).toBe("FIELDSET");
+    expect(group).toHaveAccessibleDescription(
+      "A ready-made way of answering, told to the model with every question you ask in the chat. Your own instructions below go with it.",
+    );
+    const radios = within(group).getAllByRole("radio");
+    expect(radios.map((each) => each.closest("label")?.textContent)).toEqual([
+      "Default: as the model answers by itself",
+      "Concise: short answers, to the point",
+      "Explanatory: step by step, with terms explained and examples",
+      "Formal: a professional tone",
+    ]);
+    // One group to the browser: one stop for Tab, and the arrow keys move in it.
+    expect(new Set(radios.map((each) => each.getAttribute("name"))).size).toBe(
+      1,
+    );
+    expect(theForm()).toContainElement(group);
+    expect(
+      group.compareDocumentPosition(box()) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(chosen()).toEqual(["Default"]);
+  });
+
+  it.each(EVERY)(
+    "shows %s where that is what was read",
+    async (name, style) => {
+      fakeApi().on(READ, saying(TURKISH, style));
+
+      open(PLACE);
+
+      await theStyles();
+      expect(chosen()).toEqual([name]);
+      expect(box()).toHaveValue(TURKISH);
+    },
+  );
+
+  it.each(EVERY)(
+    "sends %s with the text as they stand, says what is saved, and has the keyboard on the box",
+    async (name, style) => {
+      const api = fakeApi().on(READ, saying(TURKISH, "formal"));
+      const user = open(PLACE);
+      await theStyles();
+      await user.click(radio("Explanatory"));
+      await user.click(radio(name));
+      expect(chosen()).toEqual([name]);
+      // Choosing moves the keyboard nowhere else.
+      expect(radio(name)).toHaveFocus();
+      expect(api.to(SAVE)).toHaveLength(0);
+
+      await user.click(saveButton());
+
+      expect(
+        await screen.findByText(style === null ? SAVED : BOTH_SAVED),
+      ).toBeInTheDocument();
+      expect(sent(api)).toEqual([{ text: TURKISH, style }]);
+      expect(chosen()).toEqual([name]);
+      expect(box()).toHaveValue(TURKISH);
+      expect(box()).toHaveFocus();
+      // Held from the answer: nothing is read for it.
+      expect(api.to(READ)).toHaveLength(1);
+    },
+  );
+
+  it("is kept without a text, by an emptied box", async () => {
+    const api = fakeApi().on(READ, saying(TURKISH, "concise"));
+    const user = open(PLACE);
+    await put(user, "");
+
+    await user.click(saveButton());
+
+    expect(await screen.findByText(STYLE_SAVED)).toBeInTheDocument();
+    expect(sent(api)).toEqual([{ text: "", style: "concise" }]);
+    expect(chosen()).toEqual(["Concise"]);
+    expect(box()).toHaveValue("");
+  });
+
+  it("is moved and chosen by the arrow keys, in one stop for Tab before the box's", async () => {
+    fakeApi().on(READ, saying(TURKISH, "concise"));
+    const user = open(PLACE);
+    await theStyles();
+    box().focus();
+
+    await user.tab({ shift: true });
+    expect(radio("Concise")).toHaveFocus();
+    await user.keyboard("{ArrowDown}");
+    expect(radio("Explanatory")).toHaveFocus();
+    expect(chosen()).toEqual(["Explanatory"]);
+
+    await user.tab();
+    expect(box()).toHaveFocus();
+  });
+
+  it("is saved by Enter on it too, with the keyboard on the box then", async () => {
+    const api = fakeApi();
+    const user = open(PLACE);
+    await theStyles();
+    await user.click(radio("Formal"));
+
+    await user.keyboard("{Enter}");
+
+    await screen.findByText(STYLE_SAVED);
+    expect(sent(api)).toEqual([{ text: "", style: "formal" }]);
+    expect(box()).toHaveFocus();
+  });
+
+  it("is then shown as it was kept, where that is another one than was sent", async () => {
+    fakeApi().on(SAVE, saying(TURKISH, "formal"));
+    const user = open(PLACE);
+    await theStyles();
+    await user.click(radio("Concise"));
+
+    await user.click(saveButton());
+
+    await screen.findByText(BOTH_SAVED);
+    expect(chosen()).toEqual(["Formal"]);
+    expect(box()).toHaveValue(TURKISH);
+  });
+
+  it("takes away what was said of a save once it is changed, also back again", async () => {
+    fakeApi().on(READ, saying(TURKISH));
+    const user = open(PLACE);
+    await theStyles();
+    await user.click(radio("Concise"));
+    await user.click(saveButton());
+    await screen.findByText(BOTH_SAVED);
+
+    await user.click(radio("Formal"));
+    expect(screen.queryByText(BOTH_SAVED)).not.toBeInTheDocument();
+    await user.click(radio("Concise"));
+    expect(screen.queryByText(BOTH_SAVED)).not.toBeInTheDocument();
+
+    await user.click(saveButton());
+    expect(await screen.findByText(BOTH_SAVED)).toBeInTheDocument();
+    await user.click(box());
+    await user.keyboard("!");
+    expect(screen.queryByText(BOTH_SAVED)).not.toBeInTheDocument();
+  });
+
+  it("can't be changed, nor loses the keyboard, while the answer to a save is awaited", async () => {
+    const saving = later(saying(TURKISH, "concise"));
+    const api = fakeApi().on(READ, saying(TURKISH)).on(SAVE, saving.answer);
+    const user = open(PLACE);
+    await theStyles();
+    await user.click(radio("Concise"));
+    expect(radio("Concise")).not.toHaveAttribute("aria-disabled");
+
+    fireEvent.submit(theForm());
+
+    await screen.findByRole("button", { name: "Saving…" });
+    expect(radio("Concise")).toHaveFocus();
+    for (const [name] of EVERY) {
+      expect(radio(name)).toHaveAttribute("aria-disabled", "true");
+      expect(radio(name)).toBeEnabled();
+    }
+    await user.click(radio("Formal"));
+    expect(chosen()).toEqual(["Concise"]);
+    await user.keyboard("{ArrowDown}");
+    expect(chosen()).toEqual(["Concise"]);
+
+    saving.release();
+
+    await screen.findByText(BOTH_SAVED);
+    expect(sent(api)).toEqual([{ text: TURKISH, style: "concise" }]);
+    expect(chosen()).toEqual(["Concise"]);
+    // Nothing of the press meanwhile is left: it can be changed again.
+    await user.click(radio("Formal"));
+    expect(chosen()).toEqual(["Formal"]);
+    expect(radio("Formal")).not.toHaveAttribute("aria-disabled");
+  });
+
+  it("stays chosen, with nothing sent, where the text is too long, and is saved with one that fits", async () => {
+    const api = fakeApi();
+    const user = open(PLACE);
+    await put(user, "a".repeat(2_001));
+    await user.click(radio("Concise"));
+
+    await user.click(saveButton());
+
+    expect(screen.getByText(TOO_LONG)).toBeInTheDocument();
+    expect(sent(api)).toEqual([]);
+    expect(chosen()).toEqual(["Concise"]);
+
+    await user.keyboard("{Backspace}");
+    await user.click(saveButton());
+
+    await screen.findByText(BOTH_SAVED);
+    expect(sent(api)).toEqual([{ text: "a".repeat(2_000), style: "concise" }]);
+  });
+
+  it("stays chosen after a save that failed, and is sent at the next press", async () => {
+    const api = fakeApi().on(SAVE, unreachable, saying("", "formal"));
+    const user = open(PLACE);
+    await theStyles();
+    await user.click(radio("Formal"));
+
+    await user.click(saveButton());
+
+    expect(await screen.findByText(UNREACHABLE)).toBeInTheDocument();
+    expect(chosen()).toEqual(["Formal"]);
+
+    await user.click(saveButton());
+
+    expect(await screen.findByText(STYLE_SAVED)).toBeInTheDocument();
+    expect(sent(api)).toEqual([
+      { text: "", style: "formal" },
+      { text: "", style: "formal" },
+    ]);
+  });
+
+  it("is what a later read says where none was chosen, also beside a text that was changed", async () => {
+    timersByHand();
+    const api = fakeApi().on(
+      READ,
+      saying(TURKISH, "concise"),
+      saying(SHORT, "formal"),
+    );
+    const user = open(PLACE);
+    await user.type(await theBox(), "!");
+
+    await returnMuchLater();
+
+    await waitFor(() => {
+      expect(chosen()).toEqual(["Formal"]);
+    });
+    expect(box()).toHaveValue(`${TURKISH}!`);
+
+    await user.click(saveButton());
+
+    await screen.findByText(BOTH_SAVED);
+    expect(sent(api)).toEqual([{ text: `${TURKISH}!`, style: "formal" }]);
+  });
+
+  it.each([
+    ["another than was read", ["Explanatory"], "Explanatory", "explanatory"],
+    ["none", ["Default"], "Default", null],
+    [
+      "the one that was read, once more",
+      ["Default", "Concise"],
+      "Concise",
+      "concise",
+    ],
+  ] satisfies [string, string[], string, Style][])(
+    "stays what was chosen, %s, whatever a later read says, which an unchanged box shows, and is what is saved then",
+    async (_, presses, name, style) => {
+      timersByHand();
+      const api = fakeApi().on(
+        READ,
+        saying(TURKISH, "concise"),
+        saying(SHORT, "formal"),
+      );
+      const user = open(PLACE);
+      await theStyles();
+      for (const press of presses) {
+        await user.click(radio(press));
+      }
+
+      await returnMuchLater();
+
+      await waitFor(() => {
+        expect(box()).toHaveValue(SHORT);
+      });
+      expect(chosen()).toEqual([name]);
+
+      await user.click(saveButton());
+
+      await screen.findByText(style === null ? SAVED : BOTH_SAVED);
+      expect(sent(api)).toEqual([{ text: SHORT, style }]);
+      expect(chosen()).toEqual([name]);
+    },
+  );
+
+  it("is what a later read says once it was saved, where nothing says any more that it was", async () => {
+    timersByHand();
+    fakeApi().on(READ, saying(TURKISH), saying(TURKISH, "formal"));
+    const user = open(PLACE);
+    await theStyles();
+    await user.click(radio("Concise"));
+    await user.click(saveButton());
+    await screen.findByText(BOTH_SAVED);
+
+    await returnMuchLater();
+
+    // The text is the one that was saved: the style alone tells them apart.
+    await waitFor(() => {
+      expect(chosen()).toEqual(["Formal"]);
+    });
+    expect(box()).toHaveValue(TURKISH);
+    expect(screen.queryByText(BOTH_SAVED)).not.toBeInTheDocument();
+  });
+
+  it("goes with the place where it wasn't saved", async () => {
+    const api = fakeApi().on(READ, saying(TURKISH, "concise"));
+    const user = open(PLACE);
+    await theStyles();
+    await user.click(radio("Formal"));
+
+    await user.click(screen.getByRole("button", { name: "New chat" }));
+    await screen.findByLabelText("Message");
+    await user.click(await theLink());
+
+    await theStyles();
+    expect(chosen()).toEqual(["Concise"]);
+    expect(api.to(SAVE)).toHaveLength(0);
   });
 });

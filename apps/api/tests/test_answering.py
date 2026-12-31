@@ -55,7 +55,7 @@ from actio.core.budget import Budgets
 from actio.core.database import create_engine, create_session_factory
 from actio.core.ids import new_id
 from actio.core.searching import Searcher
-from actio.identity import sessions
+from actio.identity import accounts, sessions
 from actio.knowledge.search import Found, Outline
 from actio.usage.limits import Account, Reserved, UsageLimits
 from actio_llm import (
@@ -2183,6 +2183,141 @@ def test_an_accounts_instructions_stand_in_a_models_first_message_and_in_no_othe
     without = context.for_model(history, now=NOON, found=[REFUNDS], outlines=[WARRANTY])
     assert shown[1:] == without[1:]
     assert context.for_model(history, now=NOON, chat=VELORA, personal=OF_DENIZ) == (
+        context.for_model(history, now=NOON, chat=VELORA)
+    )
+
+
+# --- What a page's turn is told of the style its account chose (ADR 0099) ------------------
+
+
+def test_each_styles_paragraph_is_told_in_the_words_measured() -> None:
+    """To the character (ADR 0099): the one test that holds these words, which every other
+    test takes from the constant."""
+    assert context.IN_STYLE == {
+        "concise": (
+            "Keep your answers short and to the point: give the answer first, in as few words"
+            " as it takes, and leave out introductions, repetition and closing remarks. Go"
+            " into detail only when you are asked to."
+        ),
+        "explanatory": (
+            "Explain your answers: go through the reasoning step by step, say what a term"
+            " means when you first use it, and give an example where it helps."
+        ),
+        "formal": (
+            "Write in a formal, professional tone: complete sentences, no contractions, no"
+            " slang, no emoji and no exclamation marks."
+        ),
+    }
+
+
+def test_every_style_an_account_may_choose_has_a_paragraph_and_there_is_no_other() -> None:
+    """The names stand with the account, and the paragraphs here, above it."""
+    assert tuple(context.IN_STYLE) == accounts.STYLES
+    for paragraph in context.IN_STYLE.values():
+        assert "\n" not in paragraph  # one line of the system text
+        assert paragraph == paragraph.strip() != ""
+
+
+@pytest.mark.parametrize(
+    ("personal", "own"),
+    [(None, ""), (OF_DENIZ, f"{context.PERSONAL}\n\n{OF_DENIZ}\n\n")],
+    ids=["alone", "beside instructions"],
+)
+def test_a_style_is_told_after_the_date_and_before_the_persons_own_instructions(
+    personal: str | None, own: str
+) -> None:
+    """To the character but for the words other tests hold: the style's paragraph, a blank
+    line around it, right after the date's, and then all that a turn is told after the date
+    without it: the person's own words, under their sentence, or none, that the chat has no
+    tools, or that it has some and what they read, and last what the passages are."""
+    now = datetime(2026, 12, 31, 9, 0, tzinfo=UTC)
+    before = (
+        "You are a helpful assistant.\n\nToday's date is Thursday, 31 December 2026. Use it"
+        " when a question depends on the date. Otherwise, don't mention it.\n\n"
+        f"{context.IN_STYLE['concise']}\n\n{own}"
+    )
+    offered = f"{context.TOOLS}\n\n{context.FROM_THE_WEB}"
+
+    def told(**also: Any) -> str:
+        return context.instructions(now, personal=personal, style="concise", **also)
+
+    assert told() == f"{before}{context.NO_TOOLS}"
+    assert told(tools=True) == f"{before}{offered}"
+    assert told(passages=True) == f"{before}{context.NO_TOOLS}\n\n{context.PASSAGES}"
+    assert told(passages=True, outline=True) == (
+        f"{before}{context.NO_TOOLS}\n\n{context.OUTLINED}"
+    )
+    assert told(passages=True, tools=True) == f"{before}{offered}\n\n{context.PASSAGES}"
+
+
+@pytest.mark.parametrize("odd", ["{day}", "Call me {name}.", "{}", "{", "a } b {0} {{x}}"])
+def test_a_brace_in_an_accounts_instructions_is_a_brace_beside_a_style_too(odd: str) -> None:
+    """The one format is read before either is put in."""
+    told = context.instructions(NOON, tools=True, personal=odd, style="formal")
+
+    of_deniz = context.instructions(NOON, tools=True, personal=OF_DENIZ, style="formal")
+    assert told == of_deniz.replace(OF_DENIZ, odd)
+    assert f"\n\n{odd}\n\n" in told
+
+
+@pytest.mark.parametrize("of_a_person", [False, True], ids=["of nobody", "of a person"])
+@SHOWN_OR_OFFERED
+def test_a_chats_model_is_never_told_a_style(also: dict[str, Any], of_a_person: bool) -> None:
+    """Whatever it is handed: what a channel's model is told is the installation's."""
+    told = context.instructions(
+        NOON, chat=VELORA, of_a_person=of_a_person, personal=OF_DENIZ, style="concise", **also
+    )
+
+    assert told == context.instructions(NOON, chat=VELORA, of_a_person=of_a_person, **also)
+    assert context.IN_STYLE["concise"] not in told
+
+
+@pytest.mark.parametrize("personal", [None, OF_DENIZ], ids=["alone", "beside instructions"])
+@pytest.mark.parametrize("style", accounts.STYLES)
+def test_a_turns_last_request_keeps_a_style_where_it_was(
+    style: accounts.Style, personal: str | None
+) -> None:
+    """`NO_MORE_TOOLS` in the place of `TOOLS`, which is found by the instructions' end, and
+    nothing else changed."""
+    offered = context.instructions(NOON, tools=True, personal=personal, style=style)
+
+    first, *others = context.told_no_more([System(offered), User("What time is it?")])
+
+    without = context.instructions(NOON, personal=personal, style=style)
+    assert context.IN_STYLE[style] in without
+    assert first == System(
+        f"{without.removesuffix(context.NO_TOOLS)}{context.NO_MORE_TOOLS}\n\n{context.FROM_THE_WEB}"
+    )
+    assert others == [User("What time is it?")]
+
+
+def test_a_style_stands_in_a_models_first_message_and_in_no_other() -> None:
+    """The branch, its passages and outlines go as they do without one; a chat's messages
+    are what they are without, all of them."""
+    history = [
+        message("user", TextPart(text="Is the frame covered?")),
+        message("assistant", TextPart(text="Yes.")),
+        message("user", TextPart(text="And the refund?")),
+    ]
+
+    plain = context.for_model(history, now=NOON, style="formal")
+    offered = context.for_model(history, now=NOON, tools=True, personal=OF_DENIZ, style="formal")
+    shown = context.for_model(
+        history, now=NOON, found=[REFUNDS], outlines=[WARRANTY], style="formal"
+    )
+
+    assert plain[0] == System(context.instructions(NOON, style="formal"))
+    assert plain[1:] == context.for_model(history, now=NOON)[1:]
+    assert offered == [
+        System(context.instructions(NOON, tools=True, personal=OF_DENIZ, style="formal")),
+        *plain[1:],
+    ]
+    assert shown[0] == System(
+        context.instructions(NOON, passages=True, outline=True, style="formal")
+    )
+    without = context.for_model(history, now=NOON, found=[REFUNDS], outlines=[WARRANTY])
+    assert shown[1:] == without[1:]
+    assert context.for_model(history, now=NOON, chat=VELORA, style="formal") == (
         context.for_model(history, now=NOON, chat=VELORA)
     )
 

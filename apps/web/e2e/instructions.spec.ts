@@ -2,9 +2,9 @@
 // place in the page"): what only the pieces together show. That what a guest saves there is
 // kept, and reaches the model of its next questions, which the fake model tells without
 // being asked: it counts one token a word of everything it is sent, its system text among
-// it (packages/fakellm). And that the page and the real API count characters alike. What
-// the place says and does otherwise is the component tests'
-// (components/account/instructions.test.tsx).
+// it (packages/fakellm). So with the style chosen there (ADR 0099). And that the page and
+// the real API count characters alike. What the place says and does otherwise is the
+// component tests' (components/account/instructions.test.tsx).
 import type { Locator, Page } from "@playwright/test";
 
 import { expect, test } from "./chat";
@@ -31,6 +31,29 @@ async function save(chat: Chat, text: string, said: string): Promise<void> {
 }
 
 const SAVED = "Your instructions are saved. They hold from your next question.";
+
+/** A style's radio button, by the page's name for it. */
+function style(chat: Chat, name: "Default" | "Concise"): Locator {
+  return chat.main
+    .getByRole("group", { name: "Style" })
+    .getByRole("radio", { name: `${name}:` });
+}
+
+/** Choose the style `name`, save it, and wait until the page says `said`. */
+async function choose(
+  chat: Chat,
+  name: "Default" | "Concise",
+  said: string,
+): Promise<void> {
+  await style(chat, name).check();
+  await chat.main.getByRole("button", { name: "Save" }).click();
+  await expect(chat.main.getByRole("status")).toHaveText(said);
+}
+
+/** How many words the paragraph has that a turn is told of the style "Concise", each a
+ * token to the fake model: `IN_STYLE["concise"]` in apps/api/src/actio/chat/context.py.
+ * Count them again when a word of it changes. */
+const CONCISE_WORDS = 36;
 
 /** Ask the one question in a new chat: how many tokens its model read, as the API
  * recorded it. */
@@ -82,6 +105,35 @@ test("what a guest saves is there after a reload, and is part of what the model 
   // the first text came with a sentence of Actio's, whose length is Actio's own.
   expect(withTen - withFour).toBe(6);
   expect(withFour - none).toBeGreaterThan(4);
+  expect(noneAgain).toBe(none);
+});
+
+test("the style a guest chooses is there after a reload, and is part of what the model reads of every question from then on, until the default is chosen again", async ({
+  chat,
+  page,
+}) => {
+  await chat.open();
+  const none = await tokensRead(chat, page);
+
+  await link(page).click();
+  await expect(style(chat, "Default")).toBeChecked();
+  await choose(
+    chat,
+    "Concise",
+    "Your style is saved. It holds from your next question.",
+  );
+
+  await page.reload();
+  await expect(style(chat, "Concise")).toBeChecked();
+  await expect(box(chat)).toHaveValue("");
+
+  const concise = await tokensRead(chat, page);
+  await link(page).click();
+  await choose(chat, "Default", "You have no instructions now.");
+  const noneAgain = await tokensRead(chat, page);
+
+  // The style's paragraph is all that is told of it, and all of it is told.
+  expect(concise - none).toBe(CONCISE_WORDS);
   expect(noneAgain).toBe(none);
 });
 

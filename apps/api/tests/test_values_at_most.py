@@ -142,7 +142,7 @@ LARGEST: dict[type[Body], tuple[dict[str, Any], int]] = {
         {"current_password": "a long password", "new_password": "another long password"},
         ORDINARY,
     ),
-    InstructionsChange: ({"text": "Always answer in Turkish."}, ORDINARY),
+    InstructionsChange: ({"text": "Always answer in Turkish.", "style": "concise"}, ORDINARY),
     ConversationSearch: ({"query": "saddle clamp", "limit": 100, "cursor": "MjAyNg"}, ORDINARY),
     Rename: ({"title": "Saddle clamp"}, ORDINARY),
     ShowBranch: ({"message_id": str(new_id())}, ORDINARY),

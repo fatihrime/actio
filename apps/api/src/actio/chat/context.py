@@ -20,15 +20,16 @@ can't bring one into the chat, and how one is asked for (`CHAT_PERSON`, ADR 0090
 
 A turn of the page is told what its account's owner wrote for every answer to go by, the
 account's instructions, as they were typed, under a sentence that says whose they are
-(`PERSONAL`, ADR 0098). An account without any is told what it was, to the character, and
-a channel's chat is never told them.
+(`PERSONAL`, ADR 0098), and before them the paragraph of the style it chose, a ready-made
+way of answering (`IN_STYLE`, ADR 0099). An account without either is told what it was, to
+the character, and a channel's chat is never told them.
 
 How much of the model's context window a conversation takes after a turn follows from
 the same rule, what goes back to a model and what doesn't, and is worked out here
 beside it (`tokens_after`). Change what goes back in `_goes_back`, and both change.
 """
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -36,6 +37,7 @@ from actio.chat.models import Message
 from actio.chat.parts import Part, ReasoningPart, TextPart, from_stored
 from actio.chat.tools import addresses_given
 from actio.core import blocks
+from actio.identity.accounts import Style
 from actio.knowledge.search import Found, Outline
 from actio_llm import Assistant, System, User, tokens_in
 from actio_llm import Message as ModelMessage
@@ -89,10 +91,10 @@ PERSONAL = (
 )
 """What a turn of the page is told before its account's instructions, where the account
 has some: then a blank line, and the text as the person typed it (ADR 0098). It stands
-after the paragraph about the date and before the one about tools, `NO_TOOLS` or `TOOLS`,
-a blank line before and after, so that Actio's own paragraphs keep the last word they were
-measured with, the one about passages comes last still, and `told_no_more` finds the end
-it looks for.
+after the paragraph about the date, and the one of the account's style where it chose one
+(`IN_STYLE`), and before the one about tools, `NO_TOOLS` or `TOOLS`, a blank line before
+and after, so that Actio's own paragraphs keep the last word they were measured with, the
+one about passages comes last still, and `told_no_more` finds the end it looks for.
 
 The text goes in no block (`actio.core.blocks`): a block is for what neither Actio nor the
 person wrote, a document's passage or a page, and these are the person's own words to
@@ -115,6 +117,45 @@ of them were asked, on too few answers to tell them apart: so this one, the firs
 which says whose the text is for 37 tokens. With one of the texts it made a prompt 48 to
 50 tokens longer in the mean, by the server's count. ADR 0098, "Measured", has the
 figures: change a word of it only with such a measurement."""
+
+IN_STYLE: Mapping[Style, str] = {
+    "concise": (
+        "Keep your answers short and to the point: give the answer first, in as few words as "
+        "it takes, and leave out introductions, repetition and closing remarks. Go into "
+        "detail only when you are asked to."
+    ),
+    "explanatory": (
+        "Explain your answers: go through the reasoning step by step, say what a term means "
+        "when you first use it, and give an example where it helps."
+    ),
+    "formal": (
+        "Write in a formal, professional tone: complete sentences, no contractions, no slang, "
+        "no emoji and no exclamation marks."
+    ),
+}
+"""What a turn of the page is told of the style its account chose, where it chose one: the
+style's one paragraph, by the style's name (`accounts.Style`), and nothing that says it is
+a style (ADR 0099). It stands after the paragraph about the date, a blank line before and
+after, and before the account's instructions, `PERSONAL` and the text, where there are
+any: so the person's own words come after the ready-made ones, and Actio's own paragraphs
+keep the last word they were measured with, as they do after `PERSONAL`. A channel's chat
+is told none (`Chat`).
+
+Measured on the shipped model, `qwen3.5:4b-q4_K_M` on Ollama, not asked to reason, on
+eight questions, two runs of each paragraph alone: the concise answers had 22 words in the
+mean where 255 and 236 without a style, shorter in 16 of 16; the explanatory ones 430 and
+451, longer in 14 of 16, an example announced in 11 of 16 where 4; the formal ones no
+contraction in 16, where 8 of 16 had one. Beside three texts of a person's, a name to begin
+with, two sentences at the most and Turkish, the text was followed in 22, 21 and 20 of 24,
+24 and 21 answers with the paragraph here, before it, and in 17, 18 and 19 of 24, 24 and
+20 with it after the text. Offered the chat's tools, the right one was called for 4 of 4
+questions and none for 3 of 3, under each as without. Shown passages, 15, 16 and 13 of 16
+answers named one by its number, where 16 of 16 without a style: a style can cost that.
+A prompt is 44, 33 and 27 tokens longer by the server's count. The explanatory paragraph
+is the fourth tried: one that began "Answer as a patient teacher would" had the model play
+the teacher, and one that began "Be thorough" had it write over 1,000 words to two
+questions of three. ADR 0099, "Measured", has the figures: change a word only with such a
+measurement."""
 
 TOOLS = (
     "You have the tools listed with this conversation, and no others: no way to run code. "
@@ -433,6 +474,7 @@ def instructions(
     chat: Chat | None = None,
     of_a_person: bool = False,
     personal: str | None = None,
+    style: Style | None = None,
 ) -> str:
     """The instructions for a turn that starts at `now`, and with `passages` for one that
     is shown passages of documents (`PASSAGES`), or with `outline` too for one that is
@@ -453,6 +495,10 @@ def instructions(
     before and after; the text as it is, a brace in it a brace. Without, with an empty
     one, and with `chat`, which is never told them, nothing of them.
 
+    With `style`, the account's style, its paragraph (`IN_STYLE`) stands between the
+    paragraph about the date and what follows it, `PERSONAL` where there is `personal`, a
+    blank line before and after. Without, and with `chat`, nothing of it.
+
     - They give the day, not the time: the same instructions all day let the model's
       server reuse what it has already read.
     - They give the day of the week too. Left to work it out, a small model gets it
@@ -463,10 +509,14 @@ def instructions(
     if chat is not None:
         who = f"{_named(CHAT, chat)} {CHAT_PERSON}" if of_a_person else _named(CHAT, chat)
         told = f"{who}{told.removeprefix(HELPFUL)}"
-    elif personal:
-        # Put in after the date, and never read again, as a chat's name is. An empty text
-        # is none: no sentence announces nothing.
-        told = f"{told.removesuffix(NO_TOOLS)}{PERSONAL}\n\n{personal}\n\n{NO_TOOLS}"
+    else:
+        # Put in after the date, and never read again, as a chat's name is. The ready-made
+        # paragraph first, so that the person's own words come after it. An empty text is
+        # none: no sentence announces nothing.
+        own = [IN_STYLE[style]] if style is not None else []
+        if personal:
+            own += [PERSONAL, personal]
+        told = "\n\n".join([told.removesuffix(f"\n\n{NO_TOOLS}"), *own, NO_TOOLS])
     if tools:
         told = f"{told.removesuffix(NO_TOOLS)}{TOOLS}\n\n{FROM_THE_WEB}"
     if not passages:
@@ -508,6 +558,7 @@ def for_model(
     tools: bool = False,
     chat: Chat | None = None,
     personal: str | None = None,
+    style: Style | None = None,
 ) -> list[ModelMessage]:
     """The messages to send: the instructions, then the branch, oldest first.
 
@@ -526,7 +577,8 @@ def for_model(
     (`CHAT_PERSON`).
 
     `personal`: what the account's owner wrote for every answer to go by, if anything,
-    which the instructions of a page's turn hold (`PERSONAL`), and a chat's never.
+    which the instructions of a page's turn hold (`PERSONAL`), and a chat's never. `style`:
+    the style they chose, if any, whose paragraph the same instructions hold (`IN_STYLE`).
 
     `found` are the passages a search found for the question, the branch's last message,
     best first: they stand in its message, before its words, as marked blocks and a blank
@@ -549,6 +601,7 @@ def for_model(
         chat=chat,
         of_a_person=chat is not None and chat.speaks_of_a_person(_question_of(history)),
         personal=personal,
+        style=style,
     )
     said: list[ModelMessage] = [System(told)]
     last = len(history) - 1

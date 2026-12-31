@@ -374,15 +374,16 @@ async def test_a_chats_model_is_told_it_is_the_assistant_of_whom_the_installatio
 async def test_a_chats_model_is_told_no_accounts_instructions_and_none_are_read_for_it(
     bot: Any, stand_in: StandIn, lineup: Any, db: AsyncSession, clock: Any
 ) -> None:
-    """A chat's guest has no session to write any in. Given some in the database all the
-    same, its model is told a chat's words, to the character, and the turn's start never
-    asks for them (ADR 0098)."""
+    """A chat's guest has no session to write any in, nor to choose a style in. Given both
+    in the database all the same, its model is told a chat's words, to the character, and
+    the turn's start never asks for either (ADR 0098, ADR 0099)."""
     model = lineup.add("standard", TextDelta("A saddle."), DONE)
     await bot()
     stand_in.message(ADA, "Name a bike part.")
     await until(lambda: len(stand_in.drawn(ADA)) == 1)
     await settled(db)
-    await db.execute(update(User).values(instructions="Always answer in Turkish."))
+    own = {"instructions": "Always answer in Turkish.", "style": "formal"}
+    await db.execute(update(User).values(own))
     await db.commit()
 
     with statements() as sent:
@@ -397,7 +398,8 @@ async def test_a_chats_model_is_told_no_accounts_instructions_and_none_are_read_
         Asked("And another?"),
     ]
     assert any("FROM users" in statement or "UPDATE users" in statement for statement in sent)
-    assert [statement for statement in sent if "users.instructions" in statement] == []
+    for column in ("users.instructions", "users.style"):
+        assert [statement for statement in sent if column in statement] == []
 
 
 OF_A_PERSON = "Is there someone at Velora who can take over this chat?"

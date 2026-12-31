@@ -7,7 +7,7 @@ import argon2.profiles
 import pytest
 from apps.api.tests.test_keys_api import PATIENCE_S, until_waiting_for_a_lock
 from argon2 import PasswordHasher
-from sqlalchemy import func, select, text
+from sqlalchemy import func, inspect, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -16,6 +16,7 @@ from actio.core.ids import new_id
 from actio.identity import accounts, sessions
 from actio.identity.accounts import (
     EmailTakenError,
+    Instructions,
     NoSuchAccountError,
     NotAGuestError,
     WrongPasswordError,
@@ -451,19 +452,68 @@ async def test_putting_an_account_on_a_plan_commits_nothing(
 async def test_an_accounts_instructions_are_kept_for_it_alone_and_nothing_is_committed(
     db: AsyncSession, passwords: Passwords
 ) -> None:
-    """What was kept is what is given back, and what is read then. The caller decides when
-    it is done."""
+    """What was kept, the text and the style, is what is given back, and what is read then.
+    The caller decides when it is done."""
     _, guest = await sessions.start_guest_session(db, now=NOON)
     _, deniz = await sign_up(db, passwords)
     await db.commit()
 
-    kept = await accounts.keep_instructions(db, deniz.user_id, " Answer in Turkish.\n")
+    kept = await accounts.keep_instructions(db, deniz.user_id, " Answer in Turkish.\n", "formal")
     each = [await accounts.instructions_of(db, who.user_id) for who in (deniz, guest)]
     await db.rollback()
 
-    assert kept == "Answer in Turkish."
-    assert each == ["Answer in Turkish.", None]
-    assert await accounts.instructions_of(db, deniz.user_id) is None
+    assert kept == Instructions("Answer in Turkish.", "formal")
+    assert each == [kept, Instructions(None, None)]
+    assert await accounts.instructions_of(db, deniz.user_id) == Instructions(None, None)
+
+
+async def test_a_text_and_a_style_are_kept_each_whatever_the_other_is(db: AsyncSession) -> None:
+    """Both are written at every keeping, so what isn't given is taken away: an empty text
+    takes no style with it, and no style no text."""
+    _, guest = await sessions.start_guest_session(db, now=NOON)
+    given: list[tuple[str, accounts.Style | None]] = [
+        ("Answer in Turkish.", None),
+        ("", "concise"),
+        ("Answer in Turkish.", "explanatory"),
+        (" \n", None),
+    ]
+
+    kept = [await accounts.keep_instructions(db, guest.user_id, *each) for each in given]
+
+    assert kept == [
+        Instructions("Answer in Turkish.", None),
+        Instructions(None, "concise"),
+        Instructions("Answer in Turkish.", "explanatory"),
+        Instructions(None, None),
+    ]
+
+
+async def test_a_style_the_code_no_longer_knows_is_read_as_none_beside_the_text(
+    db: AsyncSession,
+) -> None:
+    """The database holds no list of the styles, so that taking one out of the code breaks
+    no row (ADR 0099)."""
+    _, guest = await sessions.start_guest_session(db, now=NOON)
+    await accounts.keep_instructions(db, guest.user_id, "Answer in Turkish.", "formal")
+
+    await db.execute(text("UPDATE users SET style = 'pirate'"))
+
+    assert "pirate" not in accounts.STYLES
+    assert await accounts.instructions_of(db, guest.user_id) == Instructions("Answer in Turkish.")
+
+
+async def test_an_account_that_is_read_whole_is_read_without_its_instructions_and_its_style(
+    db: AsyncSession,
+) -> None:
+    """A session's read takes its account's row at every request: neither column is loaded
+    with it."""
+    _, guest = await sessions.start_guest_session(db, now=NOON)
+    await accounts.keep_instructions(db, guest.user_id, "Answer in Turkish.", "formal")
+    db.expunge_all()
+
+    user = await db.scalar(select(User).where(User.id == guest.user_id))
+
+    assert inspect(user).unloaded == {"instructions", "style"}
 
 
 async def test_an_account_that_is_gone_keeps_no_instructions_and_has_none(
@@ -477,8 +527,8 @@ async def test_an_account_that_is_gone_keeps_no_instructions_and_has_none(
     with pytest.raises(accounts.AccountGoneError):
         await accounts.keep_instructions(db, gone, "Answer in Turkish.")
     with pytest.raises(accounts.AccountGoneError):
-        await accounts.keep_instructions(db, gone, "")
-    assert await accounts.instructions_of(db, gone) is None
+        await accounts.keep_instructions(db, gone, "", "concise")
+    assert await accounts.instructions_of(db, gone) == Instructions(None, None)
 
 
 async def test_no_account_is_found_at_an_address_nobody_has_and_no_guest_at_any(

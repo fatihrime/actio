@@ -5,7 +5,8 @@
   `PUT /api/account/password` to change the password.
 - Either: `GET /api/me`, `DELETE /api/session` to log out here, `DELETE /api/sessions`
   to log out everywhere, and `GET` and `PUT /api/instructions`, what the account wrote
-  for every answer in its conversations to go by (ADR 0098).
+  for every answer in its conversations to go by (ADR 0098), and the style it chose
+  (ADR 0099).
 
 The routes that create something or try a password count the attempt first, against
 the limits in `actio.api.rate_limits`, and answer 429 when there is no room. The two of
@@ -119,18 +120,34 @@ class PasswordChange(Body):
 
 
 class Instructions(Described):
-    """What you wrote for every answer in your conversations to go by."""
+    """What every answer in your conversations is to go by: what you wrote for them, and
+    the style you chose."""
 
     text: str
-    """Your instructions as they are kept, without the white space at their ends. Empty:
-    you have none."""
+    """What you wrote, as it is kept, without the white space at its ends. Empty: you
+    wrote nothing, whatever `style` says."""
+    style: accounts.Style | None
+    """The style you chose, a ready-made way of answering: `concise`, short answers, to
+    the point; `explanatory`, step by step, with terms explained and examples; `formal`, a
+    professional tone. `null`: none, whatever `text` says."""
+
+    @classmethod
+    def of(cls, kept: accounts.Instructions) -> "Instructions":
+        return cls(text=kept.text or "", style=kept.style)
 
 
 class InstructionsChange(Body):
     text: str = Field(max_length=accounts.INSTRUCTIONS_AT_MOST)
     """What every answer is to go by, in your own words, such as "Always answer in
     Turkish". It is kept without the white space at its ends. An empty text, or one of
-    white space alone, takes your instructions away."""
+    white space alone, takes what you wrote away, and leaves the style to `style`."""
+    style: accounts.Style | None = None
+    """A ready-made way of answering: `concise`, short answers, to the point;
+    `explanatory`, step by step, with terms explained and examples; `formal`, a
+    professional tone. It is told to the model of every question you ask in the chat,
+    before your own instructions, and counts as part of every question's prompt. It holds
+    in the chat alone. `null`, or left out: no style, and the one you had is taken
+    away."""
 
 
 @router.post("/api/session/guest", status_code=201, responses={200: {"model": Me}, **TOO_MANY})
@@ -232,8 +249,8 @@ async def log_in(
 
     401 for an unknown address and for a wrong password alike. The session this browser
     had before, if any, ends. A guest's is deleted with the guest, whose conversations
-    and documents move to the account. Its instructions don't: the account's own stay as
-    they were.
+    and documents move to the account. Its instructions and its style don't: the account's
+    own stay as they were.
 
     429 after too many attempts from the client's address, or for this email address
     from anywhere. Every attempt counts, right or wrong, and a refused one isn't checked
@@ -315,33 +332,35 @@ async def me(principal: CurrentPrincipal) -> Me:
 
 @router.get("/api/instructions", responses=NO_SESSION)
 async def get_instructions(current: CurrentPrincipal, db: Database) -> Instructions:
-    """Your instructions: what you wrote for every answer in your conversations to go by.
+    """Your instructions: what you wrote for every answer in your conversations to go by,
+    and the style you chose for them.
 
     A guest has its own too, and keeps them when it signs up. A guest that logs in to an
     account leaves them behind, and the account's stay as they were."""
-    return Instructions(text=await accounts.instructions_of(db, current.user_id) or "")
+    return Instructions.of(await accounts.instructions_of(db, current.user_id))
 
 
 @router.put("/api/instructions", responses=NO_SESSION)
 async def replace_instructions(
     body: InstructionsChange, current: CurrentPrincipal, db: Database
 ) -> Instructions:
-    """Replace your instructions, and answer with them as they were kept.
+    """Replace your instructions, the text and the style both, and answer with them as they
+    were kept.
 
     From then on they are told to the model of every question you ask in the chat, in an
     earlier conversation too, and for an answer asked again. They count as part of every
     question's prompt, in what it costs and in the model's context window. They are never
     told to a chat of the installation's channels, nor to a request of the developer
-    gateway. 422 for a text that is too long, and nothing changes. 401 too when your
-    account went while the text came, as a guest's does when it logs in from another tab:
-    nothing was kept."""
+    gateway. 422 for a text that is too long, or a style there is none of, and nothing
+    changes. 401 too when your account went while the text came, as a guest's does when it
+    logs in from another tab: nothing was kept."""
     try:
-        kept = await accounts.keep_instructions(db, current.user_id, body.text)
+        kept = await accounts.keep_instructions(db, current.user_id, body.text, body.style)
     except accounts.AccountGoneError:
         # Its session was there when it came, and went with its account meanwhile.
         raise Problem(401, NEEDS_A_SESSION) from None
     await db.commit()
-    return Instructions(text=kept or "")
+    return Instructions.of(kept)
 
 
 @router.delete("/api/session", status_code=204)

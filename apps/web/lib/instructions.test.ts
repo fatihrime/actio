@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 
-import { roomLeft } from "./instructions";
+import { instructions } from "@/tests/fake-api";
+
+import { roomLeft, savedInWords, STYLE_CHOICES } from "./instructions";
 
 describe("roomLeft", () => {
   it.each([
@@ -27,5 +29,36 @@ describe("roomLeft", () => {
 
   it("counts the white space at the ends", () => {
     expect(roomLeft("  a\n")).toBe("1,996 characters left");
+  });
+});
+
+describe("savedInWords", () => {
+  it("says of a save which of the two there is now, a text and a style, and from when it holds", () => {
+    expect(savedInWords(instructions())).toBe("You have no instructions now.");
+    expect(savedInWords(instructions("Answer in Turkish."))).toBe(
+      "Your instructions are saved. They hold from your next question.",
+    );
+    expect(savedInWords(instructions("", "concise"))).toBe(
+      "Your style is saved. It holds from your next question.",
+    );
+    expect(savedInWords(instructions("Answer in Turkish.", "concise"))).toBe(
+      "Your instructions and your style are saved. They hold from your next question.",
+    );
+  });
+});
+
+describe("STYLE_CHOICES", () => {
+  it("begins with no style, and names each one apart, with what it asks for", () => {
+    const [none, ...styles] = STYLE_CHOICES;
+    expect(none).toMatchObject({ style: null, name: "Default" });
+    // Which styles there are is held to the API's in tests/contract/limits.test.ts.
+    expect(styles.map(({ name }) => name)).toEqual([
+      "Concise",
+      "Explanatory",
+      "Formal",
+    ]);
+    for (const { asks } of STYLE_CHOICES) {
+      expect(asks).not.toBe("");
+    }
   });
 });

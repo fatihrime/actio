@@ -7,8 +7,14 @@ import { InAppLink } from "@/components/in-app-link";
 import { Notice, NoticeButton } from "@/components/notice";
 import { INSTRUCTIONS_TOO_LONG, instructionsProblem } from "@/lib/account";
 import { ApiProblem } from "@/lib/api/client";
+import type { Instructions as Kept, Style } from "@/lib/api/client";
 import { explain, isSessionEnd } from "@/lib/chat/outcomes";
-import { roomLeft, useInstructions } from "@/lib/instructions";
+import {
+  roomLeft,
+  savedInWords,
+  STYLE_CHOICES,
+  useInstructions,
+} from "@/lib/instructions";
 import { keyboardLost } from "@/lib/keyboard";
 import { SIGNUP } from "@/lib/location";
 
@@ -16,9 +22,11 @@ import { BOX, Panel, SubmitButton, TEXT_LINK } from "./form";
 
 /** The instructions of whoever has the session: what they are for, and the one box they
  * are read, written and saved in (ADR 0098, revision "the instructions' place in the
- * page"). An emptied box, saved, takes them away.
+ * page"). An emptied box, saved, takes them away. Before the box, the style kept beside
+ * them, one of the API's ready-made ways of answering or none, saved with them by the same
+ * button (ADR 0099).
  *
- * What was typed and not saved is in the box alone, and goes with the place. */
+ * What was typed or chosen and not saved is here alone, and goes with the place. */
 export function Instructions({
   holder,
   guest,
@@ -47,8 +55,14 @@ export function Instructions({
   // last filled, or its text sent: also where that is the same text again. Nothing while it
   // holds what was read.
   const [typed, setTyped] = useState<string | null>(null);
-  // The text that the last save kept, until the box is changed or saved again.
-  const [kept, setKept] = useState<string | null>(null);
+  // The style that was chosen since the last save, or since the place appeared, also where
+  // it is the one that was read: shown whatever a later read says, until it is saved.
+  // `undefined` while none was chosen, and what the newest read says is shown; `null` is a
+  // choice, of no style.
+  const [chosen, setChosen] = useState<Style | undefined>(undefined);
+  const style = chosen === undefined ? held.style : chosen;
+  // What the last save kept, until the box or the style is changed or saved again.
+  const [kept, setKept] = useState<Kept | null>(null);
 
   const [saving, setSaving] = useState(false);
   // What is wrong with the text, under the box, and what else went wrong with the last
@@ -104,12 +118,14 @@ export function Instructions({
     }
     setSaving(true);
     try {
-      const answer = await held.replace(text);
-      fill(element, answer);
+      const answer = await held.replace(text, style);
+      fill(element, answer.text);
       setTyped(null);
+      setChosen(undefined);
       setKept(answer);
     } catch (error) {
-      // What was typed is still in the box, to be changed or saved again.
+      // What was typed is still in the box, and what was chosen is still chosen, to be
+      // changed or saved again.
       if (error instanceof ApiProblem && error.invalid.includes("text")) {
         setWrong(INSTRUCTIONS_TOO_LONG);
       } else {
@@ -158,16 +174,10 @@ export function Instructions({
         {explain(failure)}
       </Notice>
     );
-  } else if (kept !== null && kept === read) {
-    // Not beside another text: a change of the box takes `kept` away, and a later read may
-    // have brought one, saved in another window.
-    notice = (
-      <Notice>
-        {kept === ""
-          ? "You have no instructions now."
-          : "Your instructions are saved. They hold from your next question."}
-      </Notice>
-    );
+  } else if (kept !== null && kept.text === read && kept.style === held.style) {
+    // Not beside another text or style: a change of either takes `kept` away, and a later
+    // read may have brought one, saved in another window.
+    notice = <Notice>{savedInWords(kept)}</Notice>;
   }
 
   return (
@@ -176,11 +186,12 @@ export function Instructions({
         What you write here is told to the model with every question you ask in
         the chat, in all of your conversations: how you want to be answered, or
         what it should know about you. For example, “Always answer in Turkish.”
+        The style you choose is told with it.
       </p>
       {guest && (
         <p>
-          You are using Actio as a guest: your instructions are kept for a day,
-          as your conversations are. They stay yours when you{" "}
+          You are using Actio as a guest: your instructions and your style are
+          kept for a day, as your conversations are. They stay yours when you{" "}
           <InAppLink href={SIGNUP} className={TEXT_LINK}>
             sign up
           </InAppLink>
@@ -204,6 +215,14 @@ export function Instructions({
             }
           }}
         >
+          <StyleChoice
+            shown={style}
+            saving={saving}
+            choose={(another) => {
+              setChosen(another);
+              setKept(null);
+            }}
+          />
           <div className="space-y-1.5">
             <label htmlFor={`${id}-text`} className="block text-sm font-medium">
               Instructions
@@ -255,5 +274,59 @@ export function Instructions({
         </form>
       )}
     </Panel>
+  );
+}
+
+/** The styles to choose from, none first (ADR 0099): four of the browser's own radio
+ * buttons, seen as they are, which give one stop for Tab, the arrow keys to move and
+ * choose, and for a screen reader a group with a name, and which one is chosen.
+ *
+ * While a save is awaited a press changes nothing: they are `aria-disabled` and never
+ * `disabled`, which would take the keyboard off one, as the switch for the chat's tools is.
+ *
+ * The outline goes by `:focus`, as the boxes' ring does, and not by `:focus-visible`: WebKit
+ * doesn't say that of a radio button an arrow key moved to (seen in 27.2), and draws none
+ * of its own there either. */
+function StyleChoice({
+  shown,
+  saving,
+  choose,
+}: {
+  shown: Style;
+  saving: boolean;
+  choose: (style: Style) => void;
+}) {
+  const id = useId();
+  return (
+    <fieldset aria-describedby={`${id}-hint`} className="space-y-1.5">
+      <legend className="text-sm font-medium">Style</legend>
+      <p id={`${id}-hint`} className="text-xs text-muted-foreground">
+        A ready-made way of answering, told to the model with every question you
+        ask in the chat. Your own instructions below go with it.
+      </p>
+      {STYLE_CHOICES.map(({ style, name, asks }) => (
+        <label
+          key={name}
+          className={`flex items-start gap-2 text-sm ${saving ? "cursor-not-allowed opacity-60" : "cursor-pointer"}`}
+        >
+          <input
+            type="radio"
+            name={`${id}-style`}
+            value={style ?? ""}
+            checked={shown === style}
+            aria-disabled={saving ? true : undefined}
+            onChange={() => {
+              if (!saving) {
+                choose(style);
+              }
+            }}
+            className="mt-0.5 size-4 shrink-0 accent-primary focus:outline-2 focus:outline-offset-2 focus:outline-ring"
+          />
+          <span>
+            <span className="font-medium">{name}:</span> {asks}
+          </span>
+        </label>
+      ))}
+    </fieldset>
   );
 }

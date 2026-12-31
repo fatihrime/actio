@@ -30,6 +30,8 @@ class User(Base):
         CheckConstraint("plan IS NULL OR NOT is_guest", name="only_an_account_has_a_plan"),
         # An account without instructions has none, written in one way alone.
         CheckConstraint("instructions <> ''", name="instructions_are_never_empty"),
+        # So has one without a style. Which styles there are is the code's to say.
+        CheckConstraint("style <> ''", name="style_is_never_empty"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
@@ -52,6 +54,11 @@ class User(Base):
     empty text. Kept and read through `accounts.keep_instructions` and
     `accounts.instructions_of` alone, never through a loaded row: a session's read takes
     the whole row at every request, and this isn't loaded with it."""
+    style: Mapped[str | None] = mapped_column(deferred=True)
+    """The ready-made way of answering its owner chose (ADR 0099), by its name in
+    `accounts.STYLES`, a guest's too. Null: none, and never the empty text. The database
+    holds no list of the names: one the code no longer knows is read as none. Kept, read
+    and left out of a loaded row as the instructions are, by the same two functions."""
 
 
 class BrowserSession(Base):

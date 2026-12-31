@@ -190,7 +190,7 @@
           "identity"
         ],
         "summary": "Log In",
-        "description": "Log in with an email address and a password, and set a new session's cookie.\n\n401 for an unknown address and for a wrong password alike. The session this browser\nhad before, if any, ends. A guest's is deleted with the guest, whose conversations\nand documents move to the account. Its instructions don't: the account's own stay as\nthey were.\n\n429 after too many attempts from the client's address, or for this email address\nfrom anywhere. Every attempt counts, right or wrong, and a refused one isn't checked\nat all: the right password gets a 429 too.",
+        "description": "Log in with an email address and a password, and set a new session's cookie.\n\n401 for an unknown address and for a wrong password alike. The session this browser\nhad before, if any, ends. A guest's is deleted with the guest, whose conversations\nand documents move to the account. Its instructions and its style don't: the account's\nown stay as they were.\n\n429 after too many attempts from the client's address, or for this email address\nfrom anywhere. Every attempt counts, right or wrong, and a refused one isn't checked\nat all: the right password gets a 429 too.",
         "operationId": "log_in",
         "requestBody": {
           "content": {
@@ -392,7 +392,7 @@
           "identity"
         ],
         "summary": "Get Instructions",
-        "description": "Your instructions: what you wrote for every answer in your conversations to go by.\n\nA guest has its own too, and keeps them when it signs up. A guest that logs in to an\naccount leaves them behind, and the account's stay as they were.",
+        "description": "Your instructions: what you wrote for every answer in your conversations to go by,\nand the style you chose for them.\n\nA guest has its own too, and keeps them when it signs up. A guest that logs in to an\naccount leaves them behind, and the account's stay as they were.",
         "operationId": "get_instructions",
         "responses": {
           "200": {
@@ -422,7 +422,7 @@
           "identity"
         ],
         "summary": "Replace Instructions",
-        "description": "Replace your instructions, and answer with them as they were kept.\n\nFrom then on they are told to the model of every question you ask in the chat, in an\nearlier conversation too, and for an answer asked again. They count as part of every\nquestion's prompt, in what it costs and in the model's context window. They are never\ntold to a chat of the installation's channels, nor to a request of the developer\ngateway. 422 for a text that is too long, and nothing changes. 401 too when your\naccount went while the text came, as a guest's does when it logs in from another tab:\nnothing was kept.",
+        "description": "Replace your instructions, the text and the style both, and answer with them as they\nwere kept.\n\nFrom then on they are told to the model of every question you ask in the chat, in an\nearlier conversation too, and for an answer asked again. They count as part of every\nquestion's prompt, in what it costs and in the model's context window. They are never\ntold to a chat of the installation's channels, nor to a request of the developer\ngateway. 422 for a text that is too long, or a style there is none of, and nothing\nchanges. 401 too when your account went while the text came, as a guest's does when it\nlogs in from another tab: nothing was kept.",
         "operationId": "replace_instructions",
         "requestBody": {
           "content": {
@@ -5498,15 +5498,33 @@
           "text": {
             "type": "string",
             "title": "Text",
-            "description": "Your instructions as they are kept, without the white space at their ends. Empty:\nyou have none."
+            "description": "What you wrote, as it is kept, without the white space at its ends. Empty: you\nwrote nothing, whatever `style` says."
+          },
+          "style": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "concise",
+                  "explanatory",
+                  "formal"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Style",
+            "description": "The style you chose, a ready-made way of answering: `concise`, short answers, to\nthe point; `explanatory`, step by step, with terms explained and examples; `formal`, a\nprofessional tone. `null`: none, whatever `text` says."
           }
         },
         "type": "object",
         "required": [
-          "text"
+          "text",
+          "style"
         ],
         "title": "Instructions",
-        "description": "What you wrote for every answer in your conversations to go by."
+        "description": "What every answer in your conversations is to go by: what you wrote for them, and\nthe style you chose."
       },
       "InstructionsChange": {
         "properties": {
@@ -5514,7 +5532,24 @@
             "type": "string",
             "maxLength": 2000,
             "title": "Text",
-            "description": "What every answer is to go by, in your own words, such as \"Always answer in\nTurkish\". It is kept without the white space at its ends. An empty text, or one of\nwhite space alone, takes your instructions away."
+            "description": "What every answer is to go by, in your own words, such as \"Always answer in\nTurkish\". It is kept without the white space at its ends. An empty text, or one of\nwhite space alone, takes what you wrote away, and leaves the style to `style`."
+          },
+          "style": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "concise",
+                  "explanatory",
+                  "formal"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Style",
+            "description": "A ready-made way of answering: `concise`, short answers, to the point;\n`explanatory`, step by step, with terms explained and examples; `formal`, a\nprofessional tone. It is told to the model of every question you ask in the chat,\nbefore your own instructions, and counts as part of every question's prompt. It holds\nin the chat alone. `null`, or left out: no style, and the one you had is taken\naway."
           }
         },
         "type": "object",

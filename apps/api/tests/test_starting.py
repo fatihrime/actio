@@ -2,7 +2,8 @@
 way: what the route's tests can't show, since each of them goes through the route. One
 turn begun, committed by its caller and run, with a `lineup`'s model, recorded
 `completed`; a refusal, which leaves nothing behind once its caller rolls back; and the
-guess at a prompt that holds its account's instructions, with the credits held by it.
+guess at a prompt that holds its account's instructions and its style, with the credits
+held by it.
 
 The rest of the order, each refusal and what each turn is asked with, the route's tests
 hold (`test_turns_*.py`), through the module."""
@@ -169,13 +170,26 @@ async def test_a_refusal_leaves_nothing_behind_once_its_caller_rolls_back(
     assert held == 0
 
 
+OF_DENIZ = "Always answer in Turkish.\n\nMy name is Deniz."
+
+
+@pytest.mark.parametrize(
+    ("text", "style"),
+    [(OF_DENIZ, None), ("", "explanatory"), (OF_DENIZ, "explanatory")],
+    ids=["a text", "a style", "both"],
+)
 async def test_an_accounts_instructions_count_in_the_guess_and_in_the_credits_held(
-    db: AsyncSession, valkey_url: str, lineup: Any, plans_with: Any
+    db: AsyncSession,
+    valkey_url: str,
+    lineup: Any,
+    plans_with: Any,
+    text: str,
+    style: accounts.Style | None,
 ) -> None:
-    """The same question begun twice, before the account has any and after (ADR 0098): the
-    guess grows by what they add to the turn's system text, by no count of their own, and
-    the credits are held by that guess, a credit a token."""
-    text = "Always answer in Turkish.\n\nMy name is Deniz."
+    """The same question begun twice, before the account has any and after (ADR 0098), its
+    style alone or beside them too (ADR 0099): the guess grows by what they add to the
+    turn's system text, by no count of their own, and the credits are held by that guess, a
+    credit a token."""
     lineup.add("standard", TextDelta("Never."), STOP)
     account = await a_guest(db)
     prefix = f"test-{uuid.uuid4().hex[:16]}"
@@ -207,11 +221,11 @@ async def test_an_accounts_instructions_count_in_the_guess_and_in_the_credits_he
             return started.tokens, held
 
         without, held_without = await begun()
-        await accounts.keep_instructions(db, account.user_id, text)
+        await accounts.keep_instructions(db, account.user_id, text, style)
         await db.commit()
         with_them, held_with_them = await begun()
 
-    told = context.instructions(NOON, personal=text)
+    told = context.instructions(NOON, personal=text, style=style)
     assert with_them == prompt_tokens([System(told), User(QUESTION)])
     assert with_them - without == tokens_in(told) - tokens_in(context.instructions(NOON))
     assert with_them - without > tokens_in(text)

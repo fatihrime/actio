@@ -73,8 +73,10 @@ export type TakenOver = Schemas["TakenOver"];
 /** A chat handed back, and whether it could be told so. */
 export type HandedBack = Schemas["HandedBack"];
 /** What an account, a guest's too, wrote for every answer to go by: as it is kept, empty
- * for none. */
+ * for none. And the style it chose beside it. */
 export type Instructions = Schemas["Instructions"];
+/** A ready-made way of answering, by the API's name for it, or `null` for none. */
+export type Style = Instructions["style"];
 export type Problem = Schemas["Problem"];
 
 /** The API refused a request. Carries the problem document it answered with. */
@@ -247,16 +249,22 @@ export async function getUsage(): Promise<Usage> {
 }
 
 /** The account's instructions, a guest's too: what it wrote for every answer in its
- * conversations to go by. */
+ * conversations to go by, and the style it chose. */
 export async function getInstructions(): Promise<Instructions> {
   return answered(await api().GET("/api/instructions"));
 }
 
-/** Replace the account's instructions with `text`; an empty one, or one of white space
- * alone, takes them away. Answers them as they were kept, without the white space at their
- * ends. Refused 422 for a text longer than the API takes, counted as it was sent. */
-export async function replaceInstructions(text: string): Promise<Instructions> {
-  return answered(await api().PUT("/api/instructions", { body: { text } }));
+/** Replace the account's instructions with `text` and `style`, both: an empty text, or one
+ * of white space alone, takes the text away, and `null` the style. Answers them as they
+ * were kept, the text without the white space at its ends. Refused 422 for a text longer
+ * than the API takes, counted as it was sent. */
+export async function replaceInstructions(
+  text: string,
+  style: Style,
+): Promise<Instructions> {
+  return answered(
+    await api().PUT("/api/instructions", { body: { text, style } }),
+  );
 }
 
 /** The account's API keys, oldest first, and how many its plan lets it have at once;

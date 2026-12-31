@@ -68,6 +68,7 @@ from actio.core.ids import new_id
 from actio.core.rate_limit import Rate
 from actio.core.resources import Resources, open_resources
 from actio.core.settings import Settings
+from actio.identity.accounts import Style
 from actio.knowledge import search
 from actio.knowledge.models import Document, Passage, State
 from actio.knowledge.search import Found
@@ -1077,22 +1078,30 @@ async def test_a_turn_with_documents_is_shown_their_passages_before_its_question
     )
 
 
+@pytest.mark.parametrize("style", [None, "explanatory"], ids=["no style", "a style"])
 async def test_a_turn_with_documents_tells_its_model_the_accounts_instructions_before_them(
-    guest: Any, lineup: Any, db: AsyncSession, embedding: Embedding, clock: Any
+    guest: Any,
+    lineup: Any,
+    db: AsyncSession,
+    embedding: Embedding,
+    clock: Any,
+    style: Style | None,
 ) -> None:
-    """After the date, with the documents' paragraph last still (ADR 0098); the question's
-    message is what it is without them, and so is what its search asks with."""
+    """After the date, with the documents' paragraph last still (ADR 0098), and with its
+    style where it chose one (ADR 0099); the question's message is what it is without
+    them, and so is what its search asks with."""
     model = lineup.add("standard", TextDelta("An answer."), DONE)
     browser, me = await guest()
     handbook = await a_document(db, me, *HANDBOOK)
     without = await Chat(browser).ask(CHAIN, documents=[handbook])
-    kept = await browser.put("/api/instructions", json={"text": "Always answer in Turkish."})
+    own = {"text": "Always answer in Turkish.", "style": style}
+    kept = await browser.put("/api/instructions", json=own)
 
     with_them = await Chat(browser).ask(CHAIN, documents=[handbook])
 
     assert [response.status_code for response in (without, kept, with_them)] == [200, 200, 200]
     before, after = model.requests
-    told = context.instructions(clock.now, personal="Always answer in Turkish.")
+    told = context.instructions(clock.now, personal="Always answer in Turkish.", style=style)
     assert after.messages[0] == System(f"{told}\n\n{context.OUTLINED}")
     assert after.messages[1:] == before.messages[1:]
     assert last_said(after).startswith(HANDBOOKS_OUTLINE)

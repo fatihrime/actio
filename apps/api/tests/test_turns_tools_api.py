@@ -54,6 +54,7 @@ from actio.core.fetching import Fetcher, Why
 from actio.core.ids import new_id
 from actio.core.searching import Searcher
 from actio.core.settings import Settings
+from actio.identity.accounts import Style
 from actio.usage.limits import UsageLimits, UsageUnavailableError, held_for_prompt
 from actio.usage.models import Uncounted, UsageEntry
 from actio_llm import (
@@ -2139,27 +2140,30 @@ async def test_a_turn_that_asks_tells_a_model_it_has_the_tools_listed(
     assert request.messages[1:] == [User(QUESTION)]
 
 
+@pytest.mark.parametrize("style", [None, "concise"], ids=["no style", "a style"])
 async def test_every_request_of_a_turn_that_calls_tools_tells_the_accounts_instructions(
-    started: Any, lineup: Any, clock: Any
+    started: Any, lineup: Any, clock: Any, style: Style | None
 ) -> None:
     """The first and those after a call alike, before the paragraph that says it has tools
     (ADR 0098); and the last, which offers none, with the paragraph that says so in that
-    one's place, and the account's own words where they were."""
+    one's place, and the account's own words where they were. And so its style, where it
+    chose one (ADR 0099)."""
     call = [calling("look_up", {"word": "saddle"}), CALLED]
     model = lineup.add("standard", *call, later=[call, call, call, [TextDelta(WORDS), ANSWERED]])
     chat = await started(lineup.catalog(), LookUp())
     text = "Always answer in Turkish."
-    kept = await chat.browser.put("/api/instructions", json={"text": text})
+    kept = await chat.browser.put("/api/instructions", json={"text": text, "style": style})
 
     response = await chat.ask()
 
     assert kept.status_code == 200
     assert turn_of(response)["status"] == "completed"
     *offered, last = [request.messages[0] for request in model.requests]
-    told = System(context.instructions(clock.now, tools=True, personal=text))
+    told = System(context.instructions(clock.now, tools=True, personal=text, style=style))
     assert offered == [told] * 4
+    without_tools = context.instructions(clock.now, personal=text, style=style)
     assert last == System(
-        context.instructions(clock.now, personal=text).removesuffix(context.NO_TOOLS)
+        without_tools.removesuffix(context.NO_TOOLS)
         + f"{context.NO_MORE_TOOLS}\n\n{context.FROM_THE_WEB}"
     )
 

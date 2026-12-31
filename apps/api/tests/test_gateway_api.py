@@ -773,11 +773,13 @@ async def test_the_messages_go_to_the_model_as_they_were_sent_and_nothing_is_add
 async def test_what_the_account_wrote_for_its_chat_is_told_to_no_programs_model(
     gateway: Gateway, lineup: Any
 ) -> None:
-    """The account's instructions are for the page's turns (ADR 0098): a program says its
-    own, or none, and its model is asked with its messages alone."""
+    """The account's instructions and its style are for the page's turns (ADR 0098, ADR
+    0099): a program says its own, or none, and its model is asked with its messages
+    alone."""
     model = lineup.add("standard", TextDelta("Fine."), DONE)
     opened = await gateway.opened(lineup.catalog())
-    kept = await opened.browser.put("/api/instructions", json={"text": "Always answer in Turkish."})
+    own = {"text": "Always answer in Turkish.", "style": "formal"}
+    kept = await opened.browser.put("/api/instructions", json=own)
     told = [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "Hello"}]
 
     answered = [await opened.ask(asked("Hello")), await opened.ask(asked() | {"messages": told})]

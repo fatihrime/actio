@@ -18,6 +18,7 @@ import { ATTACHED_AT_MOST } from "@/lib/chat/attached";
 import { MODEL_ID_MAX } from "@/lib/chat/chosen";
 import { QUERY_MAX } from "@/lib/chat/search";
 import { ANSWER_MAX } from "@/lib/inbox";
+import { STYLE_CHOICES } from "@/lib/instructions";
 
 import { API_DESCRIPTION } from "../recorded";
 
@@ -29,6 +30,7 @@ interface Field {
   minLength?: number;
   maxLength?: number;
   maxItems?: number;
+  enum?: string[];
   anyOf?: Field[];
 }
 
@@ -95,6 +97,20 @@ it("lets instructions be as long as the API does, and as short: none takes them 
   const text = field("InstructionsChange", "text");
   expect(INSTRUCTIONS_MAX).toBe(text.maxLength);
   expect(text.minLength).toBeUndefined();
+});
+
+it("offers the styles the API has, and none, and no other", () => {
+  // Whether each has words the compiler asks, by the API's types: this asks the names
+  // themselves, as the API takes them and as it answers them.
+  for (const schema of ["InstructionsChange", "Instructions"]) {
+    const kinds = field(schema, "style").anyOf;
+    const named = kinds?.find((kind) => kind.type === "string")?.enum;
+    expect(kinds?.some((kind) => kind.type === "null")).toBe(true);
+    expect(STYLE_CHOICES.map(({ style }) => style)).toEqual([
+      null,
+      ...(named ?? []),
+    ]);
+  }
 });
 
 it("lets a question bring as many files as the API does", () => {

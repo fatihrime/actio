@@ -187,7 +187,7 @@ async def test_an_accounts_instructions_with_such_a_character_are_kept_with_the_
     read = await api.get("/api/instructions")
 
     assert (kept.status_code, read.status_code) == (200, 200)
-    assert kept.json() == read.json() == {"text": f"Answer{MARK} in Turkish."}
+    assert kept.json() == read.json() == {"text": f"Answer{MARK} in Turkish.", "style": None}
 
 
 @UNSTORABLE

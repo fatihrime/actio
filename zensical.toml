@@ -132,6 +132,7 @@ nav = [
     { "0096. The files of a question not yet sent are kept with it while the page lives" = "adr/0096-the-files-of-a-question-not-yet-sent-are-kept-with-it-while-the-page-lives.md" },
     { "0097. An account's conversations are searched by the words of their messages" = "adr/0097-an-accounts-conversations-are-searched-by-the-words-of-their-messages.md" },
     { "0098. An account keeps instructions of its own, which every turn of the page tells its model" = "adr/0098-an-account-keeps-instructions-of-its-own-which-every-turn-of-the-page-tells-its-model.md" },
+    { "0099. An account chooses a style, a ready-made way of answering, which every turn of the page tells its model" = "adr/0099-an-account-chooses-a-style-a-ready-made-way-of-answering-which-every-turn-of-the-page-tells-its-model.md" },
     { "Template" = "adr/0000-template.md" },
   ] },
 ]

@@ -1,7 +1,8 @@
 """An account's instructions over HTTP (ADR 0098): what its owner wrote for every answer in
 its conversations to go by, read and replaced through `/api/instructions`, whose they are,
 and what a turn of the page tells its model of them, read from what a `lineup`'s models
-were asked (`ScriptedModel.requests`).
+were asked (`ScriptedModel.requests`). And, last, the same of the style kept beside them,
+one of three ready-made ways of answering (ADR 0099).
 
 The words a model is told, and where they stand, are held in `test_answering.py`, and what
 a turn that offers tools, one that brings documents, a channel's turn, a chat completion
@@ -19,11 +20,12 @@ import psycopg
 import pytest
 from apps.api.tests.test_handover import statements
 from apps.api.tests.test_turns_api import Chat, asking
-from sqlalchemy import Engine, event, select
+from sqlalchemy import Engine, event, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from actio.chat import context
 from actio.core.settings import Settings
+from actio.identity.accounts import STYLES, Style
 from actio.identity.models import User
 from actio_llm import (
     Assistant,
@@ -48,21 +50,41 @@ OF_ECE = "Keep every answer to two sentences at most."
 DONE = Finish(FinishReason.STOP, Usage(input_tokens=12, output_tokens=6))
 
 
-async def put(browser: httpx.AsyncClient, text: str) -> str:
-    """Replace the account's instructions: what the answer says was kept."""
-    response = await browser.put(PATH, json={"text": text})
+type Both = tuple[str, str | None]
+"""A text and a style, as the API says them together."""
+
+
+def both_in(response: httpx.Response) -> Both:
+    """What an answer of either route says is kept, and it says nothing else."""
     assert response.status_code == 200, response.text
-    [(member, kept)] = response.json().items()
-    assert member == "text"
-    return kept  # type: ignore[no-any-return]
+    said = response.json()
+    assert list(said) == ["text", "style"]
+    return said["text"], said["style"]
+
+
+async def put_both(browser: httpx.AsyncClient, text: str, style: str | None) -> Both:
+    """Replace the account's instructions, its text and its style: what the answer says was
+    kept."""
+    return both_in(await browser.put(PATH, json={"text": text, "style": style}))
+
+
+async def read_both(browser: httpx.AsyncClient) -> Both:
+    return both_in(await browser.get(PATH))
+
+
+async def put(browser: httpx.AsyncClient, text: str) -> str:
+    """Replace the account's instructions by a text alone: what the answer says was kept,
+    with no style."""
+    kept, style = both_in(await browser.put(PATH, json={"text": text}))
+    assert style is None
+    return kept
 
 
 async def read(browser: httpx.AsyncClient) -> str:
-    response = await browser.get(PATH)
-    assert response.status_code == 200, response.text
-    [(member, kept)] = response.json().items()
-    assert member == "text"
-    return kept  # type: ignore[no-any-return]
+    """The text of an account that chose no style."""
+    kept, style = await read_both(browser)
+    assert style is None
+    return kept
 
 
 async def in_the_rows(db: AsyncSession) -> dict[uuid.UUID, str | None]:
@@ -141,7 +163,7 @@ async def test_two_thousand_characters_are_kept_and_one_more_is_refused(
     ]
 
     assert len(longest) < 32_000
-    assert (taken.status_code, taken.json()) == (200, {"text": letter * 2_000})
+    assert both_in(taken) == (letter * 2_000, None)
     for response in refused:
         assert (response.status_code, response.headers["content-type"]) == (422, PROBLEM)
         assert [error["where"] for error in response.json()["errors"]] == ["body.text"]
@@ -215,8 +237,13 @@ async def test_a_guest_that_logs_in_finds_the_accounts_as_they_were_and_leaves_i
     assert await in_the_rows(db) == {account: the_accounts or None}
 
 
+@pytest.mark.parametrize(
+    "body",
+    [{"text": OF_DENIZ}, {"text": OF_DENIZ, "style": "concise"}, {"text": "", "style": "concise"}],
+    ids=["a text", "a text and a style", "a style"],
+)
 async def test_an_account_gone_while_its_text_came_is_answered_as_no_session(
-    api: httpx.AsyncClient, db: AsyncSession, migrated: str
+    api: httpx.AsyncClient, db: AsyncSession, migrated: str, body: dict[str, str]
 ) -> None:
     """As a guest that logged in to its account from another tab, or that the sweep
     deleted, after its session was read and before its text was kept: the 401 of a request
@@ -232,7 +259,7 @@ async def test_an_account_gone_while_its_text_came_is_answered_as_no_session(
 
     event.listen(Engine, "before_cursor_execute", gone_by_then)
     try:
-        refused = await api.put(PATH, json={"text": OF_DENIZ})
+        refused = await api.put(PATH, json=body)
     finally:
         event.remove(Engine, "before_cursor_execute", gone_by_then)
 
@@ -248,17 +275,20 @@ async def test_only_the_two_routes_and_a_turns_start_ask_the_database_for_them(
 ) -> None:
     """A session is read at every request, with its account's whole row, and a login and a
     change of the password read that row too: none of them loads up to 2,000 characters
-    that nothing there reads. The routes ask once each, and a turn's start once."""
+    that nothing there reads, nor the style beside them. The routes ask once each, for
+    both, and a turn's start once."""
     assert migrated
     lineup.add("standard", TextDelta("The saddle."), DONE)
     browser = await start_app(settings, catalog=lineup.catalog())
     await browser.post("/api/account", json=DENIZ)
-    await put(browser, OF_DENIZ)
+    await put_both(browser, OF_DENIZ, "concise")
     renewed = {"current_password": DENIZ["password"], "new_password": "a brand new password"}
 
     def naming_them(sent: list[str]) -> list[str]:
-        """The first word of each statement that names the column."""
-        return [statement.split()[0] for statement in sent if "users.instructions" in statement]
+        """The first word of each statement that names either column, and each names both."""
+        naming = [each for each in sent if "users.instructions" in each or "users.style" in each]
+        assert all("users.instructions" in each and "users.style" in each for each in naming)
+        return [statement.split()[0] for statement in naming]
 
     with statements() as elsewhere:
         answered = [
@@ -269,9 +299,9 @@ async def test_only_the_two_routes_and_a_turns_start_ask_the_database_for_them(
             await browser.post("/api/session", json=DENIZ | {"password": "a brand new password"}),
         ]
     with statements() as reading:
-        await read(browser)
+        await read_both(browser)
     with statements() as replacing:
-        await put(browser, OF_ECE)
+        await put_both(browser, OF_ECE, "formal")
     with statements() as asked:
         answered.append(await Chat(browser).ask("Name a bike part."))
 
@@ -421,3 +451,191 @@ async def test_no_line_of_the_log_holds_a_word_of_them(
     assert text in model.requests[0].messages[0].content
     assert any(record.name == "actio.chat.answering" for record in caplog.records)
     assert "zanzibarhopper" not in caplog.text.lower()
+
+
+# --- The style kept beside them (ADR 0099) --------------------------------------------------
+
+
+async def test_a_style_is_kept_beside_the_text_and_a_put_replaces_both(
+    start_app: Any, settings: Settings, migrated: str
+) -> None:
+    """Every style by its name, read back by every session of the account. An empty text
+    takes no style with it; no style, `null` or left out, no text."""
+    assert migrated
+    laptop, phone = await start_app(settings), await start_app(settings)
+    await laptop.post("/api/account", json=DENIZ)
+    await phone.post("/api/session", json=DENIZ)
+
+    at_first = await read_both(phone)
+    of_each = [await put_both(laptop, OF_DENIZ, style) for style in STYLES]
+    read_then = await read_both(phone)
+    without_a_text = await put_both(laptop, " \n", "concise")
+    read_after = await read_both(phone)
+    await put_both(laptop, OF_DENIZ, "concise")
+    taken_away = await put_both(laptop, OF_DENIZ, None)
+    await put_both(laptop, OF_DENIZ, "concise")
+    left_out = both_in(await laptop.put(PATH, json={"text": OF_DENIZ}))
+
+    assert at_first == ("", None)
+    assert of_each == [(OF_DENIZ, style) for style in STYLES]
+    assert read_then == of_each[-1]
+    assert without_a_text == read_after == ("", "concise")
+    assert taken_away == left_out == await read_both(phone) == (OF_DENIZ, None)
+
+
+@pytest.mark.parametrize("unknown", ["pirate", "", "Concise", " concise", 3, ["concise"]], ids=str)
+async def test_a_style_there_is_none_of_is_refused_and_nothing_changes(
+    api: httpx.AsyncClient, unknown: Any
+) -> None:
+    """The text sent with it neither. The refusal says where it is wrong, and repeats
+    nothing of the text."""
+    await api.post("/api/session/guest")
+    await put_both(api, OF_DENIZ, "formal")
+
+    refused = await api.put(PATH, json={"text": OF_ECE, "style": unknown})
+
+    assert (refused.status_code, refused.headers["content-type"]) == (422, PROBLEM)
+    assert [error["where"] for error in refused.json()["errors"]] == ["body.style"]
+    assert OF_ECE not in refused.text
+    assert await read_both(api) == (OF_DENIZ, "formal")
+
+
+async def test_a_style_the_code_no_longer_has_is_read_as_none_and_told_to_no_model(
+    start_app: Any, settings: Settings, migrated: str, lineup: Any, db: AsyncSession, clock: Any
+) -> None:
+    """One taken out of the code stays on the rows that hold it, and breaks nothing: the
+    account's text is read and told as ever, and the next save writes over the name."""
+    assert migrated
+    model = lineup.add("standard", TextDelta("Sele."), DONE)
+    browser = await start_app(settings, catalog=lineup.catalog())
+    await browser.post("/api/session/guest")
+    await put_both(browser, OF_DENIZ, "formal")
+    await db.execute(update(User).values(style="pirate"))
+    await db.commit()
+
+    seen = await read_both(browser)
+    answered = await Chat(browser).ask("Name a bike part.")
+    kept = await put_both(browser, OF_DENIZ, "concise")
+
+    assert answered.status_code == 200
+    assert seen == (OF_DENIZ, None)
+    [request] = model.requests
+    assert request.messages[0] == System(context.instructions(clock.now, personal=OF_DENIZ))
+    assert kept == await read_both(browser) == (OF_DENIZ, "concise")
+
+
+async def test_a_question_and_an_answer_asked_again_tell_the_model_the_style_of_then(
+    start_app: Any, settings: Settings, migrated: str, lineup: Any, clock: Any
+) -> None:
+    """A change holds from the next turn, in a conversation that goes on and for an answer
+    asked again; with none again, the model is told what it was before the first, to the
+    character. What the conversation keeps, and says when it is read, holds nothing of
+    it."""
+    assert migrated
+    model = lineup.add("standard", TextDelta("Sele."), DONE)
+    browser = await start_app(settings, catalog=lineup.catalog())
+    await browser.post("/api/session/guest")
+    chat = Chat(browser)
+    question = asking("Name a bike part.")
+    kept: list[tuple[str, Style | None]] = [("", "concise"), (OF_DENIZ, "formal"), ("", None)]
+
+    answers = [await chat.turn(question)]
+    for text, style in kept:
+        await put_both(browser, text, style)
+        answers.append(await chat.turn({"answer_to": question["message"]["id"]}))
+
+    assert [answer.status_code for answer in answers] == [200] * 4
+    today = System(context.instructions(clock.now))
+    assert [request.messages[0] for request in model.requests] == [
+        today,
+        System(context.instructions(clock.now, style="concise")),
+        System(context.instructions(clock.now, personal=OF_DENIZ, style="formal")),
+        today,
+    ]
+    for request in model.requests:
+        assert request.messages[1:] == [Asked("Name a bike part.")]
+    for said in (*(answer.text for answer in answers), json.dumps(await chat.read())):
+        assert context.IN_STYLE["concise"] not in said
+        assert "concise" not in said
+
+
+async def test_a_turn_is_told_its_own_accounts_style_and_never_anothers(
+    start_app: Any, settings: Settings, migrated: str, lineup: Any, clock: Any
+) -> None:
+    """Two accounts that each chose one, and a guest that chose none, ask the one model, one
+    after the other in one browser."""
+    assert migrated
+    model = lineup.add("standard", TextDelta("Sele."), DONE)
+    browser = await start_app(settings, catalog=lineup.catalog())
+    await browser.post("/api/account", json=DENIZ)
+    await put_both(browser, "", "explanatory")
+    await browser.delete("/api/session")
+    await browser.post("/api/account", json=ECE)
+    before_any = await read_both(browser)
+    await put_both(browser, "", "formal")
+
+    as_ece = await Chat(browser).ask("Name a bike part.")
+    await browser.delete("/api/session")
+    await browser.post("/api/session/guest")
+    as_a_guest = await Chat(browser).ask("Name a bike part.")
+    await browser.delete("/api/session")
+    await browser.post("/api/session", json=DENIZ)
+    as_deniz = await Chat(browser).ask("Name a bike part.")
+
+    assert before_any == ("", None)
+    assert [response.status_code for response in (as_ece, as_a_guest, as_deniz)] == [200] * 3
+    assert [request.messages[0] for request in model.requests] == [
+        System(context.instructions(clock.now, style="formal")),
+        System(context.instructions(clock.now)),
+        System(context.instructions(clock.now, style="explanatory")),
+    ]
+
+
+async def test_a_guest_keeps_its_style_when_it_signs_up(
+    start_app: Any, settings: Settings, migrated: str, lineup: Any, clock: Any
+) -> None:
+    assert migrated
+    model = lineup.add("standard", TextDelta("Sele."), DONE)
+    browser = await start_app(settings, catalog=lineup.catalog())
+    await browser.post("/api/session/guest")
+    await put_both(browser, "", "concise")
+
+    signed_up = await browser.post("/api/account", json=DENIZ)
+    answered = await Chat(browser).ask("Name a bike part.")
+
+    assert (signed_up.status_code, answered.status_code) == (201, 200)
+    assert await read_both(browser) == ("", "concise")
+    assert model.requests[0].messages[0] == System(context.instructions(clock.now, style="concise"))
+
+
+@pytest.mark.parametrize("the_accounts", ["formal", None], ids=["one of its own", "none"])
+async def test_a_guest_that_logs_in_leaves_its_style_behind_and_is_told_the_accounts(
+    start_app: Any,
+    settings: Settings,
+    migrated: str,
+    lineup: Any,
+    clock: Any,
+    the_accounts: Style | None,
+) -> None:
+    """As its instructions: a setting of an account's, and the account has its own, or has
+    chosen none. In the conversation the guest began, too, which goes with it."""
+    assert migrated
+    model = lineup.add("standard", TextDelta("Sele."), DONE)
+    browser = await start_app(settings, catalog=lineup.catalog())
+    await browser.post("/api/account", json=ECE)
+    await put_both(browser, "", the_accounts)
+    await browser.delete("/api/session")
+    await browser.post("/api/session/guest")
+    await put_both(browser, OF_DENIZ, "concise")
+    chat = Chat(browser)
+    as_a_guest = await chat.ask("Name a bike part.")
+
+    logged_in = await browser.post("/api/session", json=ECE)
+    as_ece = await chat.ask("And another?", after=as_a_guest)
+
+    assert [each.status_code for each in (as_a_guest, logged_in, as_ece)] == [200] * 3
+    assert await read_both(browser) == ("", the_accounts)
+    assert [request.messages[0] for request in model.requests] == [
+        System(context.instructions(clock.now, personal=OF_DENIZ, style="concise")),
+        System(context.instructions(clock.now, style=the_accounts)),
+    ]

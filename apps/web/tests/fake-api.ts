@@ -29,6 +29,7 @@ import type {
   Problem,
   RevokedKey,
   StoredMessage,
+  Style,
   TakenOver,
   TextPiece,
   Turn,
@@ -151,9 +152,9 @@ function matches(route: string, call: Call): boolean {
  * page asks to have loaded ahead has nothing to load. An account has no API keys, and
  * its plan allows none, as the shipped plans give accounts. The guest keeps no
  * documents, and may keep 3, as the shipped plans give guests. Nobody has instructions,
- * and ones that are saved are answered as the API keeps them, without the white space at
- * their ends; what is read afterwards, a test says. A request the test didn't set up fails
- * the test. */
+ * nor a style, and ones that are saved are answered as the API keeps them, the text without
+ * the white space at its ends, the style as it was sent; what is read afterwards, a test
+ * says. A request the test didn't set up fails the test. */
 export function fakeApi(): FakeApi {
   const api = new FakeApi()
     .on("POST /api/session/guest", () => json(201, GUEST))
@@ -164,9 +165,10 @@ export function fakeApi(): FakeApi {
     .on("GET /api/keys", () => json(200, keyList()))
     .on("GET /api/documents", () => json(200, documentList()))
     .on("GET /api/instructions", () => json(200, instructions()))
-    .on("PUT /api/instructions", (call) =>
-      json(200, instructions((call.body as { text: string }).text.trim())),
-    );
+    .on("PUT /api/instructions", (call) => {
+      const { text, style } = call.body as { text: string; style?: Style };
+      return json(200, instructions(text.trim(), style));
+    });
   vi.stubGlobal("fetch", api.fetch);
   onTestFinished(() => {
     expect(api.unexpected, "requests the test set up no answer for").toEqual(
@@ -793,9 +795,9 @@ export function madeKey(changes: Partial<ApiKey> = {}): NewKey {
 }
 
 /** What `GET` and `PUT /api/instructions` answer: the account's instructions as they are
- * kept, none unless a test says some. */
-export function instructions(text = ""): Instructions {
-  return { text };
+ * kept, and its style, neither unless a test says one. */
+export function instructions(text = "", style: Style = null): Instructions {
+  return { text, style };
 }
 
 /** A document as the API says it, uploaded at the fake API's moment: a short text,

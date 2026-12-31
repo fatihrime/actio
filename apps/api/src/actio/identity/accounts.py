@@ -1,6 +1,7 @@
 """Lasting accounts: signing up, logging in, whether a password is an account's,
 changing the password, and the plan an account is on of its own. And of any account, a
-guest's too, its instructions: what its owner wrote for every answer to go by (ADR 0098).
+guest's too, its instructions: what its owner wrote for every answer to go by (ADR 0098),
+and the style they chose beside them, a ready-made way of answering (ADR 0099).
 
 There is no email sending here, so no "confirm your address" and no "forgot my
 password" link: whoever knows the password owns the account.
@@ -11,7 +12,9 @@ before a password is checked (`_held_with_password`), and take the time as `now`
 
 import uuid
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime
+from typing import Literal, get_args
 
 from sqlalchemy import ColumnElement, select, update
 from sqlalchemy.exc import IntegrityError
@@ -33,6 +36,24 @@ on the shipped model. And however JSON spells their characters, a request with s
 fits the 32 KB the proxy lets through on a short path: 2,000 pairs of escaped surrogates
 are 24,000 bytes. The database holds no bound: the route's body is the gate
 (`actio.api.identity`)."""
+
+Style = Literal["concise", "explanatory", "formal"]
+"""A ready-made way of answering that an account may choose, by its name (ADR 0099). What a
+turn's model is told for each stands in `actio.chat.context.IN_STYLE`: a new one has its
+paragraph there, or a test fails."""
+
+STYLES: tuple[Style, ...] = get_args(Style)
+"""Every style's name, in the order `Style` writes them."""
+
+
+@dataclass(frozen=True, slots=True)
+class Instructions:
+    """What every answer in an account's conversations is to go by, as it is kept."""
+
+    text: str | None = None
+    """What its owner wrote, in their own words: `None` for nothing."""
+    style: Style | None = None
+    """The style its owner chose: `None` for none."""
 
 
 class EmailTakenError(Exception):
@@ -238,31 +259,47 @@ async def put_on_plan(db: AsyncSession, *, email: str, plan: str | None) -> str 
     return before
 
 
-async def keep_instructions(db: AsyncSession, user_id: uuid.UUID, text: str) -> str | None:
-    """Keep `text` as the instructions of the account with this id, in the place of what
-    it had, without the white space at its ends: a text that is empty then is none, and
-    takes them away. Returns what was kept, or `None` for none, as `instructions_of` says
-    it. Raises `AccountGoneError` for an account that is gone, which keeps nothing: an
-    answer that said "none kept" there would read as a text taken away. How long `text`
-    may be is the caller's to hold (`INSTRUCTIONS_AT_MOST`)."""
+async def keep_instructions(
+    db: AsyncSession, user_id: uuid.UUID, text: str, style: Style | None = None
+) -> Instructions:
+    """Keep `text` and `style` as the instructions of the account with this id, both in the
+    place of what it had: `text` without the white space at its ends, one that is empty
+    then being none, and no `style` being none, each whatever the other is. Returns what
+    was kept, as `instructions_of` says it. Raises `AccountGoneError` for an account that
+    is gone, which keeps nothing: an answer that said "none kept" there would read as a
+    text taken away. How long `text` may be is the caller's to hold
+    (`INSTRUCTIONS_AT_MOST`)."""
     kept = (
         await db.execute(
             update(User)
             .where(User.id == user_id)
-            .values(instructions=text.strip() or None)
-            .returning(User.instructions)
+            .values(instructions=text.strip() or None, style=style)
+            .returning(User.instructions, User.style)
         )
     ).one_or_none()
     if kept is None:
         raise AccountGoneError
-    return kept[0]
+    return Instructions(kept.instructions, _known(kept.style))
 
 
-async def instructions_of(db: AsyncSession, user_id: uuid.UUID) -> str | None:
+async def instructions_of(db: AsyncSession, user_id: uuid.UUID) -> Instructions:
     """What the owner of the account with this id, a guest too, wrote for every answer in
-    its conversations to go by, as it was kept: `None` for an account without any, and for
-    one that is gone. A statement of its own: a session's read doesn't load them."""
-    return await db.scalar(select(User.instructions).where(User.id == user_id))
+    its conversations to go by, and the style they chose, as both were kept: neither for an
+    account that is gone. One statement for the two, and one of its own: a session's read
+    doesn't load them."""
+    kept = (
+        await db.execute(select(User.instructions, User.style).where(User.id == user_id))
+    ).one_or_none()
+    if kept is None:
+        return Instructions()
+    return Instructions(kept.instructions, _known(kept.style))
+
+
+def _known(kept: str | None) -> Style | None:
+    """The style of the name `kept` on an account's row, where the code has one of that
+    name. One it no longer has is none: the database holds no list of them, so that taking
+    a style out of the code breaks no row and needs no migration (ADR 0099)."""
+    return next((style for style in STYLES if style == kept), None)
 
 
 async def _account(db: AsyncSession, email: str, *, held: bool = False) -> User:
