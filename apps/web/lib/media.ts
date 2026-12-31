@@ -26,6 +26,13 @@ export function useMedia(query: string, otherwise: boolean): boolean {
   );
 }
 
+/** Whether the main pointer is a coarse one, as a finger on a phone or a tablet is, asked
+ * now: for what a press does, never for what is drawn, which the server can't know and CSS
+ * asks for itself. Where a browser can't say, it is a fine one, as a mouse. */
+export function pointerIsCoarse(): boolean {
+  return watch("(pointer: coarse)")?.matches ?? false;
+}
+
 function watch(query: string): MediaQueryList | null {
   return typeof window.matchMedia === "function"
     ? window.matchMedia(query)

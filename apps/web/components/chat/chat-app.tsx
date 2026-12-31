@@ -310,8 +310,10 @@ export function ChatApp() {
           knows. The remembered switch is read at the browser's first render, and
           React doesn't repair an attribute that differs from what the server sent;
           the window's width is read right after, and would change them in front of
-          the reader. */}
-      <header className="flex shrink-0 items-center gap-3 border-b border-border px-3 py-2">
+          the reader. One row, which folds where the window has no room for it, as at
+          320 px with large letters: the group at the right then stands under the
+          others, at the right still, and the page never scrolls sideways for it. */}
+      <header className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-border px-3 py-2">
         <button
           ref={listButton}
           type="button"
@@ -376,8 +378,10 @@ export function ChatApp() {
           <>
             {listShown && !wide && (
               // Over a narrow window's chat, the rest of the screen closes the list.
-              // It lies over all of the chat: the menu of models (z-10) included,
-              // which may be open while the keyboard is in it.
+              // It lies over all of the chat, the menu of models included, which may
+              // be open while the keyboard is in it, and a menu of the markdown
+              // library's: whatever layer they are on is `main`'s own (`isolate`,
+              // below), and none of them ties with this one or with the list.
               <button
                 type="button"
                 aria-label="Close the conversations"
@@ -435,10 +439,15 @@ export function ChatApp() {
             `tabindex` of its own: `keyboardTo` gives it one and takes it away again,
             and React, which owns no such attribute here, leaves it as that left it.
             Its outline, inside its edge, which what is around it would cut off, shows
-            where the browser says that the keyboard is to be shown. */}
+            where the browser says that the keyboard is to be shown.
+
+            A stacking context of its own (`isolate`): the layers inside it, those of a
+            library's menus among them, are told apart in here alone. The menu of a
+            table in an answer is on the shade's own layer, and later in the document,
+            so it stood over the shade that the list lays over a narrow window's chat. */}
         <main
           ref={main}
-          className="flex min-w-0 flex-1 flex-col focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+          className="isolate flex min-w-0 flex-1 flex-col focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
         >
           {place.kind === "inbox" ? (
             <Inbox

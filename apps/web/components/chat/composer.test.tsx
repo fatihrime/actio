@@ -27,7 +27,7 @@ import {
   usage,
 } from "@/tests/fake-api";
 import type { FakeApi } from "@/tests/fake-api";
-import { ask, open } from "@/tests/open";
+import { ask, mainPointerIs, open } from "@/tests/open";
 
 const TURNS = "POST /api/conversations/*/turns";
 const CONVERSATION = "GET /api/conversations/*";
@@ -230,6 +230,82 @@ describe("the box's text", () => {
     expect(asked(api)).toEqual([QUESTION, QUESTION]);
     expect(written).toHaveValue("");
   });
+});
+
+describe("Enter in the box", () => {
+  const LINES = "Why is\nthe sky blue?";
+  const WITH_A_KEY: [held: string, keys: string][] = [
+    ["Ctrl", "{Control>}{Enter}{/Control}"],
+    ["Cmd", "{Meta>}{Enter}{/Meta}"],
+  ];
+
+  it("starts a new line where the main pointer is a finger, and the button sends both lines", async () => {
+    mainPointerIs("coarse");
+    const api = fakeApi().on(TURNS, () => streamed("answer.sse"));
+    const user = open();
+    const written = await screen.findByLabelText("Message");
+
+    await user.type(written, "Why is{Enter}the sky blue?");
+
+    // The key is the browser's, which writes the line. A question that is sent leaves
+    // the box at once.
+    expect(written).toHaveValue(LINES);
+    expect(screen.queryByRole("article")).not.toBeInTheDocument();
+    expect(asked(api)).toEqual([]);
+
+    await user.click(send());
+
+    expect(await screen.findByText(ECHO)).toBeInTheDocument();
+    expect(asked(api)).toEqual([LINES]);
+    expect(written).toHaveValue("");
+  });
+
+  it("starts a new line at Shift+Enter too where the main pointer is a finger", async () => {
+    mainPointerIs("coarse");
+    const api = fakeApi().on(TURNS, () => streamed("answer.sse"));
+    const user = open();
+    const written = await screen.findByLabelText("Message");
+
+    await user.type(written, "Why is{Shift>}{Enter}{/Shift}the sky blue?");
+
+    expect(written).toHaveValue(LINES);
+    expect(asked(api)).toEqual([]);
+  });
+
+  it.each(WITH_A_KEY)(
+    "sends with %s held where the main pointer is a finger, as on a tablet's keyboard",
+    async (_, keys) => {
+      mainPointerIs("coarse");
+      const api = fakeApi().on(TURNS, () => streamed("answer.sse"));
+      const user = open();
+      const written = await screen.findByLabelText("Message");
+      await user.type(written, "Why is{Enter}the sky blue?");
+
+      await user.keyboard(keys);
+
+      expect(await screen.findByText(ECHO)).toBeInTheDocument();
+      expect(asked(api)).toEqual([LINES]);
+      expect(written).toHaveValue("");
+    },
+  );
+
+  it.each([["no key", "{Enter}"] as const, ...WITH_A_KEY])(
+    "sends with %s held where the main pointer is a mouse, and starts a new line with Shift",
+    async (_, keys) => {
+      mainPointerIs("fine");
+      const api = fakeApi().on(TURNS, () => streamed("answer.sse"));
+      const user = open();
+      const written = await screen.findByLabelText("Message");
+      await user.type(written, "Why is{Shift>}{Enter}{/Shift}the sky blue?");
+      expect(written).toHaveValue(LINES);
+
+      await user.keyboard(keys);
+
+      expect(await screen.findByText(ECHO)).toBeInTheDocument();
+      expect(asked(api)).toEqual([LINES]);
+      expect(written).toHaveValue("");
+    },
+  );
 });
 
 describe("a question that didn't arrive", () => {

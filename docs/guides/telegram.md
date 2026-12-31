@@ -67,7 +67,7 @@ Then start the stack again, and put the account on the plan with `make plan emai
 
 - **`/inbox` lists the chats that asked,** the one that asked first at the top: each with its channel, when it asked, whether it waits for a person or who has it, you or another account, and the beginning of what it wrote to ask.
 - **A chat opens at its newest lines,** each with who wrote it, "Person", "Assistant" or "Staff", and when. Every line is shown as it was written, as plain text: an answer of the assistant's with the marks of its Markdown.
-- **"Take over" makes the chat yours,** and then there is a box to answer in: Enter sends, and Shift+Enter is a new line. While an answer is being sent nothing sends again. One that was refused, or that nothing answered, stays in the box, and the page says why.
+- **"Take over" makes the chat yours,** and then there is a box to answer in: Enter sends, and Shift+Enter is a new line. On a phone or a tablet Enter is a new line, and "Send" sends. While an answer is being sent nothing sends again. One that was refused, or that nothing answered, stays in the box, and the page says why.
 - **"Hand back" first looks whether the person wrote something new,** and holds if they did: read it, and press again. It asks nothing else, and tells the chat.
 - **The page reads the list, or the chat that is open, again every five seconds** while its window is in view, and after everything you do in it: nothing says that a chat wrote but its own lines, so keep open the one you answer in. When it can't read, it says so, and reads again at "Try again", or when you come back to the window.
 

@@ -344,11 +344,17 @@ test("in a window 320 px wide the line under the box is one line, the meter and 
   expect(gauge.x).toBeGreaterThanOrEqual(whole.x);
   expect(gauge.right).toBeLessThanOrEqual(toggle.x);
   expect(toggle.right).toBeLessThanOrEqual(whole.right);
-  // Neither the line, the meter's place nor the switch's words are cut or wrapped.
+  // Neither the line, the meter's place nor the switch's words are cut or wrapped. The
+  // switch's label is higher than the line, 24 px for a finger with one line of words in
+  // it, and reaches over the line and under it by as much (ADR 0015, revision "under a
+  // finger, and in a window as narrow as a phone's"): wrapped, it would be higher still.
+  expect(
+    await line.evaluate((element) => element.scrollWidth - element.clientWidth),
+  ).toBeLessThanOrEqual(0);
+  expect(toggle.height).toBe(24);
   expect(
     await line.evaluate((element) =>
       [
-        element,
         element.firstElementChild?.firstElementChild,
         element.querySelector("label"),
       ].every(

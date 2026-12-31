@@ -10,6 +10,7 @@ import { vi } from "vitest";
 
 import { ChatApp } from "@/components/chat/chat-app";
 import { FRAME_SCRIPT } from "@/lib/frame";
+import { WIDE } from "@/lib/media";
 
 /** The whole app, as each of its pages shows it, with a cache of its own: what one
  * test read from the API isn't the next one's. */
@@ -105,6 +106,18 @@ export async function returnToWindow(): Promise<void> {
         setTimeout(asked, 0);
       }),
   );
+}
+
+/** A screen whose main pointer is `coarse`, as a finger on a phone is, or `fine`, as a
+ * mouse, in a window wide enough for the list to stand beside the chat. Without this a
+ * test's page can't say, as in a browser that has no `matchMedia`. */
+export function mainPointerIs(pointer: "coarse" | "fine"): void {
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    media: query,
+    matches: query === WIDE || query === `(pointer: ${pointer})`,
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+  }));
 }
 
 /** A window too narrow for the list to stand beside the chat. */

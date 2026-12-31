@@ -22,7 +22,7 @@ import {
   wroteSince,
 } from "@/lib/inbox";
 import type { HeldChat, Holds } from "@/lib/inbox";
-import { isInputMethods, keyboardLost } from "@/lib/keyboard";
+import { enterSends, isInputMethods, keyboardLost } from "@/lib/keyboard";
 import { INBOX } from "@/lib/location";
 import { atTime } from "@/lib/time";
 
@@ -402,13 +402,14 @@ function OpenChat({
               aria-describedby={wrong !== null ? `${id}-wrong` : undefined}
               onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) => {
                 // As in the box a question is written in: Enter sends, Shift+Enter is a
-                // new line, and an Enter that ends an input method's composition is the
-                // method's own. An Enter that is held down sends once: its repeats are
-                // heard again as soon as the answer was sent, or refused, and would send
-                // what is in the box then.
+                // new line, and so is Enter under a finger (`enterSends`), and an Enter
+                // that ends an input method's composition is the method's own. An Enter
+                // that is held down sends once: its repeats are heard again as soon as
+                // the answer was sent, or refused, and would send what is in the box
+                // then.
                 if (
                   event.key === "Enter" &&
-                  !event.shiftKey &&
+                  enterSends(event.nativeEvent) &&
                   !isInputMethods(event.nativeEvent)
                 ) {
                   event.preventDefault();

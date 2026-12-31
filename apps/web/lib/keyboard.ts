@@ -1,4 +1,5 @@
 // Where the keyboard is, and whose a key is.
+import { pointerIsCoarse } from "./media";
 
 /** Whether the keyboard is on nothing, as when the element that had it left the page:
  * that says nothing of it, and leaves the keyboard to the page's body. */
@@ -16,6 +17,20 @@ export function keyboardLost(): boolean {
 export function isInputMethods(event: KeyboardEvent): boolean {
   // eslint-disable-next-line @typescript-eslint/no-deprecated -- no other member tells Safari's keydown
   return event.isComposing || event.keyCode === 229;
+}
+
+/** Whether an Enter in a box of several lines, where a question is written or an answer in
+ * the inbox, sends what the box holds. Otherwise the key is the browser's, which starts a
+ * new line.
+ *
+ * With Shift it never does. Without, it does, but where the main pointer is a finger: the
+ * keyboard on a phone's screen has no Shift+Enter, and a text of two lines could not be
+ * written. There the button sends, and Enter with Ctrl or Cmd held, as on the keyboard of
+ * a tablet. Asked at the press, and never at a draw: nothing drawn depends on it. */
+export function enterSends(event: KeyboardEvent): boolean {
+  return (
+    !event.shiftKey && (event.ctrlKey || event.metaKey || !pointerIsCoarse())
+  );
 }
 
 /** What takes away the `tabindex` that `keyboardTo` gave an element, while it is still

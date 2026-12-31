@@ -968,7 +968,13 @@ function Figures({ figures }: { figures: string[] }) {
  * page's wait for it ran out or it can't be had, or when they can't be drawn. While
  * they arrive, they are drawn at most every `DRAWN_EVERY_MS`, and whole once they are
  * complete (`usePaced`). `passages` are the numbers that are buttons where the words name
- * them (ADR 0064), as markdown alone. */
+ * them (ADR 0064), as markdown alone.
+ *
+ * Either way they fold inside a word where one alone is wider than its line, as a
+ * question's do: the conversation never scrolls sideways. By `wrap-break-word`, and not
+ * `wrap-anywhere`, as in the lines under an answer: that one lets the least width of a
+ * table's cell shrink to a letter, and a table would fold its words letter by letter
+ * where it scrolls sideways by itself. */
 function Words({
   text,
   writing,
@@ -988,7 +994,7 @@ function Words({
         text={paced}
         writing={writing}
         passages={passages}
-        className={className}
+        className={`wrap-break-word ${className ?? ""}`}
       />
     </AsWrittenOnError>
   ) : (

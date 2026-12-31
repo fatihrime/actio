@@ -8,7 +8,7 @@ import type {
 
 import { PaperclipIcon } from "@/components/icons";
 import type { BoxFiles } from "@/lib/chat/attached";
-import { isInputMethods } from "@/lib/keyboard";
+import { enterSends, isInputMethods } from "@/lib/keyboard";
 
 import { AttachedFiles } from "./attached";
 
@@ -69,14 +69,15 @@ export function Composer({
   // "Think" alone, until the room the picker leaves it in the row holds all of its
   // words (a container query, as the line under the box has, on the place the switch
   // stands in). Its name is the same whatever it shows. Without the picker it is as it
-  // was before there was one.
+  // was before there was one. What a finger presses is the label, 24 px high at the
+  // least, in the middle of a row that Send makes higher: nothing moves for it.
   const reasoning =
     thinking === null ? null : (
       <label
         className={
           picker === null
-            ? "flex cursor-pointer items-center gap-2 text-sm text-muted-foreground select-none"
-            : "flex shrink-0 cursor-pointer items-center gap-2 text-sm whitespace-nowrap text-muted-foreground select-none"
+            ? "flex min-h-6 cursor-pointer items-center gap-2 text-sm text-muted-foreground select-none"
+            : "flex min-h-6 shrink-0 cursor-pointer items-center gap-2 text-sm whitespace-nowrap text-muted-foreground select-none"
         }
       >
         <input
@@ -107,14 +108,15 @@ export function Composer({
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
-    // Enter sends; Shift+Enter starts a new line. While an input method is composing
+    // Enter sends; Shift+Enter starts a new line, and under a finger Enter does too,
+    // which the button then sends (`enterSends`). While an input method is composing
     // a character (Japanese, Chinese, Korean), Enter belongs to it, the one that ends
     // the composition too. So does Escape, which otherwise ends the edit of a question,
     // and does nothing where none is being edited.
     if (isInputMethods(event.nativeEvent)) {
       return;
     }
-    if (event.key === "Enter" && !event.shiftKey) {
+    if (event.key === "Enter" && enterSends(event.nativeEvent)) {
       submit(event);
     } else if (event.key === "Escape" && editing) {
       // The edit, and nothing else: the list of conversations that lies over a narrow
@@ -187,9 +189,11 @@ export function Composer({
           onText(event.target.value);
         }}
         onKeyDown={onKeyDown}
-        // As tall as its text, up to a limit, where it scrolls. Browsers that don't
-        // know `field-sizing` keep the two rows.
-        className="field-sizing-content max-h-60 w-full resize-none bg-transparent px-2 py-1.5 outline-none placeholder:text-muted-foreground"
+        // As tall as its text, up to a limit, where it scrolls: 15rem, and never more
+        // than 40 % of the window, so that in a low one, as a phone on its side, the
+        // conversation keeps some room and the page itself doesn't scroll. Browsers
+        // that don't know `field-sizing` keep the two rows.
+        className="field-sizing-content max-h-[min(15rem,40dvh)] w-full resize-none bg-transparent px-2 py-1.5 outline-none placeholder:text-muted-foreground"
       />
       <div className="flex items-center justify-between gap-3 px-1">
         {picker === null ? (

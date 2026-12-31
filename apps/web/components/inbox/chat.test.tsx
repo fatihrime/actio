@@ -31,7 +31,7 @@ import {
   usage,
 } from "@/tests/fake-api";
 import type { Answer, FakeApi } from "@/tests/fake-api";
-import { open, returnToWindow, windowIs } from "@/tests/open";
+import { mainPointerIs, open, returnToWindow, windowIs } from "@/tests/open";
 
 const LIST = "GET /api/inbox";
 const CHAT = "GET /api/inbox/*";
@@ -552,6 +552,52 @@ describe("answering in a chat", () => {
       ]);
     });
   });
+
+  it("starts a new line at Enter where the main pointer is a finger, and the button sends both lines", async () => {
+    mainPointerIs("coarse");
+    const api = asDesk(yours()).on(ANSWER, sent);
+    const user = open(AT);
+
+    // Held down too: each is a new line of the browser's.
+    await user.type(await theBox(), "Good{Enter>2/}morning.");
+
+    expect(box()).toHaveValue("Good\n\nmorning.");
+    nothingBegun();
+
+    await user.click(button("Send"));
+
+    await waitFor(() => {
+      expect(box()).toHaveValue("");
+    });
+    expect(api.to(ANSWER).map((call) => call.body)).toEqual([
+      { text: "Good\n\nmorning." },
+    ]);
+  });
+
+  it.each([
+    ["coarse", "Ctrl", "{Control>}{Enter}{/Control}"],
+    ["coarse", "Cmd", "{Meta>}{Enter}{/Meta}"],
+    ["fine", "Ctrl", "{Control>}{Enter}{/Control}"],
+    ["fine", "Cmd", "{Meta>}{Enter}{/Meta}"],
+    ["fine", "no key", "{Enter}"],
+  ] as const)(
+    "sends at Enter where the main pointer is %s, with %s held",
+    async (pointer, _, keys) => {
+      mainPointerIs(pointer);
+      const api = asDesk(yours()).on(ANSWER, sent);
+      const user = open(AT);
+      await user.type(await theBox(), "Good morning.");
+
+      await user.keyboard(keys);
+
+      await waitFor(() => {
+        expect(box()).toHaveValue("");
+      });
+      expect(api.to(ANSWER).map((call) => call.body)).toEqual([
+        { text: "Good morning." },
+      ]);
+    },
+  );
 
   it("sends nothing at an Enter that is held down, though the answer before it was refused, and writes no line", async () => {
     const api = asDesk(yours()).on(ANSWER, refuses(503, NOT_SENT_FOR_NOW));

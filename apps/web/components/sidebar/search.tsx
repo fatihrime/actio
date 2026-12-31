@@ -139,8 +139,10 @@ export const SearchBox = memo(function SearchBox({
           typed(event.currentTarget.value);
         }}
         onKeyDown={onKeyDown}
-        // The button's place is kept while it isn't there.
-        className="w-full rounded-lg border border-input bg-card py-1.5 pr-9 pl-3 text-sm outline-none placeholder:text-muted-foreground focus:border-ring focus:ring-2 focus:ring-ring/30"
+        // The button's place is kept while it isn't there. Letters of 16 px under a
+        // finger: iOS's Safari is known to zoom the page at a box with smaller ones,
+        // and not to zoom back (no browser here shows it).
+        className="w-full rounded-lg border border-input bg-card py-1.5 pr-9 pl-3 text-sm outline-none placeholder:text-muted-foreground focus:border-ring focus:ring-2 focus:ring-ring/30 pointer-coarse:text-base"
       />
       {holds && (
         <button

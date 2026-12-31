@@ -30,6 +30,16 @@
   }
 }
 
+/* `no-hover:…`: where the main pointer can't hover over anything, as a finger can't. What
+   the page shows once a pointer is over it is there from the first then: unseen, it takes
+   a press all the same (components/sidebar/row.tsx). Tailwind has `hover:` and the
+   variants made of it for a pointer that can, and none for one that can't. */
+@custom-variant no-hover {
+  @media (hover: none) {
+    @slot;
+  }
+}
+
 /* Light or dark: as the reader chose, or as the operating system is set, the default.
    The page's root element says a choice from before the first paint (lib/frame.ts),
    and the colours below follow. */
@@ -96,6 +106,37 @@
 [data-streamdown="code-block"] {
   content-visibility: visible !important;
   contain-intrinsic-size: none !important;
+}
+
+/* A formula that stands alone scrolls sideways by itself where it is wider than its
+   line, as a table and a block of code do: KaTeX breaks no such formula, and the whole
+   conversation scrolled sideways for one. The element inside KaTeX's block scrolls, and
+   not the block, whose margin keeps the formula apart from the words around it. What
+   scrolls sideways cuts off what reaches past it above and below, as a tall formula's
+   signs do under it, by 3 to 6 px: so it has room for them, a padding, as much over
+   it as under it, taken back from its margin, and an answer is as high as it was.
+   Without the padding, a fraction within a fraction lost a row of dots; with the
+   padding on the block, every answer with a formula was 16 px higher. And the block is
+   a formatting context of its own, so that
+   the margin taken back stays inside it: joined with the block's own and with the next
+   block's, it was taken back once for two formulas one under the other, which stood 8 px
+   further apart. KaTeX's own stylesheet comes later and says `display` of the block too:
+   the rule names its element to outweigh that. e2e/phone.spec.ts holds it. */
+span.katex-display {
+  display: flow-root;
+}
+.katex-display > .katex {
+  margin-block: -0.5rem;
+  padding-block: 0.5rem;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+/* What is pressed is 24 px in both directions at the least (e2e/phone.spec.ts). The
+   button that copies a table is Streamdown's own, and was 22: its picture is 14 px, where
+   its neighbours' are 16. The row they stand in is as high as those, and stays so. */
+[data-streamdown="table-wrapper"] button[title="Copy table"] {
+  padding: 0.3125rem;
 }
 
 /* A border with no colour of its own takes the border colour below, not the text's.

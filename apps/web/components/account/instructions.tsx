@@ -304,29 +304,34 @@ function StyleChoice({
         A ready-made way of answering, told to the model with every question you
         ask in the chat. Your own instructions below go with it.
       </p>
-      {STYLE_CHOICES.map(({ style, name, asks }) => (
-        <label
-          key={name}
-          className={`flex items-start gap-2 text-sm ${saving ? "cursor-not-allowed opacity-60" : "cursor-pointer"}`}
-        >
-          <input
-            type="radio"
-            name={`${id}-style`}
-            value={style ?? ""}
-            checked={shown === style}
-            aria-disabled={saving ? true : undefined}
-            onChange={() => {
-              if (!saving) {
-                choose(style);
-              }
-            }}
-            className="mt-0.5 size-4 shrink-0 accent-primary focus:outline-2 focus:outline-offset-2 focus:outline-ring"
-          />
-          <span>
-            <span className="font-medium">{name}:</span> {asks}
-          </span>
-        </label>
-      ))}
+      {/* Each label is 24 px high for a finger, 2 px over its words and 2 under them,
+          taken from the room between the four and around them: the words stand as far
+          apart as what is over them does. */}
+      <div className="-my-0.5 space-y-0.5">
+        {STYLE_CHOICES.map(({ style, name, asks }) => (
+          <label
+            key={name}
+            className={`flex items-start gap-2 py-0.5 text-sm ${saving ? "cursor-not-allowed opacity-60" : "cursor-pointer"}`}
+          >
+            <input
+              type="radio"
+              name={`${id}-style`}
+              value={style ?? ""}
+              checked={shown === style}
+              aria-disabled={saving ? true : undefined}
+              onChange={() => {
+                if (!saving) {
+                  choose(style);
+                }
+              }}
+              className="mt-0.5 size-4 shrink-0 accent-primary focus:outline-2 focus:outline-offset-2 focus:outline-ring"
+            />
+            <span>
+              <span className="font-medium">{name}:</span> {asks}
+            </span>
+          </label>
+        ))}
+      </div>
     </fieldset>
   );
 }

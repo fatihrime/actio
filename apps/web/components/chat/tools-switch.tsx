@@ -14,7 +14,9 @@ export const NO_TOOLS_WITH_DOCUMENTS =
 /** The switch for the chat's tools, "Use tools" (ADR 0072): in the line under the box,
  * at its right end, beside how full the model's window is, and never in the box's row,
  * which a narrow window leaves no room in. Small and muted as the line is, and as wide as
- * its words: it never wraps, and never gives way. `Chat` places it while the model that
+ * its words: it never wraps, and never gives way. What a finger presses is the label, 24
+ * px high at the least in a line of 16: it reaches 4 px over the line and 4 under it, into
+ * the empty room there, and nothing moves for it. `Chat` places it while the model that
  * answers can be asked for tools, and holds what it is set to, this browser's own.
  *
  * While the conversation has documents (`withDocuments`) it shows off whatever it is
@@ -42,7 +44,7 @@ export const ToolsSwitch = memo(function ToolsSwitch({
     <div className="flex shrink-0 text-xs text-muted-foreground">
       <label
         title={withDocuments ? NO_TOOLS_WITH_DOCUMENTS : TOOLS_HINT}
-        className={`flex items-center gap-1.5 whitespace-nowrap select-none ${withDocuments ? "cursor-not-allowed opacity-50" : "cursor-pointer"}`}
+        className={`flex min-h-6 items-center gap-1.5 whitespace-nowrap select-none ${withDocuments ? "cursor-not-allowed opacity-50" : "cursor-pointer"}`}
       >
         <input
           type="checkbox"
