@@ -241,6 +241,10 @@ def create_app(
         # web app, so the API docs live under /api too.
         openapi_url="/api/openapi.json",
         docs_url="/api/docs",
+        # The docs page signs in to nothing by OAuth. Left out, the framework adds a page
+        # for such a sign-in to come back to, /docs/oauth2-redirect, which nobody listed
+        # and the proxy never sends here.
+        swagger_ui_oauth2_redirect_url=None,
         redoc_url=None,
         lifespan=lifespan,
     )
