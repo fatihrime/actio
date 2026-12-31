@@ -396,6 +396,14 @@ test("a model's words fold inside a word, in an answer and in a thought, while a
     table: answer.locator('[data-streamdown="table"]').locator("xpath=.."),
     code: answer.locator('[data-streamdown="code-block-body"]'),
   };
+  // The library draws the body of a page's first block of code twice: plain at once, and
+  // anew, in the first one's place, once its own part that takes the colours is loaded,
+  // which React holds back until the first is 300 ms old. A read finds its element and
+  // then asks it, and one that found the first body as it was taken off the page was told
+  // 0 and 0, on CI. The colours come to the second body alone: so they are waited for.
+  await expect(
+    scrollers.code.locator('pre span[style*="--shiki-dark"]'),
+  ).not.toHaveCount(0);
   const widths = async () => {
     const read: Record<string, number[]> = {};
     for (const [name, scroller] of Object.entries(scrollers)) {
