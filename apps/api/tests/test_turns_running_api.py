@@ -325,10 +325,13 @@ async def test_only_its_own_reader_reads_along_with_a_turn(
     await stranger.post("/api/session/guest")
     nobody = await start_app(settings)
 
-    theirs = await stranger.get(f"{mine.path}/turns/{turn_id}/stream")
-    elsewhere = await browser.get(f"{other.path}/turns/{turn_id}/stream")
-    unknown = await browser.get(f"{mine.path}/turns/{new_id()}/stream")
-    without_a_session = await nobody.get(f"{mine.path}/turns/{turn_id}/stream")
+    # A time limit: let in by a broken app, any of the four would read along with the
+    # answer, which is held, and the test would hang where it should fail.
+    async with asyncio.timeout(PATIENCE_S):
+        theirs = await stranger.get(f"{mine.path}/turns/{turn_id}/stream")
+        elsewhere = await browser.get(f"{other.path}/turns/{turn_id}/stream")
+        unknown = await browser.get(f"{mine.path}/turns/{new_id()}/stream")
+        without_a_session = await nobody.get(f"{mine.path}/turns/{turn_id}/stream")
     hold.set()
     await ended(asked)
 
