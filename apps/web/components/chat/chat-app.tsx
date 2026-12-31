@@ -18,7 +18,12 @@ import { Notice, NoticeButton } from "@/components/notice";
 import { SessionStatus } from "@/components/session-status";
 import { Sidebar } from "@/components/sidebar/sidebar";
 import { afterPaint } from "@/lib/after-paint";
-import { ApiProblem, getConversation, listModels } from "@/lib/api/client";
+import {
+  ApiProblem,
+  getConversation,
+  listModels,
+  showBranch,
+} from "@/lib/api/client";
 import type { Conversation, Me, Model, ModelList } from "@/lib/api/client";
 import { answering, useChosen } from "@/lib/chat/chosen";
 import { holdDraftsFor, letDraftGo } from "@/lib/chat/drafts";
@@ -84,13 +89,26 @@ function isForSession({ kind }: Place): boolean {
   return kind === "login" || kind === "signup" || kind === "account";
 }
 
+/** What a press on a found row leads to. */
+interface Sought {
+  /** The conversation that was found, by its id. */
+  conversation: string;
+  /** The message of it that was found, by its id. */
+  message: string;
+  /** The press, by an id of its own: each one opens the conversation anew, also the second
+   * on the same row. */
+  press: string;
+}
+
 /** The app's one screen: the list of conversations, and beside it what the address
  * names.
  *
  * - At "/" that is a new conversation, under an id made here. Nothing is stored until
  *   its first question is sent; then the address becomes "/c/<id>".
  * - At "/c/<id>" the conversation is loaded from the API, unless this page started it
- *   and has shown it ever since.
+ *   and has shown it ever since. A press on a row of what a search found loads it anew,
+ *   whatever the page shows by then, and opens it at the message that was found (ADR 0018,
+ *   revision "a press on what was found leads to its message").
  * - At "/login", "/signup" and "/account" it is the form for that (ADR 0019).
  * - At "/inbox" it is the chats on the installation's channels that asked for a person,
  *   and at "/inbox/<id>" one of them (ADR 0088).
@@ -122,6 +140,18 @@ export function ChatApp() {
     if (isForSession(place) && !isForSession(placeIn(lastPath))) {
       setLeftAt(lastPath);
     }
+  }
+  // The message that a found row was pressed for, for as long as its conversation stays on
+  // the page as that press opened it. Let go as soon as the address names another
+  // conversation, or none: come back to by its row of the list, or by Back, that
+  // conversation opens where its reader left it, with no message set apart.
+  const [sought, setSought] = useState<Sought | null>(null);
+  if (sought !== null && sought.conversation !== inAddress) {
+    setSought(null);
+  } else if (sought?.conversation === fresh) {
+    // One that began on this page, which has shown it without reading it, is read from the
+    // server from now on, as any other: the next new conversation gets another id.
+    setFresh(newId());
   }
   const id = inAddress ?? fresh;
 
@@ -210,6 +240,13 @@ export function ChatApp() {
   const onExists = useCallback(() => {
     go(conversationPath(id), { replace: true });
   }, [id]);
+
+  // A press on a found row leads to `message` of `conversation`. The press has changed the
+  // address by now, unless that named the conversation already, and the page draws both
+  // changes at once: so the conversation is read once for a press.
+  const onSought = useCallback((conversation: string, message: string) => {
+    setSought({ conversation, message, press: newId() });
+  }, []);
 
   // Where the keyboard goes after a button of a notice that stands in the place of
   // what the page shows, and goes with it: what stands there is replaced whole, by a
@@ -367,6 +404,7 @@ export function ChatApp() {
                   onChosen={() => {
                     setOver(false);
                   }}
+                  onSought={onSought}
                   onInbox={() => {
                     setOver(false);
                     if (!wide) {
@@ -422,6 +460,7 @@ export function ChatApp() {
               // A conversation this page started, and still shows, is already on it:
               // nothing to load.
               load={inAddress !== null && inAddress !== fresh}
+              sought={sought}
               holder={session.holder}
               usage={usage}
               onExists={onExists}
@@ -498,6 +537,7 @@ function Who({
 function Current({
   id,
   load,
+  sought,
   holder,
   usage,
   onExists,
@@ -508,6 +548,8 @@ function Current({
 }: {
   id: string;
   load: boolean;
+  /** What a press on a found row opened it for, if one did: then it is one to load. */
+  sought: Sought | null;
   /** What the session's data is held under (`Session.holder`). */
   holder: string | null;
   usage: UsageLimits;
@@ -586,22 +628,25 @@ function Current({
     onStartOver,
   };
   // Keyed by the id: a conversation that is opened again is loaded again, and never
-  // shown as it was the last time it was on the page.
+  // shown as it was the last time it was on the page. And by the press on a found row that
+  // opened it, where one did: that press opens it again where it is on the page already.
   return load ? (
     <StoredChat
-      key={id}
+      key={sought?.press ?? id}
       {...chat}
+      found={sought?.message ?? null}
       onStartNew={onStartNew}
       keyboardToMain={keyboardToMain}
     />
   ) : (
-    <Chat key={id} {...chat} stored={null} />
+    <Chat key={id} {...chat} stored={null} found={null} />
   );
 }
 
 /** A conversation the API has: loaded first, then shown. */
 function StoredChat({
   id,
+  found,
   holder,
   model,
   named,
@@ -618,6 +663,9 @@ function StoredChat({
   keyboardToMain,
 }: {
   id: string;
+  /** The message that was found, by its id, if a found row was pressed for one: the same
+   * for as long as this is on the page. */
+  found: string | null;
   holder: string | null;
   model: Model | null;
   named: string | null;
@@ -633,7 +681,7 @@ function StoredChat({
   onStartOver: () => void;
   keyboardToMain: () => void;
 }) {
-  const loaded = useStored(id);
+  const loaded = useStored(id, found);
   // Its answers wait for the code that shows them as markdown, which is on its way by
   // now. Shown as written first, they would be swapped for markdown a moment later, and
   // the page would jump. But not for long: once the page's wait for that code is over,
@@ -691,6 +739,7 @@ function StoredChat({
     <Chat
       id={id}
       stored={loaded.conversation}
+      found={found}
       holder={holder}
       model={model}
       named={named}
@@ -712,9 +761,43 @@ type Stored =
   | { state: "ready"; conversation: Conversation }
   | { state: "failed"; missing: boolean; error: unknown; retry: () => void };
 
-/** The conversation `id` as the API has it now. It is asked for once, when the
- * component that uses this appears, and again for each `retry`. */
-function useStored(id: string): Stored {
+/** The conversation `id` as the API has it now, for its message `found` where one was found.
+ *
+ * It is read first, and the branch that `found` is on is asked for only where the one that
+ * is shown doesn't hold it. Asked for a message that it holds, the server would follow the
+ * newest version at each fork below that message, over one that the reader chose there.
+ * Where the server has no such message any more, the conversation is read once more, and is
+ * what that says: no message is deleted alone, so all of it was, between the two.
+ *
+ * `wanted` says whether anybody still waits for it. Where nobody does, since the reader went
+ * elsewhere, no branch is asked for: the server would keep it as the one shown. */
+async function readFor(
+  id: string,
+  found: string | null,
+  wanted: () => boolean,
+): Promise<Conversation> {
+  const conversation = await getConversation(id);
+  if (
+    found === null ||
+    !wanted() ||
+    conversation.messages.some((message) => message.id === found)
+  ) {
+    return conversation;
+  }
+  try {
+    return await showBranch(id, found);
+  } catch (error) {
+    if (error instanceof ApiProblem && error.status === 404) {
+      return getConversation(id);
+    }
+    throw error;
+  }
+}
+
+/** The conversation `id` as the API has it now, for its message `found` where one was found
+ * (`readFor`). It is asked for once, when the component that uses this appears, and again
+ * for each `retry`. */
+function useStored(id: string, found: string | null): Stored {
   const [result, setResult] = useState<{
     attempt: number;
     conversation?: Conversation;
@@ -724,7 +807,7 @@ function useStored(id: string): Stored {
 
   useEffect(() => {
     let current = true;
-    getConversation(id).then(
+    readFor(id, found, () => current).then(
       (conversation) => {
         if (current) {
           setResult({ attempt, conversation });
@@ -739,7 +822,7 @@ function useStored(id: string): Stored {
     return () => {
       current = false;
     };
-  }, [id, attempt]);
+  }, [id, found, attempt]);
 
   if (result?.attempt !== attempt) {
     return { state: "loading" }; // nothing yet, or what is held is an earlier try's

@@ -210,21 +210,36 @@ export function useAnswersWaitForRenderer(): boolean {
  * the answers' words. */
 export const ModelsOnOffer = createContext<readonly ModelTitle[] | null>(null);
 
+/** What sets the message apart that a search found and a press on its row led to: a line
+ * around it, a little off it, in a colour of its own, of the mark's hue and far enough from
+ * the page's ground to be seen as a line (`app/globals.css`). Styled by the article's own
+ * `aria-current`, which says the same to a screen reader, and never by an element around
+ * it. An outline, and not a ground: it takes no room, and is there where a system's own
+ * colours take the place of the page's, whose ground is one for everything (ADR 0018,
+ * revision "a press on what was found leads to its message"). */
+const SET_APART =
+  "aria-[current=true]:rounded-sm aria-[current=true]:outline-2 aria-[current=true]:outline-offset-6 aria-[current=true]:outline-mark-line";
+
 /** One message of a conversation: a question, or a model's answer.
  *
  * Drawn again only when its message or `writing` changed (`memo`): not at each step of
  * a long conversation coming onto the page, each key pressed in the box, or each piece
  * of an answer arriving below it. So nothing that is made anew at every render may be
- * passed to it. What the control under it that goes between its versions needs of the
- * conversation, `Versions` reads by itself (ADR 0091), and what the button that edits a
- * question needs of it, `EditQuestion` does (ADR 0093). */
+ * passed to it: `found` is the same for as long as the message is there. What the control
+ * under it that goes between its versions needs of the conversation, `Versions` reads by
+ * itself (ADR 0091), and what the button that edits a question needs of it, `EditQuestion`
+ * does (ADR 0093). */
 export const Message = memo(function Message({
   message,
   writing = false,
+  found = false,
 }: {
   message: ChatMessage;
   /** Whether this answer is still arriving. */
   writing?: boolean;
+  /** Whether this is the message that a search found, and that its conversation was opened
+   * at: its article is set apart. */
+  found?: boolean;
 }) {
   if (message.role === "user") {
     // A question is shown as it was typed: someone who types a star means a star. Its
@@ -239,8 +254,9 @@ export const Message = memo(function Message({
       <>
         <article
           aria-label="You"
+          aria-current={found ? "true" : undefined}
           data-message-id={message.id}
-          className="flex justify-end"
+          className={`flex justify-end ${SET_APART}`}
         >
           <div className="max-w-[85%] rounded-2xl bg-muted px-4 py-2.5 wrap-break-word whitespace-pre-wrap forced-colors:border">
             {message.parts.map((part, index) =>
@@ -258,7 +274,7 @@ export const Message = memo(function Message({
       </>
     );
   }
-  return <Answer message={message} writing={writing} />;
+  return <Answer message={message} writing={writing} found={found} />;
 });
 
 /** The documents a question brought, under it, in the order it named them: as the
@@ -345,9 +361,11 @@ function Brought({ documents }: { documents: readonly UploadedDocument[] }) {
 function Answer({
   message,
   writing,
+  found,
 }: {
   message: ChatMessage;
   writing: boolean;
+  found: boolean;
 }) {
   const turn = turnOf(message);
   // What a press on a passage's number leads through: the handle of the line under the
@@ -424,8 +442,9 @@ function Answer({
       {!nothing && (
         <article
           aria-label="Actio"
+          aria-current={found ? "true" : undefined}
           data-message-id={message.id}
-          className="space-y-3"
+          className={`space-y-3 ${SET_APART}`}
           onClick={(event) => {
             toItsPassage(event, lead.current);
           }}

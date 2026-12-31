@@ -133,6 +133,11 @@ const DRAWN_EACH_STEP = 20;
 // from it on, below it.
 const DRAWN_BEFORE_PLACE = 2;
 
+/** How far below the window's top edge the top of a message that was found stands as its
+ * conversation opens at it, in pixels: room for the line that sets it apart, which is
+ * drawn around it (`Message`), to be seen whole. */
+const FOUND_BELOW_EDGE_PX = 16;
+
 /** The messages of a stored conversation of `count` that are drawn at once, from
  * `first` up to `last`: its newest `DRAWN_FIRST`, or, when it opens at the place of its
  * message `at`, `DRAWN_FIRST` around that message, `DRAWN_BEFORE_PLACE` of them before
@@ -499,10 +504,16 @@ async function readConversation(
  * (`lib/chat/drafts.ts`, ADR 0095, ADR 0096). Also once the page was loaded again, but for
  * the files, which are then rows that say that they are no longer attached. And with it a
  * wait that is counted down above the box, for what is left of it by then.
+ *
+ * Opened by a press on a row of what a search found, it opens at the message that was
+ * found, in the place of where its reader left it, and that message is set apart for as
+ * long as the conversation stays on the page (`found`, ADR 0018, revision "a press on what
+ * was found leads to its message").
  */
 export function Chat({
   id,
   stored,
+  found,
   holder,
   model,
   named,
@@ -521,6 +532,9 @@ export function Chat({
   id: string;
   /** What the server has of it, or nothing for a new one. Read once. */
   stored: Conversation | null;
+  /** The message that a search found, by its id, if the conversation was opened for one:
+   * it opens at that message, where it came with it. Read once. */
+  found: string | null;
   /** What the session's data is held under (`Session.holder`). */
   holder: string | null;
   /** The model that answers, once known: the one chosen to carry on with at a usage
@@ -568,8 +582,17 @@ export function Chat({
   // session, and its message is among those it came with: it opens there, and the
   // messages around that place are the ones drawn at once. Otherwise it opens at its
   // end, with its newest. With the steps it comes in, and which of them is drawn at once.
+  //
+  // Opened for a message that was found, it opens at that one instead, its top a little
+  // below the window's top edge: where the conversation came with it, and otherwise as ever.
   const [opening] = useState(() => {
-    const left = stored === null ? null : placeLeft(holder, id);
+    const itsFound = initial.find((message) => message.id === found) ?? null;
+    const left =
+      itsFound !== null
+        ? { message: itsFound.id, path: [], offset: -FOUND_BELOW_EDGE_PX }
+        : stored === null
+          ? null
+          : placeLeft(holder, id);
     const at =
       left === null
         ? -1
@@ -578,6 +601,7 @@ export function Chat({
     const steps = stepsOf(initial.length, first, last);
     return {
       place: at === -1 ? null : left,
+      found: itsFound?.id ?? null,
       steps,
       step: steps.indexOf(first),
     };
@@ -844,6 +868,15 @@ export function Chat({
     },
     [holder, id],
   );
+  // A message that was found is the reader's place from the moment the conversation is on
+  // the page with it, so that a page loaded again opens there. Kept here, and not by the
+  // press: the conversation it opened may have been on the page until then, and says where
+  // its reader was as it leaves.
+  useLayoutEffect(() => {
+    if (opening.found !== null) {
+      remember(opening.place);
+    }
+  }, [opening, remember]);
   const {
     scroller,
     content,
@@ -2306,6 +2339,7 @@ export function Chat({
                           writing={
                             answering && start + index === messages.length - 1
                           }
+                          found={message.id === opening.found}
                         />
                       ))}
                       {/* The step's last element from its first render, never displayed,
@@ -2335,6 +2369,7 @@ export function Chat({
                         writing={
                           answering && stepped + index === messages.length - 1
                         }
+                        found={message.id === opening.found}
                       />
                     ))}
               </Edits>

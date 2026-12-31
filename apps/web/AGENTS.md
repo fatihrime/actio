@@ -7,7 +7,7 @@ Every rule of the web app is below, in the order they were written in, which "ab
 The files, and what the rules in each are about:
 
 - `conversation.md`: a conversation on the page: its messages newest first, the place its reader left it at, what may be added after an element that holds much, its address, the box a question is written in, the way between the versions of a question and of an answer, another answer asked for under the conversation's last one, with the way back to the answers of a question left at its end, a question edited in the box, with what a question sent at such an end follows, and what the box held when its conversation left the page, which is in it again when that is next there.
-- `list.md`: the list of conversations beside the chat: the box over it, which searches them, and what was found, in the list's place.
+- `list.md`: the list of conversations beside the chat: the box over it, which searches them, what was found, in the list's place, and the message that a press on it leads to.
 - `interface.md`: the interface: where the keyboard is and where it is put after an action, the page's frame and what arrives with the session, links and buttons with a name, the colours' names and what stands apart where colours are forced, and light or dark.
 - `answers.md`: what the page says of an answer: a question refused for now, or for too many messages, when a refusal is said, what an answer took, how full the model's window is, an answer that waits for its model or at its model's gate, how a turn ended, a conversation deleted in another window, the passages of documents its model was shown, each of which opens to its text, and to which a passage's number in the answer leads, and what its tools did, and a call's under way.
 - `picker.md`: the model that answers: the picker, the model asked to be loaded ahead, and the switch for the chat's tools, which comes and goes with it.
@@ -78,6 +78,7 @@ The files, and what the rules in each are about:
   - a question on the page is edited in the box, by "Edit" under it, and sent it takes that question's place (ADR 0093). **More in `conversation.md`**;
   - what a conversation's box holds when the conversation leaves the page is in the box again when the conversation is next there (ADR 0095): **More in `conversation.md`**;
   - the conversations are searched from a box over their list, and what was found stands in the list's place (ADR 0018, revision "a box over the list searches the conversations"). **More in `list.md`**;
+  - a press on a found row leads to the message that was found: its conversation is opened anew at that message, on the message's branch, and the message is set apart (ADR 0018, revision "a press on what was found leads to its message"). **More in `list.md`**;
   - component tests drive the page as a person would, against `tests/fake-api.ts`. **More in `tests.md`**;
   - a component test that shows a time of day, or waits for a moment, sets the clock with `clockAt()` from `tests/clock.ts`. **More in `tests.md`**;
   - end-to-end tests live in `apps/web/e2e` and drive the real stack ([ADR 0017](../../docs/adr/0017-end-to-end-tests-on-the-real-stack.md)):

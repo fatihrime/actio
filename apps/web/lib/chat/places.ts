@@ -40,7 +40,7 @@ export interface Spot {
    * the article did. */
   path: number[];
   /** How far the top edge of the element that scrolls was below that block's top
-   * edge, in pixels. */
+   * edge, in pixels: less than nothing where it was above it, between two messages. */
   offset: number;
 }
 

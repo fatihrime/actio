@@ -163,6 +163,7 @@ export function Found({
   search,
   current,
   onChosen,
+  onSought,
   boxRef,
 }: {
   search: Search;
@@ -170,6 +171,9 @@ export function Found({
   current: string | null;
   /** Called when a row has opened its conversation. */
   onChosen: () => void;
+  /** Called with a row's conversation and the message found in it, where one was, when the
+   * row was pressed: the conversation is to open at that message. */
+  onSought: (conversation: string, message: string) => void;
   /** The search's box, which the keyboard goes on after "Try again". */
   boxRef: RefObject<HTMLInputElement | null>;
 }) {
@@ -201,6 +205,7 @@ export function Found({
                 conversation={item}
                 current={item.id === current}
                 onOpen={onChosen}
+                onSought={onSought}
               />
             ))}
           </ul>
@@ -236,19 +241,24 @@ function standing(found: FoundRows | null): string {
   return `${String(count)} ${conversations} found${found.more ? " so far" : ""}.`;
 }
 
-/** A conversation that was found: a link that opens it, as a row of the list does, and
- * nothing else. Its title, and the message found, where one was, each with what was
- * searched for marked as the server marked it. */
+/** A conversation that was found: a link that opens it, and nothing else. At the message
+ * that was found, where one was, also where the conversation is on the page already; and by
+ * its title alone as a row of the list does. The link's address names the conversation
+ * alone, so that is what the browser opens in a new tab. Its title, and the message found,
+ * each with what was searched for marked as the server marked it. */
 function FoundRow({
   conversation,
   current,
   onOpen,
+  onSought,
 }: {
   conversation: FoundConversation;
   /** Whether this is the conversation on the page. */
   current: boolean;
   /** Called when the link has opened it. */
   onOpen: () => void;
+  /** Called too, where a message was found, with the conversation and that message. */
+  onSought: (conversation: string, message: string) => void;
 }) {
   const { title_found: title, message } = conversation;
   const label = labelOf(conversation);
@@ -256,7 +266,12 @@ function FoundRow({
     <li>
       <InAppLink
         href={conversationPath(conversation.id)}
-        onFollow={onOpen}
+        onFollow={() => {
+          if (message !== null) {
+            onSought(conversation.id, message.id);
+          }
+          onOpen();
+        }}
         aria-current={current ? "page" : undefined}
         title={label}
         // Its ground, its line and its outline as a row of the list has them (row.tsx).

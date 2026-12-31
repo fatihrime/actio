@@ -56,13 +56,15 @@ const THREE = [
 ];
 
 /** What the server finds here: by the title and by a question, by an answer alone, and by
- * the title alone. */
+ * the title alone. The answer is the recorded conversation's: a press on its row opens that
+ * conversation at it, which is components/chat/found.test.tsx's. */
 const tyres = foundConversation(TYRES, "Flat tyres", {
   title_found: pieces("Flat *tyre*s"),
   message: foundMessage("How do I fix a flat *tyre*, and which *tyre* fits?"),
 });
 const sky = foundConversation(SKY, "Why is the sky blue?", {
   message: foundMessage("…*Blue* light scatters, and *blue* is what you see…", {
+    id: RECORDED.answer,
     role: "assistant",
   }),
 });

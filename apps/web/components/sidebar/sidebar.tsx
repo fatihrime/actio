@@ -36,6 +36,7 @@ export function Sidebar({
   takesFocus = false,
   guest,
   onChosen,
+  onSought,
   onInbox,
   onDeleted,
 }: {
@@ -53,6 +54,9 @@ export function Sidebar({
   guest: boolean;
   /** Called when a link in the list has taken the page somewhere else. */
   onChosen: () => void;
+  /** Called when a found row has taken the page to its conversation, with the message of it
+   * that was found, where one was: the conversation is to open at that. */
+  onSought: (conversation: string, message: string) => void;
   /** Called when the link to the inbox has taken the page there. */
   onInbox: () => void;
   /** Called after a conversation was deleted, with its id. */
@@ -183,6 +187,7 @@ export function Sidebar({
               search={search}
               current={current}
               onChosen={onChosen}
+              onSought={onSought}
               boxRef={searchBox}
             />
           ) : (

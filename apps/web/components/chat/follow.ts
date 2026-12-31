@@ -247,8 +247,9 @@ export function useFollow({
   showBelow,
   showAbove,
 }: {
-  /** Where the reader left the conversation, when they left it away from its end: it
-   * opens there, and not at its end. Read when the hook starts. */
+  /** Where the reader left the conversation, when they left it away from its end, or the
+   * message that was found, when it was opened for one: it opens there, and not at its end.
+   * Read when the hook starts. */
   at?: Spot | null;
   /** Whether messages of the conversation are still held back below what is shown. */
   heldBelow?: boolean;

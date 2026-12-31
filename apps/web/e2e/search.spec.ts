@@ -1,9 +1,13 @@
 // The search of one's conversations, through the whole stack: what is typed into the box
 // over the list, what Postgres finds by it in messages that were really asked and answered,
-// and what the page marks of it. The box itself, what stays while an answer is on its way
-// and what ends a search are the component tests' (components/sidebar/search.test.tsx);
-// how words are matched, and what an excerpt is, the API's own.
-import type { Locator } from "@playwright/test";
+// what the page marks of it, and where a press on what was found leads: in a page that is
+// laid out, to the message that was found, near the top of the window, and to the version of
+// a question that it answers, which the server keeps as the one shown. The box itself, what
+// stays while an answer is on its way and what ends a search are the component tests'
+// (components/sidebar/search.test.tsx), and so is every other case of a press
+// (components/chat/found.test.tsx); how words are matched, and what an excerpt is, the
+// API's own.
+import type { Locator, Page } from "@playwright/test";
 
 import { expect, test } from "./chat";
 import type { Chat } from "./chat";
@@ -108,4 +112,124 @@ test("a Turkish word is found however its i is written, and marked in its own le
     "Answer: Echo: Isı pompası nasıl çalışır?",
   ]);
   await expect(found(chat).locator("mark")).toHaveText(["Isı", "Isı"]);
+});
+
+/** A question that begins with `first` and goes on for thirty paragraphs: neither it nor its
+ * echo fits in the window. */
+function long(first: string): string {
+  return [
+    first,
+    ...Array.from(
+      { length: 30 },
+      (_, index) => `Line ${String(index + 1)} of it.`,
+    ),
+  ].join("\n\n");
+}
+
+/** What is set apart in the conversation. */
+function setApart(page: Page): Locator {
+  return page.getByRole("log").locator("[aria-current]");
+}
+
+/** How far the top edge of `message` is below the top edge of the element that scrolls the
+ * conversation, in pixels: less than nothing for one that begins above it. */
+async function belowTheEdge(message: Locator): Promise<number> {
+  return message.evaluate((element) => {
+    const scrolling = element.closest('[role="log"]')?.parentElement;
+    if (scrolling === null || scrolling === undefined) {
+      throw new Error("The message is in no conversation that scrolls.");
+    }
+    return (
+      element.getBoundingClientRect().top -
+      scrolling.getBoundingClientRect().top
+    );
+  });
+}
+
+test("a press on what was found leads to the message, from its own conversation and from another", async ({
+  chat,
+  page,
+}) => {
+  const toTheEnd = page.getByRole("button", {
+    name: "Go to the newest message",
+  });
+  await chat.open();
+  await chat.ask(long("What torque does the stem bolt take?"));
+  await expect(chat.answers).toHaveCount(1);
+  await chat.answered();
+  for (const [at, first] of [
+    "Which chain fits?",
+    "Which tyre fits?",
+    "Which saddle fits?",
+  ].entries()) {
+    await chat.ask(long(first));
+    await expect(chat.answers).toHaveCount(at + 2);
+    await chat.answered();
+  }
+  await box(chat).fill("torq");
+  await expect(lines(found(chat)).last().locator("mark")).toHaveText("torq");
+  // Its reader is at its end, several windows below its first answer.
+  await expect(toTheEnd).toBeHidden();
+  expect(await belowTheEdge(chat.answers.first())).toBeLessThan(-1000);
+
+  /** The first answer is set apart, its top in view near the window's, and the end isn't. */
+  async function isAtTheAnswer(): Promise<void> {
+    const answer = chat.answers.first();
+    await expect(answer).toHaveAttribute("aria-current", "true");
+    await expect(answer).toContainText(
+      "Echo: What torque does the stem bolt take?",
+    );
+    await expect(setApart(page)).toHaveCount(1);
+    await expect(toTheEnd).toBeVisible();
+    const below = await belowTheEdge(answer);
+    expect(below).toBeGreaterThanOrEqual(0);
+    expect(below).toBeLessThanOrEqual(40);
+  }
+
+  await found(chat).click();
+  await isAtTheAnswer();
+
+  // From another conversation, to one that its reader left at its end.
+  await toTheEnd.click();
+  await expect(toTheEnd).toBeHidden();
+  await chat.converse("Bread without yeast?");
+  await expect(setApart(page)).toHaveCount(0);
+  await found(chat).click();
+  await isAtTheAnswer();
+});
+
+test("a press on what was found on another version of a question shows that version, and the server keeps it", async ({
+  chat,
+  page,
+}) => {
+  const versions = page.getByRole("group", {
+    name: "Versions of this question",
+  });
+  const first = "Where is the pedal wrench?";
+  const second = "Where is the chain tool?";
+  await chat.open();
+  await chat.converse(first);
+  await page.getByRole("button", { name: "Edit this question" }).click();
+  await chat.ask(second);
+  await expect(chat.answers).toHaveText(`Echo: ${second}`);
+  await chat.answered();
+  await expect(versions).toContainText("2 of 2");
+
+  await box(chat).fill("pedal");
+  await expect(lines(found(chat)).last()).toHaveText(`Answer: Echo: ${first}`);
+  await found(chat).click();
+
+  await expect(chat.questions).toHaveText([first]);
+  await expect(chat.answers).toHaveText([`Echo: ${first}`]);
+  await expect(versions).toContainText("1 of 2");
+  await expect(setApart(page)).toHaveText([`Echo: ${first}`]);
+  await expect(chat.answers).toHaveAttribute("aria-current", "true");
+
+  await page.reload();
+
+  await expect(chat.questions).toHaveText([first]);
+  await expect(chat.answers).toHaveText([`Echo: ${first}`]);
+  await expect(versions).toContainText("1 of 2");
+  // What set the answer apart was the page's alone.
+  await expect(setApart(page)).toHaveCount(0);
 });
