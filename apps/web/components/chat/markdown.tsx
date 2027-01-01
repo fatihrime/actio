@@ -65,8 +65,10 @@ const HARDENING: Plugins[number] = [
     allowedImagePrefixes: [],
     allowDataImages: false,
     blockedLinkClass: "text-muted-foreground",
+    // Where a system's own colours take the place of the page's, its ground is gone, and
+    // it has a line (app/globals.css, which gives code within a line the same).
     blockedImageClass:
-      "inline-block rounded bg-muted px-2 py-0.5 text-sm text-muted-foreground",
+      "inline-block rounded bg-muted px-2 py-0.5 text-sm text-muted-foreground forced-colors:border",
   },
 ];
 // And between the two the box of a task list is given its name (`taskBoxes`), and a block

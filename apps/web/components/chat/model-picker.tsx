@@ -251,7 +251,9 @@ export function ModelPicker({
  * be reached. 1 credit a token". It can be chosen all the same: chosen, a model that
  * can't answer has the page say what to do about it. The one that answers has a tick,
  * in the colour of the words, which shows where a system's own few colours take the
- * place of the page's too. */
+ * place of the page's too. There the row under the pointer, and the one that a press put
+ * the keyboard on, have an outline in the place of their ground, by the names of the two
+ * classes that give them it (app/globals.css). */
 function Choice({
   model,
   why,

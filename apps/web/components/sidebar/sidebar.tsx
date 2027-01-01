@@ -350,9 +350,8 @@ function PlaceLink({
         href={href}
         onFollow={onFollow}
         aria-current={here ? "page" : undefined}
-        // Its ground and its line, as the current conversation's row has them
-        // (row.tsx).
-        className="block rounded-lg px-3 py-2 text-sm hover:bg-muted focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring aria-[current=page]:bg-muted aria-[current=page]:font-medium forced-colors:aria-[current=page]:border"
+        // Its ground and its line, as a row of the list has them (row.tsx).
+        className="block rounded-lg px-3 py-2 text-sm hover:bg-muted focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring aria-[current=page]:bg-muted aria-[current=page]:font-medium forced-colors:border forced-colors:border-background forced-colors:aria-[current=page]:border-current"
       >
         {children}
       </InAppLink>

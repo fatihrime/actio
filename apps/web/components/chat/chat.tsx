@@ -2650,7 +2650,9 @@ export function Chat({
             <p>
               {unready.advice}{" "}
               {unready.command !== null && (
-                <code className="rounded bg-current/10 px-1.5 py-0.5">
+                // With a line where a system's own colours take its ground
+                // (app/globals.css).
+                <code className="rounded bg-current/10 px-1.5 py-0.5 forced-colors:border">
                   {unready.command}
                 </code>
               )}

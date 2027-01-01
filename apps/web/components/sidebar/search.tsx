@@ -337,7 +337,7 @@ function FoundRow({
         aria-current={current ? "page" : undefined}
         title={label}
         // Its ground, its line and its outline as a row of the list has them (row.tsx).
-        className="block rounded-lg px-3 py-2 text-sm hover:bg-muted focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring aria-[current=page]:bg-muted aria-[current=page]:font-medium forced-colors:aria-[current=page]:border"
+        className="block rounded-lg px-3 py-2 text-sm hover:bg-muted focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring aria-[current=page]:bg-muted aria-[current=page]:font-medium forced-colors:border forced-colors:border-background forced-colors:aria-[current=page]:border-current"
       >
         <p className="truncate">
           {title.length > 0 ? <Pieces pieces={title} /> : label}

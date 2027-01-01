@@ -78,17 +78,69 @@
    searched for in a text that was found, and for what is a ground and nothing else, a
    meter's bar or a dot, the colour of the words by its role
    (`forced-colors:bg-foreground`: the system leaves a colour of its own as it is, and
-   gives any other ground the page's). e2e/forced-colours.spec.ts and
-   e2e/scheme.spec.ts hold them. */
+   gives any other ground the page's). A line takes room: where one thing of several is
+   told apart by it and then another, as the current row of a list, each of them has it,
+   the others in the colour of the page's ground (`forced-colors:border-background`),
+   which is the system's own and is left as it is, so that none moves. A line of no
+   colour wouldn't do: the system colours that. And what the pointer is over has an
+   outline, by one rule, below. e2e/forced-colours.spec.ts and e2e/scheme.spec.ts hold
+   them. */
 
 /* The dialog that holds a link until the reader has seen its address is Streamdown's
    own (ADR 0016), and its classes aren't the app's to write. Its button that opens
    the link is a filled ground without a border, as two of the app's own buttons
-   are: its line is drawn from here. */
+   are: its line is drawn from here. So is that of code within a line, which is
+   Streamdown's too, and is told from the words around it by its ground. */
 @media (forced-colors: active) {
   [data-streamdown="link-safety-modal"] button.bg-primary {
     border-style: solid;
     border-width: 1px;
+  }
+  [data-streamdown="inline-code"] {
+    border: 1px solid;
+  }
+}
+
+/* What the pointer is over has an outline there, where the page's own colours show it by
+   a ground or by the colour of its words, and so has what a press put the keyboard on and
+   a ground alone shows: the row of the menu of models, for which a browser says nothing
+   of the keyboard until a key is used.
+   - By the text of the class, and not by a class on each component: what shows the
+     pointer with the page's own colours is just what has such a class, Streamdown's
+     controls too, whose classes aren't the app's to write, and a control that is written
+     later needs nothing remembered. The three texts below name no class whole, so
+     Tailwind writes no rule for them.
+   - Not where the keyboard is shown (`:focus-visible`): there the outline is what it is
+     with the pointer away, the page's own or, on Streamdown's buttons, which name none,
+     the browser's. A rule of the page's outweighs the browser's in whatever layer it
+     stands, and its place inside the edge would be taken by an outline of the page's
+     that names none.
+   - In the base layer, which every utility outweighs: an outline that a class draws
+     around an element that hasn't the keyboard itself is the one that is drawn, as
+     around the theme's choice, whose label shows the keyboard that is on the button in
+     it. Outside a layer this would outweigh that one.
+   - In `Highlight`, the system's own colour for what is picked out, which the system
+     leaves as it is, and which Chromium gives a button's line under the pointer by
+     itself. Named here, where no colour of the page's is seen.
+   - Inside the edge: outside it, a row of the list would have it cut off.
+   - Not for what is turned off, and only where the pointer can hover, as Tailwind has
+     it. */
+@layer base {
+  @media (forced-colors: active) and (hover: hover) {
+    :is([class*="hover:bg-"], [class*="hover:text-"]):hover:not(
+        :disabled,
+        [aria-disabled="true"],
+        :focus-visible
+      ) {
+      outline: 1px solid Highlight;
+      outline-offset: -1px;
+    }
+  }
+  @media (forced-colors: active) {
+    [class*="focus:bg-"]:focus:not(:focus-visible) {
+      outline: 1px solid Highlight;
+      outline-offset: -1px;
+    }
   }
 }
 

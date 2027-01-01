@@ -139,10 +139,13 @@ export function Row({
         // and the row is never asked whether the keyboard is in it
         // (`group-focus-within:`): asked so, Safari's engine went through the whole
         // page at every move of the keyboard, anywhere on it (ADR 0015, revision "the
-        // keyboard's place is never asked of an element around it"). And a line around
-        // the conversation on the page where a system's own colours take the place of
-        // the page's: its ground is gone there (app/globals.css).
-        className="peer block truncate rounded-lg px-3 py-2 text-sm group-hover:bg-muted group-hover:pr-16 focus:pr-16 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring has-[~div:focus-within]:pr-16 aria-[current=page]:bg-muted aria-[current=page]:pr-16 aria-[current=page]:font-medium forced-colors:aria-[current=page]:border no-hover:pr-16"
+        // keyboard's place is never asked of an element around it"). And where a system's
+        // own colours take the place of the page's, which has no grounds there, a line
+        // around every row (app/globals.css): in the colour of its words around the
+        // conversation on the page, and around the others in the ground's own, where
+        // nobody sees it. So every row is as high as that one, and none moves when
+        // another becomes it.
+        className="peer block truncate rounded-lg px-3 py-2 text-sm group-hover:bg-muted group-hover:pr-16 focus:pr-16 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring has-[~div:focus-within]:pr-16 aria-[current=page]:bg-muted aria-[current=page]:pr-16 aria-[current=page]:font-medium forced-colors:border forced-colors:border-background forced-colors:aria-[current=page]:border-current no-hover:pr-16"
       >
         {label}
       </InAppLink>
