@@ -2,7 +2,7 @@
 
 Actio's own code is [MIT-licensed](LICENSE). Its dependencies are declared in the `pyproject.toml` files and `uv.lock` (Python), and in the `package.json` files and `pnpm-lock.yaml` (JavaScript). They are installed from the package registries: none of their code is copied into this repository.
 
-This file records what Actio's three container images ship: the API's, the web app's, and the proxy's; and the program that runs beside them under the AGPL, SearXNG, whose image Actio pulls and never builds (below). The API image was checked on 2026-11-11, on 2026-11-14 for the one package it gained since (`tzdata`), and on 2026-11-18 for the seven that came with the job queue, and on 2026-12-06 for the one that came with the counts at `/metrics` (`prometheus-client`), and on 2026-12-10 for the one that came with the reading of documents (`pypdfium2`), and on 2026-12-18 for the two that came with the drawing of an answer's Markdown in a Telegram chat (`markdown-it-py`, `mdurl`); the web image on 2026-11-14, and on 2026-11-21 for the one package it lost (`@streamdown/code`, whose work a plugin written here does, with Shiki, which the image had already); the proxy image on 2026-11-18. Each check read the installed packages' own metadata, inside the built image.
+This file records what Actio's three container images ship: the API's, the web app's, and the proxy's; the program that runs beside them under the AGPL, SearXNG, whose image Actio pulls and never builds (below); and, at its end, the tools under the MPL-2.0 that the build, the checks and the tests run, and that no image ships. The API image was checked on 2026-11-11, on 2026-11-14 for the one package it gained since (`tzdata`), and on 2026-11-18 for the seven that came with the job queue, and on 2026-12-06 for the one that came with the counts at `/metrics` (`prometheus-client`), and on 2026-12-10 for the one that came with the reading of documents (`pypdfium2`), and on 2026-12-18 for the two that came with the drawing of an answer's Markdown in a Telegram chat (`markdown-it-py`, `mdurl`); the web image on 2026-11-14, and on 2026-11-21 for the one package it lost (`@streamdown/code`, whose work a plugin written here does, with Shiki, which the image had already); the proxy image on 2026-11-18. Each check read the installed packages' own metadata, inside the built image.
 
 ## Components under the LGPL
 
@@ -73,10 +73,25 @@ The chat's web search is SearXNG, a metasearch engine, which runs beside Actio a
 
 ## Not covered here
 
-- **Development tools,** such as the test and lint tools, which no image ships. Among them is Playwright (Apache-2.0), which downloads a Chromium browser to the machine that runs the end-to-end tests.
+- **Development tools,** such as the test and lint tools, which no image ships. Those of them under the MPL-2.0 are listed all the same ([below](#tools-that-no-image-ships)). Among the others is Playwright (Apache-2.0), which downloads a Chromium browser to the machine that runs the end-to-end tests.
 - **The fake model's image,** which only the end-to-end tests build and run (`packages/fakellm/Dockerfile`). Its packages are a subset of the API image's.
 - **The base images' own operating systems:** Debian's packages in the API and web images, which start from the official Python and Node.js images, and Alpine's in the proxy image, which starts from the official Caddy image. They come with those images unmodified, under their distributions' licenses, some of them the GPL (such as BusyBox, in Alpine). Each base image is pinned by digest in its Dockerfile.
 - **The language runtimes that come with those base images:** CPython and pip in the API image, Node.js and npm in the web image.
 - **The Go modules compiled into Caddy's program,** in the proxy image. Its entry above names Caddy alone.
 - **What SearXNG's image holds besides SearXNG:** its Python packages and its operating system's, which come with its project's image unmodified, under their own licenses.
 - **Models.** Model weights are not part of this repository or of its images. You download them yourself, with Ollama, under each model's own license.
+
+## Tools that no image ships
+
+The build, the checks and the tests run a few tools under the MPL-2.0, each as its project publishes it ([ADR 0103](docs/adr/0103-an-accessibility-checker-walks-the-pages-places-in-the-end-to-end-tests.md)). None of their code is among what Actio puts into an image, or in what a page is sent: the API image's own packages hold none of them, and the web image none. The one copy of any of them in an image is the base Python image's own: its pip carries `certifi` with it, as that image ships it (above, "Not covered here"). Checked on 2027-01-01, from the installed packages' own metadata, and by looking for them in the API's image and the web app's.
+
+| Tool | Version | What it does here | What brings it |
+|---|---|---|---|
+| `hypothesis` | 6.170.15 | Writes the examples of the Python property tests | The workspace's development tools |
+| `pathspec` | 1.1.1 | Matches files against patterns | `mypy` and Zensical, the documentation site's builder |
+| `certifi` | 2026.10.23 | The list of certificate authorities a client trusts | `httpx`, the client of the older test fixtures |
+| `axe-core` | 4.14.1 | The accessibility checker that the end-to-end tests run on the page | The web app's development tools, and `eslint-plugin-jsx-a11y`, which `eslint-config-next` brings |
+| `@axe-core/playwright` | 4.14.1 | Runs `axe-core` in a page that Playwright drives | The web app's development tools |
+| `lightningcss` | 1.33.0 | Writes the page's stylesheet as the build needs it | Tailwind's and Vite's builds |
+
+The license's text is at <https://www.mozilla.org/MPL/2.0/>. Each package also carries its own copy.
