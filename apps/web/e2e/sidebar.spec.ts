@@ -290,6 +290,26 @@ test.describe("in a narrow window", () => {
     await expect(chat.list).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(chat.list).toBeHidden();
+
+    // A title being typed keeps the key to itself. In a real browser, where React hears
+    // every key on the document: one that is stopped there comes no further, and the page
+    // hears those that put the list away on the window.
+    await chat.listButton.click();
+    await chat.list
+      .getByRole("button", { name: "Rename “The first one.”" })
+      .click();
+    const title = page.getByRole("textbox", { name: "Title" });
+    await expect(title).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(title).toBeHidden();
+    await expect(chat.list).toBeVisible();
+
+    // And with the keyboard on nothing, as a press on the list's heading leaves it, the
+    // list goes all the same.
+    await chat.list.getByRole("heading", { name: "Conversations" }).click();
+    await page.keyboard.press("Escape");
+    await expect(chat.list).toBeHidden();
+    await expect(chat.listButton).toBeFocused();
   });
 });
 
