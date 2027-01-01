@@ -7,6 +7,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import type { UserEvent } from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 
 import { TITLE_LOOK_MS } from "@/lib/chat/list";
@@ -25,7 +26,7 @@ import {
   summary,
   turn,
 } from "@/tests/fake-api";
-import type { Call } from "@/tests/fake-api";
+import type { Answer, Call } from "@/tests/fake-api";
 import { ask, narrowWindow, open } from "@/tests/open";
 import { recorded, RECORDED } from "@/tests/recorded";
 
@@ -137,9 +138,10 @@ describe("the list of conversations", () => {
     ).toBeInTheDocument();
     expect(window.location.pathname).toBe(`/c/${SKY}`);
     expect(conversationOf(api.to(CONVERSATION)[0])).toBe(SKY);
-    expect(
-      screen.getByRole("link", { name: "Why is the sky blue?" }),
-    ).toHaveAttribute("aria-current", "page");
+    const link = screen.getByRole("link", { name: "Why is the sky blue?" });
+    expect(link).toHaveAttribute("aria-current", "page");
+    // Beside the chat the link stays, and keeps the keyboard.
+    expect(link).toHaveFocus();
   });
 
   it("leaves a click with a modifier key to the browser, which opens a new tab", async () => {
@@ -418,6 +420,113 @@ describe("a long list", () => {
       "Why is the sky blue?",
       "Bread without yeast",
     ]);
+  });
+
+  // Turned off while it reads, or gone with the last page, the button would leave the
+  // keyboard on nothing (ADR 0015, revision "the keyboard goes on where what it was on is
+  // turned off or leaves the page").
+  describe("with the keyboard on the button for older ones", () => {
+    const CHAINS = "01900000-0000-7000-8000-0000000000c4";
+    const older = () =>
+      screen.getByRole("button", { name: "Show older conversations" });
+    const row = (name: string) => screen.findByRole("link", { name });
+
+    /** The list, with the keyboard on that button, whose next page `next` answers. */
+    async function atTheButton(next: Answer) {
+      const api = fakeApi().on(LIST, (call) =>
+        call.query.cursor === undefined ? firstPage() : next(call),
+      );
+      const user = open();
+      await row("Flat tyres");
+      act(() => {
+        older().focus();
+      });
+      const pagesAsked = () =>
+        api.to(LIST).filter((call) => call.query.cursor !== undefined).length;
+      return { user, pagesAsked };
+    }
+
+    it("keeps it there while they are read, asks for them once, and goes on with the first of them", async () => {
+      const reading = later(() =>
+        json(200, listed([bread, summary(CHAINS, "Chains")])),
+      );
+      const { user, pagesAsked } = await atTheButton(reading.answer);
+
+      await user.keyboard("{Enter}");
+
+      const busy = await screen.findByRole("button", { name: "Loading…" });
+      expect(busy).toHaveAttribute("aria-disabled", "true");
+      expect(busy).toBeEnabled();
+      expect(busy).toHaveFocus();
+      await user.keyboard("{Enter}");
+      await user.click(busy);
+      await idle(50);
+      expect(pagesAsked()).toBe(1);
+
+      reading.release();
+
+      expect(await row("Bread without yeast")).toHaveFocus();
+      expect(titles()).toHaveLength(4);
+      expect(
+        screen.queryByRole("button", { name: "Show older conversations" }),
+      ).not.toBeInTheDocument();
+    });
+
+    it("keeps it there while there are still older ones", async () => {
+      const { user } = await atTheButton((call) =>
+        call.query.cursor === "after-sky"
+          ? json(200, listed([bread], "after-bread"))
+          : json(200, listed([summary(CHAINS, "Chains")])),
+      );
+
+      await user.keyboard("{Enter}");
+
+      await row("Bread without yeast");
+      expect(older()).toHaveFocus();
+      expect(older()).not.toHaveAttribute("aria-disabled");
+
+      await user.keyboard("{Enter}");
+
+      expect(await row("Chains")).toHaveFocus();
+    });
+
+    it("goes on with the last row where none came: the older ones are gone", async () => {
+      const { user } = await atTheButton(() => json(200, listed([])));
+
+      await user.keyboard("{Enter}");
+
+      await waitFor(() => {
+        expect(screen.queryByText(/older conversations|Loading/)).toBeNull();
+      });
+      expect(await row("Why is the sky blue?")).toHaveFocus();
+    });
+
+    it.each([
+      {
+        on: "the question's box",
+        element: () => screen.getByLabelText("Message"),
+      },
+      // As Safari's engine leaves it at the pointer's press on a button.
+      { on: "nothing", element: () => document.body },
+    ])(
+      "leaves it on $on, where its reader put it meanwhile",
+      async ({ element }) => {
+        const reading = later(secondPage);
+        const { user } = await atTheButton(reading.answer);
+        await user.keyboard("{Enter}");
+        const busy = await screen.findByRole("button", { name: "Loading…" });
+        act(() => {
+          busy.blur();
+          element().focus();
+        });
+
+        reading.release();
+
+        await row("Bread without yeast");
+        await idle(50);
+        expect(element()).toHaveFocus();
+      },
+    );
   });
 });
 
@@ -974,6 +1083,226 @@ describe("deleting a conversation", () => {
     ).toHaveFocus();
   });
 
+  // Its two buttons turned off while the server is asked would leave the keyboard on
+  // nothing, and a row that is gone has it put on the next: only from there (ADR 0015,
+  // revision "the keyboard goes on where what it was on is turned off or leaves the page").
+  describe("that takes the server a while", () => {
+    /** The page, where "Delete" was pressed by a key for "Flat tyres", and the server
+     * answers once the test lets it. */
+    async function deletingTyres(list = THREE) {
+      const gone = later(deleted);
+      const api = fakeApi()
+        .on(LIST, () => json(200, listed(list)))
+        .on(DELETE, gone.answer);
+      const user = open();
+      await user.click(
+        await screen.findByRole("button", { name: "Delete “Flat tyres”" }),
+      );
+      await user.keyboard("{Tab}{Enter}");
+      const busy = await screen.findByRole("button", { name: "Deleting…" });
+      return { api, user, busy, release: gone.release };
+    }
+
+    it("keeps the keyboard on its button, and asks once, whatever is pressed meanwhile", async () => {
+      const { api, user, busy, release } = await deletingTyres();
+      const cancel = screen.getByRole("button", { name: "Cancel" });
+      for (const button of [busy, cancel]) {
+        expect(button).toHaveAttribute("aria-disabled", "true");
+        expect(button).toBeEnabled();
+      }
+      expect(busy).toHaveFocus();
+
+      await user.keyboard("{Enter}{Escape}");
+      await user.click(busy);
+      await user.click(cancel);
+
+      expect(busy).toBeInTheDocument();
+      expect(busy).toHaveTextContent("Deleting…");
+      expect(api.to(DELETE)).toHaveLength(1);
+
+      release();
+
+      // From the button that had it by then, on the row that took this one's place.
+      await waitFor(() => {
+        expect(
+          screen.getByRole("link", { name: "Why is the sky blue?" }),
+        ).toHaveFocus();
+      });
+      expect(titles()).toEqual(["Why is the sky blue?", "Bread without yeast"]);
+    });
+
+    it("leaves the keyboard in the question's box, with the rest of what is typed there", async () => {
+      const { user, release } = await deletingTyres();
+      await user.click(screen.getByLabelText("Message"));
+      await user.keyboard("abc");
+
+      release();
+
+      await waitFor(() => {
+        expect(titles()).toHaveLength(2);
+      });
+      await idle(50);
+      await user.keyboard("def");
+      expect(screen.getByLabelText("Message")).toHaveValue("abcdef");
+    });
+
+    it("puts it on the next row where the box it was in went with the conversation", async () => {
+      const gone = later(deleted);
+      fakeApi()
+        .on(LIST, () => json(200, listed(THREE)))
+        .on(CONVERSATION, storedSky)
+        .on(DELETE, gone.answer);
+      const user = open(`/c/${SKY}`);
+      await screen.findByText("Echo: Why is the sky blue?");
+      await user.click(
+        screen.getByRole("button", { name: "Delete “Why is the sky blue?”" }),
+      );
+      await user.click(screen.getByRole("button", { name: "Delete" }));
+      await user.type(screen.getByLabelText("Message"), "abc");
+
+      gone.release();
+
+      expect(
+        await screen.findByText("What would you like to know?"),
+      ).toBeInTheDocument();
+      await waitFor(() => {
+        expect(
+          screen.getByRole("link", { name: "Bread without yeast" }),
+        ).toHaveFocus();
+      });
+    });
+
+    /** Three conversations, of which two can be opened, and a delete that is answered once
+     * the test lets it. */
+    function twoToOpen() {
+      const gone = later(deleted);
+      fakeApi()
+        .on(LIST, () => json(200, listed(THREE)))
+        .on(CONVERSATION, (call) =>
+          conversationOf(call) === TYRES
+            ? json(
+                200,
+                conversation(TYRES, [
+                  question("q-tyres", "How do I fix a flat tyre?"),
+                  answer("a-tyres", "With a patch.", "q-tyres"),
+                ]),
+              )
+            : storedSky(),
+        )
+        .on(DELETE, gone.answer);
+      return gone.release;
+    }
+
+    async function pressDelete(user: UserEvent, title: string): Promise<void> {
+      await user.click(
+        await screen.findByRole("button", { name: `Delete “${title}”` }),
+      );
+      await user.click(screen.getByRole("button", { name: "Delete" }));
+    }
+
+    // What is on the page is asked once the delete is done, and not as it was at the press.
+    it("leaves its reader in the conversation they opened meanwhile, with all they typed there", async () => {
+      const release = twoToOpen();
+      const user = open(`/c/${SKY}`);
+      await screen.findByText("Echo: Why is the sky blue?");
+      await pressDelete(user, "Why is the sky blue?");
+      await user.click(screen.getByRole("link", { name: "Flat tyres" }));
+      await screen.findByText("With a patch.");
+      await user.click(screen.getByLabelText("Message"));
+      await user.keyboard("abc");
+
+      release();
+
+      await waitFor(() => {
+        expect(titles()).toEqual(["Flat tyres", "Bread without yeast"]);
+      });
+      await idle(50);
+      await user.keyboard("def");
+      expect(window.location.pathname).toBe(`/c/${TYRES}`);
+      expect(screen.getByText("With a patch.")).toBeInTheDocument();
+      expect(screen.getByLabelText("Message")).toHaveValue("abcdef");
+      expect(screen.getByLabelText("Message")).toHaveFocus();
+    });
+
+    it("takes the conversation off the page where it was opened only after the press", async () => {
+      const release = twoToOpen();
+      const user = open(`/c/${SKY}`);
+      await screen.findByText("Echo: Why is the sky blue?");
+      await user.click(screen.getByRole("link", { name: "Flat tyres" }));
+      await screen.findByText("With a patch.");
+      await pressDelete(user, "Why is the sky blue?");
+      window.history.back();
+      await screen.findByText("Echo: Why is the sky blue?");
+
+      release();
+
+      expect(
+        await screen.findByText("What would you like to know?"),
+      ).toBeInTheDocument();
+      expect(window.location.pathname).toBe("/");
+      expect(screen.queryByRole("article")).not.toBeInTheDocument();
+    });
+
+    it("leaves a new chat as it is that was begun meanwhile, with the list put away", async () => {
+      narrowWindow();
+      const release = twoToOpen();
+      const user = open(`/c/${SKY}`);
+      await screen.findByText("Echo: Why is the sky blue?");
+      await user.click(screen.getByRole("button", { name: "Conversations" }));
+      await pressDelete(user, "Why is the sky blue?");
+      await user.click(screen.getByRole("button", { name: "New chat" }));
+      expect(screen.queryByRole("navigation")).not.toBeInTheDocument();
+      await user.click(screen.getByLabelText("Message"));
+      await user.keyboard("abc");
+
+      release();
+
+      await idle(50);
+      await user.keyboard("def");
+      expect(screen.getByLabelText("Message")).toHaveValue("abcdef");
+      expect(screen.getByLabelText("Message")).toHaveFocus();
+    });
+
+    it("puts it on the list as a whole where no other row is left", async () => {
+      const { release } = await deletingTyres([tyres]);
+
+      release();
+
+      expect(
+        await screen.findByText(/No conversations yet/),
+      ).toBeInTheDocument();
+      await waitFor(() => {
+        expect(theList()).toHaveFocus();
+      });
+    });
+
+    it("isn't put away with the list by Escape, in a narrow window", async () => {
+      narrowWindow();
+      const gone = later(deleted);
+      fakeApi()
+        .on(LIST, () => json(200, listed(THREE)))
+        .on(DELETE, gone.answer);
+      const user = open();
+      await user.click(
+        await screen.findByRole("button", { name: "Conversations" }),
+      );
+      await user.click(
+        await screen.findByRole("button", { name: "Delete “Flat tyres”" }),
+      );
+      await user.keyboard("{Tab}{Enter}");
+      const busy = await screen.findByRole("button", { name: "Deleting…" });
+
+      await user.keyboard("{Escape}");
+
+      expect(busy).toBeInTheDocument();
+      expect(busy).toHaveFocus();
+      gone.release();
+      await waitFor(() => {
+        expect(titles()).toHaveLength(2);
+      });
+    });
+  });
+
   it("keeps it, and says why, when the server couldn't delete it", async () => {
     fakeApi()
       .on(LIST, () => json(200, listed(THREE)))
@@ -1008,6 +1337,36 @@ describe("deleting a conversation", () => {
       "focus-visible:-outline-offset-2",
       "focus-visible:outline-ring",
     );
+  });
+
+  it("leaves the list's region without the keyboard at a press on its words, so that the keys that scroll do", async () => {
+    // A region that can always take the keyboard takes it at such a press, and PageDown
+    // and Space then scroll nothing of the list, in all three engines. So it can take it
+    // only while the page has put it there, as `main` (lib/keyboard.ts).
+    fakeApi()
+      .on(LIST, () => json(200, listed(THREE)))
+      .on(DELETE, () => {
+        throw new TypeError("fetch failed");
+      });
+    const user = open();
+    await user.click(
+      await screen.findByRole("button", { name: "Delete “Flat tyres”" }),
+    );
+    expect(theList()).not.toHaveAttribute("tabindex");
+
+    await user.click(screen.getByText(/It can’t be brought back/));
+
+    expect(document.body).toHaveFocus();
+
+    await user.click(screen.getByRole("button", { name: "Delete" }));
+    await user.click(await screen.findByRole("button", { name: "Dismiss" }));
+    expect(theList()).toHaveFocus();
+    expect(theList()).toHaveAttribute("tabindex", "-1");
+
+    await user.click(screen.getByRole("heading", { name: "Conversations" }));
+
+    expect(document.body).toHaveFocus();
+    expect(theList()).not.toHaveAttribute("tabindex");
   });
 });
 
@@ -1170,6 +1529,26 @@ describe("where the list is", () => {
     ).toBeInTheDocument();
     expect(screen.queryByRole("navigation")).not.toBeInTheDocument();
     expect(window.localStorage.length).toBe(0); // nothing to remember here
+    // The row went with the list: the keyboard is on what holds the chat.
+    expect(screen.getByRole("main")).toHaveFocus();
+  });
+
+  it("goes away in a narrow window with the link to sign up under it, and leaves the keyboard on the page's main", async () => {
+    narrowWindow();
+    fakeApi();
+    const user = open();
+    await user.click(await listButton());
+    act(() => {
+      within(screen.getByRole("complementary"))
+        .getByRole("link", { name: "Sign up" })
+        .focus();
+    });
+
+    await user.keyboard("{Enter}");
+
+    expect(window.location.pathname).toBe("/signup");
+    expect(screen.queryByRole("navigation")).not.toBeInTheDocument();
+    expect(screen.getByRole("main")).toHaveFocus();
   });
 
   it("goes away in a narrow window with Escape, a click beside it, or New chat", async () => {
@@ -1206,6 +1585,40 @@ describe("where the list is", () => {
     await user.click(await listButton());
     await user.click(screen.getByRole("button", { name: "New chat" }));
     expect(screen.queryByRole("navigation")).not.toBeInTheDocument();
+  });
+
+  it("goes away in a narrow window with Escape also where the keyboard is on nothing, as after a press on its heading", async () => {
+    narrowWindow();
+    fakeApi().on(LIST, () => json(200, listed(THREE)));
+    const user = open();
+    await user.click(await listButton());
+    await screen.findByRole("link", { name: "Flat tyres" });
+
+    await user.click(screen.getByRole("heading", { name: "Conversations" }));
+    expect(document.body).toHaveFocus();
+    await user.keyboard("{Escape}");
+
+    expect(screen.queryByRole("navigation")).not.toBeInTheDocument();
+    expect(await listButton()).toHaveFocus();
+
+    // Away, it has no use for the key, which moves the keyboard nowhere then.
+    await user.click(screen.getByLabelText("Message"));
+    await user.keyboard("{Escape}");
+
+    expect(screen.queryByRole("navigation")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Message")).toHaveFocus();
+  });
+
+  it("stays beside the chat in a wide window at Escape, which moves the keyboard nowhere", async () => {
+    fakeApi().on(LIST, () => json(200, listed(THREE)));
+    const user = open();
+    await screen.findByRole("link", { name: "Flat tyres" });
+    await user.click(screen.getByLabelText("Message"));
+
+    await user.keyboard("{Escape}");
+
+    expect(theList()).toBeInTheDocument();
+    expect(screen.getByLabelText("Message")).toHaveFocus();
   });
 
   it("keeps Escape for the title that is being typed", async () => {

@@ -82,6 +82,7 @@ import { warmUp } from "@/lib/chat/warm-up";
 import type { Documents } from "@/lib/documents";
 import { newId } from "@/lib/ids";
 import { keyboardLost } from "@/lib/keyboard";
+import { pointerIsCoarse } from "@/lib/media";
 import { useStoredSwitch } from "@/lib/stored-switch";
 import { limitBlocks } from "@/lib/usage";
 import type { UsageLimits } from "@/lib/usage";
@@ -2563,7 +2564,15 @@ export function Chat({
         <button
           type="button"
           hidden={!away}
-          onClick={() => {
+          onClick={(event) => {
+            // Once the end is reached the button is hidden, and the keyboard with it, which
+            // a press puts on it, from the box too: it goes on the box, where the next
+            // question is written. But not at a finger's press: on a phone the box may
+            // bring up the keyboard on the screen, over what the reader went to read. A
+            // press by a key is a click that counts none (`detail`).
+            if (event.detail === 0 || !pointerIsCoarse()) {
+              box.current?.focus({ preventScroll: true });
+            }
             toTheEnd();
           }}
           aria-label="Go to the newest message"
@@ -2624,6 +2633,7 @@ export function Chat({
               // do is to send it.
               box.current?.focus();
             }}
+            boxRef={box}
           />
         )}
         <UsagePassed

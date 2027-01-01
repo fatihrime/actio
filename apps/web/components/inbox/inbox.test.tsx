@@ -233,6 +233,8 @@ describe("who sees the inbox", () => {
       expect(
         await screen.findByRole("heading", { name: "Log in" }),
       ).toBeInTheDocument();
+      // The link went with the place: the keyboard is on what held it.
+      expect(main).toHaveFocus();
     },
   );
 

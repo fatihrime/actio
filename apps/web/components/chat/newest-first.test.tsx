@@ -1081,6 +1081,65 @@ async function leave(user: UserEvent): Promise<void> {
   drawing.drawn = [];
 }
 
+// The button is hidden once the end is reached, and the keyboard would be on nothing with
+// it (ADR 0015, revision "the keyboard goes on where what it was on is turned off or leaves
+// the page").
+describe("the way to the newest message, pressed", () => {
+  const way = () =>
+    screen.getByRole("button", { name: "Go to the newest message" });
+
+  /** The page, its reader away from the end, and a screen whose main pointer is that. */
+  async function awayFromTheEnd(pointer: "coarse" | "fine") {
+    const { mainPointerIs } = await import("@/tests/open");
+    mainPointerIs(pointer);
+    layOut();
+    return openAndGoToThePlace(fakeApi(), exchanges(40));
+  }
+
+  it.each([
+    ["Enter", "fine", "{Enter}"],
+    ["Space", "fine", " "],
+    // As on a tablet with a keyboard of its own.
+    ["Enter", "coarse", "{Enter}"],
+  ] as const)(
+    "by %s puts the keyboard on the box, and the reader at the end, where the main pointer is %s",
+    async (_, pointer, key) => {
+      const { user } = await awayFromTheEnd(pointer);
+      act(() => {
+        way().focus();
+      });
+
+      await user.keyboard(key);
+
+      expect(belowTheReader()).toBe(0);
+      expect(screen.getByLabelText("Message")).toHaveFocus();
+      expect(screen.getByLabelText("Message")).toHaveValue("");
+    },
+  );
+
+  it("by a mouse leaves the keyboard in the box it was in, off which the press itself takes it", async () => {
+    const { user } = await awayFromTheEnd("fine");
+    await user.click(screen.getByLabelText("Message"));
+    await user.keyboard("And");
+
+    await user.click(way());
+
+    expect(belowTheReader()).toBe(0);
+    await user.keyboard(" so?");
+    expect(screen.getByLabelText("Message")).toHaveValue("And so?");
+  });
+
+  it("by a finger leaves the box without it: a phone may show its own keyboard", async () => {
+    const { user } = await awayFromTheEnd("coarse");
+
+    await user.click(way());
+
+    expect(belowTheReader()).toBe(0);
+    await afterAMoment();
+    expect(screen.getByLabelText("Message")).not.toHaveFocus();
+  });
+});
+
 // Safari's engine works out anew the style of everything inside an element when that
 // element stops being the last one in its parent, or starts. So nothing is added after
 // an element that holds much, or taken away from after it: what comes and goes there is

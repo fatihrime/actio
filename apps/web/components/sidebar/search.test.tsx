@@ -671,11 +671,16 @@ describe("while an answer is on its way", () => {
 
     expect(foundList()).toHaveAttribute("aria-busy", "true");
     expect(rows()).toEqual(before);
-    // What is said of them stays too. Older ones than they are would be other words'.
+    // What is said of them stays too. Older ones than they are would be other words': a
+    // press for them asks nothing, and the button says so.
     await stands("2 conversations found so far.");
-    expect(
-      screen.getByRole("button", { name: "Show older conversations" }),
-    ).toBeDisabled();
+    const older = screen.getByRole("button", {
+      name: "Show older conversations",
+    });
+    expect(older).toHaveAttribute("aria-disabled", "true");
+    await user.click(older);
+    await idle(50);
+    expect(asked(api)).toEqual(["ty", "chain"]);
 
     // And through a second search that is typed before the first is answered.
     await write(user, "bread");
@@ -910,9 +915,12 @@ describe("older ones", () => {
 
     await user.click(older() ?? theBox());
 
+    const busy = await screen.findByRole("button", { name: "Loading…" });
+    expect(busy).toHaveAttribute("aria-disabled", "true");
+    await user.click(busy);
     expect(
-      await screen.findByRole("button", { name: "Loading…" }),
-    ).toBeDisabled();
+      api.to(SEARCH).filter((call) => cursorOf(call) !== null),
+    ).toHaveLength(1);
     expect(rows()).toHaveLength(2); // what was read stays
     expect(foundList()).toHaveAttribute("aria-busy", "false");
     second.release();
@@ -942,6 +950,62 @@ describe("older ones", () => {
       "Show older conversations",
     );
     expect(foundList().nextElementSibling).not.toBeVisible();
+  });
+
+  it("leave the keyboard on their button while they are read and while there are more, and then on the first that the last page brought", async () => {
+    const second = later(() => json(200, foundPage([sky], "after-sky")));
+    searchable({
+      b: (call) =>
+        cursorOf(call) === null
+          ? json(200, foundPage([tyres], "after-tyres"))
+          : cursorOf(call) === "after-tyres"
+            ? second.answer(call)
+            : json(200, foundPage([bread, chains])),
+    });
+    const user = await opened();
+    await write(user, "b");
+    await stands("1 conversation found so far.");
+    act(() => {
+      older()?.focus();
+    });
+
+    await user.keyboard("{Enter}");
+
+    const button = await screen.findByRole("button", { name: "Loading…" });
+    expect(button).toHaveFocus();
+    second.release();
+    await stands("2 conversations found so far.");
+    expect(button).toHaveFocus();
+    expect(button).not.toHaveAttribute("aria-disabled");
+
+    await user.keyboard("{Enter}");
+
+    await stands("4 conversations found.");
+    expect(older()).not.toBeInTheDocument();
+    expect(
+      within(foundList()).getByRole("link", { name: /^Bread/ }),
+    ).toHaveFocus();
+  });
+
+  it("leave the keyboard in the box, where their reader put it while they were read", async () => {
+    const second = later(() => json(200, foundPage([sky])));
+    searchable({
+      b: (call) =>
+        cursorOf(call) === null
+          ? json(200, foundPage([tyres], "after-tyres"))
+          : second.answer(call),
+    });
+    const user = await opened();
+    await write(user, "b");
+    await stands("1 conversation found so far.");
+    await user.click(older() ?? theBox());
+    await screen.findByRole("button", { name: "Loading…" });
+
+    await user.click(theBox());
+    second.release();
+
+    await stands("2 conversations found.");
+    expect(theBox()).toHaveFocus();
   });
 
   it("are asked for from the first page again, where one of them couldn't be read", async () => {
@@ -1347,11 +1411,13 @@ describe("a list that is put away and brought back", () => {
       within(foundList()).getByRole("link", { name: /^Why is the sky blue/ }),
     );
 
-    // Choosing one puts the list away: the chat is what was asked for.
+    // Choosing one puts the list away: the chat is what was asked for. The row went with
+    // the list, and the keyboard is on what holds the chat.
     expect(
       await screen.findByText("Echo: Why is the sky blue?"),
     ).toBeInTheDocument();
     expect(screen.queryByRole("navigation")).not.toBeInTheDocument();
+    expect(screen.getByRole("main")).toHaveFocus();
 
     await user.click(listButton());
 

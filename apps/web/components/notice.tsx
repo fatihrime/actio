@@ -1,4 +1,4 @@
-import type { MouseEvent, ReactNode } from "react";
+import type { MouseEvent, ReactNode, Ref } from "react";
 
 const TONES = {
   plain: "border-border bg-sidebar text-foreground",
@@ -15,14 +15,18 @@ export function Notice({
   changing = false,
   children,
   actions,
+  ref,
 }: {
   tone?: keyof typeof TONES;
   changing?: boolean;
   children: ReactNode;
   actions?: ReactNode;
+  /** The notice's element, for whoever asks whether the keyboard is in it. */
+  ref?: Ref<HTMLDivElement>;
 }) {
   return (
     <div
+      ref={ref}
       role={changing ? undefined : "status"}
       className={`flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-lg border px-4 py-3 text-sm ${TONES[tone]}`}
     >

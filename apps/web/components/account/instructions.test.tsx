@@ -304,6 +304,8 @@ describe("the instructions' place", () => {
     await user.click(within(place).getByRole("link", { name: "sign up" }));
 
     expect(window.location.pathname).toBe("/signup");
+    // The link went with the place: the keyboard is on what held it.
+    expect(main()).toHaveFocus();
   });
 
   it("says nothing of a guest to an account", async () => {

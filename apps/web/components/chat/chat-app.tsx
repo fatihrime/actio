@@ -37,7 +37,7 @@ import { useDocuments } from "@/lib/documents";
 import type { Documents } from "@/lib/documents";
 import { LIST_HIDDEN_KEY, markListAway } from "@/lib/frame";
 import { newId } from "@/lib/ids";
-import { keyboardTo } from "@/lib/keyboard";
+import { keyboardTo, repeatsAPress } from "@/lib/keyboard";
 import {
   ACCOUNT,
   conversationPath,
@@ -210,6 +210,30 @@ export function ChatApp() {
   const listShown = wide ? !putAway : over;
   const listButton = useRef<HTMLButtonElement>(null);
 
+  // Escape puts away the list that lies over the chat, wherever the keyboard is, on nothing
+  // too, as after a press on words in the list. So the key is heard on the window: one that
+  // is pressed with the keyboard on nothing goes to the page's body and up, past no element
+  // of the page's own. Whatever has a use of its own for the key keeps it to itself by
+  // stopping it: a title being typed, a question before deleting, a menu. React hears every
+  // key on the document, in a browser, so that what is stopped there never comes here; on
+  // the document itself it would.
+  const overChat = over && !wide;
+  useEffect(() => {
+    if (!overChat) {
+      return;
+    }
+    const putAwayByKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setOver(false);
+        listButton.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", putAwayByKey);
+    return () => {
+      window.removeEventListener("keydown", putAwayByKey);
+    };
+  }, [overChat]);
+
   // The mark on the page's root element says what the switch says, from the page's
   // start on: the script at the start of the body set it before the first paint
   // (lib/frame.ts), and the list's place, decided by it, is shown again after a
@@ -253,9 +277,10 @@ export function ChatApp() {
   }, []);
 
   // Where the keyboard goes after a button of a notice that stands in the place of
-  // what the page shows, and goes with it: what stands there is replaced whole, by a
-  // status, by the notice again, or by the page, and `main` is the one element that is
-  // there through all of it. Put there at the press, not left to the button's going.
+  // what the page shows, and goes with it, and after a link in there that leads to another
+  // place: what stands there is replaced whole, by a status, by the notice again, or by
+  // the page, and `main` is the one element that is there through all of it. Put there at
+  // the press, not left to the button's going.
   // `main` can take the keyboard only while it has it from here (`keyboardTo`): one
   // that always could would take it at every press on what is in it.
   const main = useRef<HTMLElement>(null);
@@ -265,13 +290,24 @@ export function ChatApp() {
     }
   }, []);
 
-  // Moves no keyboard: "New chat", and a conversation deleted from the list, call it
-  // too, and the list has put the keyboard on a row by then.
+  // Moves no keyboard: "New chat", which keeps it, and a conversation deleted from the
+  // list call it too, and the list puts the keyboard on a row right after.
   function startNew({ replace = false } = {}) {
     setFresh(newId());
     setOver(false);
     go("/", { replace });
   }
+
+  // The conversation that is on the page, as it was last drawn, for a delete that is done
+  // only now: its reader may have gone to another one since "Delete" was pressed, and the
+  // list may have been put away since, which then knows nothing of that.
+  const onPage = useRef<string | null>(null);
+  // And the place that is on the page, for a sign-up or a login that is answered only now.
+  const placeNow = useRef(place.kind);
+  useLayoutEffect(() => {
+    onPage.current = place.kind === "chat" ? id : null;
+    placeNow.current = place.kind;
+  });
 
   // A session that has ended can't be had back: a guest's is gone with the guest, and
   // an account's needs its password again. A new session starts as a guest, with a
@@ -285,22 +321,32 @@ export function ChatApp() {
 
   // After signing up or logging in: back to where the page was left. A guest's
   // conversations went with them, so the one that was on the page is still theirs; and
-  // whoever came to the inbox with a session that had run out is where they were going.
+  // whoever came to the inbox with a session that had run out is where they were going. The
+  // form goes, and what the keyboard was on with it: where the form is still on the page.
+  // Whoever left it while the server was asked, and writes elsewhere by now, keeps the
+  // keyboard there.
   function enter(as: Me) {
+    const atForm =
+      placeNow.current === "login" || placeNow.current === "signup";
     session.become(as);
     go(leftAt ?? "/", { replace: true });
+    if (atForm) {
+      keyboardToMain();
+    }
   }
 
   return (
     <div
       className="flex h-dvh flex-col"
-      onKeyDown={(event) => {
-        // Escape puts away the list that lies over the chat, wherever the keyboard
-        // is. Whatever has a use of its own for the key keeps it to itself: a title
-        // being typed, a question before deleting.
-        if (event.key === "Escape" && over && !wide) {
-          setOver(false);
-          listButton.current?.focus();
+      onKeyDownCapture={(event) => {
+        // The repeat of an Enter that is held down presses nothing, anywhere on the page:
+        // heard here before whatever it came to, it is not carried out by the browser,
+        // so that no press comes of it. Held down on Send, its repeats stopped the answer
+        // it had just asked for; on the button for older conversations they followed the
+        // row the keyboard was put on. It travels on all the same: what does something of
+        // its own at a key, as a passage's number in an answer, hears each repeat still.
+        if (repeatsAPress(event.nativeEvent)) {
+          event.preventDefault();
         }
       }}
     >
@@ -349,6 +395,7 @@ export function ChatApp() {
             onFollow={() => {
               setOver(false);
             }}
+            keyboardToMain={keyboardToMain}
           />
           <button
             type="button"
@@ -411,21 +458,18 @@ export function ChatApp() {
                   guest={me.is_guest}
                   onChosen={() => {
                     setOver(false);
-                  }}
-                  onSought={onSought}
-                  onPlace={() => {
-                    setOver(false);
                     if (!wide) {
                       // The list goes, and the link the keyboard is on with it. Beside
                       // the chat the link stays, and keeps it.
                       keyboardToMain();
                     }
                   }}
+                  onSought={onSought}
                   onDeleted={(conversation) => {
                     // What its box held goes with it: said before it leaves the page, if
                     // it is the one there, so that what its box holds then isn't kept.
                     letDraftGo(holder, conversation);
-                    if (conversation === id && place.kind === "chat") {
+                    if (conversation === onPage.current) {
                       // Nothing is left to show, or to go back to.
                       startNew({ replace: true });
                     }
@@ -474,6 +518,7 @@ export function ChatApp() {
               holder={session.holder}
               guest={me.is_guest}
               onSessionEnded={startOver}
+              keyboardToMain={keyboardToMain}
             />
           ) : (
             <Current
@@ -504,17 +549,26 @@ function Who({
   canLogIn,
   at,
   onFollow,
+  keyboardToMain,
 }: {
   me: Me | undefined;
   /** Whether to offer logging in although nobody has a session. */
   canLogIn: boolean;
   /** The place on the page: no link leads to where one already is. */
   at: Place["kind"];
+  /** Called when a link has taken the page somewhere else. */
   onFollow: () => void;
+  /** Put the keyboard on the page's `main`: where it goes from a link to a form, which goes
+   * with its own press. An account's link stays, and keeps it. */
+  keyboardToMain: () => void;
 }) {
+  function toForm() {
+    onFollow();
+    keyboardToMain();
+  }
   if (me === undefined) {
     return canLogIn && at !== "login" ? (
-      <InAppLink href={LOGIN} className={HEADER_BUTTON}>
+      <InAppLink href={LOGIN} onFollow={toForm} className={HEADER_BUTTON}>
         Log in
       </InAppLink>
     ) : null;
@@ -525,7 +579,7 @@ function Who({
         {at !== "signup" && (
           <InAppLink
             href={SIGNUP}
-            onFollow={onFollow}
+            onFollow={toForm}
             // In a narrow window it gives way: the list and the login form lead to it.
             className={`max-sm:hidden ${HEADER_BUTTON}`}
           >
@@ -533,7 +587,7 @@ function Who({
           </InAppLink>
         )}
         {at !== "login" && (
-          <InAppLink href={LOGIN} onFollow={onFollow} className={HEADER_BUTTON}>
+          <InAppLink href={LOGIN} onFollow={toForm} className={HEADER_BUTTON}>
             Log in
           </InAppLink>
         )}

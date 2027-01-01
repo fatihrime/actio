@@ -2489,6 +2489,23 @@ describe("an answer that is being written, and that this page isn't reading", ()
       expect(api.to(LIST)).toHaveLength(listRead + 1);
     });
 
+    it("leaves the keyboard on the box where that is empty, and Send can't be pressed", async () => {
+      const { api, user } = await lookingFor(
+        () => json(200, beingWritten()),
+        stoppedThere,
+      );
+      api.on(CANCEL, () => json(200, isStopped));
+      act(() => {
+        screen.getByRole("button", { name: "Stop" }).focus();
+      });
+
+      await user.keyboard("{Enter}");
+
+      expect(await screen.findByText(STOPPED)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+      expect(screen.getByLabelText("Message")).toHaveFocus();
+    });
+
     it("is shown as it ended where it was over when Stop was pressed, and nothing is stopped", async () => {
       const { api, user } = await lookingFor(() =>
         json(200, written("Because of scattering.")),

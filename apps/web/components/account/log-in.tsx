@@ -22,11 +22,14 @@ import { Field, focusOn, Panel, SubmitButton, TEXT_LINK, typed } from "./form";
 export function LogInForm({
   keeps,
   onDone,
+  keyboardToMain,
 }: {
   /** Whether a guest is logging in who has started conversations, which go along. */
   keeps: boolean;
   /** Called with whose session it is now. */
   onDone: (me: Me) => void;
+  /** Put the keyboard on the page's `main`, which this stands in. */
+  keyboardToMain: () => void;
 }) {
   const [wrong, setWrong] = useState<{
     email?: string | null;
@@ -101,7 +104,12 @@ export function LogInForm({
       </form>
       <p className="text-sm text-muted-foreground">
         No account yet?{" "}
-        <InAppLink href={SIGNUP} replace className={TEXT_LINK}>
+        <InAppLink
+          href={SIGNUP}
+          replace
+          onFollow={keyboardToMain}
+          className={TEXT_LINK}
+        >
           Sign up
         </InAppLink>
       </p>

@@ -1,5 +1,8 @@
 "use client";
 
+import { useEffectEvent, useLayoutEffect, useRef } from "react";
+import type { RefObject } from "react";
+
 import { Notice, NoticeButton } from "@/components/notice";
 import type { Model, Usage } from "@/lib/api/client";
 import { atTime, timeLeft, useNow } from "@/lib/time";
@@ -10,12 +13,17 @@ const MINUTE_MS = 60_000;
 
 /** Said where questions are written, while a usage limit is reached: which limit,
  * when it starts over and how long that is, and the models that cost nothing and can
- * answer until then. Once one of those answers, it says that instead. */
+ * answer until then. Once one of those answers, it says that instead.
+ *
+ * It goes by itself, when the limit's window starts over, or when a read of the usage
+ * names another plan, and its buttons go with it: the keyboard then goes on the box, and
+ * from one of them alone. */
 export function LimitReached({
   reached,
   standIn,
   offers,
   onCarryOn,
+  boxRef,
 }: {
   reached: Reached;
   /** The model that costs nothing and answers meanwhile, once one was chosen. */
@@ -23,7 +31,25 @@ export function LimitReached({
   /** The models that cost nothing, to choose from. */
   offers: Model[];
   onCarryOn: (model: Model) => void;
+  /** The box questions are written in, where a refused one waits. */
+  boxRef: RefObject<HTMLTextAreaElement | null>;
 }) {
+  // Whether the keyboard is on a button is asked of the notice, in which they are the one
+  // thing that can have it, as it goes and while it is still on the page. Both elements
+  // are asked for then, and not as the notice comes: in a conversation that is opened at
+  // the limit the box comes after it.
+  const here = useRef<HTMLDivElement>(null);
+  const going = useEffectEvent(() => {
+    if (here.current?.contains(document.activeElement) === true) {
+      boxRef.current?.focus();
+    }
+  });
+  useLayoutEffect(
+    () => () => {
+      going();
+    },
+    [],
+  );
   const limit = `You’ve reached your usage limit for this ${reached.window}.`;
   if (standIn !== null) {
     return (
@@ -39,6 +65,7 @@ export function LimitReached({
   }
   return (
     <Notice
+      ref={here}
       tone="warning"
       changing
       actions={

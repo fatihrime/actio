@@ -1,0 +1,77 @@
+import { Component, createRef } from "react";
+import type { RefObject } from "react";
+
+interface Props {
+  /** The rows over the button, which the older ones join. */
+  rows: RefObject<HTMLUListElement | null>;
+  /** Whether there are older ones to read. */
+  more: boolean;
+  /** Whether the button stays on the page while there are none, out of sight. */
+  stays?: boolean;
+  /** Whether older ones are being read. */
+  reading: boolean;
+  /** Whether a press asks nothing for another reason. */
+  held?: boolean;
+  onShow: () => void;
+}
+
+/** The button that reads older conversations, under the list's rows and under those a
+ * search found.
+ *
+ * While older ones are read a press asks nothing, and the button says so and is not turned
+ * off, which would take the keyboard off it. It goes with the last page, and then the
+ * keyboard, if it was on it, goes on the first of the rows that page brought, or on the
+ * last row where it brought none, as where they were deleted meanwhile.
+ *
+ * Whether the keyboard is on it is asked right before the page changes. After that it is
+ * too late: Chromium has the keyboard on nothing at once, and Firefox and WebKit tell
+ * nobody that it left. A class for that alone: no hook of React's runs then
+ * (`getSnapshotBeforeUpdate`). */
+export class OlderOnes extends Component<Props> {
+  private readonly button = createRef<HTMLButtonElement>();
+
+  /** The rows before the change, while the keyboard is on the button. */
+  override getSnapshotBeforeUpdate(): Element[] | null {
+    const button = this.button.current;
+    return button !== null && button === document.activeElement
+      ? Array.from(this.props.rows.current?.children ?? [])
+      : null;
+  }
+
+  override componentDidUpdate(
+    _props: Props,
+    _state: unknown,
+    before: Element[] | null,
+  ): void {
+    if (before === null || this.props.more) {
+      return;
+    }
+    const now = Array.from(this.props.rows.current?.children ?? []);
+    const last = now.findLastIndex((row) => before.includes(row));
+    (now[last + 1] ?? now[last])?.querySelector("a")?.focus();
+  }
+
+  override render() {
+    const { more, stays = false, reading, held = false, onShow } = this.props;
+    if (!more && !stays) {
+      return null;
+    }
+    const waits = reading || held;
+    return (
+      <button
+        ref={this.button}
+        type="button"
+        hidden={!more}
+        onClick={() => {
+          if (!waits) {
+            onShow();
+          }
+        }}
+        aria-disabled={waits ? true : undefined}
+        className="w-full rounded-lg px-3 py-2 text-left text-sm text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring aria-disabled:opacity-60"
+      >
+        {reading ? "Loading…" : "Show older conversations"}
+      </button>
+    );
+  }
+}

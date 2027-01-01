@@ -565,6 +565,83 @@ describe("a model that costs nothing", () => {
   });
 });
 
+// The notice's buttons go with it, and would leave the keyboard on nothing (ADR 0015,
+// revision "the keyboard goes on where what it was on is turned off or leaves the page").
+// That the notice goes when another plan is read is the next part's, and where the keyboard
+// is then too.
+describe("the notice of a limit that has started over", () => {
+  const carryOn = () =>
+    screen.getByRole("button", { name: "Use Local (free)" });
+
+  /** The page, with its first question refused at a limit that ends in a second, by a clock
+   * that stands still. */
+  async function atTheLimit({ strict = false } = {}) {
+    const clock = clockAt();
+    fakeApi()
+      .on(MODELS, withFreeModel)
+      .on(TURNS, () => refused(LIMIT, { retry_after: 1 }))
+      .on(CONVERSATION, missing);
+    const user = open("/", { strict });
+    await ask(user, "Why is the sky blue?");
+    await screen.findByText(REACHED);
+    await backInTheBox("Why is the sky blue?");
+    return { clock, user };
+  }
+
+  async function gone(): Promise<void> {
+    await waitFor(() => {
+      expect(screen.queryByText(REACHED)).not.toBeInTheDocument();
+    }, SOON);
+  }
+
+  it.each([
+    ["", false],
+    [", in StrictMode as in development", true],
+  ])(
+    "leaves the keyboard on the box, where it was on its button%s",
+    async (_, strict) => {
+      const { clock } = await atTheLimit({ strict });
+      act(() => {
+        carryOn().focus();
+      });
+
+      clock.advance(2 * SECOND);
+
+      await gone();
+      expect(box()).toHaveFocus();
+    },
+  );
+
+  it("does so in a conversation too that was opened at the limit", async () => {
+    const { clock, user } = await atTheLimit();
+    await user.click(screen.getByRole("button", { name: "New chat" }));
+    act(() => {
+      carryOn().focus();
+    });
+
+    clock.advance(2 * SECOND);
+
+    await gone();
+    expect(box()).toHaveFocus();
+  });
+
+  it.each([
+    { on: "another button", element: () => screen.getByText("New chat") },
+    { on: "nothing", element: () => document.body },
+  ])("leaves it on $on, where its reader had it", async ({ element }) => {
+    const { clock } = await atTheLimit();
+    act(() => {
+      box().blur();
+      element().focus();
+    });
+
+    clock.advance(2 * SECOND);
+
+    await gone();
+    expect(element()).toHaveFocus();
+  });
+});
+
 /** Another plan than the guest's, with the same limits: only its id and title differ. */
 const ANOTHER_PLAN = usage(undefined, {
   plan: { id: "dev", title: "Developer" },
@@ -825,6 +902,19 @@ describe("a usage limit that is held, and another plan", () => {
 
     await hasReadUsage(api, READ_BY_THEN + 1);
     await expectHeld(api, user);
+  });
+
+  it("leaves the keyboard on the box when it is let go, where it was on the notice's button", async () => {
+    const { usageAnswers } = await heldAtTheLimit({ offers: withFreeModel });
+    act(() => {
+      screen.getByRole("button", { name: "Use Local (free)" }).focus();
+    });
+
+    usageAnswers(() => json(200, ANOTHER_PLAN));
+    await aMinutePasses();
+
+    await expectLetGo();
+    expect(box()).toHaveFocus();
   });
 
   it("takes the model that stood in with it when it is let go: the usual one answers again", async () => {

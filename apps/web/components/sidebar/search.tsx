@@ -13,6 +13,7 @@ import type { FoundRows, Search } from "@/lib/chat/search";
 import { isInputMethods, keyboardLost } from "@/lib/keyboard";
 import { conversationPath } from "@/lib/location";
 
+import { OlderOnes } from "./older";
 import { labelOf } from "./row";
 
 /** The box over the list of conversations, whose words are searched for: a moment after
@@ -180,6 +181,7 @@ export function Found({
   boxRef: RefObject<HTMLInputElement | null>;
 }) {
   const { found, busy } = search;
+  const rows = useRef<HTMLUListElement>(null);
   if (search.error !== null) {
     return (
       <Failed
@@ -197,6 +199,7 @@ export function Found({
       {found !== null && found.items.length > 0 && (
         <>
           <ul
+            ref={rows}
             aria-label="Conversations found"
             aria-busy={busy}
             className="space-y-0.5"
@@ -213,17 +216,16 @@ export function Found({
           </ul>
           {/* There with the rows, and out of sight while there are no older ones: the
               rows never start or stop being last in what scrolls (ADR 0015, revision
-              "nothing is added after an element that holds much"). Disabled too while the
-              rows are the search's before, whose older ones nobody asks for any more. */}
-          <button
-            type="button"
-            hidden={!found.more}
-            onClick={search.showMore}
-            disabled={busy || search.readingMore}
-            className="w-full rounded-lg px-3 py-2 text-left text-sm text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring disabled:opacity-60"
-          >
-            {search.readingMore ? "Loading…" : "Show older conversations"}
-          </button>
+              "nothing is added after an element that holds much"). Held too while the rows
+              are the search's before, whose older ones nobody asks for any more. */}
+          <OlderOnes
+            rows={rows}
+            more={found.more}
+            stays
+            reading={search.readingMore}
+            held={busy}
+            onShow={search.showMore}
+          />
         </>
       )}
     </>

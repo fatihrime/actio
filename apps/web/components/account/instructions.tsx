@@ -31,6 +31,7 @@ export function Instructions({
   holder,
   guest,
   onSessionEnded,
+  keyboardToMain,
 }: {
   /** What the session's data is held under (`Session.holder`). */
   holder: string | null;
@@ -38,6 +39,8 @@ export function Instructions({
   guest: boolean;
   /** Called when this browser's session turns out to have ended. */
   onSessionEnded: () => void;
+  /** Put the keyboard on the page's `main`, which this stands in. */
+  keyboardToMain: () => void;
 }) {
   const id = useId();
   const held = useInstructions(holder);
@@ -192,7 +195,11 @@ export function Instructions({
         <p>
           You are using Actio as a guest: your instructions and your style are
           kept for a day, as your conversations are. They stay yours when you{" "}
-          <InAppLink href={SIGNUP} className={TEXT_LINK}>
+          <InAppLink
+            href={SIGNUP}
+            onFollow={keyboardToMain}
+            className={TEXT_LINK}
+          >
             sign up
           </InAppLink>
           , and are left behind when you log in to an account you already have.

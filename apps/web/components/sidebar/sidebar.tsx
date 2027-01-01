@@ -2,6 +2,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
+import { flushSync } from "react-dom";
 
 import { InAppLink } from "@/components/in-app-link";
 import { Notice, NoticeButton } from "@/components/notice";
@@ -10,11 +11,12 @@ import { ApiProblem } from "@/lib/api/client";
 import type { Conversations } from "@/lib/chat/list";
 import { explain } from "@/lib/chat/outcomes";
 import type { Search } from "@/lib/chat/search";
-import { keyboardLost } from "@/lib/keyboard";
+import { keyboardLost, keyboardTo } from "@/lib/keyboard";
 import { conversationPath, INBOX, INSTRUCTIONS, SIGNUP } from "@/lib/location";
 import type { Place } from "@/lib/location";
 import type { UsageLimits } from "@/lib/usage";
 
+import { OlderOnes } from "./older";
 import { Row } from "./row";
 import { Found, SearchBox } from "./search";
 import { ThemeChoice } from "./theme";
@@ -39,7 +41,6 @@ export function Sidebar({
   guest,
   onChosen,
   onSought,
-  onPlace,
   onDeleted,
 }: {
   list: Conversations;
@@ -55,14 +56,11 @@ export function Sidebar({
   takesFocus?: boolean;
   /** Whether the list is a guest's, and goes with the guest after a day. */
   guest: boolean;
-  /** Called when a link in the list has taken the page somewhere else. */
+  /** Called when a link in the list, or under it, has taken the page somewhere else. */
   onChosen: () => void;
   /** Called when a found row has taken the page to its conversation, with the message of it
    * that was found, where one was: the conversation is to open at that. */
   onSought: (conversation: string, message: string) => void;
-  /** Called when the link to the inbox, or the one to the instructions, has taken the page
-   * there. */
-  onPlace: () => void;
   /** Called after a conversation was deleted, with its id. */
   onDeleted: (id: string) => void;
 }) {
@@ -70,6 +68,7 @@ export function Sidebar({
   // list's own (`list.error`).
   const [problem, setProblem] = useState<unknown>(null);
   const region = useRef<HTMLElement>(null);
+  const rows = useRef<HTMLUListElement>(null);
   const { items } = list;
 
   const searchBox = useRef<HTMLInputElement>(null);
@@ -86,7 +85,7 @@ export function Sidebar({
 
   useEffect(() => {
     if (takesFocus) {
-      region.current?.focus();
+      keyboardToRegion(region.current);
     }
   }, [takesFocus]);
 
@@ -99,7 +98,7 @@ export function Sidebar({
     if (!unread && triedAgain.current) {
       triedAgain.current = false;
       if (keyboardLost()) {
-        region.current?.focus();
+        keyboardToRegion(region.current);
       }
     }
   }, [unread]);
@@ -130,20 +129,37 @@ export function Sidebar({
       setProblem(error);
       return false;
     }
-    const link =
-      neighbour === undefined
-        ? null
-        : region.current?.querySelector<HTMLElement>(
-            `a[href="${conversationPath(neighbour.id)}"]`,
-          );
-    (link ?? region.current)?.focus();
-    onDeleted(id);
+    // Drawn at once, before the keyboard is asked for: the row is gone by then, and so is
+    // the box of the conversation, if that was the one on the page, and what the keyboard
+    // was on with either leaves it on nothing. Put elsewhere while the server was asked, as
+    // in the box of another conversation, it stays there: taken from it, the rest of what
+    // its reader types would go nowhere.
+    flushSync(() => {
+      onDeleted(id);
+    });
+    if (keyboardLost()) {
+      const link =
+        neighbour === undefined
+          ? null
+          : region.current?.querySelector<HTMLElement>(
+              `a[href="${conversationPath(neighbour.id)}"]`,
+            );
+      if (link === null || link === undefined) {
+        keyboardToRegion(region.current);
+      } else {
+        link.focus();
+      }
+    }
     return true;
   }
 
   return (
     <>
-      {/* Its outline, inside its edge, which what is around it would cut off, shows
+      {/* It takes the keyboard only while the page has put it there, and has no `tabindex`
+          of its own, as `main` (`ChatApp`): with one it took it at every press on words in
+          it, and the keys that scroll then scrolled nothing of the list (`keyboardTo`).
+
+          Its outline, inside its edge, which what is around it would cut off, shows
           where the browser says that the keyboard is to be shown: after a key, not
           after a press of the pointer. It keeps a height of its own, for its heading, the
           search's box and a row: in a window too low for that and for what stands under
@@ -152,7 +168,6 @@ export function Sidebar({
       <nav
         ref={region}
         aria-labelledby="conversations-heading"
-        tabIndex={-1}
         className="flex min-h-32 flex-1 flex-col focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
       >
         <h2
@@ -179,7 +194,7 @@ export function Sidebar({
                   onClick={() => {
                     setProblem(null);
                     // The button goes with its notice.
-                    region.current?.focus();
+                    keyboardToRegion(region.current);
                   }}
                 >
                   Dismiss
@@ -231,7 +246,7 @@ export function Sidebar({
                   No conversations yet. What you ask is kept here.
                 </p>
               ) : (
-                <ul className="space-y-0.5">
+                <ul ref={rows} className="space-y-0.5">
                   {items.map((item) => (
                     <Row
                       key={item.id}
@@ -244,16 +259,12 @@ export function Sidebar({
                   ))}
                 </ul>
               )}
-              {list.more && (
-                <button
-                  type="button"
-                  onClick={list.showMore}
-                  disabled={list.readingMore}
-                  className="w-full rounded-lg px-3 py-2 text-left text-sm text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring disabled:opacity-60"
-                >
-                  {list.readingMore ? "Loading…" : "Show older conversations"}
-                </button>
-              )}
+              <OlderOnes
+                rows={rows}
+                more={list.more}
+                reading={list.readingMore}
+                onShow={list.showMore}
+              />
             </>
           )}
         </div>
@@ -270,7 +281,7 @@ export function Sidebar({
             list and the choice of a light or dark page, which is last from the first: the
             list never starts or stops being last. */}
         {usage.read?.inbox === true && (
-          <PlaceLink href={INBOX} here={at === "inbox"} onFollow={onPlace}>
+          <PlaceLink href={INBOX} here={at === "inbox"} onFollow={onChosen}>
             Inbox
           </PlaceLink>
         )}
@@ -293,7 +304,7 @@ export function Sidebar({
         <PlaceLink
           href={INSTRUCTIONS}
           here={at === "instructions"}
-          onFollow={onPlace}
+          onFollow={onChosen}
         >
           Instructions
         </PlaceLink>
@@ -301,6 +312,13 @@ export function Sidebar({
       </div>
     </>
   );
+}
+
+/** Put the keyboard on the list's region, as it is on the page: where there is one. */
+function keyboardToRegion(region: HTMLElement | null): void {
+  if (region !== null) {
+    keyboardTo(region);
+  }
 }
 
 /** A link under the list to a place of its own beside it, which is the current page while

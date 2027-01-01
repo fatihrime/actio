@@ -27,11 +27,14 @@ import { Field, focusOn, Panel, SubmitButton, TEXT_LINK, typed } from "./form";
 export function SignUpForm({
   keeps,
   onDone,
+  keyboardToMain,
 }: {
   /** Whether a guest is signing up who has started conversations, to keep. */
   keeps: boolean;
   /** Called with whose session it is now. */
   onDone: (me: Me) => void;
+  /** Put the keyboard on the page's `main`, which this stands in. */
+  keyboardToMain: () => void;
 }) {
   // What is wrong with each box, and what went wrong with the whole attempt.
   const [wrong, setWrong] = useState<{
@@ -130,7 +133,12 @@ export function SignUpForm({
       </form>
       <p className="text-sm text-muted-foreground">
         Already have an account?{" "}
-        <InAppLink href={LOGIN} replace className={TEXT_LINK}>
+        <InAppLink
+          href={LOGIN}
+          replace
+          onFollow={keyboardToMain}
+          className={TEXT_LINK}
+        >
           Log in
         </InAppLink>
       </p>

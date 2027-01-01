@@ -51,7 +51,11 @@ export function Inbox({
       <Panel title="Inbox">
         <p>The inbox is for an account whose plan includes it.</p>
         <p>
-          <InAppLink href={LOGIN} className={TEXT_LINK}>
+          <InAppLink
+            href={LOGIN}
+            onFollow={keyboardToMain}
+            className={TEXT_LINK}
+          >
             Log in
           </InAppLink>{" "}
           if you have one.

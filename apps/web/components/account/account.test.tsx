@@ -142,6 +142,8 @@ describe("signing up", () => {
     expect(
       screen.getByRole("link", { name: "Why is the sky blue?" }),
     ).toBeInTheDocument();
+    // The form went, and its button: the keyboard is on what held it.
+    expect(main()).toHaveFocus();
   });
 
   it.each([
@@ -389,6 +391,9 @@ describe("logging in", () => {
     expect(window.location.pathname).toBe("/");
     expect(screen.getByLabelText("Message")).toBeInTheDocument();
     expect(accountLink()).toBeInTheDocument();
+    // The box that Enter was pressed in went with its form: the keyboard is on what held
+    // it.
+    expect(main()).toHaveFocus();
   });
 
   it("says that the two don't match in the API's words, and keeps what was typed", async () => {
@@ -417,6 +422,30 @@ describe("logging in", () => {
     expect(screen.getByLabelText("Password")).toHaveFocus();
     expect(window.location.pathname).toBe("/login");
     expect(api.to(LOG_IN)).toHaveLength(1);
+  });
+
+  it("leaves the keyboard where its reader has put it meanwhile, who left the form for a new chat before the server answered", async () => {
+    const answer = later(() => json(200, ADA));
+    fakeApi().on(LOG_IN, answer.answer);
+    const user = open("/login");
+    await fillIn(user, {
+      "Email address": "ada@example.com",
+      Password: GOOD_PASSWORD,
+    });
+    await user.click(screen.getByRole("button", { name: "Log in" }));
+    await screen.findByRole("button", { name: "Logging in…" });
+
+    await user.click(screen.getByRole("button", { name: "New chat" }));
+    const box = await screen.findByLabelText("Message");
+    await user.type(box, "Why is");
+    answer.release();
+
+    expect(
+      await screen.findByRole("link", { name: /^Account:/ }),
+    ).toBeVisible();
+    await user.keyboard(" the sky blue?");
+    expect(box).toHaveFocus();
+    expect(box).toHaveValue("Why is the sky blue?");
   });
 
   it("is sent once when a script sends its form again meanwhile, past the button", async () => {
@@ -495,6 +524,8 @@ describe("logging in", () => {
     await screen.findByText(/Too many new guests/);
 
     await user.click(within(header()).getByRole("link", { name: "Log in" }));
+    // The link goes with its press, as a guest's does.
+    expect(main()).toHaveFocus();
     await fillIn(user, {
       "Email address": "ada@example.com",
       Password: `${GOOD_PASSWORD}{Enter}`,
@@ -556,11 +587,14 @@ describe("logging in", () => {
     expect(
       screen.getByRole("heading", { name: "Create an account" }),
     ).toBeInTheDocument();
+    // Each link goes with its form: the keyboard is on what holds them both.
+    expect(main()).toHaveFocus();
 
     await user.click(within(main()).getByRole("link", { name: "Log in" }));
 
     expect(window.location.pathname).toBe("/login");
     expect(window.history.length).toBe(steps);
+    expect(main()).toHaveFocus();
   });
 
   it.each(["/login", "/signup"])(
@@ -578,6 +612,26 @@ describe("logging in", () => {
         within(main()).getByRole("link", { name: "your account" }),
       ).toHaveAttribute("href", "/account");
       expect(api.to(LOG_IN)).toHaveLength(0);
+    },
+  );
+
+  it.each([
+    ["the chat", "Go to the chat", "/"],
+    ["its own place", "your account", "/account"],
+  ])(
+    "leads an account that is logged in already to %s, with the keyboard on the page's main",
+    async (_, name, leadsTo) => {
+      fakeApi().on(SESSION, () => json(200, ADA));
+      const user = open("/login");
+      await screen.findByText(/You are logged in as/);
+      act(() => {
+        within(main()).getByRole("link", { name }).focus();
+      });
+
+      await user.keyboard("{Enter}");
+
+      expect(window.location.pathname).toBe(leadsTo);
+      expect(main()).toHaveFocus();
     },
   );
 });
@@ -598,22 +652,32 @@ describe("the account", () => {
     );
   });
 
-  it("tells a guest how to keep what they have", async () => {
-    fakeApi();
-    const user = open("/account");
+  it.each([
+    ["Sign up", "/signup"],
+    ["log in", "/login"],
+  ])(
+    "tells a guest how to keep what they have, and leads there by “%s”",
+    async (name, leadsTo) => {
+      fakeApi();
+      const user = open("/account");
 
-    expect(
-      await screen.findByText(/You are using Actio as a guest/),
-    ).toBeInTheDocument();
-    expect(screen.queryByLabelText("Current password")).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", { name: "Log out" }),
-    ).not.toBeInTheDocument();
+      expect(
+        await screen.findByText(/You are using Actio as a guest/),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByLabelText("Current password"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "Log out" }),
+      ).not.toBeInTheDocument();
 
-    await user.click(within(main()).getByRole("link", { name: "Sign up" }));
+      await user.click(within(main()).getByRole("link", { name }));
 
-    expect(window.location.pathname).toBe("/signup");
-  });
+      expect(window.location.pathname).toBe(leadsTo);
+      // The link went with the place: the keyboard is on what held it.
+      expect(main()).toHaveFocus();
+    },
+  );
 
   it("changes the password, and says that every other browser was logged out", async () => {
     const api = asAda().on(PASSWORD, done);
@@ -943,6 +1007,42 @@ describe("whose session it is, around the chat", () => {
     expect(
       within(header()).getByRole("link", { name: "Log in" }),
     ).toBeInTheDocument();
+  });
+
+  it.each([
+    ["Log in", "/login"],
+    ["Sign up", "/signup"],
+  ])(
+    "leads a guest from the header by “%s”, which goes at its press, with the keyboard on the page's main",
+    async (name, leadsTo) => {
+      fakeApi();
+      const user = open();
+      await screen.findByLabelText("Message");
+      const link = within(header()).getByRole("link", { name });
+      act(() => {
+        link.focus();
+      });
+
+      await user.keyboard("{Enter}");
+
+      expect(window.location.pathname).toBe(leadsTo);
+      expect(link).not.toBeInTheDocument();
+      expect(main()).toHaveFocus();
+    },
+  );
+
+  it("leaves the keyboard on an account's link in the header, which stays", async () => {
+    fakeApi().on(SESSION, () => json(200, ADA));
+    const user = open();
+    await screen.findByLabelText("Message");
+    act(() => {
+      accountLink().focus();
+    });
+
+    await user.keyboard("{Enter}");
+
+    expect(window.location.pathname).toBe("/account");
+    expect(accountLink()).toHaveFocus();
   });
 
   it("names the place in the browser's tab", async () => {

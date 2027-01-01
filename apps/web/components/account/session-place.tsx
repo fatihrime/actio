@@ -61,11 +61,19 @@ export function SessionPlace({
           day.
         </p>
         <p>
-          <InAppLink href={SIGNUP} className={TEXT_LINK}>
+          <InAppLink
+            href={SIGNUP}
+            onFollow={keyboardToMain}
+            className={TEXT_LINK}
+          >
             Sign up
           </InAppLink>{" "}
           to keep them, or{" "}
-          <InAppLink href={LOGIN} className={TEXT_LINK}>
+          <InAppLink
+            href={LOGIN}
+            onFollow={keyboardToMain}
+            className={TEXT_LINK}
+          >
             log in
           </InAppLink>{" "}
           if you have an account.
@@ -84,11 +92,15 @@ export function SessionPlace({
           .
         </p>
         <p>
-          <InAppLink href="/" className={TEXT_LINK}>
+          <InAppLink href="/" onFollow={keyboardToMain} className={TEXT_LINK}>
             Go to the chat
           </InAppLink>
           , or see to{" "}
-          <InAppLink href={ACCOUNT} className={TEXT_LINK}>
+          <InAppLink
+            href={ACCOUNT}
+            onFollow={keyboardToMain}
+            className={TEXT_LINK}
+          >
             your account
           </InAppLink>
           , where you can log out.
@@ -98,8 +110,16 @@ export function SessionPlace({
   }
   const keeps = guest && hasConversations;
   return place === "login" ? (
-    <LogInForm keeps={keeps} onDone={onEntered} />
+    <LogInForm
+      keeps={keeps}
+      onDone={onEntered}
+      keyboardToMain={keyboardToMain}
+    />
   ) : (
-    <SignUpForm keeps={keeps} onDone={onEntered} />
+    <SignUpForm
+      keeps={keeps}
+      onDone={onEntered}
+      keyboardToMain={keyboardToMain}
+    />
   );
 }

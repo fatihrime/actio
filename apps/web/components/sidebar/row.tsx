@@ -231,7 +231,9 @@ function RenameForm({
   );
 }
 
-/** Asks before a conversation is deleted. */
+/** Asks before a conversation is deleted. While it is being deleted, a press on either
+ * button, or Escape, does nothing. The buttons say so and are not turned off, which would
+ * take the keyboard off the one that was pressed: it stays there until the row goes. */
 function ConfirmDelete({
   label,
   deleting,
@@ -254,9 +256,11 @@ function ConfirmDelete({
       role="group"
       aria-label={`Delete “${label}”?`}
       onKeyDown={(event) => {
-        if (event.key === "Escape" && !deleting) {
-          event.stopPropagation();
-          onCancel();
+        if (event.key === "Escape") {
+          event.stopPropagation(); // the list itself stays as it is
+          if (!deleting) {
+            onCancel();
+          }
         }
       }}
       className="my-1 space-y-2 rounded-lg border border-border bg-card p-3 text-sm"
@@ -271,17 +275,25 @@ function ConfirmDelete({
         <button
           ref={cancel}
           type="button"
-          onClick={onCancel}
-          disabled={deleting}
-          className="rounded-md border border-input px-3 py-1 font-medium hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-40"
+          onClick={() => {
+            if (!deleting) {
+              onCancel();
+            }
+          }}
+          aria-disabled={deleting ? true : undefined}
+          className="rounded-md border border-input px-3 py-1 font-medium hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring aria-disabled:opacity-40"
         >
           Cancel
         </button>
         <button
           type="button"
-          onClick={onDelete}
-          disabled={deleting}
-          className="rounded-md bg-destructive px-3 py-1 font-medium text-destructive-foreground hover:bg-destructive/85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-60 forced-colors:border"
+          onClick={() => {
+            if (!deleting) {
+              onDelete();
+            }
+          }}
+          aria-disabled={deleting ? true : undefined}
+          className="rounded-md bg-destructive px-3 py-1 font-medium text-destructive-foreground hover:bg-destructive/85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring aria-disabled:opacity-60 forced-colors:border"
         >
           {deleting ? "Deleting…" : "Delete"}
         </button>

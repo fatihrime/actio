@@ -12,22 +12,30 @@
 // Against the fake API (tests/fake-api.ts). Two helpers stand for what the browser does
 // apart from a person's keys: the text's arrival in the box, which tells nobody yet, and
 // the event that then tells of it. A key that user-event presses does both at once.
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import type { UserEvent } from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 
+import type { Turn } from "@/lib/api/client";
 import {
+  answer,
+  conversation,
   fakeApi,
   json,
   later,
   listed,
   models,
   problem,
+  question,
+  sentByHand,
   streamed,
   summary,
+  turn,
   usage,
 } from "@/tests/fake-api";
 import type { FakeApi } from "@/tests/fake-api";
 import { ask, mainPointerIs, open } from "@/tests/open";
+import { RECORDED } from "@/tests/recorded";
 
 const TURNS = "POST /api/conversations/*/turns";
 const CONVERSATION = "GET /api/conversations/*";
@@ -306,6 +314,78 @@ describe("Enter in the box", () => {
       expect(written).toHaveValue("");
     },
   );
+
+  // A key that is held down repeats, and its repeats come to wherever the keyboard has
+  // gone meanwhile: to the box, from "Edit" and from the way to the newest message, which
+  // Enter presses. `fireEvent` says whether the page left the key to the browser.
+  it("sends nothing at the repeat of an Enter that is held down, and has no line written", async () => {
+    mainPointerIs("fine");
+    const api = fakeApi().on(TURNS, () => streamed("answer.sse"));
+    const user = open();
+    const written = await screen.findByLabelText("Message");
+    await user.type(written, QUESTION);
+
+    expect(fireEvent.keyDown(written, { key: "Enter", repeat: true })).toBe(
+      false,
+    );
+
+    expect(asked(api)).toEqual([]);
+    expect(written).toHaveValue(QUESTION);
+
+    // The press itself sends, as ever.
+    await user.keyboard("{Enter}");
+    expect(await screen.findByText(ECHO)).toBeInTheDocument();
+    expect(asked(api)).toEqual([QUESTION]);
+  });
+
+  it("leaves the repeat of an Enter to the browser where the main pointer is a finger, and of Shift+Enter anywhere: each writes lines", async () => {
+    const api = fakeApi().on(TURNS, () => streamed("answer.sse"));
+    const user = open();
+    const written = await screen.findByLabelText("Message");
+    await user.type(written, QUESTION);
+
+    mainPointerIs("fine");
+    expect(
+      fireEvent.keyDown(written, {
+        key: "Enter",
+        shiftKey: true,
+        repeat: true,
+      }),
+    ).toBe(true);
+    mainPointerIs("coarse");
+    expect(fireEvent.keyDown(written, { key: "Enter", repeat: true })).toBe(
+      true,
+    );
+
+    expect(asked(api)).toEqual([]);
+  });
+
+  it("takes the repeat of an Enter for no press on Send, on Stop, which Send becomes as it sends, or on a row of the list", async () => {
+    const arriving = sentByHand("answer.sse");
+    const api = fakeApi()
+      .on(TURNS, arriving.answer)
+      .on(LIST, () => json(200, listed([summary(TYRES, "Flat tyres")])));
+    const user = open();
+    await user.type(await screen.findByLabelText("Message"), QUESTION);
+    const row = await screen.findByRole("link", { name: "Flat tyres" });
+
+    for (const pressed of [send(), row]) {
+      expect(fireEvent.keyDown(pressed, { key: "Enter", repeat: true })).toBe(
+        false,
+      );
+      // The press itself is the browser's, which presses the button or follows the link.
+      expect(fireEvent.keyDown(pressed, { key: "Enter" })).toBe(true);
+    }
+
+    await user.click(send());
+    arriving.send(5);
+    const stop = await screen.findByRole("button", { name: "Stop" });
+    // No press comes of the repeat: the answer is written on.
+    expect(fireEvent.keyDown(stop, { key: "Enter", repeat: true })).toBe(false);
+    arriving.end();
+    expect(await screen.findByText(ECHO)).toBeInTheDocument();
+    expect(asked(api)).toEqual([QUESTION]);
+  });
 });
 
 describe("a question that didn't arrive", () => {
@@ -363,4 +443,216 @@ describe("a question that didn't arrive", () => {
     expect(send()).toBeEnabled();
     expect(box()).toHaveValue("Other words");
   });
+});
+
+// Send and Stop are one element, so that the keyboard stays on it as a question is sent by
+// it. Turned off with the keyboard on it, it would leave the keyboard on nothing, in every
+// browser: the page puts it on the box (ADR 0015, revision "the keyboard goes on where
+// what it was on is turned off or leaves the page"). Each test says where it is then.
+describe("the keyboard on the button that is Send and Stop in turn", () => {
+  const STOPPED = "This answer was stopped before it was finished.";
+
+  const stop = () => screen.findByRole("button", { name: "Stop" });
+
+  /** The conversation on the page as the server has it once its answer was stopped, or
+   * while `turnNow` writes one. */
+  function withItsAnswer(api: FakeApi, turnNow?: Turn): Response {
+    const [call] = api.to(TURNS);
+    const { message } = call?.body as { message: { id: string } };
+    const asks = question(message.id, QUESTION);
+    return json(
+      200,
+      turnNow === undefined
+        ? conversation(call?.path.split("/")[3] ?? "", [
+            asks,
+            answer(
+              RECORDED.answer,
+              "Echo: Why",
+              message.id,
+              turn({ status: "stopped", finish_reason: null }),
+            ),
+          ])
+        : conversation(call?.path.split("/")[3] ?? "", [asks], turnNow),
+    );
+  }
+
+  /** The page, with a question asked by Enter on Send, and its answer begun. */
+  async function askedByTheButton({ strict = false } = {}) {
+    const arriving = sentByHand("answer.sse");
+    const api = fakeApi().on(TURNS, arriving.answer);
+    api.on(CONVERSATION, () => withItsAnswer(api));
+    const user = open("/", { strict });
+    await user.type(await screen.findByLabelText("Message"), QUESTION);
+    const button = send();
+    act(() => {
+      button.focus();
+    });
+    await user.keyboard("{Enter}");
+    arriving.send(5);
+    await screen.findByText(/^Echo: Why/);
+    return { api, user, button, arriving };
+  }
+
+  it.each([
+    ["", false],
+    [", in StrictMode as in development", true],
+  ])(
+    "stays on it while the answer is written, and goes on the box once that has ended%s",
+    async (_, strict) => {
+      const { button, arriving } = await askedByTheButton({ strict });
+      expect(await stop()).toBe(button);
+      expect(button).toHaveFocus();
+
+      arriving.end();
+
+      expect(await screen.findByRole("button", { name: "Send" })).toBe(button);
+      expect(button).toBeDisabled();
+      expect(box()).toHaveFocus();
+      expect(box()).toHaveValue("");
+    },
+  );
+
+  it.each([
+    ["Enter", (user: UserEvent) => user.keyboard("{Enter}")],
+    ["Space", (user: UserEvent) => user.keyboard(" ")],
+    // As Chromium and Firefox put it on a button that the pointer presses, and WebKit
+    // doesn't.
+    [
+      "the pointer",
+      async (user: UserEvent) => {
+        await user.click(await stop());
+      },
+    ],
+  ])("goes on the box after Stop by %s", async (_, press) => {
+    const { user, button } = await askedByTheButton();
+
+    await press(user);
+
+    expect(await screen.findByText(STOPPED)).toBeInTheDocument();
+    expect(send()).toBe(button);
+    expect(button).toBeDisabled();
+    expect(box()).toHaveFocus();
+    expect(box()).toHaveValue("");
+  });
+
+  // A finger puts the keyboard on the button it presses, on an Android phone, and the box
+  // may bring up the keyboard on the screen, over the answer that is being read.
+  describe.each([
+    { pointer: "fine", goes: "goes on the box" },
+    { pointer: "coarse", goes: "doesn't go on the box" },
+  ] as const)("where the main pointer is $pointer", ({ pointer, goes }) => {
+    const where = () =>
+      pointer === "fine" ? expect(box()) : expect(box()).not;
+
+    it(`${goes} once an answer has ended`, async () => {
+      mainPointerIs(pointer);
+      const { button, arriving } = await askedByTheButton();
+      expect(button).toHaveFocus();
+
+      arriving.end();
+
+      expect(
+        await screen.findByRole("button", { name: "Send" }),
+      ).toBeDisabled();
+      where().toHaveFocus();
+    });
+
+    it(`${goes} after the pointer's press on Stop`, async () => {
+      mainPointerIs(pointer);
+      const { user } = await askedByTheButton();
+
+      await user.click(await stop());
+
+      expect(await screen.findByText(STOPPED)).toBeInTheDocument();
+      expect(send()).toBeDisabled();
+      where().toHaveFocus();
+    });
+  });
+
+  it("stays on it after a Stop where the box holds words, which it can send", async () => {
+    const { user, button } = await askedByTheButton();
+    await user.type(box(), "And at sunset?");
+    act(() => {
+      button.focus();
+    });
+
+    await user.keyboard("{Enter}");
+
+    expect(await screen.findByText(STOPPED)).toBeInTheDocument();
+    expect(send()).toBeEnabled();
+    expect(send()).toHaveFocus();
+    expect(box()).toHaveValue("And at sunset?");
+  });
+
+  it("goes on the box where Send is turned off over words too, as while the page asks to read another answer along", async () => {
+    const { api, user, button } = await askedByTheButton();
+    // By the time the server is heard, another window has asked for another answer.
+    const reading = later(() => streamed("again.sse"));
+    api
+      .on(CONVERSATION, () =>
+        withItsAnswer(
+          api,
+          turn({
+            id: "01900000-0000-7000-8000-0000000000f9",
+            status: "running",
+            finish_reason: null,
+          }),
+        ),
+      )
+      .on("GET /api/conversations/*/turns/*/stream", reading.answer);
+    await user.type(box(), "And at sunset?");
+    act(() => {
+      button.focus();
+    });
+
+    await user.keyboard("{Enter}");
+
+    await waitFor(() => {
+      expect(send()).toBeDisabled();
+    });
+    expect(box()).toHaveFocus();
+    expect(box()).toHaveValue("And at sunset?");
+    reading.release();
+    expect(await screen.findByText(ECHO)).toBeInTheDocument();
+  });
+
+  it("goes on the box when the page hears that the model can't answer", async () => {
+    const reading = later(() => json(200, models({ status: "unreachable" })));
+    fakeApi().on(MODELS, reading.answer);
+    const user = open();
+    await user.type(await screen.findByLabelText("Message"), QUESTION);
+    act(() => {
+      send().focus();
+    });
+    expect(send()).toBeEnabled();
+
+    reading.release();
+
+    await waitFor(() => {
+      expect(send()).toBeDisabled();
+    });
+    expect(box()).toHaveFocus();
+    expect(box()).toHaveValue(QUESTION);
+  });
+
+  it.each([
+    { on: "another button", element: () => screen.getByText("New chat") },
+    { on: "nothing", element: () => document.body },
+  ])(
+    "stays on $on when an answer ends, as its reader left it",
+    async ({ element }) => {
+      const { button, arriving } = await askedByTheButton();
+      act(() => {
+        button.blur();
+        element().focus();
+      });
+
+      arriving.end();
+
+      expect(
+        await screen.findByRole("button", { name: "Send" }),
+      ).toBeDisabled();
+      expect(element()).toHaveFocus();
+    },
+  );
 });

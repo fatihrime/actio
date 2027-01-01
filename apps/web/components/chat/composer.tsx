@@ -1,4 +1,4 @@
-import { useId, useRef } from "react";
+import { useId, useLayoutEffect, useRef } from "react";
 import type {
   KeyboardEvent,
   ReactElement,
@@ -9,6 +9,7 @@ import type {
 import { PaperclipIcon } from "@/components/icons";
 import type { BoxFiles } from "@/lib/chat/attached";
 import { enterSends, isInputMethods } from "@/lib/keyboard";
+import { pointerIsCoarse } from "@/lib/media";
 
 import { AttachedFiles } from "./attached";
 
@@ -65,6 +66,26 @@ export function Composer({
   // The words that say that a question is being edited, which then describe the box.
   const edited = useId();
 
+  // The button at the row's end is one element, Send and Stop in turn, so that the keyboard
+  // stays on it as a question is sent. Where it is turned off with the keyboard on it, as
+  // Send is over an empty box once the answer has ended or was stopped, the keyboard goes
+  // on the box: a browser would leave it on nothing. Asked in the commit itself, in which
+  // the button still has it, in every browser; two frames later it has it in none. And
+  // only from that button: an answer that ends takes the keyboard from nobody. Nor where
+  // the main pointer is a finger, which puts the keyboard on Send as it sends: on a phone
+  // the box may bring up the keyboard on the screen, over the answer that is being read.
+  const button = useRef<HTMLButtonElement>(null);
+  const off = !answering && !sendable;
+  useLayoutEffect(() => {
+    if (
+      off &&
+      document.activeElement === button.current &&
+      !pointerIsCoarse()
+    ) {
+      box?.current?.focus();
+    }
+  }, [off, box]);
+
   // Beside the picker the switch keeps to one line, and says less in little room:
   // "Think" alone, until the room the picker leaves it in the row holds all of its
   // words (a container query, as the line under the box has, on the place the switch
@@ -117,6 +138,15 @@ export function Composer({
       return;
     }
     if (event.key === "Enter" && enterSends(event.nativeEvent)) {
+      if (event.repeat) {
+        // A key that is held down repeats, and its repeats come to wherever the keyboard
+        // has gone meanwhile. "Edit" and the way to the newest message put it here, and
+        // Enter presses both: held a moment too long, it sent what the box held. So the
+        // repeat of an Enter sends nothing, and writes no line either. On a button or a
+        // link it presses nothing, which the page sees to for all of them (`ChatApp`).
+        event.preventDefault();
+        return;
+      }
       submit(event);
     } else if (event.key === "Escape" && editing) {
       // The edit, and nothing else: the list of conversations that lies over a narrow
@@ -247,8 +277,10 @@ export function Composer({
               box?.current?.focus();
             }}
           />
+          {/* One element in either case, by its place here: two of one kind, and no key. */}
           {answering ? (
             <button
+              ref={button}
               type="button"
               onClick={(event) => {
                 // The press does nothing of its own. The page may have drawn this element
@@ -264,8 +296,9 @@ export function Composer({
             </button>
           ) : (
             <button
+              ref={button}
               type="submit"
-              disabled={!sendable}
+              disabled={off}
               title={blocked ?? undefined}
               // A border as wide as Stop's, which shows as part of the button's own
               // face: the box is as large with either button in it, so nothing moves
