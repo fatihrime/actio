@@ -56,6 +56,47 @@ test("Stop ends an answer, and what was written is kept", async ({
   await expect(stopped).toBeVisible();
 });
 
+test("Stop with words in the box stops the answer, and sends nothing", async ({
+  chat,
+  page,
+}) => {
+  // What the server is asked for an answer, by what it says to each request.
+  const asked: number[] = [];
+  page.on("response", (response) => {
+    const request = response.request();
+    if (
+      request.method() === "POST" &&
+      new URL(request.url()).pathname.endsWith("/turns")
+    ) {
+      asked.push(response.status());
+    }
+  });
+  await chat.open();
+  await chat.ask(
+    "[[pace: 0.2]] one two three four five six seven eight nine ten eleven twelve",
+  );
+  await expect(chat.answers).toContainText("three");
+  // The next question, written while the answer arrives.
+  await chat.box.fill("And the next question");
+
+  await chat.stop.click();
+
+  await expect(
+    page.getByText("This answer was stopped before it was finished."),
+  ).toBeVisible();
+  await chat.answered();
+  // Stop and Send are one element, and it is Send by the time the browser carries out
+  // the press, which then submitted the form: the words were sent, and refused, since
+  // the answer was still being written, with a notice of that over the box.
+  await expect(chat.send).toBeEnabled();
+  await expect(chat.box).toHaveValue("And the next question");
+  await expect(
+    page.getByText("This conversation is still being answered."),
+  ).toHaveCount(0);
+  await expect(chat.questions).toHaveCount(1);
+  expect(asked).toEqual([200]);
+});
+
 test("Stop pressed before the server has answered a question stops it there, its file kept with it", async ({
   chat,
   page,

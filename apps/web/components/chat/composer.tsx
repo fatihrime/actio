@@ -250,7 +250,14 @@ export function Composer({
           {answering ? (
             <button
               type="button"
-              onClick={onStop}
+              onClick={(event) => {
+                // The press does nothing of its own. The page may have drawn this element
+                // as Send by the time the browser carries the press out, and what a press
+                // on Send does is to submit the form: a Stop with words in the box sent
+                // them, to be refused, the answer it stopped being written still.
+                event.preventDefault();
+                onStop();
+              }}
               className="rounded-lg border border-input px-4 py-1.5 text-sm font-medium hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
             >
               Stop
