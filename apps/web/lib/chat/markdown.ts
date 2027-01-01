@@ -1,7 +1,8 @@
 // Where this app reads an answer's markdown differently than the markdown library
 // does. Each change comes from what models really write (ADR 0016), and each is made
 // on the parsed text, so none ever touches what is inside a piece of code. And, last,
-// what the page makes of a passage's number in an answer (ADR 0064).
+// what the page adds to an answer: a name for the box of a task list (ADR 0103), and the
+// button it makes of a passage's number (ADR 0064).
 
 /** The fields of a piece of parsed markdown that hold words. */
 const WORDS = [
@@ -205,7 +206,7 @@ function each(
   }
 }
 
-// --- A passage's number -------------------------------------------------------------
+// --- The page's own additions ---------------------------------------------------------
 
 /** A piece of what an answer is drawn as, once its markdown is parsed and made into the
  * page's elements, as far as this file looks at it: the root, an element or a piece of
@@ -217,6 +218,43 @@ interface Drawn {
   properties?: Record<string, unknown>;
   children?: Drawn[];
 }
+
+/** What the box of a task list is called, for a screen reader: whether it is, the box's
+ * own state says. */
+const DONE = "Done";
+
+/** Names the box of each item of a task list, `- [ ] oil the chain`. The parser puts the
+ * box before the item's words and ties the two by nothing, so the box had no name
+ * (ADR 0103). Every box has the one name, in the page's words: the item's own are read
+ * after it all the same, and would be read twice, and nothing a model wrote is in an
+ * attribute.
+ *
+ * A box to tick in an answer is a task list's, wherever it stands: the parser makes no
+ * other, and a model's HTML is shown as it was written, never made into elements. So
+ * each one that is there is named, and nothing is asked of what is around it: what told
+ * another kind apart, no answer could reach and no test could hold.
+ *
+ * A plugin on the parsed answer, made into elements, which `components/chat/markdown.tsx`
+ * runs where it runs `passageNumbers`, below: after the library's cleaning, which would
+ * take the name away again, and before `harden`. A named function, as that one is. */
+export function taskBoxes() {
+  return (tree: Drawn): void => {
+    nameBoxes(tree);
+  };
+}
+
+/** Name the boxes in `parent`. */
+function nameBoxes(parent: Drawn): void {
+  for (const child of parent.children ?? []) {
+    if (child.tagName === "input" && child.properties?.type === "checkbox") {
+      child.properties.ariaLabel = DONE;
+    } else {
+      nameBoxes(child);
+    }
+  }
+}
+
+// --- A passage's number -------------------------------------------------------------
 
 /** A passage's number as models write it: a bracket, `[` or `【`, one or more numbers of
  * one or two digits, separated by a comma with any white space around it, and the

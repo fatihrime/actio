@@ -152,13 +152,22 @@ span.katex-display {
 /* The colours by role. Streamdown expects these names (they are shadcn/ui's), and the
    app's own components use them too. Each is a light and a dark colour, and the
    browser picks by the scheme above. The page itself keeps the browser's own
-   background and text colours. */
+   background and text colours, and its root names that background (app/layout.tsx). */
 @theme {
   --color-background: Canvas;
   --color-foreground: CanvasText;
   --color-muted: light-dark(var(--color-zinc-100), var(--color-zinc-800));
+  /* Quiet words: what is said beside the words that matter. In the light a shade darker
+     than zinc-500, which has 4.39:1 on the muted ground, where words need 4.5 (WCAG 2.2,
+     1.4.3). Mixed, `#6b6b75`, it has 4.79 there, 5.04 on the list's ground and 5.26 on
+     white: of the grounds such words stand on, the muted one decides. In the dark,
+     zinc-400 has 5.68 on it. Each grey is named here whole, in a `var()`, and has to be:
+     Tailwind writes a colour's variable into the styles only where something names it,
+     and with one that isn't there the whole colour is none, the words take the colour of
+     the words around them, and no contrast says so (ADR 0103).
+     e2e/accessibility.spec.ts holds both. */
   --color-muted-foreground: light-dark(
-    var(--color-zinc-500),
+    color-mix(in oklab, var(--color-zinc-500) 80%, var(--color-zinc-600)),
     var(--color-zinc-400)
   );
   --color-border: light-dark(var(--color-zinc-200), var(--color-zinc-800));
@@ -213,4 +222,19 @@ span.katex-display {
     var(--color-white),
     var(--color-zinc-950)
   );
+
+  /* The line that stands in for an answer while it waits (`Waiting` in
+     components/chat/message.tsx): its words go from their own quiet colour to the colour
+     of the page's words and back, over and over, as long as Tailwind's own pulse and by
+     its easing. Not by their opacity, as that pulse goes: at its middle the words are half
+     seen, and had 1.98:1 on white and 2.5 to 2.7 in the dark, where words need 4.5. Here
+     they are never fainter than quiet words are (ADR 0103, which says what a colour
+     drawn anew at each frame takes the page's own thread). What moves is the line's
+     alone, by `animate-waiting`. */
+  --animate-waiting: waiting 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+  @keyframes waiting {
+    50% {
+      color: var(--color-foreground);
+    }
+  }
 }

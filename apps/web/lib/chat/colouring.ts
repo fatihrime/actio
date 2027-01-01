@@ -47,8 +47,9 @@ export interface Asked {
 export type Answered =
   { id: number; colours: Colours } | { id: number; error: string };
 
-/** The themes the highlighter is made with: those Streamdown asks for. */
-const THEMES: BundledTheme[] = ["github-light", "github-dark"];
+/** The themes the highlighter is made with: those the page asks for, by the choice made in
+ * code-colours.ts (`THEMES`), which says why. */
+const THEMES: BundledTheme[] = ["github-light-default", "github-dark-default"];
 
 /** What shiki calls a language that it doesn't colour. */
 const TEXT = "text";

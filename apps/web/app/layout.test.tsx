@@ -41,3 +41,13 @@ test("the page's root lets the script's marks be", () => {
   expect(root.type).toBe("html");
   expect(root.props).toMatchObject({ suppressHydrationWarning: true });
 });
+
+test("the page's root names its ground", () => {
+  // Without it the page looks the same, and an accessibility checker takes its ground
+  // for white, in the dark too (ADR 0103). What colour the class is, the styles say and
+  // e2e/accessibility.spec.ts sees.
+  const root = RootLayout({ children: null });
+  const { className } = root.props as { className: string };
+
+  expect(className.split(" ")).toContain("bg-background");
+});

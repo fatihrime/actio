@@ -67,6 +67,50 @@ describe("markdown becomes what it stands for", () => {
     expect(screen.queryByText(/[#*]/)).not.toBeInTheDocument();
   });
 
+  // The page names the box, which the library leaves without a name (ADR 0103). The list
+  // of plugins is another one under a turn shown passages.
+  test.each([
+    ["shown no passage", []],
+    ["shown passages", [1, 2]],
+  ])(
+    "a task list's boxes each have the page's name for them and their own state, under a turn %s, and an ordinary item has neither",
+    (_, passages) => {
+      // The inner list's items are paragraphs, for the empty line between them, and the
+      // box of each is in its paragraph.
+      const { container } = show(
+        [
+          "- [ ] oil the chain",
+          "- [x] pump the tyres",
+          "- ring the bell",
+          "    - [x] twice",
+          "",
+          "    - [ ] in the park",
+        ].join("\n"),
+        { passages },
+      );
+
+      const boxes = screen.getAllByRole("checkbox", { name: "Done" });
+      expect(
+        boxes.map((box) => [
+          box.closest("li")?.textContent.trim(),
+          (box as HTMLInputElement).checked,
+        ]),
+      ).toEqual([
+        ["oil the chain", false],
+        ["pump the tyres", true],
+        ["twice", true],
+        ["in the park", false],
+      ]);
+      for (const box of boxes) {
+        expect(box).toBeDisabled();
+      }
+      // Nothing else of the list has a box, or a name of the page's.
+      expect([...container.querySelectorAll("input, [aria-label]")]).toEqual(
+        boxes,
+      );
+    },
+  );
+
   test("a table, with the line breaks models write in its cells", () => {
     const { container } = show(
       [

@@ -21,6 +21,7 @@ import {
   htmlAsWritten,
   passageNumbers,
   setEscapedDollarsAside,
+  taskBoxes,
 } from "@/lib/chat/markdown";
 import { useDarkScheme } from "@/lib/scheme";
 
@@ -65,7 +66,9 @@ const HARDENING: Plugins[number] = [
       "inline-block rounded bg-muted px-2 py-0.5 text-sm text-muted-foreground",
   },
 ];
-const SAFE: Plugins = [CLEANING, HARDENING];
+// And the box of a task list is given its name between the two (`taskBoxes`, ADR 0103):
+// after the cleaning, which would take it away, with nothing loosened for it.
+const SAFE: Plugins = [CLEANING, taskBoxes, HARDENING];
 
 /** What an answer may do, with each number of a passage its model was shown, written in
  * its words as `[3]`, a button that leads to that passage under the answer (ADR 0064):
@@ -79,6 +82,7 @@ function safeWith(numbers: string): Plugins {
   }
   return [
     CLEANING,
+    taskBoxes,
     [passageNumbers, { numbers: numbers.split(",").map(Number) }],
     HARDENING,
   ];

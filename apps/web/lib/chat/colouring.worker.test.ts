@@ -16,7 +16,7 @@ const colour = vi.fn<(question: Question) => Promise<Colours>>();
 const QUESTION: Question = {
   code: "const a = 1;",
   language: "ts",
-  themes: ["github-light", "github-dark"],
+  themes: ["github-light-default", "github-dark-default"],
   have: 0,
 };
 

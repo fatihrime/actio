@@ -16,7 +16,15 @@ export default function RootLayout({
   return (
     // The script below marks this element before React has seen it, and React
     // leaves an attribute it doesn't know alone when it says so here.
-    <html lang="en" className="h-full antialiased" suppressHydrationWarning>
+    //
+    // It names its ground, the browser's own, which changes nothing that is seen: a tool
+    // that works out the contrast of words reads their ground from the elements, and
+    // takes a page that names none for white, in the dark too (ADR 0103).
+    <html
+      lang="en"
+      className="h-full bg-background antialiased"
+      suppressHydrationWarning
+    >
       <body className="flex min-h-full flex-col">
         {/* Runs while the page is read, before its first paint: whether the list of
             conversations has a place, and whether the page is light or dark as the

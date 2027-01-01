@@ -91,7 +91,9 @@ export function Passage({ item }: { item: PassageSaid }) {
       {/* Its number, as the record has it, is how a press on that number in the answer
           finds it (`toThePassageOf` in message.tsx). */}
       <details onToggle={toggled} data-passage={item.passage}>
-        <summary className="w-fit cursor-pointer rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
+        {/* 24 px high to press where its words are one line, 4 over them and 4 under, which
+            the list leaves it (`Passages`). */}
+        <summary className="-m-1 w-fit cursor-pointer rounded-lg p-1 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring">
           <span className="font-medium">{item.number}</span> {item.name},{" "}
           {item.from}
           {item.mark !== null && ` ${item.mark}`}

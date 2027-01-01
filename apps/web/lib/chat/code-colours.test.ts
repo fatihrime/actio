@@ -155,9 +155,12 @@ function allColoured(result: HighlightResult | undefined): boolean {
   );
 }
 
-test("the themes are the two Streamdown asks for, in the same array each time", () => {
+test("the themes are the page's pair, in the same array each time", () => {
   // Streamdown asks about every block again when the themes it is given change.
-  expect(code.getThemes()).toEqual(["github-light", "github-dark"]);
+  expect(code.getThemes()).toEqual([
+    "github-light-default",
+    "github-dark-default",
+  ]);
   expect(code.getThemes()).toBe(code.getThemes());
 });
 
@@ -319,7 +322,7 @@ describe("with a worker", () => {
         question: {
           code: "const a",
           language: "typescript",
-          themes: ["github-light", "github-dark"],
+          themes: ["github-light-default", "github-dark-default"],
           have: 0,
         },
       },

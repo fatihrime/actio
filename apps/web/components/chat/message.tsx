@@ -725,7 +725,10 @@ function Calls({ said }: { said: CallsSaid }) {
     >
       <summary
         onClick={pressed}
-        className="w-fit cursor-pointer rounded-sm select-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+        // 24 px high to press: 4 around its one line of words, taken from the empty room
+        // there, so that nothing moves for it (ADR 0103). The outline is drawn inside
+        // those 4, 2 px off the words, as it would be around the words alone.
+        className="-m-1 w-fit cursor-pointer rounded-lg p-1 select-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
       >
         {said.summary}
       </summary>
@@ -885,7 +888,8 @@ function Passages({ said, lead }: { said: PassagesSaid; lead: Ref<Lead> }) {
     >
       <summary
         onClick={pressed}
-        className="w-fit cursor-pointer rounded-sm select-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+        // 24 px high to press, as the line of what the tools did (`Calls`).
+        className="-m-1 w-fit cursor-pointer rounded-lg p-1 select-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
       >
         {words.summary}
       </summary>
@@ -897,7 +901,10 @@ function Passages({ said, lead }: { said: PassagesSaid; lead: Ref<Lead> }) {
           // so.
           role="list"
           aria-label="Passages shown to the model"
-          className="mt-1 flex flex-col gap-0.5"
+          // Each item's line is 24 px high to press too, 4 of them over its words and 4
+          // under (`Passage`): the room between two items' words, and between the line's
+          // own and the first item's, is the 8 that the two take of it.
+          className="mt-2 flex flex-col gap-2"
         >
           {words.items.map((item) => (
             <Passage key={item.number} item={item} />
@@ -1107,7 +1114,11 @@ function Reasoning({ text, writing }: { text: string; writing: boolean }) {
  * element whose words change: a screen reader is told of each change, which comes when
  * an answer ends, somebody comes or leaves, a tool is called or has run, or Stop is
  * pressed, and never by the clock. A query a model wrote may be long: its words fold
- * inside the line, inside a word where one alone is wider. */
+ * inside the line, inside a word where one alone is wider.
+ *
+ * It pulses while it waits, by its colour and never by its opacity, so that it can be
+ * read at every moment of it (`app/globals.css`, ADR 0103), and stands still for whoever
+ * asked their system for less motion. */
 export function Waiting({
   behind = 0,
   calling = null,
@@ -1120,7 +1131,7 @@ export function Waiting({
   return (
     <p
       role="status"
-      className="animate-pulse text-sm wrap-anywhere text-muted-foreground motion-reduce:animate-none"
+      className="animate-waiting text-sm wrap-anywhere text-muted-foreground motion-reduce:animate-none"
     >
       {stopping
         ? "Stopping…"

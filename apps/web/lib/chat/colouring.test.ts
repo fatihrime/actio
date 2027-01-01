@@ -6,14 +6,17 @@
 //
 // In Node and not in the simulated page: shiki unpacks its WebAssembly through a
 // `Blob`'s stream, which the simulated page's `Blob` doesn't have. A worker has one.
-import { codeToTokens } from "shiki";
+import { bundledThemes, codeToTokens, normalizeTheme } from "shiki";
 import type * as Shiki from "shiki";
 import type { HighlightToken } from "streamdown";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
+import { code as plugin } from "./code-colours";
 import type * as Colouring from "./colouring";
 
-const THEMES = ["github-light", "github-dark"] as const;
+/** The themes the page asks for, the light one and the dark: whichever they are, the worker
+ * has to know them, and their colours to be readable. */
+const THEMES = plugin.getThemes() as [Shiki.BundledTheme, Shiki.BundledTheme];
 
 let colour: typeof Colouring.colour;
 
@@ -86,6 +89,72 @@ describe("colours", () => {
       [{ content: "// a bike", offset: 18, htmlStyle: {} }],
     ]);
   });
+});
+
+/** How a colour, `#rrggbb`, shines, and how two stand apart, by WCAG 2.2's formulas. */
+function luminance(colour: string): number {
+  const [red, green, blue] = [1, 3, 5].map((at) => {
+    const part = Number.parseInt(colour.slice(at, at + 2), 16) / 255;
+    return part <= 0.04045 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4;
+  }) as [number, number, number];
+  return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+}
+function contrast(one: string, other: string): number {
+  const [darker, lighter] = [luminance(one), luminance(other)].sort(
+    (a, b) => a - b,
+  ) as [number, number];
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
+/** What a theme colours and what no word is drawn in, by the theme's names for it. Each of
+ * these has a colour close to the page's ground, meant for a ground of its own that the
+ * theme gives it too, and that shiki doesn't draw. But no code brings one onto the page to
+ * be read: of shiki's languages MDX alone names one of them, `carriage-return`, for the
+ * spaces that a line ends with (4.6.0). */
+const NEVER_READ = ["carriage-return", "markup.ignored", "markup.untracked"];
+
+describe("the themes' colours", () => {
+  // A block of code stands on the page's ground, never the theme's: the browser's own
+  // (`Canvas`), white in the light, and in the dark what Playwright's Chromium, Firefox
+  // and WebKit had on 2027-01-01.
+  test.each([
+    ["light", THEMES[0], ["#ffffff"]],
+    ["dark", THEMES[1], ["#121212", "#1c1b22", "#1e1e1e"]],
+  ])(
+    "every colour that the %s theme gives a word, %s, has 4.5:1 on the page's ground, as WCAG asks of words",
+    async (_, name, grounds) => {
+      const theme = normalizeTheme((await bundledThemes[name]()).default);
+      const rules = theme.settings.filter(({ scope }) => {
+        const kinds = scope === undefined ? [] : [scope].flat();
+        return (
+          kinds.length === 0 || kinds.some((kind) => !NEVER_READ.includes(kind))
+        );
+      });
+      // The words that no rule is about have the theme's own colour, and each other the
+      // one of its rule.
+      const colours = new Map([[theme.fg.toLowerCase(), "any other word"]]);
+      for (const { scope = [], settings } of rules) {
+        if (settings.foreground !== undefined) {
+          const colour = settings.foreground.toLowerCase();
+          expect(colour).toMatch(/^#[0-9a-f]{6}$/);
+          colours.set(colour, colours.get(colour) ?? [scope].flat().join(", "));
+        }
+      }
+      // The control: the theme's rules were read.
+      expect(colours.size).toBeGreaterThan(5);
+
+      const faint = [...colours].flatMap(([colour, kinds]) =>
+        grounds
+          .map((ground) => ({ ground, has: contrast(colour, ground) }))
+          .filter(({ has }) => has < 4.5)
+          .map(
+            ({ ground, has }) =>
+              `${colour} on ${ground}, ${has.toFixed(2)}:1: ${kinds}`,
+          ),
+      );
+      expect(faint).toEqual([]);
+    },
+  );
 });
 
 describe("code that is arriving", () => {

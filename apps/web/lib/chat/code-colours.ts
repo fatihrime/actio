@@ -30,8 +30,18 @@ import type {
 
 import type { Answered, Asked, Colours } from "./colouring";
 
-/** The themes Streamdown asks for: the light one and the dark. */
-const THEMES: [ThemeInput, ThemeInput] = ["github-light", "github-dark"];
+/** The themes code is coloured in, the light one and the dark, which Streamdown then asks
+ * for: the pair GitHub uses today. Streamdown's own choice is the pair before it,
+ * `github-light` and `github-dark`. But a block of code stands on the page's ground, which
+ * is the browser's and not the theme's, and there the first gives a function's parameter
+ * 3.49:1 and the second a comment 3.46 to 3.89, by the browser, where words need 4.5
+ * (WCAG 2.2, 1.4.3; ADR 0103). colouring.test.ts holds every colour of the pair named
+ * here, whichever it is, to that. The worker knows these two and no others (`THEMES` in
+ * colouring.ts). */
+const THEMES: [ThemeInput, ThemeInput] = [
+  "github-light-default",
+  "github-dark-default",
+];
 
 /** How many rows of complete blocks are remembered, in all: about fifty blocks of
  * forty lines. */
