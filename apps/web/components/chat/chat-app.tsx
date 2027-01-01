@@ -209,6 +209,10 @@ export function ChatApp() {
   const [over, setOver] = useState(false);
   const listShown = wide ? !putAway : over;
   const listButton = useRef<HTMLButtonElement>(null);
+  // What the list stands in, while one is on the page: asked by a delete that is done only
+  // now, as `onPage` is, below. The list it was pressed in may have been put away since, and
+  // another one brought back.
+  const listPlace = useRef<HTMLElement>(null);
 
   // Escape puts away the list that lies over the chat, wherever the keyboard is, on nothing
   // too, as after a press on words in the list. So the key is heard on the window: one that
@@ -291,7 +295,8 @@ export function ChatApp() {
   }, []);
 
   // Moves no keyboard: "New chat", which keeps it, and a conversation deleted from the
-  // list call it too, and the list puts the keyboard on a row right after.
+  // list call it too, and the list puts the keyboard on a row right after, or on `main`
+  // where the list went with it.
   function startNew({ replace = false } = {}) {
     setFresh(newId());
     setOver(false);
@@ -441,6 +446,7 @@ export function ChatApp() {
             )}
             {listShown && (
               <aside
+                ref={listPlace}
                 className={`flex flex-col ${LIST_PLACE} ${
                   wide
                     ? ""
@@ -472,6 +478,14 @@ export function ChatApp() {
                     if (conversation === onPage.current) {
                       // Nothing is left to show, or to go back to.
                       startNew({ replace: true });
+                    }
+                  }}
+                  onKeyboardLost={() => {
+                    // On `main` only where no list is on the page. One that was brought back
+                    // while the server was asked lies over a narrow window's chat, and the
+                    // keyboard would go on under it.
+                    if (listPlace.current === null) {
+                      keyboardToMain();
                     }
                   }}
                 />

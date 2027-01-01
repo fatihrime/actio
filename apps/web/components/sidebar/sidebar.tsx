@@ -42,6 +42,7 @@ export function Sidebar({
   onChosen,
   onSought,
   onDeleted,
+  onKeyboardLost,
 }: {
   list: Conversations;
   search: Search;
@@ -63,6 +64,10 @@ export function Sidebar({
   onSought: (conversation: string, message: string) => void;
   /** Called after a conversation was deleted, with its id. */
   onDeleted: (id: string) => void;
+  /** Called once a delete is drawn that left the keyboard on nothing, where this list has
+   * left the page by then: where the keyboard goes is the page's to say, which knows whether
+   * another list is there, brought back meanwhile. */
+  onKeyboardLost: () => void;
 }) {
   // What went wrong with the last rename or delete. A failure to read the list is the
   // list's own (`list.error`).
@@ -133,7 +138,10 @@ export function Sidebar({
     // the box of the conversation, if that was the one on the page, and what the keyboard
     // was on with either leaves it on nothing. Put elsewhere while the server was asked, as
     // in the box of another conversation, it stays there: taken from it, the rest of what
-    // its reader types would go nowhere.
+    // its reader types would go nowhere. And this list itself may be gone: over a narrow
+    // window's chat it goes with the conversation on the page, and its reader may have put
+    // it away meanwhile, and brought another one back. Then it is the page's to say where
+    // the keyboard goes.
     flushSync(() => {
       onDeleted(id);
     });
@@ -144,7 +152,9 @@ export function Sidebar({
           : region.current?.querySelector<HTMLElement>(
               `a[href="${conversationPath(neighbour.id)}"]`,
             );
-      if (link === null || link === undefined) {
+      if (region.current === null) {
+        onKeyboardLost();
+      } else if (link === null || link === undefined) {
         keyboardToRegion(region.current);
       } else {
         link.focus();

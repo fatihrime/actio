@@ -1040,6 +1040,133 @@ describe("older ones", () => {
   });
 });
 
+// A row that other words don't find goes, and would take the keyboard with it (ADR 0015,
+// revision "four places of the list leave the keyboard on something, and take it from
+// nobody").
+describe("with the keyboard on a found row, or on the button under them", () => {
+  const row = (title: RegExp) =>
+    within(foundList()).getByRole("link", { name: title });
+
+  /** What "b" found, two rows, with the keyboard on the first, Flat tyres', by the Tab key,
+   * once the box holds "bi" and before that is answered: with `next`, when the test lets
+   * it. */
+  async function onTheFirstRow(next: ReturnType<typeof foundConversation>[]) {
+    const answer = later(() => json(200, foundPage(next)));
+    const api = searchable({ b: [tyres, sky], bi: answer.answer });
+    const user = await opened();
+    await write(user, "b");
+    await stands("2 conversations found.");
+    await user.click(theBox());
+    await user.keyboard("{End}i");
+    await user.tab();
+    await user.tab();
+    await waitFor(() => {
+      expect(asked(api)).toEqual(["b", "bi"]);
+    });
+    expect(row(/^Flat tyres/)).toHaveFocus();
+    return { user, release: answer.release };
+  }
+
+  it.each([
+    ["one other row", [sky], "1 conversation found."],
+    ["no row at all", [], NOTHING_FOUND],
+  ])(
+    "leaves the keyboard on the box where %s takes its place",
+    async (_, next, says) => {
+      const { release } = await onTheFirstRow(next);
+
+      release();
+
+      await stands(says);
+      expect(theBox()).toHaveFocus();
+      expect(theBox()).toHaveValue("bi");
+    },
+  );
+
+  it("leaves it on the box too from the button for older ones, which goes with the rows where other words find none", async () => {
+    const answer = later(() => json(200, foundPage([])));
+    const api = searchable({
+      b: () => json(200, foundPage([tyres], "after-tyres")),
+      bi: answer.answer,
+    });
+    const user = await opened();
+    await write(user, "b");
+    await stands("1 conversation found so far.");
+    await user.click(theBox());
+    await user.keyboard("{End}i");
+    await user.tab();
+    await user.tab();
+    await user.tab();
+    await waitFor(() => {
+      expect(asked(api)).toEqual(["b", "bi"]);
+    });
+    expect(
+      screen.getByRole("button", { name: "Show older conversations" }),
+    ).toHaveFocus();
+
+    answer.release();
+
+    await stands(NOTHING_FOUND);
+    expect(theBox()).toHaveFocus();
+  });
+
+  it("leaves it on the row that is found again, wherever that stands now", async () => {
+    const { release } = await onTheFirstRow([bread, chains, tyres]);
+
+    release();
+
+    await stands("3 conversations found.");
+    expect(row(/^Flat tyres/)).toHaveFocus();
+  });
+
+  it.each([
+    {
+      on: "the question's box",
+      element: () => screen.getByLabelText("Message"),
+    },
+    // As a press of the pointer on words of the page leaves it.
+    { on: "nothing", element: () => document.body },
+  ])(
+    "leaves it on $on, where its reader put it meanwhile",
+    async ({ element }) => {
+      const { release } = await onTheFirstRow([sky]);
+      act(() => {
+        row(/^Flat tyres/).blur();
+        element().focus();
+      });
+
+      release();
+
+      await stands("1 conversation found.");
+      await idle(50);
+      expect(element()).toHaveFocus();
+    },
+  );
+
+  it("leaves it on the first row that the last page brought, in StrictMode as in development", async () => {
+    // React runs a new component's effects, undoes them and runs them again there: a row
+    // that asked on its way off the page whether it has the keyboard would be asked as it
+    // comes, when the button for older ones has just put the keyboard on it.
+    searchable({
+      b: (call) =>
+        (call.body as { cursor?: string }).cursor === undefined
+          ? json(200, foundPage([tyres], "after-tyres"))
+          : json(200, foundPage([sky, bread])),
+    });
+    const user = await opened("/", { strict: true });
+    await write(user, "b");
+    await stands("1 conversation found so far.");
+    act(() => {
+      screen.getByRole("button", { name: "Show older conversations" }).focus();
+    });
+
+    await user.keyboard("{Enter}");
+
+    await stands("3 conversations found.");
+    expect(row(/^Why is the sky blue/)).toHaveFocus();
+  });
+});
+
 describe("a search that failed", () => {
   const again = () =>
     within(theList()).getByRole("button", { name: "Try again" });

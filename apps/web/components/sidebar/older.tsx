@@ -28,7 +28,10 @@ interface Props {
  * nobody that it left. A class for that alone: no hook of React's runs then
  * (`getSnapshotBeforeUpdate`). */
 export class OlderOnes extends Component<Props> {
-  private readonly button = createRef<HTMLButtonElement>();
+  /** The button itself. What a search found reads it too: there the button goes with the
+   * rows where other words find none, and the keyboard goes on the search's box
+   * (`RowsThatGo` in search.tsx). */
+  readonly button = createRef<HTMLButtonElement>();
 
   /** The rows before the change, while the keyboard is on the button. */
   override getSnapshotBeforeUpdate(): Element[] | null {

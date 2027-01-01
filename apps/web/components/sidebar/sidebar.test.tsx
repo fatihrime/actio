@@ -910,6 +910,61 @@ describe("renaming a conversation", () => {
     ).not.toBeInTheDocument();
   });
 
+  // The box is read-only while the server is asked, and its reader may go elsewhere (ADR
+  // 0015, revision "four places of the list leave the keyboard on something, and take it from
+  // nobody"). That the row's button has it afterwards, where nothing was done meanwhile, the
+  // first test here says.
+  it("leaves the keyboard in the question's box, with the rest of what is typed there, once it is saved", async () => {
+    const saved = later((call) =>
+      json(200, summary(conversationOf(call), "Punctures")),
+    );
+    fakeApi()
+      .on(LIST, () => json(200, listed(THREE)))
+      .on(RENAME, saved.answer);
+    const user = open();
+    await user.click(
+      await screen.findByRole("button", { name: "Rename “Flat tyres”" }),
+    );
+    await user.keyboard("Punctures{Enter}");
+    await user.click(screen.getByLabelText("Message"));
+    await user.keyboard("abc");
+
+    saved.release();
+
+    await screen.findByRole("link", { name: "Punctures" });
+    await idle(50);
+    await user.keyboard("def");
+    expect(screen.getByLabelText("Message")).toHaveValue("abcdef");
+    expect(screen.getByLabelText("Message")).toHaveFocus();
+  });
+
+  it("leaves the keyboard where its reader put it on leaving the box, though Escape was pressed while it was being saved", async () => {
+    // That Escape gave nothing up: the box only waited. Kept for later, it would have the
+    // row's button take the keyboard as the box is left, here by a press on the page's words.
+    const saving = later((): Response => {
+      throw new TypeError("fetch failed");
+    });
+    fakeApi()
+      .on(LIST, () => json(200, listed(THREE)))
+      .on(RENAME, saving.answer);
+    const user = open();
+    await user.click(
+      await screen.findByRole("button", { name: "Rename “Flat tyres”" }),
+    );
+    await user.keyboard("Punctures{Enter}{Escape}");
+    saving.release();
+    await within(theList()).findByText(/Actio's server can't be reached/);
+    expect(screen.getByRole("textbox", { name: "Title" })).toHaveFocus();
+
+    await user.click(screen.getByRole("heading", { name: "Conversations" }));
+
+    expect(
+      await screen.findByRole("link", { name: "Flat tyres" }),
+    ).toBeInTheDocument();
+    await idle(50);
+    expect(document.body).toHaveFocus();
+  });
+
   it("says so when the conversation is gone, and reads the list again", async () => {
     fakeApi()
       .on(
@@ -1273,6 +1328,119 @@ describe("deleting a conversation", () => {
       ).toBeInTheDocument();
       await waitFor(() => {
         expect(theList()).toHaveFocus();
+      });
+    });
+
+    it("leaves the keyboard in the question's box where it fails, with the rest of what is typed there", async () => {
+      const failed = later((): Response => {
+        throw new TypeError("fetch failed");
+      });
+      fakeApi()
+        .on(LIST, () => json(200, listed(THREE)))
+        .on(DELETE, failed.answer);
+      const user = open();
+      await pressDelete(user, "Flat tyres");
+      await user.click(screen.getByLabelText("Message"));
+      await user.keyboard("abc");
+
+      failed.release();
+
+      await within(theList()).findByText(/Actio's server can't be reached/);
+      expect(
+        screen.getByRole("button", { name: "Delete “Flat tyres”" }),
+      ).toBeInTheDocument();
+      await idle(50);
+      await user.keyboard("def");
+      expect(screen.getByLabelText("Message")).toHaveValue("abcdef");
+      expect(screen.getByLabelText("Message")).toHaveFocus();
+    });
+
+    // In a narrow window the list lies over the chat, and there may be none of it left to
+    // put the keyboard on once the row is gone.
+    describe("in a narrow window", () => {
+      it("leaves the keyboard on the page's main where it was the conversation on the page: the list goes with it", async () => {
+        narrowWindow();
+        const release = twoToOpen();
+        const user = open(`/c/${SKY}`);
+        await screen.findByText("Echo: Why is the sky blue?");
+        await user.click(screen.getByRole("button", { name: "Conversations" }));
+        await pressDelete(user, "Why is the sky blue?");
+
+        release();
+
+        expect(
+          await screen.findByText("What would you like to know?"),
+        ).toBeInTheDocument();
+        expect(screen.queryByRole("navigation")).not.toBeInTheDocument();
+        await waitFor(() => {
+          expect(screen.getByRole("main")).toHaveFocus();
+        });
+      });
+
+      it("leaves it there too where the list was put away meanwhile, and the keyboard is on nothing", async () => {
+        narrowWindow();
+        const release = twoToOpen();
+        const user = open(`/c/${SKY}`);
+        await screen.findByText("Echo: Why is the sky blue?");
+        await user.click(screen.getByRole("button", { name: "Conversations" }));
+        await pressDelete(user, "Flat tyres");
+        await user.click(
+          screen.getByRole("button", { name: "Close the conversations" }),
+        );
+        expect(screen.queryByRole("navigation")).not.toBeInTheDocument();
+        expect(document.body).toHaveFocus();
+
+        release();
+
+        await waitFor(() => {
+          expect(screen.getByRole("main")).toHaveFocus();
+        });
+        expect(screen.getByText("Echo: Why is the sky blue?")).toBeVisible();
+      });
+
+      it("leaves it on nothing where the list was put away and brought back meanwhile: the page's main is under it", async () => {
+        narrowWindow();
+        const release = twoToOpen();
+        const user = open(`/c/${SKY}`);
+        await screen.findByText("Echo: Why is the sky blue?");
+        await user.click(screen.getByRole("button", { name: "Conversations" }));
+        await pressDelete(user, "Flat tyres");
+        await user.click(
+          screen.getByRole("button", { name: "Close the conversations" }),
+        );
+        await user.click(screen.getByRole("button", { name: "Conversations" }));
+        await user.click(
+          screen.getByRole("heading", { name: "Conversations" }),
+        );
+        expect(document.body).toHaveFocus();
+
+        release();
+
+        await waitFor(() => {
+          expect(titles()).toEqual([
+            "Why is the sky blue?",
+            "Bread without yeast",
+          ]);
+        });
+        await idle(50);
+        expect(document.body).toHaveFocus();
+      });
+
+      it("leaves it on the next row where the list is there still", async () => {
+        narrowWindow();
+        const release = twoToOpen();
+        const user = open(`/c/${SKY}`);
+        await screen.findByText("Echo: Why is the sky blue?");
+        await user.click(screen.getByRole("button", { name: "Conversations" }));
+        await pressDelete(user, "Flat tyres");
+
+        release();
+
+        await waitFor(() => {
+          expect(
+            screen.getByRole("link", { name: "Why is the sky blue?" }),
+          ).toHaveFocus();
+        });
       });
     });
 

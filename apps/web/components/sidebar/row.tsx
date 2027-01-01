@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { BinIcon, PencilIcon } from "@/components/icons";
 import { InAppLink } from "@/components/in-app-link";
 import type { ConversationSummary } from "@/lib/api/client";
+import { keyboardLost } from "@/lib/keyboard";
 import { conversationPath } from "@/lib/location";
 
 /** The longest title the API takes (`Rename` in its description). A test holds this
@@ -47,8 +48,10 @@ export function Row({
   >("idle");
   const label = labelOf(conversation);
 
-  // After renaming, or deciding not to delete, the keyboard goes back to the button
-  // it came from.
+  // After renaming, deciding not to delete, or a delete that failed, the keyboard goes back
+  // to the button it came from: from nothing, which is where it is once the title's box, or
+  // the question, has left the page with it. Put elsewhere while the server was asked, as in
+  // the question's box, it stays there, with the rest of what its reader types.
   const renameButton = useRef<HTMLButtonElement>(null);
   const deleteButton = useRef<HTMLButtonElement>(null);
   const goBackTo = useRef<"rename" | "delete" | null>(null);
@@ -56,7 +59,9 @@ export function Row({
     if (mode === "idle" && goBackTo.current !== null) {
       const button =
         goBackTo.current === "rename" ? renameButton : deleteButton;
-      button.current?.focus();
+      if (keyboardLost()) {
+        button.current?.focus();
+      }
       goBackTo.current = null;
     }
   }, [mode]);
@@ -94,10 +99,11 @@ export function Row({
           saving={mode === "saving"}
           onSave={(typed) => void save(typed)}
           onCancel={(byKey) => {
-            if (byKey) {
+            // Not while it is being saved: then the box is only waiting, and nothing is
+            // given up that the keyboard would go back from, now or once the box is left.
+            if (byKey && mode === "renaming") {
               goBackTo.current = "rename";
             }
-            // Not while it is being saved: then the box is only waiting.
             setMode((now) => (now === "renaming" ? "idle" : now));
           }}
         />

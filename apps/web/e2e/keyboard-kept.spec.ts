@@ -255,4 +255,35 @@ test.describe("in a narrow window", () => {
     await aFewFrames(page);
     await expect(chat.main).toBeFocused();
   });
+
+  test("the conversation on the page deleted by a key leaves the keyboard on the page's main, since the list goes with it", async ({
+    chat,
+    page,
+  }) => {
+    await chat.open();
+    await chat.converse("The first one.");
+    await chat.converse("The second one.");
+    await chat.listButton.click();
+    await chat.list
+      .getByRole("button", { name: "Delete “The second one.”" })
+      .focus();
+
+    await page.keyboard.press("Enter");
+    const question = chat.list.getByRole("group", { name: /^Delete/ });
+    await expect(
+      question.getByRole("button", { name: "Cancel" }),
+    ).toBeFocused();
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Enter");
+
+    // A new chat is in its place, with the list away.
+    await expect(chat.list).toBeHidden();
+    await expect(chat.questions).toHaveCount(0);
+    await aFewFrames(page);
+    await expect(chat.main).toBeFocused();
+
+    // Under the list, which is there again at its button, the other one is left.
+    await chat.listButton.click();
+    await expect(chat.listed).toHaveText(["The first one."]);
+  });
 });

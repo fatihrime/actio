@@ -1,7 +1,14 @@
 "use client";
 
-import { memo, useCallback, useLayoutEffect, useRef, useState } from "react";
-import type { KeyboardEvent, RefObject } from "react";
+import {
+  Component,
+  memo,
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import type { KeyboardEvent, ReactNode, RefObject } from "react";
 
 import { CrossIcon } from "@/components/icons";
 import { InAppLink } from "@/components/in-app-link";
@@ -177,11 +184,13 @@ export function Found({
   /** Called with a row's conversation and the message found in it, where one was, when the
    * row was pressed: the conversation is to open at that message. */
   onSought: (conversation: string, message: string) => void;
-  /** The search's box, which the keyboard goes on after "Try again". */
+  /** The search's box, which the keyboard goes on after "Try again", and from a row that
+   * goes, or the button for older ones with the last of them. */
   boxRef: RefObject<HTMLInputElement | null>;
 }) {
   const { found, busy } = search;
   const rows = useRef<HTMLUListElement>(null);
+  const older = useRef<OlderOnes>(null);
   if (search.error !== null) {
     return (
       <Failed
@@ -192,7 +201,7 @@ export function Found({
     );
   }
   return (
-    <>
+    <RowsThatGo rows={rows} older={older} boxRef={boxRef}>
       <p role="status" className="px-3 py-2 text-sm text-muted-foreground">
         {standing(found)}
       </p>
@@ -219,6 +228,7 @@ export function Found({
               "nothing is added after an element that holds much"). Held too while the rows
               are the search's before, whose older ones nobody asks for any more. */}
           <OlderOnes
+            ref={older}
             rows={rows}
             more={found.more}
             stays
@@ -228,8 +238,56 @@ export function Found({
           />
         </>
       )}
-    </>
+    </RowsThatGo>
   );
+}
+
+interface RowsProps {
+  /** The rows, while there are any. */
+  rows: RefObject<HTMLUListElement | null>;
+  /** The button for older ones under them, which is there while they are. */
+  older: RefObject<OlderOnes | null>;
+  /** The search's box. */
+  boxRef: RefObject<HTMLInputElement | null>;
+  children: ReactNode;
+}
+
+/** What was found, around its rows, for as long as it stands in the list's place. A row that
+ * goes with the keyboard on it, since other words found other rows, or none, or since the
+ * same ones found it no more, leaves it on the search's box, and so does the button for older
+ * ones, which goes with the last of the rows. A row that stays keeps it, and so does whatever
+ * else has it. Where that button is only hidden, with the last page, it is on the page still,
+ * and puts the keyboard on a row itself (`OlderOnes`).
+ *
+ * Whether it is on either is asked right before the page changes, as `OlderOnes` asks it of
+ * its button, and a class for that alone, as that is: afterwards nobody tells of it in
+ * Firefox and WebKit. Nor can a row ask it of itself as it goes, in the clean-up of an
+ * effect: React's StrictMode runs that as the row comes too, when the button for older ones
+ * may just have put the keyboard on it. */
+class RowsThatGo extends Component<RowsProps> {
+  /** The row's link, or the button, that the keyboard is on, if it is on one. */
+  override getSnapshotBeforeUpdate(): Element | null {
+    const { rows, older } = this.props;
+    const on = document.activeElement;
+    return rows.current?.contains(on) === true ||
+      on === older.current?.button.current
+      ? on
+      : null;
+  }
+
+  override componentDidUpdate(
+    _props: RowsProps,
+    _state: unknown,
+    on: Element | null,
+  ): void {
+    if (on?.isConnected === false) {
+      this.props.boxRef.current?.focus();
+    }
+  }
+
+  override render() {
+    return this.props.children;
+  }
 }
 
 /** How the search stands, by the rows on the page. */
