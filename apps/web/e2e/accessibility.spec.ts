@@ -274,7 +274,12 @@ for (const scheme of ["light", "dark"] as const) {
       // Kept to the model asked, by its name on its server: the one that names
       // conversations would wait as long before it gave this one its title.
       await chat.ask("[[only: fake-chat]] [[delay: 20]] Which tyre fits?");
-      const waiting = page.getByText("Waiting for the model…");
+      // The line in the answer, which stands there for as long as its model waits. Until
+      // the answer's message has begun, some tens of milliseconds, the line stands under
+      // the question, another element, which then leaves the page; and one that has left
+      // it has no pulse to hold. Taken wherever it stood, the line was the first one here,
+      // and on CI that went between its being found and its being held.
+      const waiting = chat.answers.getByText("Waiting for the model…");
       await expect(waiting).toBeVisible();
       await heldAt(waiting, 0);
       await holds(page, "an answer that waits, at the beginning of its pulse");
