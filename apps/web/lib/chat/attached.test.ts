@@ -545,10 +545,47 @@ describe("announced", () => {
     ];
 
     expect(announced(before, after)).toEqual([
-      "a.md is ready.",
-      "b.md can’t be sent. Can’t be read: the file may be damaged.",
+      "a.md, file 1 of 3, is ready.",
+      "b.md, file 2 of 3, can’t be sent. Can’t be read: the file may be damaged.",
     ]);
     expect(announced(after, after)).toEqual([]);
+  });
+
+  it("says nothing of which file it is where it is the one there is", () => {
+    expect(
+      announced(
+        [kept("a", A, { state: "waiting" })],
+        [kept("a", A, { state: "ready" })],
+      ),
+    ).toEqual(["a.md is ready."]);
+    expect(
+      announced(
+        [kept("a", A, { state: "waiting" })],
+        [kept("a", A, { state: "failed", failed_for: "locked" })],
+      ),
+    ).toEqual([
+      "a.md can’t be sent. Can’t be read: this PDF needs a password to open.",
+    ]);
+  });
+
+  it("tells two files of one name apart by their places in the list, which count the earlier question's before them", () => {
+    const named = (key: string, state: "waiting" | "ready") => ({
+      ...kept(key, key === "k1" ? A : B, { state }),
+      name: "care.md",
+    });
+    const none = [named("k1", "waiting"), named("k2", "waiting")];
+    const first = [named("k1", "ready"), named("k2", "waiting")];
+    const both = [named("k1", "ready"), named("k2", "ready")];
+
+    expect(announced(none, first)).toEqual(["care.md, file 1 of 2, is ready."]);
+    expect(announced(first, both)).toEqual(["care.md, file 2 of 2, is ready."]);
+    expect(announced(first, both, 2)).toEqual([
+      "care.md, file 4 of 4, is ready.",
+    ]);
+    // And one alone among the box's own, where others stand before it.
+    expect(announced(none.slice(0, 1), first.slice(0, 1), 1)).toEqual([
+      "care.md, file 2 of 2, is ready.",
+    ]);
   });
 
   it("tells of a file that can't be sent as it comes, and of nothing that is still coming", () => {
@@ -560,7 +597,7 @@ describe("announced", () => {
     ];
 
     expect(announced(before, after)).toEqual([
-      "big.md can’t be sent. Too large: a file may be 10 MB at the most.",
+      "big.md, file 2 of 3, can’t be sent. Too large: a file may be 10 MB at the most.",
     ]);
     expect(
       announced(after.slice(0, 1), [kept("q", A, { state: "waiting" })]),

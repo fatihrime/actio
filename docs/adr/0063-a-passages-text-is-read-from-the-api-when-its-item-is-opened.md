@@ -134,3 +134,13 @@ Under "Decision", "the line around the list has no `onToggle`, since React hands
 ### 2026-12-16: a model is shown a passage quoted
 
 What no longer holds: under "Decision", that the route's `text`, "as it is stored", "is as a turn's model is shown it", and wherever else this record says that an item shows the text as the model was shown it. Since [ADR 0075](0075-a-passage-is-quoted-line-by-line-and-what-actio-didnt-write-holds-no-mark-of-a-models-template.md) a model is shown each line of a passage after `> `, with the `<` of a block's tag and of a mark of a model's template a `(`. The route and the item give the text as it is stored, as before, and the route's description says so.
+
+### 2027-01-01: a passage that can't be read says so to a screen reader
+
+What no longer holds: under "Decision", that a screen reader is told of none of it, and that an item adds no live region.
+
+Whoever opens an item and doesn't see it was told nothing of what came of that. The text is the next thing after the line the keyboard is on, and is read by moving on. But where the read came to nothing, its sentence stood there unsaid, and somebody who waits for the text, or folds the item again, never met it.
+
+**Decided:** the sentence of what can't be read stands in a `role="status"` of the item's own, and is said as it comes. That element is on the page from the moment the item is opened, and empty while the passage is read, so that the sentence comes into it, and comes into it again at the next read that came to nothing. The sentence of the wait is in none: it is gone in a moment, and the text or the other sentence says that it is over. Nor is the text: a whole passage, up to 1,200 characters, would be read aloud at every opening. The line around stays `aria-live="off"`, as before.
+
+**Test:** `components/chat/passages.test.tsx`: the element there and empty while the passage is read, each of two reads that came to nothing said in it, and none once the text is there.

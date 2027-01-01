@@ -41,10 +41,17 @@ type Read = null | "reading" | { text: string } | { unread: string };
  * read. A word wider than the line folds inside it, as the list's do, and the
  * conversation never scrolls sideways. The sentences of the wait and of what can't be
  * read are quiet, as the list is. Nothing here moves the keyboard, which a press on its
- * number in the answer puts on its line, and nothing is a live region of its own: the
- * line around is told of nothing (`aria-live="off"`). Its line's words are the record's,
- * a file's name and its headings, and can be selected, to be looked up in the file: the
- * line around the list, a sentence of the page's, can't. */
+ * number in the answer puts on its line.
+ *
+ * Of what comes under its line, a screen reader is told one thing as it comes, that the
+ * passage can't be read and why: a status, on the page and empty while the passage is read,
+ * so that the sentence comes into it, and comes anew at each read that came to nothing. The
+ * sentence of the wait is none, nor is the text, which is what the reader opened, and the next
+ * thing after the line the keyboard is on: as a status, a whole passage would be read aloud at
+ * every opening. The line around is told of nothing (`aria-live="off"`).
+ *
+ * Its line's words are the record's, a file's name and its headings, and can be selected, to
+ * be looked up in the file: the line around the list, a sentence of the page's, can't. */
 export function Passage({ item }: { item: PassageSaid }) {
   const [read, setRead] = useState<Read>(null);
   // The read under way, given up when the item leaves the page.
@@ -100,12 +107,13 @@ export function Passage({ item }: { item: PassageSaid }) {
         </summary>
         {read !== null && (
           <div className="mt-1 mb-2 border-l-2 border-border pl-3 whitespace-pre-wrap">
-            {read === "reading" ? (
-              READING_PASSAGE
-            ) : "text" in read ? (
+            {read !== "reading" && "text" in read ? (
               <p className="text-foreground">{read.text}</p>
             ) : (
-              read.unread
+              <>
+                {read === "reading" && READING_PASSAGE}
+                <p role="status">{read !== "reading" && read.unread}</p>
+              </>
             )}
           </div>
         )}

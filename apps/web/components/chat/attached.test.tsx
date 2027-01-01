@@ -3583,6 +3583,200 @@ describe("what a screen reader is told", () => {
     );
   });
 
+  // A screen reader says nothing of a line whose words are put into it again. So every
+  // sentence is another one than the words that were there, whatever the files are called.
+  it("is which of two files of one name became ready, by its place in the list, as each does", async () => {
+    timersMovedByTheTest();
+    const reading = { state: "embedding" } as const;
+    const ready = { state: "ready" } as const;
+    fakeApi()
+      .on(
+        UPLOAD,
+        () => json(201, uploaded(A, "care.md", reading)),
+        () => json(201, uploaded(B, "care.md", reading)),
+      )
+      .on(
+        DOCUMENTS,
+        () => json(200, documentList()),
+        () =>
+          json(
+            200,
+            documentList([
+              uploaded(A, "care.md", ready),
+              uploaded(B, "care.md", reading),
+            ]),
+          ),
+        () =>
+          json(
+            200,
+            documentList([
+              uploaded(A, "care.md", ready),
+              uploaded(B, "care.md", ready),
+            ]),
+          ),
+      )
+      .on(DELETE, () => nothing());
+    const user = open();
+    await attach(user, file("care.md"), file("care.md"));
+    await waitFor(() => {
+      expect(rows()).toEqual([
+        ["care.md", "Reading…"],
+        ["care.md", "Reading…"],
+      ]);
+    });
+
+    await pastTheNextLook();
+    await waitFor(() => {
+      expect(told()).toBe("care.md, file 1 of 2, is ready.");
+    });
+
+    await pastTheNextLook();
+    await waitFor(() => {
+      expect(told()).toBe("care.md, file 2 of 2, is ready.");
+    });
+  });
+
+  it("is that a file can't be sent, at each choice of it, and nothing of it once it is taken off", async () => {
+    fakeApi().on(DOCUMENTS, () =>
+      json(200, documentList([], { bytes_at_most: 10 })),
+    );
+    const user = open();
+    const big = file("big.md", "x".repeat(11));
+    const why = "Too large: a file may be 0.00001 MB at the most.";
+
+    await attach(user, big);
+    expect(told()).toBe(`big.md can’t be sent. ${why}`);
+
+    await attach(user, big);
+    expect(told()).toBe(`big.md, file 2 of 2, can’t be sent. ${why}`);
+
+    const [first] = screen.getAllByRole("button", { name: "Remove big.md" });
+    if (first === undefined) {
+      throw new Error("the list has no row");
+    }
+    await user.click(first);
+    expect(rows()).toHaveLength(1);
+    expect(told()).toBe("");
+
+    // The same place, and the same words: they come into an empty line.
+    await attach(user, big);
+    expect(told()).toBe(`big.md, file 2 of 2, can’t be sent. ${why}`);
+  });
+
+  it("is nothing of the files once a file begins to come", async () => {
+    timersMovedByTheTest();
+    const second = later(() => json(201, uploaded(B, "b.md")));
+    fakeApi()
+      .on(
+        UPLOAD,
+        () => json(201, uploaded(A, "a.md", { state: "ready" })),
+        second.answer,
+      )
+      .on(DELETE, () => nothing());
+    const user = open();
+    await attach(user, file("a.md"));
+    await waitFor(() => {
+      expect(told()).toBe("a.md is ready.");
+    });
+
+    await attach(user, file("b.md"));
+
+    expect(rows()).toEqual([
+      ["a.md", "Ready"],
+      ["b.md", "Uploading…"],
+    ]);
+    expect(told()).toBe("");
+    second.release();
+  });
+
+  it("is nothing of the files of a question that was sent, nor as they come back from one that was refused", async () => {
+    const { api, user } = await bothReady(
+      () => problem(429, TOO_MANY, { retry_after: 40 }),
+      () => problem(404, "No such conversation."),
+    );
+    api.on(DELETE, () => nothing());
+    expect(told()).toBe(
+      "a.md, file 1 of 2, is ready. b.md, file 2 of 2, is ready.",
+    );
+    await user.type(box(), QUESTION);
+    const { seen, stop } = atEachChange(
+      () => [rows().length, told()] as [number, string | undefined],
+    );
+
+    await user.click(send());
+
+    await waitFor(() => {
+      expect(rows()).toEqual([
+        ["a.md", "Ready"],
+        ["b.md", "Ready"],
+      ]);
+    });
+    await settled();
+    stop();
+    // The rows went, and came back, and the line said nothing from the send on.
+    const gone = seen.findIndex(([count]) => count === 0);
+    expect(gone).toBeGreaterThan(-1);
+    expect(seen.slice(gone).some(([count]) => count === 2)).toBe(true);
+    expect(new Set(seen.slice(gone).map(([, words]) => words))).toEqual(
+      new Set([""]),
+    );
+  });
+
+  it("is nothing of a file that came while the question before it was asked, once that question's files stand before it again", async () => {
+    const refused = later(() => problem(429, TOO_MANY, { retry_after: 40 }));
+    const { api, user } = await bothReady(refused.answer, () =>
+      problem(404, "No such conversation."),
+    );
+    api.on(DELETE, () => nothing());
+    await user.type(box(), QUESTION);
+    await user.click(send());
+    await waitFor(() => {
+      expect(rows()).toEqual([]);
+    });
+    // While the server is asked: a file of a byte more than one may be, said at once, alone
+    // in the list.
+    await attach(user, file("big.md", "x".repeat(10_000_001)));
+    expect(told()).toMatch(/^big\.md can’t be sent\. Too large/);
+
+    refused.release();
+
+    await waitFor(() => {
+      expect(rows().map(([name]) => name)).toEqual(["a.md", "b.md", "big.md"]);
+    });
+    // The third of three now, which the line's words didn't say.
+    expect(told()).toBe("");
+  });
+
+  it("is where a file stands in the whole list, the files that come along before it, and nothing of it once those come or go", async () => {
+    fakeApi()
+      .on(CONVERSATION, () => json(200, withDocuments()))
+      .on(DOCUMENTS, () => json(200, documentList([], { bytes_at_most: 10 })));
+    const user = open(`/c/${RECORDED.conversation}`);
+    await screen.findByRole("list", { name: FILES });
+    const big = file("big.md", "x".repeat(11));
+    const why = "Too large: a file may be 0.00001 MB at the most.";
+    await user.click(editOf(0));
+    await attach(user, big);
+    expect(rows()).toHaveLength(3);
+    expect(told()).toBe(`big.md, file 3 of 3, can’t be sent. ${why}`);
+
+    await user.click(screen.getByRole("button", { name: "Remove notes.md" }));
+    expect(told()).toBe("");
+
+    await user.click(screen.getByRole("button", { name: "Remove big.md" }));
+    await attach(user, big);
+    expect(told()).toBe(`big.md, file 2 of 2, can’t be sent. ${why}`);
+
+    await user.click(screen.getByRole("button", { name: "Cancel the edit" }));
+    expect(rows()).toHaveLength(1);
+    expect(told()).toBe("");
+
+    // The second of two again, by other rows, and so the same words.
+    await attach(user, big);
+    expect(rows()).toHaveLength(2);
+    expect(told()).toBe(`big.md, file 2 of 2, can’t be sent. ${why}`);
+  });
+
   it("is how many files come along with an edit, in a line of its own that is there from the box's first render: as they come, as one is taken off, and not at a look", async () => {
     timersMovedByTheTest();
     fakeApi()
@@ -3615,7 +3809,7 @@ describe("what a screen reader is told", () => {
     await pastTheNextLook();
     await pastTheNextLook();
     await waitFor(() => {
-      expect(told()).toBe("a.md is ready.");
+      expect(told()).toBe("a.md, file 3 of 3, is ready.");
     });
     stop();
     expect([...new Set(seen)]).toEqual([
@@ -3625,13 +3819,13 @@ describe("what a screen reader is told", () => {
     await user.click(screen.getByRole("button", { name: "Remove notes.md" }));
 
     expect(lines()).toEqual([
-      "a.md is ready.",
+      "",
       "1 file of the question you’re editing comes along.",
     ]);
 
     await user.click(screen.getByRole("button", { name: "Cancel the edit" }));
 
-    expect(lines()).toEqual(["a.md is ready.", ""]);
+    expect(lines()).toEqual(["", ""]);
   });
 
   it("is how many files come along from the conversation's last question, which got no answer, until the next one is sent", async () => {

@@ -2276,6 +2276,9 @@ export function Chat({
     off,
     attaching.rows,
   );
+  // How many of them are that question's, which count among the ten, and where a screen reader
+  // is told which row a file is.
+  attaching.standAfter(rows.length - attaching.rows.length);
 
   /** Take a row off the box's list, by its key. A file of the box's own won't be sent, and
    * is let go (`Attaching.remove`). A document of the earlier question's is taken off the
@@ -2718,10 +2721,7 @@ export function Chat({
               told: attaching.told,
               along: comingAlong(rows),
               can: attaching.can,
-              // With how many of the rows are the earlier question's.
-              choose: (files) => {
-                attaching.choose(files, rows.length - attaching.rows.length);
-              },
+              choose: attaching.choose,
               remove: takeOff,
             }}
           />

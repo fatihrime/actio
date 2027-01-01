@@ -217,3 +217,20 @@ Since [ADR 0096](0096-the-files-of-a-question-not-yet-sent-are-kept-with-it-whil
 - **What a row says** has two sentences more: "Not uploaded: you left before it was. Attach it again.", of a file that had no document yet when its conversation left, and "No longer attached: files aren’t kept when the page is loaded again. Attach it again.", of one that a page loaded again knows by its name alone. And the plan's sentence says "Take a file off a question you haven’t sent" where it said "Take a file off this question", since the files that hold the plan's places may wait in another conversation's box.
 - **The looks:** a file that comes back with its conversation is looked at at once, and not a second later, whatever its state was. That first look changes a state of `Chat`'s also where it changes nothing of the row.
 - **Of "What it leaves",** a file's row is no longer lost with its conversation's place on the page, but for a reload, which leaves its name; and under `make dev` an edit of the page's code no longer deletes the files attached then: it gives up an upload that is under way.
+
+### 2027-01-01: every sentence of the files' line is a change of its words
+
+What no longer holds: in "What it leaves", that two rows of one name that become ready one after the other are told once.
+
+The status line tells of a file by its name, and a screen reader says what changes in such a line. So a second file of one name was told to nobody: "Velora Tern care.md is ready." was put where the same words stood already. And the line kept its last words once its question was sent, so the next question's file of that name was told to nobody either.
+
+**Decided:** every sentence that is put into the line is a change of the words that were there, whatever the files are called. By two things:
+
+- **Where the box's list has more rows than one, a sentence says which of them its file is:** "Velora Tern care.md, file 2 of 2, is ready.", and "Velora Tern care.md, file 2 of 2, can’t be sent." with why after it. With one row the words are as they were. The rows are counted as the list shows them, the documents that come along from an earlier question among them, which stand first ([ADR 0094](0094-the-files-a-question-brings-again-are-rows-of-its-box.md)): whoever goes to the list finds the file at that place.
+- **The line is emptied whenever the list becomes another one:** as files are chosen, in the draw that may say at once that one can't be sent; as a row is taken off, of either kind; as the rows go with their question; and as an earlier question's documents come or go, since each sentence before counted them or didn't; and as rows come back, from a question that was refused or with their conversation. As before, a screen reader is told nothing of those, and the ones of a refused question stand before any file attached while the server was asked, whose place the line's words would then say wrongly.
+
+**Considered:** a line that is emptied at each sentence and filled once the browser has painted it empty, as "Copied." is said. It needs no place in the list. But two files of one name would be told of in the same words, and nobody would know which of them can't be sent.
+
+**What it leaves:** a name that itself ends in ", file 2 of 2,", of a file that is alone in the list and can't be sent, and then a file of the name before those words: the two sentences are one.
+
+**Tests:** `lib/chat/attached.test.ts` (`announced`) and `components/chat/attached.test.tsx`: two files of one name that become ready one after the other; one that can't be sent, chosen twice, and taken off and chosen again; a file that begins to come; a question sent, and refused, also with a file attached while the server was asked; and the documents of an edited question before the box's own, one of them taken off, and the edit given up.

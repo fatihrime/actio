@@ -541,21 +541,33 @@ export function followed(
 /** What a screen reader is told of the rows' change from `before` to `after`, a
  * sentence for each file, by its name: one that became ready, and one that can't be
  * sent, as it became so or as it came. Nothing for a file that is still coming, however
- * its words changed, or that is as it was. */
+ * its words changed, or that is as it was.
+ *
+ * Where the box's list has more rows than one, each sentence says which of them the file
+ * is, as the list shows them, the `along` rows of the earlier question's that stand before
+ * these among them: two files of one name are told apart by nothing else, and the same
+ * words put into the line again would be no change of it, of which a screen reader says
+ * nothing. */
 export function announced(
   before: readonly Attached[],
   after: readonly Attached[],
+  along = 0,
 ): string[] {
   const was = new Map(before.map((row) => [row.key, conditionOf(row)]));
-  return after.flatMap((row) => {
+  const count = along + after.length;
+  return after.flatMap((row, at) => {
     const now = conditionOf(row);
     if (now === "coming" || now === was.get(row.key)) {
       return [];
     }
+    const file =
+      count === 1
+        ? row.name
+        : `${row.name}, file ${String(along + at + 1)} of ${String(count)},`;
     return [
       now === "ready"
-        ? `${row.name} is ready.`
-        : `${row.name} can’t be sent. ${saidOf(row)}`,
+        ? `${file} is ready.`
+        : `${file} can’t be sent. ${saidOf(row)}`,
     ];
   });
 }
@@ -611,7 +623,8 @@ const NONE: readonly Attached[] = [];
 export interface BoxFiles {
   /** Its list (`boxRows`). */
   rows: readonly Row[];
-  /** What a screen reader was told last: a file that became ready, or can't be sent. */
+  /** What a screen reader was told last: a file that became ready, or can't be sent.
+   * Nothing once the rows are others (`Attaching.told`). */
   told: string;
   /** What a screen reader is told of the earlier question's documents among the rows, or
    * nothing (`comingAlong`). */
@@ -630,15 +643,22 @@ export interface BoxFiles {
 export interface Attaching {
   /** The rows, in the order the files were chosen. */
   rows: readonly Attached[];
-  /** What a screen reader was told last: a file that became ready, or can't be sent. */
+  /** What a screen reader was told last: a file that became ready, or can't be sent. Every
+   * sentence is a change of the words that were there, or a screen reader would say nothing
+   * of it, whatever the files are called: each says which of the rows it is of
+   * (`announced`), and nothing is left of it once the rows are others, a file chosen, one
+   * taken off, all of them sent with their question or come back from it, or the earlier
+   * question's come or gone. */
   told: string;
   /** Whether files can be attached: the documents are read, and the account's plan
    * lets it keep some. */
   can: boolean;
-  /** Attach the files chosen, and upload them, one at a time. `along` says how many rows of
-   * the earlier question's the box's list holds, which count among those a question
-   * brings. */
-  choose: (files: readonly File[], along: number) => void;
+  /** Say how many rows of the earlier question's stand before these in the box's list, at
+   * each draw, as they are worked out (`boxRows`). They count among those a question brings,
+   * and among those that a sentence counts. */
+  standAfter: (along: number) => void;
+  /** Attach the files chosen, and upload them, one at a time. */
+  choose: (files: readonly File[]) => void;
   /** Take a row off: its file won't be sent. Its document is deleted, its upload given
    * up, or never begun, and the next file's upload begins. */
   remove: (key: string) => void;
@@ -682,13 +702,16 @@ export function useAttached({
 }): Attaching {
   const [rows, setRows] = useState(kept);
   const [told, setTold] = useState("");
+  // How many rows of the earlier question's stand before these. Said while the box is drawn
+  // (`standAfter`), so that the draw in which they come or go says nothing of before.
+  const [along, setAlong] = useState(0);
   // The rows as they are now, for what goes on after a request: the state of the render
   // a request began in is older by its answer, and so are the props.
   const held = useRef(kept);
-  const given = useRef({ read, onSessionEnd });
+  const given = useRef({ read, onSessionEnd, along });
   useLayoutEffect(() => {
-    given.current = { read, onSessionEnd };
-  }, [read, onSessionEnd]);
+    given.current = { read, onSessionEnd, along };
+  }, [read, onSessionEnd, along]);
   // How many looks have begun: a file kept after a look began may not be in its list.
   const looks = useRef(0);
   // Whether the conversation has left the page: nothing more is uploaded then.
@@ -703,7 +726,7 @@ export function useAttached({
       }
       held.current = after;
       setRows(after);
-      const news = tell ? announced(before, after) : [];
+      const news = tell ? announced(before, after, given.current.along) : [];
       if (news.length > 0) {
         setTold(news.join(" "));
       }
@@ -766,12 +789,22 @@ export function useAttached({
     [change],
   );
 
+  function standAfter(count: number) {
+    if (count !== along) {
+      setAlong(count);
+      setTold("");
+    }
+  }
+
   const choose = useCallback(
-    (files: readonly File[], along: number) => {
+    (files: readonly File[]) => {
       if (read === null || read.at_most === 0) {
         return;
       }
-      change((rows) => withChosen(rows, files, read, newId, along));
+      setTold(""); // and then what is said of these at once, if anything is
+      change((rows) =>
+        withChosen(rows, files, read, newId, given.current.along),
+      );
       upload();
     },
     [read, change, upload],
@@ -783,6 +816,7 @@ export function useAttached({
       if (row === undefined) {
         return;
       }
+      setTold("");
       change((rows) => rows.filter((each) => each !== row), false);
       if (row.stage.is === "uploading") {
         row.stage.stop.abort();
@@ -795,6 +829,7 @@ export function useAttached({
 
   const take = useCallback(() => {
     const taken = held.current;
+    setTold("");
     change(() => NONE, false);
     return taken;
   }, [change]);
@@ -811,6 +846,9 @@ export function useAttached({
         letFilesGo(back);
         return;
       }
+      // Nothing is said of them, and nothing is left of what was said of the rows that
+      // came meanwhile, which stand after these now.
+      setTold("");
       change((rows) => [...back, ...rows], false);
     },
     [change],
@@ -821,7 +859,9 @@ export function useAttached({
   const bringBack = useCallback(
     (kept: readonly Attached[]) => {
       // As a rule they are the rows that the conversation was first drawn with, and then
-      // nothing is drawn again. Compared as JSON: what is kept is plain values.
+      // nothing is drawn again. Compared as JSON: what is kept is plain values. Nothing is
+      // said of them either way, and nothing left of what was said of others.
+      setTold("");
       change(
         (rows) => (JSON.stringify(rows) === JSON.stringify(kept) ? rows : kept),
         false,
@@ -900,6 +940,7 @@ export function useAttached({
     rows,
     told,
     can: read !== null && read.at_most > 0,
+    standAfter,
     choose,
     remove,
     take,

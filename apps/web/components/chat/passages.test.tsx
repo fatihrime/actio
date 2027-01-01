@@ -946,6 +946,52 @@ describe("a passage under an answer", () => {
     );
   });
 
+  it("tells a screen reader that it can't be read, at each read that came to nothing, and nothing else that comes under its line", async () => {
+    const reads = [
+      later(() => problem(500, "Something went wrong on the server.")),
+      later(() => problem(500, "Something went wrong on the server.")),
+      later(readAs(CHAIN_CARE)),
+    ] as const;
+    fakeApi()
+      .on(CONVERSATION, () => json(200, withDocuments()))
+      .on(PASSAGE, reads[0].answer, reads[1].answer, reads[2].answer);
+    const user = open(`/c/${RECORDED.conversation}`);
+    const [first] = await openTheLine(user);
+    if (first === undefined) {
+      throw new Error("the line has no item");
+    }
+
+    await user.click(summaryOf(first));
+    await within(first).findByText(READING_PASSAGE);
+    // On the page before anything is said in it, and the wait is none of it.
+    const said = within(first).getByRole("status");
+    expect(said).toBeEmptyDOMElement();
+
+    reads[0].release();
+    await waitFor(() => {
+      expect(said).toHaveTextContent(PASSAGE_NOT_READ);
+    });
+
+    // Opened again, it says nothing until the next read came to nothing too.
+    await user.click(summaryOf(first));
+    await user.click(summaryOf(first));
+    await within(first).findByText(READING_PASSAGE);
+    expect(within(first).getByRole("status")).toBe(said);
+    expect(said).toBeEmptyDOMElement();
+    reads[1].release();
+    await waitFor(() => {
+      expect(said).toHaveTextContent(PASSAGE_NOT_READ);
+    });
+
+    await user.click(summaryOf(first));
+    await user.click(summaryOf(first));
+    reads[2].release();
+    await waitFor(() => {
+      expect(underLine(first)?.textContent).toBe(CHAIN_CARE);
+    });
+    expect(first.querySelector("[aria-live], [role='status']")).toBeNull();
+  });
+
   it("being read when its conversation leaves the page is given up, and nothing is said after", async () => {
     const api = fakeApi()
       .on(CONVERSATION, () => json(200, withDocuments()))
@@ -1001,7 +1047,8 @@ describe("a passage under an answer", () => {
       screen.getByRole("list", { name: TOOK }),
     );
     // The line around the items says nothing to a screen reader of what is added in
-    // it, and no item has a live region of its own.
+    // it, and nor does an item of its text, which is no status: what says that it can't be
+    // read is one (above).
     expect(details).toHaveAttribute("aria-live", "off");
     expect(first.querySelector("[aria-live], [role='status']")).toBeNull();
   });
