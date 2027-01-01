@@ -6,16 +6,22 @@
 // itself: nothing can hover, and the main pointer is coarse. A desktop's Chromium all the
 // same, with no keyboard on its screen, and no zoom at a box with small letters.
 //
-// The first test walks the page's places and surveys each: what it holds there is the
+// The first two tests walk the page's places and survey each: what they hold there is the
 // same everywhere. The others are about one thing each. Everything is pressed by `tap()`,
 // and a question is sent by its button: Enter starts a new line here. The last one is
 // under a mouse, for what a finger's styles must leave as it was.
+//
+// Not in the walk, since this stack can't bring them about: an address that a call read or
+// found, its search engine being cut off, and a page that its tool can read being one of
+// the web, which a test asks nothing of; a chat of the inbox; and the notice that a model
+// isn't ready.
 import { randomUUID } from "node:crypto";
 
 import type { Locator, Page } from "@playwright/test";
 
 import { expect, test } from "./chat";
 import type { Chat } from "./chat";
+import { attach, CARE, READ_WITHIN, row } from "./files";
 import { pickerOf } from "./models";
 
 test.use({
@@ -216,14 +222,18 @@ function survey(): Faults {
   };
 }
 
+/** Survey the place that is on the page now. Looked at again until it is as it should be:
+ * what has just come may still be moving. */
+function walkOf(page: Page): (place: string) => Promise<void> {
+  return (place) =>
+    expect.poll(() => page.evaluate(survey), place).toEqual(NONE);
+}
+
 test("no place of the page scrolls sideways or down, has a button that a finger presses unseen or can hardly hit, or a box that would have a phone zoom", async ({
   chat,
   page,
 }) => {
-  /** Survey the place that is on the page now. Looked at again until it is as it should
-   * be: what has just come may still be moving. */
-  const holds = (place: string) =>
-    expect.poll(() => page.evaluate(survey), place).toEqual(NONE);
+  const holds = walkOf(page);
   const picker = pickerOf(page);
 
   await chat.open();
@@ -307,6 +317,58 @@ test("no place of the page scrolls sideways or down, has a button that a finger 
     chat.main.getByText("No chat is waiting for a person."),
   ).toBeVisible();
   await holds("the inbox");
+
+  await chat.open(`/inbox/${randomUUID()}`);
+  await expect(
+    chat.main.getByText(/^This chat isn’t in the inbox any more/),
+  ).toBeVisible();
+  await expect(
+    chat.main.getByRole("link", { name: "Back to the inbox" }),
+  ).toBeVisible();
+  await holds("a chat of the inbox that isn't there");
+});
+
+test("nor do an answer whose model called a tool, and one whose model was shown passages, each opened", async ({
+  chat,
+  page,
+}) => {
+  const holds = walkOf(page);
+  await chat.open();
+  const tools = page.getByRole("checkbox", { name: "Use tools" });
+  await tools.tap();
+  await expect(tools).toBeChecked();
+  await converse(
+    chat,
+    '[[call: current_time {"timezone": "Asia/Tokyo"}]] What time is it in Tokyo?',
+    "in Asia/Tokyo",
+  );
+  await page.getByText("1 look at the time", { exact: true }).tap();
+  await expect(
+    page.getByRole("list", { name: "What the tools did" }),
+  ).toBeVisible();
+  await holds("what an answer's tools did, opened");
+
+  await chat.newChat.tap();
+  await expect(chat.questions).toHaveCount(0);
+  await attach(chat, "Velora Tern care.md", CARE);
+  await expect(row(chat, "Velora Tern care.md")).toContainText(
+    "Ready",
+    READ_WITHIN,
+  );
+  // No passage's number in the question, which the answer would have as a button: that
+  // one stands within a line of words, and the survey lets only a link be as high as its.
+  const question = "How often must I oil my chain?";
+  await converse(chat, question, question);
+  await page.getByText("2 passages shown to the model", { exact: true }).tap();
+  const passage = page
+    .getByRole("list", { name: "Passages shown to the model" })
+    .getByRole("listitem")
+    .first();
+  await passage.locator("summary").tap();
+  await expect(passage).toContainText(
+    "Oil the chain of the Tern every month with a dry lubricant.",
+  );
+  await holds("the passages under an answer, one of them opened");
 });
 
 test("every row of the list shows its two buttons and keeps their room, and a finger at a row's right end presses one that is seen", async ({

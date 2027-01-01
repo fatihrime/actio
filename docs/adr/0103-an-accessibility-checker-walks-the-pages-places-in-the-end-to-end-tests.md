@@ -203,3 +203,7 @@ What no longer holds: that a block of code wider than its box is one of the two 
 - **The keyboard on a block's box while the library draws a page's first block of code a second time** goes with the first body: the plain one and the coloured one are two elements. Seen through the real model, above; a later block of the page is drawn once.
 
 **Why now, and not at the start:** Chromium and Firefox put the keyboard on most such boxes by themselves, and the tests run in Chromium. The checker, which reads the markup and not what the engine at hand makes of it, was the first to say so, and this was left for a step of its own then, since it needed a design.
+
+### 2027-01-01: the addresses a call read, and the two links, have their 24 px
+
+"The addresses that a call read or found are a line high still, and so are the links "Back to the inbox" and "How to set up a model"", in the decision, under the folded lines, no longer holds: each is 24 px high, by [ADR 0015](0015-the-web-chat-calls-the-api-from-the-browser.md), revision "the last of what is pressed has 24 px, and 44 px was weighed and not built". The place of a chat of the inbox that isn't there, where the first of the two links stands, is in the walk of `e2e/phone.spec.ts` since then; it is in no state of this walk. And the sentence after it says too much of the stack: its search engine is cut off, but its tool read a page of the web in a look of that step. No test asks the web for one, so an address is in no state of either walk still.

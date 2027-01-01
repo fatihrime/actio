@@ -746,7 +746,13 @@ function Calls({ said }: { said: CallsSaid }) {
             <li key={item.id} className="wrap-anywhere">
               {item.said}
               {item.sources.length > 0 && (
-                <ul role="list" className="mt-0.5 flex flex-col gap-0.5 pl-3">
+                <ul
+                  role="list"
+                  // An address is 24 px high to press, 4 of them over its words and 4
+                  // under: with the 8 between two places, two addresses with no title
+                  // between them meet at their edges, and neither lies on the other.
+                  className="mt-0.5 flex flex-col gap-2 pl-3"
+                >
                   {item.sources.map((source, index) => (
                     <li key={index} className="flex flex-col">
                       {source.title !== null && <span>{source.title}</span>}
@@ -756,7 +762,10 @@ function Calls({ said }: { said: CallsSaid }) {
                           target="_blank"
                           rel="noopener noreferrer"
                           referrerPolicy="no-referrer"
-                          className="w-fit max-w-full rounded-sm underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                          // The 4 on each side as the line's own sentence has them,
+                          // with the outline inside them; a long address folds where
+                          // it did without them.
+                          className="-m-1 w-fit rounded-lg p-1 underline underline-offset-2 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
                         >
                           {source.address}
                         </a>

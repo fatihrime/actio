@@ -2662,7 +2662,9 @@ export function Chat({
                 href={SETUP_GUIDE}
                 target="_blank"
                 rel="noreferrer"
-                className="underline"
+                // 24 px high to press, 2 over its line and 2 under it, from the empty
+                // room there.
+                className="-my-0.5 inline-block py-0.5 underline"
               >
                 How to set up a model
               </a>

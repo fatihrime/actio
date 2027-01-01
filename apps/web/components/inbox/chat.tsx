@@ -91,7 +91,9 @@ export function OneChat({
           <InAppLink
             href={INBOX}
             onFollow={keyboardToMain}
-            className={TEXT_LINK}
+            // Alone in its line, and 24 px high to press: 2 over the line and 2 under it,
+            // from the empty room there, so that nothing moves for it.
+            className={`-my-0.5 inline-block py-0.5 ${TEXT_LINK}`}
           >
             Back to the inbox
           </InAppLink>

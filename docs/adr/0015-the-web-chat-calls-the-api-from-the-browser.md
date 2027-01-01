@@ -1582,3 +1582,53 @@ Where a system's own few colours take the place of the page's (`forced-colors`),
 - **Not seen with a system's own contrast theme,** only with the browsers' emulation of forced colours.
 
 **Why now, and not at the start:** each of these was seen on 2026-11-23, and the menu's rows on 2026-11-27 ([ADR 0032](0032-the-reader-chooses-the-model-that-answers.md)), named and left, a row of the backlog each. The step of accessibility is where they were placed.
+
+### 2027-01-01: the last of what is pressed has 24 px, and 44 px was weighed and not built
+
+What no longer holds, in the revision "under a finger, and in a window as narrow as a phone's", under "What this leaves": that the addresses a call read or found, and the links "Back to the inbox" and "How to set up a model", are a line high still. [ADR 0103](0103-an-accessibility-checker-walks-the-pages-places-in-the-end-to-end-tests.md) says the same of them, under "What was mended", where the folded lines under an answer got their 24 px.
+
+#### Context
+
+Measured on 2027-01-01, on the end-to-end stack built from `49b2ca8`, in Chromium 158:
+
+- **each address that a call read or found was a link 16 px high,** 32 where it folds, and from the top of one to the top of the next there were 18 px where neither has a title, and 34 where the next one has;
+- **"Back to the inbox" was 114 by 17 px,** alone in a paragraph 20 px high. "How to set up a model" stands the same way in its notice, which that stack can't show;
+- **44 px, by level AAA of WCAG 2.2 (2.5.5) and Apple's own measure,** in a window 390 by 664 px under a finger: the chat had 12 things to press, all of them under 44 px in a direction, and 22 of 23 with the list over it; none under 24. With 44 px asked of each by hand, one exchange of a question and an answer was 60 px higher, the log 368 px where it was 308, 20 each for the line of "Edit", the thumbs' and that of "Try again"; the header 61 px where it was 51, the box's form 104 where it was 94, and a row of the list 46 where it was 38. Nothing scrolled sideways, at 390 or at 320 px.
+
+#### Options considered
+
+**For the addresses:**
+
+1. **Their 24 px alone,** the places 2 px apart as they were.
+    - Con: two addresses with no title between them would lie on each other by 6 px, and a finger there would open the later one.
+2. **Their 24 px, and the places of a call 8 px apart** (chosen).
+
+**For 44 px:**
+
+1. **44 px for everything that is pressed, where the main pointer is a finger.**
+    - Pro: fewer presses that meet the one beside the one that was meant.
+    - Con: in a window 664 px high every answer gives 40 px of the conversation's room to its buttons, and the last one 60; the header and the box take 20 more; and there are two layouts, by the pointer, each to be held in the tests.
+2. **24 px for everybody, held by the tests** (chosen).
+
+#### Decision
+
+1. **Each address a call read or found is 24 px high at the least** (`Calls` in `components/chat/message.tsx`): 4 px around its words, taken back by a margin, as the folded lines have them, with the keyboard's outline drawn inside those 4 px. Over its words those 4 px lie on the line above, the place's own title or the call's sentence, neither of which is pressed: a press on the lowest 4 px of a title opens its address. The places of one call are 8 px apart, so that two addresses with no title between them are 24 px from top to top, and neither lies on the other. Nothing else of an opened list moves, and a long address folds where it did.
+2. **"Back to the inbox" and "How to set up a model" are 24 px high,** 2 px over their line and 2 under it, from the empty room around them: the paragraph each stands in is 20 px high, as it was. Each by classes of its own. What the forms' links share (`TEXT_LINK` in `components/account/form.tsx`) is as it was, since others of them stand in sentences.
+3. **44 px is not built.** The page holds the 24 px of level AA (2.5.8).
+
+**Tests:** end to end, the walk of `e2e/phone.spec.ts` has three places more, each held to what the others are: a chat of the inbox that isn't there, with "Back to the inbox"; what an answer's tools did, opened; and the passages under an answer, opened, with one of them opened to its text. The last two are a test of their own, so that the time a file takes to be read isn't the first one's. **No test holds the addresses:** that stack's search engine is cut off and finds nothing, and a page that its tool can read is one of the web, which a test asks nothing of. Nor does one hold "How to set up a model", since each of that stack's models can answer. A look does both.
+
+**Measured on what was built,** on 2027-01-01, on an end-to-end stack built from this change, in Chromium 158 and Firefox 159, in a window 390 px wide:
+
+- **an address that the stack's tool read,** one page of the web asked for the look, `https://example.com/`, under "1 page read": a link 126.7 by 24 px, in both;
+- **four addresses written into that opened list by hand, with the component's classes,** the second and the third without a title and the fourth one that folds: each 24 px high, and 40 the one that folds; 24 px from the top of one to the top of the next where no title is between them, and 40 where one is; none lying on another; the item that holds them 154 px high, where it was 136. The keyboard's outline on one: 2 px, 2 px inside its edge;
+- **"Back to the inbox"** was 114 by 24 px in a paragraph 20 px high, at a chat of the inbox that isn't there. The accessibility checker, asked by hand at that place, was sure of nothing;
+- **"How to set up a model",** with the list of models changed on its way to the browser, so that the one that answers wasn't ready: 144.5 by 24 px in a paragraph 20 px high, in a window 1280 px wide and in one of 390, where the page scrolled sideways by nothing; 145.2 by 24 in Firefox;
+- **mistakes planted** in a copy of the tree, a stack built from each, with nothing planted first, which passed: two of this revision's. "Back to the inbox" as high as its words, at which the walk failed with "114.0 x 17.0 px"; and the folded line of what the tools did as high as its words, at which the second test of the walk failed with "109.4 x 16.0 px".
+
+#### Consequences
+
+- **An opened list of places is higher:** 24 px for a place without a title where it took 18, a third more, and 40 where it took 34 with one.
+- **Most of what is pressed stays under 44 px in a direction,** which the page of [known limitations](../known-limitations.md#a-narrow-window-or-one-that-changes-size) says.
+
+**Why now, and not at the start:** the survey of 2026-12-31 didn't come to these three, and named them and the 44 px when it was done, a row of the backlog each for the two. The step of accessibility is where they were placed.
