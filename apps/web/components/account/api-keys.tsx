@@ -19,11 +19,11 @@ import {
   keyNameProblem,
   PASSWORD_MAX,
 } from "@/lib/account";
-import { afterPaint } from "@/lib/after-paint";
 import { ApiProblem, makeKey, revokeKey } from "@/lib/api/client";
 import type { ApiKey, KeyList, RevokedKey } from "@/lib/api/client";
 import { spentInWords, useApiKeys } from "@/lib/api-keys";
 import { explain, isSessionEnd } from "@/lib/chat/outcomes";
+import { useCopying } from "@/lib/copying";
 import { keyboardLost } from "@/lib/keyboard";
 import { onDay, useNow } from "@/lib/time";
 
@@ -460,20 +460,7 @@ function MadeKey({ made, onDone }: { made: Made; onDone: () => void }) {
   const id = useId();
   const box = useRef<HTMLTextAreaElement>(null);
   const copyButton = useRef<HTMLButtonElement>(null);
-  // What became of the last "Copy". On the page, and empty, from the first: a screen
-  // reader is told what comes into it.
-  const [said, setSaid] = useState("");
-  // The words of a "Copy" that wait for the line to have been painted empty, called off
-  // by the next press, or when the key leaves the page first. Words planned for a key
-  // that left while the clipboard was still asked come to nothing by themselves: its
-  // line is gone.
-  const saying = useRef<() => void>(() => undefined);
-  useEffect(
-    () => () => {
-      saying.current();
-    },
-    [],
-  );
+  const { said, copy } = useCopying();
 
   // All of it selected, with the keyboard on it: so a copy by the keyboard works at
   // once, in every browser, and at an address where the page has no clipboard.
@@ -481,31 +468,14 @@ function MadeKey({ made, onDone }: { made: Made; onDone: () => void }) {
     selectAll(box.current);
   }, []);
 
-  /** Say `words` in the line once the browser has painted it empty: a screen reader
-   * says what comes into the line, and words that were there already, as "Copied." at a
-   * second press, would come into it from nothing else. */
-  function say(words: string) {
-    saying.current();
-    saying.current = afterPaint(() => {
-      setSaid(words);
-    });
-  }
-
-  async function copy() {
-    // Emptied at once, at every press.
-    saying.current();
-    setSaid("");
-    if (await copied(made.key)) {
+  async function copyKey() {
+    if (await copy(made.key)) {
       // Put there, not left to the click: WebKit puts the keyboard on no button that
       // is clicked.
       copyButton.current?.focus();
-      say("Copied.");
-      return;
+    } else {
+      selectAll(box.current);
     }
-    selectAll(box.current);
-    say(
-      "It couldn’t be copied for you. It is selected: copy it with your keyboard.",
-    );
   }
 
   return (
@@ -541,7 +511,7 @@ function MadeKey({ made, onDone }: { made: Made; onDone: () => void }) {
         <button
           ref={copyButton}
           type="button"
-          onClick={() => void copy()}
+          onClick={() => void copyKey()}
           className={PLAIN_BUTTON}
         >
           Copy
@@ -560,21 +530,6 @@ function MadeKey({ made, onDone }: { made: Made; onDone: () => void }) {
 function selectAll(box: HTMLTextAreaElement | null): void {
   box?.focus();
   box?.select();
-}
-
-/** Whether `text` was put on the clipboard. A page at a plain http address other than
- * localhost has no clipboard to write to, and a browser may refuse to. */
-async function copied(text: string): Promise<boolean> {
-  const clipboard = navigator.clipboard as Clipboard | undefined;
-  if (clipboard === undefined) {
-    return false;
-  }
-  try {
-    await clipboard.writeText(text);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 /** The account's keys, when it has any, and after them the keys it revoked, behind their

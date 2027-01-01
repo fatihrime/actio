@@ -290,12 +290,10 @@ test("the line around the link to the instructions is seen at their place, as th
   expect(await ground(link)).not.toBe("rgba(0, 0, 0, 0)");
 });
 
-test("the dialog that shows a link's address has a line around the button that opens it", async ({
+test("the dialog that shows a link's address has a line around it, around the address and around the button that opens it", async ({
   chat,
   page,
 }) => {
-  // The dialog is the markdown library's own, and so are its classes: the line is
-  // drawn by a rule of the app's styles (app/globals.css).
   await chat.open();
   await chat.ask(
     ["this:", "", "Read [the bank's page](https://bank.example/rates)."].join(
@@ -303,20 +301,35 @@ test("the dialog that shows a link's address has a line around the button that o
     ),
   );
   await chat.answers.getByRole("button", { name: "the bank's page" }).click();
-  const dialog = page.locator('[data-streamdown="link-safety-modal"]');
+  const dialog = page.getByRole("dialog", { name: "Open this link?" });
+  const address = dialog.getByText("https://bank.example/rates");
   const open = dialog.getByRole("button", { name: "Open link", exact: true });
   const copy = dialog.getByRole("button", { name: "Copy link", exact: true });
   await expect(open).toBeVisible();
+  const lines = async () => ({
+    dialog: await line(dialog),
+    address: await line(address),
+    open: await line(open),
+    copy: await line(copy),
+  });
 
-  expect(await line(open)).toBe("1px");
-  expect(await line(copy)).toBe("1px");
+  expect(await lines()).toEqual({
+    dialog: "1px",
+    address: "1px",
+    open: "1px",
+    copy: "1px",
+  });
 
-  // With the page's own colours it is a filled ground again, and has no line; the
-  // other button has its own, as ever.
-  // The library's button changes over a moment, its line too: waited for.
+  // With the page's own colours the address and the button that opens it are each a ground
+  // again, and have no line; the dialog and the other button have their own, as ever.
   await page.emulateMedia({ forcedColors: "none" });
   await expect.poll(() => line(open)).toBe("0px");
-  expect(await line(copy)).toBe("1px");
+  expect(await lines()).toEqual({
+    dialog: "1px",
+    address: "0px",
+    open: "0px",
+    copy: "1px",
+  });
 });
 
 test("code within a line, and the place of a picture that isn't fetched, have a line around them", async ({

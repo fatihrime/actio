@@ -325,6 +325,12 @@ describe("an answer can't do anything to the page", () => {
 
     expect(opened).not.toHaveBeenCalled();
     expect(screen.getByText("https://evil.example/login")).toBeVisible();
+    // In the page's own dialog, and not in the library's, which has the whole of it a
+    // button around its buttons. What it does is components/chat/link-dialog.test.tsx's.
+    expect(
+      screen.getByRole("dialog", { name: "Open this link?" }),
+    ).toBeVisible();
+    expect(screen.queryByText("Open external link?")).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Open link" }));
 
@@ -549,6 +555,57 @@ describe("what scrolls sideways by itself takes the keyboard", () => {
     rerender(<Markdown text={whole} writing={false} passages={[1]} />);
     expect(screen.getByRole("button", { name: "Passage 1" })).toBeVisible();
     expect(box).toHaveFocus();
+  });
+});
+
+// The library draws a link as a button, which is called by its words, and Chromium and Firefox
+// make nothing of a formula there (ADR 0016, revision "the dialog that shows a link's address
+// is the page's own, and a formula in a link is named"). The simulated page's own rules for a
+// name go by the label too, and read what KaTeX drew twice without one.
+describe("a formula in a link's words", () => {
+  /** The label of each formula on the page, or nothing where it has none. */
+  function labels(container: HTMLElement): (string | null)[] {
+    return [...container.querySelectorAll("math")].map((formula) =>
+      formula.getAttribute("aria-label"),
+    );
+  }
+
+  test.each([
+    ["is all of them", "[$E = mc^2$](https://velora.example/e)", "E = mc^2"],
+    [
+      "stands among others",
+      "[the law $E = mc^2$, in full](https://velora.example/e)",
+      "the law E = mc^2, in full",
+    ],
+    [
+      "stands alone in its line",
+      String.raw`[$$\frac{a}{b}$$](https://velora.example/e)`,
+      String.raw`\frac{a}{b}`,
+    ],
+    [
+      "is in bold ones, and costs money",
+      String.raw`[**$2 \times \$4$**](https://velora.example/e)`,
+      String.raw`2 \times \$4`,
+    ],
+  ])(
+    "is named as it was written, and its link by it, where it %s",
+    (_, text, name) => {
+      show(`Read ${text} first.`);
+
+      expect(screen.getByRole("button")).toHaveAccessibleName(name);
+    },
+  );
+
+  test("is named alone: one outside a link has no label, which would take the place of what is read of it", () => {
+    const { container } = show(
+      [
+        "The law $E = mc^2$ is in [the book, as $a + b$](https://velora.example/e).",
+        "",
+        "$$x$$",
+      ].join("\n"),
+    );
+
+    expect(labels(container)).toEqual([null, "a + b", null]);
   });
 });
 
@@ -850,6 +907,9 @@ describe("a passage's number", () => {
 
       expect(opened).not.toHaveBeenCalled();
       expect(screen.getByText("https://evil.example/login")).toBeVisible();
+      expect(
+        screen.getByRole("dialog", { name: "Open this link?" }),
+      ).toBeVisible();
 
       await user.click(screen.getByRole("button", { name: "Open link" }));
 
@@ -1217,6 +1277,31 @@ describe("diagrams", () => {
     vi.doUnmock("streamdown");
     vi.doUnmock("@streamdown/mermaid");
   });
+});
+
+// The library works out every block of an answer anew where it is handed another object for
+// its links, as it does for another list of plugins: one is made, once. Nothing on the page
+// says so, so the component is loaded anew, with a stand-in for the library's that is asked
+// what it was handed.
+test("the library is handed the same dialog for its links at every draw", async () => {
+  const handed: StreamdownProps[] = [];
+  vi.doMock("streamdown", async (importOriginal) => ({
+    ...(await importOriginal<typeof StreamdownModule>()),
+    Streamdown: (props: StreamdownProps) => {
+      handed.push(props);
+      return null;
+    },
+  }));
+  vi.resetModules();
+  const { default: Anew } = await import("./markdown");
+  const { rerender } = render(<Anew text="Read" writing />);
+
+  rerender(<Anew text="Read [this](https://velora.example/help)." writing />);
+
+  expect(handed).toHaveLength(2);
+  expect(handed[0]?.linkSafety).toMatchObject({ enabled: true });
+  expect(handed[1]?.linkSafety).toBe(handed[0]?.linkSafety);
+  vi.doUnmock("streamdown");
 });
 
 // The page marks a formula that stands alone once the library's plugin has drawn it

@@ -32,6 +32,19 @@ if (onPage) {
       // Nothing was observed.
     }
   };
+
+  // A dialog of the simulated page can be neither shown nor closed: its element has no such
+  // functions (jsdom 31). These two are stand-ins, for what a test can see there: the
+  // attribute by which it is on the page, and the event that says it was closed. The rest is
+  // a real browser's, and is held there (e2e/link-dialog.spec.ts): that the keyboard stays
+  // inside, that what is behind is out of reach, and what Escape does.
+  HTMLDialogElement.prototype.showModal = function () {
+    this.setAttribute("open", "");
+  };
+  HTMLDialogElement.prototype.close = function () {
+    this.removeAttribute("open");
+    this.dispatchEvent(new Event("close"));
+  };
 }
 
 // Take each test's components off the page, so the next test starts with an empty one.

@@ -19,6 +19,7 @@ import { code } from "@/lib/chat/code-colours";
 import { withoutLinks } from "@/lib/chat/drawings";
 import {
   dollars,
+  formulaNames,
   formulaStops,
   htmlAsWritten,
   keyboardStops,
@@ -27,6 +28,8 @@ import {
   taskBoxes,
 } from "@/lib/chat/markdown";
 import { useDarkScheme } from "@/lib/scheme";
+
+import { LinkDialog } from "./link-dialog";
 
 import "katex/dist/katex.min.css";
 
@@ -46,8 +49,8 @@ function builtIn(plugins: Record<string, Plugins[number]>, name: string) {
 // trusted: they can come from a page it read, or a file someone gave it.
 //
 // - No HTML. The library's "raw" plugin is left out, so a tag is shown as text.
-// - A link opens only after the reader has seen its address, and only to the web or
-//   to an email address.
+// - A link opens only after the reader has seen its address, in a dialog of the page's own
+//   (`LINKS`, below), and only to the web or to an email address.
 // - No picture is shown: fetching one tells whoever owns its address what the
 //   address says, and an address can be written to carry what was said here.
 // - A diagram's source is Mermaid's to read, and none of this looks into it. What
@@ -206,10 +209,12 @@ function diagrams(theme: "default" | "dark"): DiagramPlugin {
 }
 
 /** The library's plugin for formulas, with each one that stands alone made a stop of the
- * keyboard once KaTeX has drawn it (`formulaStops`, ADR 0103). The library runs that
- * plugin after the ones it is given, `harden` among them, so nothing in the lists above
- * sees what KaTeX drew: what is written here is on KaTeX's own elements, in the page's
- * words, and `harden` has had its word on all that a model wrote.
+ * keyboard once KaTeX has drawn it (`formulaStops`, ADR 0103), and each one in a link's
+ * words given its name (`formulaNames`, ADR 0016). The library runs that plugin after the
+ * ones it is given, `harden` among them, so nothing in the lists above sees what KaTeX
+ * drew: what is written here is on KaTeX's own elements, and `harden` has had its word on
+ * all that a model wrote. A stop's name is the page's word; that of a formula in a link is
+ * the formula as it was written, which is text to React, in an attribute as between two tags.
  *
  * A named function with the options it came with, as the library keeps what it makes of its
  * plugins by both. Where an upgrade gives another thing than a plugin with its options, this
@@ -236,6 +241,7 @@ function withFormulaStops(plugin: MathPlugin): MathPlugin {
     return (tree: Tree, file: unknown): void => {
       draw(tree, file);
       formulaStops(tree);
+      formulaNames(tree);
     };
   }
   return { ...plugin, rehypePlugin: [formulas, options] };
@@ -250,6 +256,18 @@ const DARK = { code, math, mermaid: diagrams("dark") };
 const HALF_ARRIVED = { linkMode: "text-only" } as const;
 
 const DIAGRAMS = { errorComponent: NoDiagram };
+
+/** What a press on a link brings up: the page's own dialog in the place of the library's
+ * (ADR 0016). The library asks for it beside every link at every draw, open or not, so
+ * nothing is drawn until the link was pressed. And the one object for every draw: handed
+ * another, the library works out every block of every answer again. */
+const LINKS: NonNullable<StreamdownProps["linkSafety"]> = {
+  enabled: true,
+  renderModal: ({ isOpen, url, onConfirm, onClose }) =>
+    isOpen && (
+      <LinkDialog address={url} onOpen={onConfirm} onClosed={onClose} />
+    ),
+};
 
 /** A model's words, shown as the markdown they are written in: headings, lists,
  * tables, code, formulas and diagrams. */
@@ -295,6 +313,7 @@ export default function Markdown({
       remarkPlugins={READ}
       remend={HALF_ARRIVED}
       mermaid={DIAGRAMS}
+      linkSafety={LINKS}
       lineNumbers={false}
       codeBlockMaxHeight={0}
       tableMaxHeight={0}

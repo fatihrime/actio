@@ -2,8 +2,8 @@
 // does. Each change comes from what models really write (ADR 0016), and each is made
 // on the parsed text, so none ever touches what is inside a piece of code. And, last,
 // what the page adds to an answer: a name for the box of a task list, the attributes by
-// which what scrolls sideways by itself takes the keyboard (ADR 0103), and the button it
-// makes of a passage's number (ADR 0064).
+// which what scrolls sideways by itself takes the keyboard (ADR 0103), a name for a formula
+// in a link's words, and the button it makes of a passage's number (ADR 0064).
 
 /** The fields of a piece of parsed markdown that hold words. */
 const WORDS = [
@@ -299,6 +299,46 @@ export function formulaStops(tree: Drawn): void {
       asStop(piece, "Formula");
     }
   });
+}
+
+/** Names each formula in a link's words by the formula as it was written, `E = mc^2`, once
+ * KaTeX has drawn it: an `aria-label` on its `<math>`. The library draws a link as a button,
+ * whose name is made of its words, and two engines of three make nothing of what is in a
+ * `<math>` there: a link that is a formula alone had no name, and one with a formula among
+ * its words was called by the others (ADR 0016, revision "the dialog that shows a link's
+ * address is the page's own, and a formula in a link is named").
+ *
+ * What was written is KaTeX's to say, in the annotation it puts beside what it drew; without
+ * one the formula is left as it is. A formula outside a link gets nothing: the engines read
+ * it there, and a label would take the place of what they make of it. */
+export function formulaNames(piece: Drawn, inALink = false): void {
+  if (inALink && piece.tagName === "math") {
+    const written = asWritten(piece);
+    if (written !== null) {
+      piece.properties = { ...piece.properties, ariaLabel: written };
+    }
+    return;
+  }
+  for (const child of piece.children ?? []) {
+    formulaNames(child, inALink || piece.tagName === "a");
+  }
+}
+
+/** A formula that KaTeX drew, as it was written, or nothing where KaTeX doesn't say. */
+function asWritten(piece: Drawn): string | null {
+  if (
+    piece.tagName === "annotation" &&
+    piece.properties?.encoding === "application/x-tex"
+  ) {
+    return piece.children?.map(({ value }) => value ?? "").join("") ?? null;
+  }
+  for (const child of piece.children ?? []) {
+    const written = asWritten(child);
+    if (written !== null) {
+      return written;
+    }
+  }
+  return null;
 }
 
 /** Visits `piece` and all that is in it, but for what stands inside a link. The library

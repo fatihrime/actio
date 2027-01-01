@@ -86,16 +86,9 @@
    outline, by one rule, below. e2e/forced-colours.spec.ts and e2e/scheme.spec.ts hold
    them. */
 
-/* The dialog that holds a link until the reader has seen its address is Streamdown's
-   own (ADR 0016), and its classes aren't the app's to write. Its button that opens
-   the link is a filled ground without a border, as two of the app's own buttons
-   are: its line is drawn from here. So is that of code within a line, which is
-   Streamdown's too, and is told from the words around it by its ground. */
+/* Code within a line is Streamdown's own, and its classes aren't the app's to write. It is
+   told from the words around it by its ground: its line is drawn from here. */
 @media (forced-colors: active) {
-  [data-streamdown="link-safety-modal"] button.bg-primary {
-    border-style: solid;
-    border-width: 1px;
-  }
   [data-streamdown="inline-code"] {
     border: 1px solid;
   }

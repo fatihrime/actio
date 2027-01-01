@@ -91,7 +91,7 @@ test("an answer can't fetch, run a script or cover the page, and a link asks fir
 
   // A link shows where it leads before it goes there.
   await answer.getByRole("button", { name: "the bank's page" }).click();
-  const dialog = page.locator('[data-streamdown="link-safety-modal"]');
+  const dialog = page.getByRole("dialog", { name: "Open this link?" });
   await expect(dialog).toContainText(link);
   expect(outside.asked).toEqual([]);
 

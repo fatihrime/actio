@@ -16,8 +16,8 @@
 // A new place of the page, or a new state of one, is added to the walk below: one that isn't
 // in it isn't checked. Among those not in it: a usage limit that is reached, a question
 // refused for now, with its countdown, the notice while the server can't be reached, a
-// tool's call under way, a key that was revoked, and a chat of the inbox, which this stack
-// has none of.
+// tool's call under way, a key that was revoked, and a chat of the inbox that is there, which
+// this stack has none of: the place of one that isn't there any more is in the walk.
 import { randomUUID } from "node:crypto";
 
 import { AxeBuilder } from "@axe-core/playwright";
@@ -46,18 +46,10 @@ interface Exception {
   at: string;
 }
 
-/** The dialog that shows a link's address before it is opened is the markdown library's
- * own, `role="button"` on the whole of it, around its three buttons: the page can't write
- * that markup. */
-const THE_LINKS_DIALOG: Exception = {
-  rule: "nested-interactive",
-  at: '[data-streamdown="link-safety-modal"]',
-};
-
-/** A table on the full screen stands in a box of the markdown library's own, which scrolls
- * and holds nothing the keyboard can be on: the library draws the table there from its rows
- * alone, without the attributes by which the one in the answer takes the keyboard, and the
- * page can't write that markup either. */
+/** The one there is. A table on the full screen stands in a box of the markdown library's own,
+ * which scrolls and holds nothing the keyboard can be on: the library draws the table there
+ * from its rows alone, without the attributes by which the one in the answer takes the
+ * keyboard, and the page can't write that markup. */
 const THE_TABLES_FULL_SCREEN: Exception = {
   rule: "scrollable-region-focusable",
   at: '[data-streamdown="table-fullscreen"] .overflow-auto',
@@ -209,6 +201,10 @@ const MARKDOWN = [
   "",
   "A sentence with `code in it`, **bold**, *slanted*, ~~struck through~~, a formula, $E = mc^2$, and a link to [the help pages](https://velora.example/help).[^1]",
   "",
+  // A link that is a formula alone is a button with a name by what the page writes on the
+  // formula, and by nothing else (ADR 0016).
+  "The law: [$F = ma$](https://velora.example/law).",
+  "",
   // A picture is named and never fetched: quiet words on the muted ground, by the
   // page's own classes (components/chat/markdown.tsx).
   "![a chart](https://velora.example/chart.png)",
@@ -352,7 +348,7 @@ for (const scheme of ["light", "dark"] as const) {
       );
     });
 
-    test("the checker finds nothing wrong, but for what is the library's, with the dialog that shows a link's address, and nothing with an answer with two versions that is said to be good, or a question being edited", async ({
+    test("the checker finds nothing wrong with the dialog that shows a link's address, an answer with two versions that is said to be good, or a question being edited", async ({
       chat,
       page,
     }) => {
@@ -365,16 +361,11 @@ for (const scheme of ["light", "dark"] as const) {
       await chat.answers
         .getByRole("button", { name: "the help pages" })
         .click();
-      const opens = page.getByRole("button", {
-        name: "Open link",
-        exact: true,
-      });
-      await expect(opens).toBeVisible();
-      await holds(page, "the dialog that shows a link's address", [
-        THE_LINKS_DIALOG,
-      ]);
+      const dialog = page.getByRole("dialog", { name: "Open this link?" });
+      await expect(dialog).toBeVisible();
+      await holds(page, "the dialog that shows a link's address");
       await page.keyboard.press("Escape");
-      await expect(opens).toBeHidden();
+      await expect(dialog).toBeHidden();
 
       await page.getByRole("button", { name: "Try again" }).click();
       await expect(
@@ -529,7 +520,7 @@ for (const scheme of ["light", "dark"] as const) {
       await holds(page, "a login that is refused");
     });
 
-    test("the checker finds nothing wrong with an account's place, a new key in it, its new chat, or its inbox", async ({
+    test("the checker finds nothing wrong with an account's place, a new key in it, its new chat, its inbox, or the place of a chat that isn't in it", async ({
       chat,
       page,
     }) => {
@@ -549,6 +540,16 @@ for (const scheme of ["light", "dark"] as const) {
         chat.main.getByText("No chat is waiting for a person."),
       ).toBeVisible();
       await holds(page, "the inbox");
+
+      await chat.open(`/inbox/${randomUUID()}`);
+      await expect(
+        chat.main.getByText(/^This chat isn’t in the inbox any more/),
+      ).toBeVisible();
+      await expect(
+        chat.main.getByRole("link", { name: "Back to the inbox" }),
+      ).toBeVisible();
+      await expect(chat.accountLink(email)).toBeVisible();
+      await holds(page, "a chat of the inbox that isn't there");
     });
   });
 }

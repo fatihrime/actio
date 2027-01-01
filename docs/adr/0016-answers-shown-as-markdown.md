@@ -919,3 +919,79 @@ What the page itself adds to what a model's words are drawn as was a passage's n
 **What an answer may do is unchanged.** Nothing of a model's is in any of these attributes, whatever its words or a block's language say, and nothing is loosened for them: the cleaning's schema and `harden`'s settings are as they were, and the tests of what an answer can't do pass as they stood. Without the attributes, and with a name that the answer says, `components/chat/markdown.test.tsx` fails.
 
 **An upgrade of `@streamdown/math`** that gives something else than a plugin with its options fails as the module loads, as one of Streamdown that renames a plugin does.
+
+### 2027-01-01: the dialog that shows a link's address is the page's own, and a formula in a link is named
+
+What no longer holds: under "Consequences", that the dialog's look and words are the library's, which those of the buttons on code, tables and diagrams are still; and under "Not done yet", that the dialog doesn't keep the keyboard inside it. Of the revision before this one, that nothing of a model's is in an attribute that the page writes in an answer's words: a formula in a link has one (below). And under "Context" in [ADR 0101](0101-the-pages-words-stay-in-its-code-in-english-until-a-second-language-is-built.md), that the words around a link, "Open external link?", are the library's.
+
+#### Context
+
+Nobody had looked at what a screen reader is told of the page. On 2027-01-01 that was read in the accessibility tree that each engine makes of it, on the end-to-end stack built from `0b514c3`: Chromium 158's over its protocol, Firefox 159's through its accessibility service, and that of Playwright's WebKit, Safari's engine, through its inspector protocol. Two things in an answer were wrong there.
+
+- **The dialog that shows a link's address,** the library's, is a `<div role="button" tabindex="0">` around the three buttons. Safari's engine takes the whole of it for one button, called "Open external link? You're about to visit an external website. https://velora.example/help Copy link Open link", and leaves "Close", "Copy link" and "Open link" out of its tree. Chromium and Firefox have them, as buttons inside a button. It takes no keyboard as it opens, and Tab leaves it for what is behind it. The checker's walk carried it as one of two exceptions ([ADR 0103](0103-an-accessibility-checker-walks-the-pages-places-in-the-end-to-end-tests.md)).
+- **A formula in a link's words has no name.** The library draws a link as a button, whose name is made of its words. `[$E = mc^2$](…)` was a button without a name in Chromium and in Firefox, and "E = m c 2" in WebKit; `[the law $E = mc^2$](…)` was "the law" in the first two. With an `aria-label` on KaTeX's `<math>`, set by hand, the two were "E = mc^2" and "the law E = mc^2" in all three.
+
+#### Options considered
+
+**The dialog:**
+
+1. **The library's, as it is,** with its exception in the walk.
+    - Con: in Safari's engine nobody who goes by what a screen reader says can press its buttons, and a link is opened by one of them alone.
+2. **The library's, put right by a script** that takes the role away once it is on the page.
+    - Con: an attribute of the library's that a script changes is back at its next draw; and the keyboard, its place and the order of its stops would be the script's too.
+3. **The page's own, which the library asks for** (`linkSafety.renderModal`). Chosen.
+
+**Where the keyboard is as it opens:**
+
+1. **On "Open link",** the first button, where a browser puts it by itself.
+    - Con: Enter on a link opens the dialog, and the next Enter, or the repeat of one that is held down, then presses "Open link". Tried on a page of a link and such a dialog: in the three engines a second Enter opened the address, which nobody had seen.
+2. **On "Cancel",** as in the questions before a delete.
+    - Con: the same second Enter closes the dialog, which was never read.
+3. **On the dialog itself.** Chosen: no key but Tab, Escape and those that scroll does anything there, and a screen reader says the dialog's name and its description, which is the address.
+
+#### Decision
+
+**A press on a link brings up a dialog of the page's own** (`LinkDialog` in `components/chat/link-dialog.tsx`), and nothing else of what an answer may do changes: a link opens only after its address was shown, to the same addresses as before, in a new tab that can't reach back.
+
+- **It is a `<dialog>`, opened with `showModal()`:** the browser keeps the keyboard inside it, puts what is behind out of reach and closes it at Escape. It is called by its title, "Open this link?", and described by the address.
+- **Its words are the page's:** under the title "This is where it leads:", then the address whole, folded anywhere and never cut, as text and no link, then "Open link", "Copy link" and "Cancel", in this order under Tab. A link may lead to the web or to an email address, and the words say neither.
+- **The keyboard is on the dialog as it opens,** put there in the task of the press, before another key is heard. `autofocus` on the dialog, by which HTML has a browser do that by itself, kept it off "Open link" in Firefox and in WebKit, and not in Chromium. And the dialog is scrolled to its beginning then: the browser's own first place for the keyboard, a button at its end, had it scrolled there where it is higher than the window, past the address.
+- **"Open link"** opens the address by the library's own function, and closes the dialog. **The second press of two in a row does nothing on it** (a click whose `detail` is above 1; a key's press counts as none): a double click on a link opens the dialog at its first press, and its second lands on whatever is under the pointer by then. In a window of 1280 by 720 px "Open link" stands from 437 to 531 px across and from 389 to 427 down, and an answer's line begins at 416: a link at the beginning of a line in the middle of the window is under it. The review named it; a press on a link and a second one where the button then stood, counted as the second, opened the address in the three engines, as it did with the library's dialog, whose buttons stand there too. **"Cancel", Escape and a press beside the dialog** close it and open nothing. A press that began inside is none beside it, wherever it ends: whoever selects the address draws the pointer out of the dialog.
+- **However it was closed, the keyboard is on the link then.** A browser gives it back to what had it at the opening, and in Safari's engine a press of the pointer puts it on no button. So an empty `hidden` element stands beside the link while the dialog is open, and the page puts the keyboard on what is before it. Where the link was folded away meanwhile, the line that opens what it is in has the keyboard, the outermost that is folded: a thought is open while it arrives and folded once its answer begins, and nothing in a folded line takes the keyboard. The review named it, and with a link in a thought the keyboard was on nothing after Escape, in the three engines, opened by the pointer or by Enter.
+- **"Copy link" says what came of it,** "Copied.", anew at every press, as a new API key's "Copy" does, and by the same code (`useCopying` in `lib/copying.ts`). Where the clipboard refuses, the address is selected, and the line says so.
+- **It stands in the document's body,** outside the answer's `article`, which holds the model's words alone, and outside the log, which would have its words said as the conversation's. Nothing of it is on the page until a link was pressed: the library asks for the dialog beside every link at every draw.
+- **A link in a table on the full screen has the dialog over it, and Escape closes the dialog alone.** The library closes such a table by the same key, heard on the document, and lets no key out of the table's own box, in which the link stands, and for React the dialog with it. So nothing of the page's stops the key: a line that did, at the dialog, was taken out in a planted copy and failed no test, and is gone.
+- **Where colours are forced,** the dialog, its address and "Open link" each have a line, by classes of the page's own, and the rule in `app/globals.css` for the library's "Open link" is gone ([ADR 0015](0015-the-web-chat-calls-the-api-from-the-browser.md), revision "with forced colours, what stood apart by its ground has a line").
+
+**A formula in a link's words is named by the formula as it was written** (`formulaNames` in `lib/chat/markdown.ts`): an `aria-label` on KaTeX's `<math>`, from the annotation that KaTeX puts beside what it drew, written where a formula that stands alone is made a stop of the keyboard, after `harden`. Beside the digits of a passage's number (the revision of 2026-12-12), it is the one attribute the page writes in an answer's words that holds something a model wrote. React writes it as text, as it writes the same annotation between its tags, and nothing reads an address or a script out of a label. A formula outside a link has none: the engines read its MathML there, and a label would take its place.
+
+**Tests:** of the components, `components/chat/link-dialog.test.tsx`, whose simulated page has two stand-ins for what a dialog of its lacks (`tests/setup.ts`), `components/chat/markdown.test.tsx` and `lib/chat/markdown.test.ts`. End to end, `e2e/link-dialog.spec.ts`: Enter twice and Enter held down on a link open nothing, by what the page asked and by the tabs that came; Tab's order, and that it reaches nothing behind; each way to close it, with the keyboard on the link; a second press, counted as the second, on "Open link"; a link in a thought that was folded under its open dialog; the copy and its refusal; a link in a table on the full screen; and an address of 700 characters in a window of 320 by 480 px. The checker's walk holds the dialog with no exception, and a link that is a formula alone among its answer's markdown.
+
+#### Measured on what was built
+
+Read on the end-to-end stack built from this revision's tree, in the three engines' own trees as under "Context", each state once in each engine (2027-01-01):
+
+- **The dialog** is a dialog called "Open this link?", modal, with a heading, the address in a paragraph of its own, the three buttons and an empty status line, in all three; Chromium and Firefox say it described by the address, and WebKit's protocol has no member for a description. A link to an email address has the same, described by `mailto:help@velora.example`. No `dialog` element is on the page before a press. It stands in the body, in no log and no article, and the answer's article read "Echo: Read the help pages, or write to us." while it was open.
+- **Behind it,** nothing of the conversation is in Chromium's tree or in Firefox's, and WebKit says each element of it ignored.
+- **The keyboard** is on the dialog as it opens, at a pointer's press and at Enter. After Enter twice in a row on the link the dialog was open, the keyboard on it, and no tab had come. Tab went to "Open link", "Copy link", "Cancel", out of the page, and to "Open link" again, in Chromium and Firefox; Playwright's WebKit on a Mac stops at no button by Tab, here as everywhere on the page. After Escape, after "Cancel" and after a press beside the dialog the keyboard was on its link, in WebKit too.
+- **A second press, counted as the second, on "Open link"** opened nothing and left the dialog, and a press of its own then opened the address, in all three.
+- **A link in a thought that was folded under its open dialog:** after Escape the keyboard was on the thought's line, "Thought before answering", in all three, opened by the pointer and by Enter.
+- **In a window 320 px wide and 640 high,** with an address of 746 characters: the dialog 288 px wide and 602 high, 16 px from the left and 19 from the top, scrolling 256 px down (296 in WebKit) and none sideways, the page none sideways; "Open link" 94 by 38 px, "Copy link" 95 by 38, "Cancel" 79 by 38.
+- **A link that is a formula** is a button called "E = mc^2", and one of words and a formula "the law E = mc^2", in all three; a formula beside them, outside a link, has no label.
+
+#### Consequences
+
+- **Easier:** the dialog's words, its look and what it does are the page's to change, and its tests find it by its role and its name.
+- **Harder:** an upgrade of Streamdown is checked against how it asks for the dialog: `renderModal`, what it is handed, and that it is asked beside the link's button, which the keyboard goes back to.
+- **What it leaves:**
+    - **A conversation that leaves the page while the dialog is open takes the dialog with it,** as by the browser's Back, and the keyboard is on nothing then, as it is where it was in the conversation itself.
+    - **With the keyboard in a table on the full screen, Escape doesn't close the full screen,** in the three engines: the library hears the key on the document, and its own box around the table lets none out. It closes with the keyboard on nothing, and by "Exit fullscreen". Seen on the way, and the library's, which this revision doesn't change.
+    - **Which press of a row one is, the browser says,** and the test says it as its driver has to: a real double click was made in no engine, and what a second tap of a finger is counted as was not seen.
+    - **The sentence of a copy that was refused is longer than the line kept for "Copied.",** and the dialog grows by it.
+    - **No test holds the dialog while its answer's numbers of passages come,** in a draw of their own, nor under React's StrictMode, which runs its opening twice: it is shown once by the code, which a simulated page can't tell from twice.
+    - **A formula in a link's words is said as LaTeX,** `\frac{a}{b}` by its letters, where the engines read a formula between words from its MathML.
+    - **Nobody has listened to it.** What an engine has in its tree is what a screen reader is given, and not what it says of it.
+
+#### Why now, and not at the start
+
+The library's dialog came with the library, and did what this record asked of it: it showed the address first. Its role was seen when the page was first held to a checker (ADR 0103), which was told that the page can't write that markup. That it can, and that the buttons are missing from what Safari's engine tells, was read only when the trees were.
