@@ -908,3 +908,14 @@ In each of the probe's three, the error above was thrown from `intersectRect`, u
 
 - **A drawing that never ends would hold up every diagram after it,** on that page, until it is loaded again. Mermaid's own queue has the same end, and none was seen.
 - **Whatever else a diagram keeps in Mermaid's configuration while it is drawn is safe only while this holds.** In 11.17.2 that is the swimlane's layout, and two settings that are the same as what `initialize` gives (`flowchart.arrowMarkerAbsolute`, `sequence.wrap`). An upgrade of Mermaid doesn't change that the page tells it one diagram at a time.
+
+### 2027-01-01: what the page writes on a block of code, a table and a formula
+
+What the page itself adds to what a model's words are drawn as was a passage's number, a button (revision "a passage's number is a button the page makes"), and the name of a task list's box ([ADR 0103](0103-an-accessibility-checker-walks-the-pages-places-in-the-end-to-end-tests.md)). There are two things more, the attributes by which what scrolls sideways by itself takes the keyboard (ADR 0103, revision "what scrolls sideways by itself in an answer takes the keyboard"):
+
+- **on a block of code and on a table,** `tabindex`, and on the block a group's role and the name "Code" too, written by a plugin of the page's own (`keyboardStops` in `lib/chat/markdown.ts`) between the library's cleaning, which would take them away, and `harden`;
+- **on a formula that stands alone,** but for one in a link's words, the same with the name "Formula", and these **after `harden`**: the library draws formulas by a plugin that it runs after all it is given, so the page runs that plugin inside one of its own (`withFormulaStops` in `components/chat/markdown.tsx`). What is written there is on elements that KaTeX made, and `harden` has had its word by then on everything a model wrote.
+
+**What an answer may do is unchanged.** Nothing of a model's is in any of these attributes, whatever its words or a block's language say, and nothing is loosened for them: the cleaning's schema and `harden`'s settings are as they were, and the tests of what an answer can't do pass as they stood. Without the attributes, and with a name that the answer says, `components/chat/markdown.test.tsx` fails.
+
+**An upgrade of `@streamdown/math`** that gives something else than a plugin with its options fails as the module loads, as one of Streamdown that renames a plugin does.

@@ -1,8 +1,9 @@
 // Where this app reads an answer's markdown differently than the markdown library
 // does. Each change comes from what models really write (ADR 0016), and each is made
 // on the parsed text, so none ever touches what is inside a piece of code. And, last,
-// what the page adds to an answer: a name for the box of a task list (ADR 0103), and the
-// button it makes of a passage's number (ADR 0064).
+// what the page adds to an answer: a name for the box of a task list, the attributes by
+// which what scrolls sideways by itself takes the keyboard (ADR 0103), and the button it
+// makes of a passage's number (ADR 0064).
 
 /** The fields of a piece of parsed markdown that hold words. */
 const WORDS = [
@@ -252,6 +253,83 @@ function nameBoxes(parent: Drawn): void {
       nameBoxes(child);
     }
   }
+}
+
+// --- What scrolls sideways by itself ------------------------------------------------
+
+/** Makes a block of code and a table each a stop of the Tab key, where the arrow keys
+ * scroll what is wider than its box (ADR 0103, revision "what scrolls sideways by itself
+ * in an answer takes the keyboard"). Safari's engine makes no such box a stop by itself,
+ * and Chromium none that holds something which takes the keyboard.
+ *
+ * The library hands these attributes on: a table's to the `<table>`, with the keyboard on
+ * which the keys scroll the box around it, and a block's to the box that scrolls. A table
+ * says what it is by its role, and is given no name. A box of code has neither, so it is a
+ * group by the name `Code`: the page's word, whatever the block holds or its language is
+ * called, since nothing a model wrote is in an attribute of these. Every one is a stop,
+ * also one that fits: how wide it is, nobody knows before it is laid out.
+ *
+ * Code between words is in no `pre`, and gets nothing. Nor does a formula, which is code
+ * until its own plugin draws it: `formulaStops`, below, is for that.
+ *
+ * A plugin on the parsed answer, made into elements, which runs where `taskBoxes` does, and
+ * a named function, as that one is. */
+export function keyboardStops() {
+  return (tree: Drawn): void => {
+    eachOutsideLinks(tree, (piece, parent) => {
+      if (piece.tagName === "table") {
+        piece.properties = { ...piece.properties, tabIndex: 0 };
+      } else if (
+        piece.tagName === "code" &&
+        parent?.tagName === "pre" &&
+        !hasClass(piece, "language-math")
+      ) {
+        asStop(piece, "Code");
+      }
+    });
+  };
+}
+
+/** Makes each formula that stands alone in `tree` such a stop, by the name `Formula`: the
+ * element of KaTeX's that scrolls (app/globals.css), once KaTeX has drawn it. One between
+ * words scrolls nowhere, and gets nothing, and nor does one in a link's words. */
+export function formulaStops(tree: Drawn): void {
+  eachOutsideLinks(tree, (piece, parent) => {
+    if (hasClass(piece, "katex") && hasClass(parent, "katex-display")) {
+      asStop(piece, "Formula");
+    }
+  });
+}
+
+/** Visits `piece` and all that is in it, but for what stands inside a link. The library
+ * draws a link as a button, which has the keyboard for all its words: a stop inside it would
+ * be a second one, on which Enter opens nothing. */
+function eachOutsideLinks(
+  piece: Drawn,
+  visit: (piece: Drawn, parent: Drawn | null) => void,
+  parent: Drawn | null = null,
+): void {
+  if (piece.tagName === "a") {
+    return;
+  }
+  visit(piece, parent);
+  for (const child of piece.children ?? []) {
+    eachOutsideLinks(child, visit, piece);
+  }
+}
+
+function asStop(piece: Drawn, name: string): void {
+  piece.properties = {
+    ...piece.properties,
+    tabIndex: 0,
+    role: "group",
+    ariaLabel: name,
+  };
+}
+
+function hasClass(piece: Drawn | null, name: string): boolean {
+  const classes = piece?.properties?.className;
+  return Array.isArray(classes) && classes.includes(name);
 }
 
 // --- A passage's number -------------------------------------------------------------

@@ -1,6 +1,6 @@
 // How a model's words are shown: as the markdown they are written in, and without
 // letting them do anything to the page or the reader.
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type * as StreamdownModule from "streamdown";
 import type { StreamdownProps } from "streamdown";
@@ -420,6 +420,138 @@ describe("while an answer arrives", () => {
   });
 });
 
+// What scrolls sideways by itself in an answer is a stop of the Tab key, where the arrow
+// keys scroll it (ADR 0103, revision "what scrolls sideways by itself in an answer takes
+// the keyboard"). Here, what is one and what it is called; what a key does there and how
+// it shows, only a real browser says: e2e/sideways.spec.ts. A diagram shown as written is
+// one too, among the diagrams below.
+describe("what scrolls sideways by itself takes the keyboard", () => {
+  /** What on the page is a stop, or has a name or a group's role that the page gave it, but
+   * for a passage's number and the library's own buttons: what it is, with the three. */
+  function stops(container: HTMLElement): (string | null)[][] {
+    return [
+      ...container.querySelectorAll(
+        ':is([tabindex], [role="group"], [aria-label]):not([data-passage], button)',
+      ),
+    ].map((stop) => [
+      stop.getAttribute("data-streamdown") ??
+        `${stop.parentElement?.className ?? ""} > ${stop.className}`,
+      stop.getAttribute("tabindex"),
+      stop.getAttribute("role"),
+      stop.getAttribute("aria-label"),
+    ]);
+  }
+
+  // The list of plugins is another one under a turn shown passages.
+  test.each([
+    ["shown no passage", []],
+    ["shown passages", [1, 2]],
+  ])(
+    "a block of code's box, a table and a formula that stands alone are each a stop, by the page's own name for them and nothing of the answer's, and nothing else is, under a turn %s",
+    (_, passages) => {
+      const { container } = show(
+        [
+          "Code in words, `chain[1]`, and a formula in them, $a_1 + b$ [1].",
+          "",
+          '```python aria-label="Press me" role="button" tabindex="5"',
+          "chain = 1",
+          "```",
+          "",
+          "| Code | Formula |",
+          "| --- | --- |",
+          "| `Press me` | $x$ |",
+          "",
+          "$$\\text{Press me}$$",
+          "",
+          "> ```Formula",
+          "> in a quote",
+          "> ```",
+          "",
+          "- in a list:",
+          "",
+          "    $$",
+          "    y",
+          "    $$",
+        ].join("\n"),
+        { passages },
+      );
+
+      const code = ["code-block-body", "0", "group", "Code"];
+      const formula = ["katex-display > katex", "0", "group", "Formula"];
+      expect(stops(container)).toEqual([
+        code,
+        ["table", "0", null, null],
+        formula,
+        code,
+        formula,
+      ]);
+      expect(formulas(container)).toHaveLength(4);
+      expect(container.querySelectorAll("[data-passage]")).toHaveLength(
+        passages.length === 0 ? 0 : 1,
+      );
+    },
+  );
+
+  // The library draws a link as a button, which has the keyboard for all that is in it: on a
+  // formula inside one, Enter would open nothing.
+  test("a formula that stands alone in a link's words is no stop, and the one outside it is", () => {
+    const { container } = show(
+      [
+        "Read [$$E = mc^2$$](https://velora.example/energy) first.",
+        "",
+        "$$a^2 + b^2 = c^2$$",
+      ].join("\n"),
+    );
+
+    const [inALink, alone] = container.querySelectorAll(
+      ".katex-display > .katex",
+    );
+    expect(inALink?.closest("button")).toBe(screen.getByRole("button"));
+    expect(alone?.closest("button")).toBeNull();
+    for (const attribute of ["tabindex", "role", "aria-label"]) {
+      expect(inALink).not.toHaveAttribute(attribute);
+      expect(alone).toHaveAttribute(attribute);
+    }
+  });
+
+  test("a block of code that is still arriving is one from its first draw, and the keyboard on it stays there as more arrives, as the answer ends and as its passages' numbers come", async () => {
+    const asked = vi.spyOn(code, "highlight");
+    const { rerender } = show("```python\nprint('sad", { writing: true });
+    expect(screen.getByRole("group", { name: "Code" })).toHaveAttribute(
+      "tabindex",
+      "0",
+    );
+    // The library draws the body of a page's first block of code a second time, once its
+    // part that asks for colours has come: another element, which the rest of the answer
+    // is drawn in.
+    await waitFor(() => {
+      expect(asked).toHaveBeenCalled();
+    });
+    const box = screen.getByRole("group", { name: "Code" });
+    act(() => {
+      box.focus();
+    });
+    expect(box).toHaveFocus();
+
+    const half = "```python\nprint('saddle')\nprint('cha";
+    rerender(<Markdown text={half} writing />);
+    expect(box).toHaveFocus();
+    expect(box).toHaveTextContent("print('cha");
+
+    const whole = `${half}in')\n\`\`\`\n\nOil it every month [1].`;
+    rerender(<Markdown text={whole} writing />);
+    expect(box).toHaveFocus();
+
+    rerender(<Markdown text={whole} writing={false} />);
+    expect(box).toHaveFocus();
+    expect(box).toHaveTextContent("print('chain')");
+
+    rerender(<Markdown text={whole} writing={false} passages={[1]} />);
+    expect(screen.getByRole("button", { name: "Passage 1" })).toBeVisible();
+    expect(box).toHaveFocus();
+  });
+});
+
 // A passage's number in an answer, `[3]`, is a button that leads to that passage under
 // the answer (ADR 0064). Here, which numbers, where, and what each becomes; when, and
 // what a press does, are components/chat/passages.test.tsx's.
@@ -794,6 +926,8 @@ describe("diagrams", () => {
         "default: flowchart TD A --> B",
       );
     });
+    // Drawn, it is nothing that scrolls sideways by itself, and no stop of the keyboard.
+    expect(container.querySelector('[tabindex], [role="group"]')).toBeNull();
     vi.doUnmock("@streamdown/mermaid");
   });
 
@@ -930,25 +1064,46 @@ describe("diagrams", () => {
     vi.doUnmock("@streamdown/mermaid");
   });
 
-  test("a diagram that can't be drawn is shown as it was written", async () => {
-    onScreen();
-    vi.doMock("@streamdown/mermaid", () => ({
-      mermaid: {
-        getMermaid: () => ({
-          render: () => Promise.reject(new Error("Parse error on line 2")),
-        }),
-      },
-    }));
-    const { container } = show(DIAGRAM);
+  test.each([
+    ["shown no passage", []],
+    ["shown passages", [1, 2]],
+  ])(
+    "a diagram that can't be drawn is shown as it was written, in a box that is a stop of the keyboard, under a turn %s",
+    async (_, passages) => {
+      onScreen();
+      vi.doMock("@streamdown/mermaid", () => ({
+        mermaid: {
+          getMermaid: () => ({
+            render: () => Promise.reject(new Error("Parse error on line 2")),
+          }),
+        },
+      }));
+      const { container } = show(DIAGRAM, { passages });
 
-    expect(
-      await screen.findByText("This diagram can't be drawn as it was written."),
-    ).toBeVisible();
-    expect(container.querySelector("pre")).toHaveTextContent(
-      "flowchart TD A --> B",
-    );
-    vi.doUnmock("@streamdown/mermaid");
-  });
+      expect(
+        await screen.findByText(
+          "This diagram can't be drawn as it was written.",
+        ),
+      ).toBeVisible();
+      const written = container.querySelector("pre");
+      expect(written).toHaveTextContent("flowchart TD A --> B");
+      // It scrolls sideways by itself where a line is wider than it, as the library's
+      // boxes do (above), and shows the keyboard as the folded lines under an answer do.
+      expect(written).toHaveAttribute("tabindex", "0");
+      expect(written).toBe(
+        screen.getByRole("group", { name: "The diagram as written" }),
+      );
+      expect(written).toHaveClass(
+        "focus-visible:outline-2",
+        "focus-visible:-outline-offset-2",
+        "focus-visible:outline-ring",
+      );
+      expect([
+        ...container.querySelectorAll('[tabindex], [role="group"]'),
+      ]).toEqual([written]);
+      vi.doUnmock("@streamdown/mermaid");
+    },
+  );
 
   const OTHER = ["```mermaid", "flowchart LR", "  C --> D", "```"].join("\n");
 
@@ -1063,3 +1218,26 @@ describe("diagrams", () => {
     vi.doUnmock("@streamdown/mermaid");
   });
 });
+
+// The page marks a formula that stands alone once the library's plugin has drawn it
+// (above), so it runs that plugin inside one of its own. An upgrade that gives another kind
+// of thing must fail here, and not leave formulas without the keyboard in silence. Last,
+// since the modules are loaded anew.
+test.each([
+  ["a function alone", () => undefined],
+  ["a function with no options", [() => undefined]],
+  ["nothing", undefined],
+])(
+  "the component doesn't load where the library draws formulas by %s, and not by a plugin with its options",
+  async (_, rehypePlugin) => {
+    vi.doMock("@streamdown/math", () => ({
+      createMathPlugin: () => ({ name: "katex", type: "math", rehypePlugin }),
+    }));
+    vi.resetModules();
+
+    await expect(import("./markdown")).rejects.toThrow(
+      "@streamdown/math gives no plugin with its options any more.",
+    );
+    vi.doUnmock("@streamdown/math");
+  },
+);

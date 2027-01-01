@@ -16,8 +16,8 @@
 // A new place of the page, or a new state of one, is added to the walk below: one that isn't
 // in it isn't checked. Among those not in it: a usage limit that is reached, a question
 // refused for now, with its countdown, the notice while the server can't be reached, a
-// tool's call under way, a diagram that can't be drawn, a key that was revoked, and a chat
-// of the inbox, which this stack has none of.
+// tool's call under way, a key that was revoked, and a chat of the inbox, which this stack
+// has none of.
 import { randomUUID } from "node:crypto";
 
 import { AxeBuilder } from "@axe-core/playwright";
@@ -54,12 +54,13 @@ const THE_LINKS_DIALOG: Exception = {
   at: '[data-streamdown="link-safety-modal"]',
 };
 
-/** A block of code whose line is wider than it scrolls sideways by itself, and is nothing
- * the keyboard is told it can be on: to be mended with the table and the formula that
- * scroll the same way, which needs a design of its own. */
-const WIDE_CODE: Exception = {
+/** A table on the full screen stands in a box of the markdown library's own, which scrolls
+ * and holds nothing the keyboard can be on: the library draws the table there from its rows
+ * alone, without the attributes by which the one in the answer takes the keyboard, and the
+ * page can't write that markup either. */
+const THE_TABLES_FULL_SCREEN: Exception = {
   rule: "scrollable-region-focusable",
-  at: '[data-streamdown="code-block-body"]',
+  at: '[data-streamdown="table-fullscreen"] .overflow-auto',
 };
 
 /** Wait until nothing on the page is on its way from one look to another: a colour half-way
@@ -240,6 +241,32 @@ const MARKDOWN = [
   "---",
   "",
   "[^1]: A note at the foot.",
+  "",
+  "the last line",
+].join("\n");
+
+/** The four kinds of thing in an answer that scroll sideways by themselves, each wider here
+ * than a window 390 px wide: a formula that stands alone, a table, a block of code, and a
+ * diagram that can't be drawn, shown as it was written. */
+const WIDE_THINGS = [
+  "this:",
+  "",
+  String.raw`$$p = \frac{m_{rider} + m_{bicycle} + m_{luggage}}{w_{tyre} \cdot d_{rim}} + \frac{a_1 + a_2 + a_3 + a_4 + a_5 + a_6 + a_7 + a_8}{b}$$`,
+  "",
+  // Wider than the whole window too, which the table has on the full screen.
+  "| Model | Tyre | Pressure in bar | What it is for | Weight in grams |",
+  "|---|---|---|---|---|",
+  "| Tern 3 | 28 x 1.75 | 4.5 to 6.0 | Commuting on paved roads | 640 |",
+  "",
+  "```python",
+  "def pressure(rider_kilograms: float, tyre_width_millimetres: float) -> float:",
+  "    return 0.5",
+  "```",
+  "",
+  "```mermaid",
+  "flowchart TD",
+  "  A[Pump (to the pressure that is written on the side of the tyre)] --> B[Ride]",
+  "```",
   "",
   "the last line",
 ].join("\n");
@@ -529,7 +556,7 @@ for (const scheme of ["light", "dark"] as const) {
 test.describe("in a window as narrow as a phone's", () => {
   test.use({ viewport: { width: 390, height: HIGH }, colorScheme: "light" });
 
-  test("the checker finds nothing wrong with the list over the chat or the menu of models, and one thing with an answer whose code is wider than its block", async ({
+  test("the checker finds nothing wrong with the list over the chat, the menu of models, or an answer whose formula, table, code and diagram as written are each wider than their box, and nothing but what is the library's with that table on the full screen", async ({
     chat,
     page,
   }) => {
@@ -549,23 +576,39 @@ test.describe("in a window as narrow as a phone's", () => {
     await page.keyboard.press("Escape");
     await expect(picker.menu).toBeHidden();
 
-    await converse(
-      chat,
-      [
-        "this:",
-        "",
-        "```python",
-        "def pressure(rider_kilograms: float, tyre_width_millimetres: float) -> float:",
-        "    return 0.5",
-        "```",
-        "",
-        "the last line",
-      ].join("\n"),
-      "the last line",
-    );
+    await converse(chat, WIDE_THINGS, "the last line");
     await coloured(chat);
-    await holds(page, "an answer whose code is wider than its block", [
-      WIDE_CODE,
-    ]);
+    const asWritten = chat.answers.getByText(
+      "This diagram can't be drawn as it was written.",
+    );
+    await expect(asWritten).toBeVisible(DRAWN);
+    // Each of the four scrolls sideways here, and by itself: the checker says nothing of a
+    // box that doesn't.
+    for (const scroller of [
+      chat.answers.locator(".katex-display > .katex"),
+      chat.answers.locator('[data-streamdown="table"]').locator("xpath=.."),
+      chat.answers.locator('[data-streamdown="code-block-body"]'),
+      asWritten.locator("xpath=following-sibling::pre"),
+    ]) {
+      expect(
+        await scroller.evaluate(
+          (element) => element.scrollWidth - element.clientWidth,
+        ),
+      ).toBeGreaterThan(0);
+    }
+    await holds(
+      page,
+      "an answer whose formula, table, code and diagram as written are wider than their boxes",
+    );
+
+    // The table's own button: the diagram has one of the same name.
+    await chat.answers
+      .locator('[data-streamdown="table-wrapper"]')
+      .getByRole("button", { name: "View fullscreen" })
+      .click();
+    await expect(
+      page.locator('[data-streamdown="table-fullscreen"]'),
+    ).toBeVisible();
+    await holds(page, "the table on the full screen", [THE_TABLES_FULL_SCREEN]);
   });
 });

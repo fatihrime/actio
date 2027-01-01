@@ -1,6 +1,7 @@
 "use client";
 
 import { createMathPlugin } from "@streamdown/math";
+import type { MathPlugin } from "@streamdown/math";
 import { useMemo } from "react";
 import { harden } from "rehype-harden";
 import {
@@ -18,7 +19,9 @@ import { code } from "@/lib/chat/code-colours";
 import { withoutLinks } from "@/lib/chat/drawings";
 import {
   dollars,
+  formulaStops,
   htmlAsWritten,
+  keyboardStops,
   passageNumbers,
   setEscapedDollarsAside,
   taskBoxes,
@@ -66,9 +69,11 @@ const HARDENING: Plugins[number] = [
       "inline-block rounded bg-muted px-2 py-0.5 text-sm text-muted-foreground",
   },
 ];
-// And the box of a task list is given its name between the two (`taskBoxes`, ADR 0103):
-// after the cleaning, which would take it away, with nothing loosened for it.
-const SAFE: Plugins = [CLEANING, taskBoxes, HARDENING];
+// And between the two the box of a task list is given its name (`taskBoxes`), and a block
+// of code and a table what makes each a stop of the keyboard (`keyboardStops`; both ADR
+// 0103): after the cleaning, which would take either away, with nothing loosened for it. A
+// formula gets the same once it is drawn, which is after these (`math`, below).
+const SAFE: Plugins = [CLEANING, taskBoxes, keyboardStops, HARDENING];
 
 /** What an answer may do, with each number of a passage its model was shown, written in
  * its words as `[3]`, a button that leads to that passage under the answer (ADR 0064):
@@ -83,6 +88,7 @@ function safeWith(numbers: string): Plugins {
   return [
     CLEANING,
     taskBoxes,
+    keyboardStops,
     [passageNumbers, { numbers: numbers.split(",").map(Number) }],
     HARDENING,
   ];
@@ -197,8 +203,44 @@ function diagrams(theme: "default" | "dark"): DiagramPlugin {
   };
 }
 
+/** The library's plugin for formulas, with each one that stands alone made a stop of the
+ * keyboard once KaTeX has drawn it (`formulaStops`, ADR 0103). The library runs that
+ * plugin after the ones it is given, `harden` among them, so nothing in the lists above
+ * sees what KaTeX drew: what is written here is on KaTeX's own elements, in the page's
+ * words, and `harden` has had its word on all that a model wrote.
+ *
+ * A named function with the options it came with, as the library keeps what it makes of its
+ * plugins by both. Where an upgrade gives another thing than a plugin with its options, this
+ * module fails as it loads, as it does by `builtIn`, and leaves no formula without the
+ * keyboard in silence. */
+function withFormulaStops(plugin: MathPlugin): MathPlugin {
+  const given: unknown = plugin.rehypePlugin;
+  if (
+    !Array.isArray(given) ||
+    typeof given[0] !== "function" ||
+    typeof given[1] !== "object"
+  ) {
+    throw new Error(
+      "@streamdown/math gives no plugin with its options any more.",
+    );
+  }
+  type Tree = Parameters<typeof formulaStops>[0];
+  const [drawing, options] = given as [
+    (options: object) => (tree: Tree, file: unknown) => void,
+    object,
+  ];
+  function formulas(its: object) {
+    const draw = drawing(its);
+    return (tree: Tree, file: unknown): void => {
+      draw(tree, file);
+      formulaStops(tree);
+    };
+  }
+  return { ...plugin, rehypePlugin: [formulas, options] };
+}
+
 // Models write a formula between single dollar signs. `dollars` keeps money out.
-const math = createMathPlugin({ singleDollarTextMath: true });
+const math = withFormulaStops(createMathPlugin({ singleDollarTextMath: true }));
 const LIGHT = { code, math, mermaid: diagrams("default") };
 const DARK = { code, math, mermaid: diagrams("dark") };
 
@@ -261,14 +303,22 @@ export default function Markdown({
 }
 
 /** Stands in for a diagram that can't be drawn. Models often get a diagram's syntax
- * wrong, so this shows what they wrote. */
+ * wrong, so this shows what they wrote, in a box that scrolls sideways by itself where a
+ * line is wider than it: a stop of the keyboard, as the library's boxes that do are
+ * (`keyboardStops`). The room around its letters, where its outline is drawn, is taken back
+ * by a margin, so that nothing moves for it. */
 function NoDiagram({ chart }: MermaidErrorComponentProps) {
   return (
     <div className="space-y-2 p-4">
       <p className="text-sm text-muted-foreground">
         This diagram can&apos;t be drawn as it was written.
       </p>
-      <pre className="overflow-x-auto text-sm">
+      <pre
+        tabIndex={0}
+        role="group"
+        aria-label="The diagram as written"
+        className="-m-1 overflow-x-auto rounded-sm p-1 text-sm focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+      >
         <code>{chart}</code>
       </pre>
     </div>

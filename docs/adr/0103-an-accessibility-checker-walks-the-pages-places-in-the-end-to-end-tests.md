@@ -131,3 +131,75 @@ The review then found that answer short of five kinds still: a picture, whose pl
 ### How to reverse it
 
 Take out `apps/web/e2e/accessibility.spec.ts`, the two packages, and the rule in `conventions/web/interface.md` with its line in `apps/web/AGENTS.md`. Nothing of the page stands on them: the six mends can stay, each by itself. The bullet about the MPL-2.0 in the root `AGENTS.md` and the list in `THIRD_PARTY_NOTICES.md` are true without axe-core as well.
+
+## Revisions
+
+### 2027-01-01: what scrolls sideways by itself in an answer takes the keyboard
+
+What no longer holds: that a block of code wider than its box is one of the two exceptions, which the next step mends, and, under "What it leaves", that in Safari's engine the keyboard can't be put on a block of code, a table or a formula that is wider than its box. And a diagram that can't be drawn is in the walk now.
+
+#### Context
+
+**Measured** on 2027-01-01, on the end-to-end stack built from `8fe7d37`, in Playwright's Chromium, Firefox and WebKit, at 390 and at 1280 px, with real keys. The answer held a formula that stands alone, two tables, one of them with a link in a cell, three blocks of code, alone, in a quote and in a list's item, and a diagram that can't be drawn, each wider than its box, and one of each that fits.
+
+- **Four kinds of box scroll sideways by themselves,** seven boxes in that answer, at both widths: the element inside KaTeX's block, which the page's own rule makes scroll; the markdown library's box around a table; its box of a block of code; and the page's own, in which a diagram that can't be drawn is shown as it was written.
+- **Tab stopped** in Chromium at six of the seven, and not at the table that holds a link: it makes such a box a stop only where nothing in it takes the keyboard. In Firefox it stopped at all seven. In WebKit at none, by Tab or by Option+Tab, and a script's `focus()` took no hold on any of them either: so in Safari's engine nobody scrolled one without a pointer.
+- **The checker** was sure of six `scrollable-region-focusable` there, in Chromium and in WebKit alike, at every one but the table with the link. It reads the markup, and not what an engine does.
+- **On the full screen the library draws a table** from its rows alone, in a box of its own that scrolls, by 754 px sideways at 390 px, with nothing in it that takes the keyboard. The checker is sure of the same rule there.
+
+#### Decision
+
+**Each of the four is a stop of the Tab key, always, by attributes that the page writes, and the arrow keys scroll it there.**
+
+1. **A table** is given `tabindex="0"`, and nothing else: it has its role, and no name is made up for it. The library puts what the parsed answer says of a table on the `<table>` itself, and with the keyboard on that the arrow keys scroll the box around it.
+2. **A block of code's box, a formula that stands alone and a diagram shown as written** are each given `tabindex="0"`, `role="group"` and a name, "Code", "Formula" and "The diagram as written". The names are the page's words, the same whatever the answer says or the block's language is called. A formula in a link's words has none of the three: the library draws a link as a button, and the keyboard would stop on that and again inside it, where Enter opens nothing.
+3. **The attributes are written on the parsed answer,** where the box of a task list is given its name, after the library's cleaning and before `harden` (`keyboardStops` in `lib/chat/markdown.ts`). A formula's are written once KaTeX has drawn it, since it is drawn after both: the library's plugin for formulas is run inside one of the page's own (`withFormulaStops` in `components/chat/markdown.tsx`, `formulaStops`), which fails as its module loads where an upgrade gives something else than a plugin with its options. What an answer may do is as it was ([ADR 0016](0016-answers-shown-as-markdown.md), the revision of the same day).
+4. **Each shows that the keyboard is on it** as the list's region and `main` do, by an outline of 2 px in the ring's colour, inside its edge, where the browser says that the keyboard is to be shown. A table's goes around its box: on the `<table>` itself the box cut it off wherever the table was wider, and its top and bottom lines alone were seen. The box is asked for it by its own `:has(> table:focus-visible)`, a form that [ADR 0015](0015-the-web-chat-calls-the-api-from-the-browser.md), revision "the keyboard's place is never asked of an element around it", had not measured: in Safari's engine, on a page of 22,793 elements with 185 tables, a move of the keyboard took 0 to 1 ms of style in the middle of sixteen, for each of five pairs of controls, with no rule, with the table's own outline and with the box's, in two spellings. In the same probe the two forms that were found to cost took 6 to 7 ms and 30 to 46. And it costs nothing while an answer arrives, when elements are added and nothing moves the keyboard: on the same page, a row added to a table, a table added to an answer and a paragraph added to it, sixteen times each, took 0 to 1 ms of style in the middle with no rule and with each of the others, those two forms among them, and the layout after it 15 to 18 ms with all of them alike.
+5. **The walk has no exception for code any more.** The narrow window's answer holds all four, each wider than its box, and the checker is sure of nothing there. The table on the full screen is a state of the walk, with the library's box as a named exception: the page can't write that markup. So there are two still, that one and the dialog that shows a link's address.
+
+**The candidate was measured first,** the attributes set by hand on the page's elements:
+
+- in the three engines Tab, Option+Tab in WebKit, stopped at each, the browser said that the keyboard is to be shown, ArrowRight scrolled its box and ArrowLeft back, and the keyboard stayed on it: in Chromium to 200 px after five presses and 120 after two back, in Firefox to 203 to 232 and 122 to 139, in WebKit to 78 to 80 and 38 to 40;
+- with the keyboard on one, PageDown, Space and ArrowDown scrolled the conversation, the three engines alike, by 441 to 445 px for a page and 40 to 60 for the arrow;
+- a press of the pointer on the code, on a table's cell and on the formula put the keyboard on that element with no outline shown, and PageDown then scrolled the conversation by a page. `main`, with a `tabindex` of its own, once took those keys away from what is in it: here the conversation's box is around the element, and scrolls;
+- the checker was sure of nothing, in Chromium and in WebKit.
+
+**Tests:** of the components, `components/chat/markdown.test.tsx`: which elements have the attributes, by the page's words, that nothing else has them, under a turn shown passages and one shown none, that the keyboard on a block of code stays there while the answer arrives, ends and is given its passages' numbers, and that the module fails at another kind of plugin. End to end, `e2e/sideways.spec.ts`, with real keys in Chromium: Tab comes to each of the four, each shows it, the arrow scrolls it, and after a press of the pointer on the code PageDown scrolls the conversation. And the walk.
+
+**Not chosen:**
+
+- **A stop only where a box really scrolls.** The page can't know that without measuring each box at each draw of an answer that arrives, and an attribute that a script sets is gone when the library draws the element anew.
+- **The keyboard on a table's box,** as on the others'. The library gives that element nothing of what the parsed answer says.
+- **A table of the page's own in the library's place.** Its look and its three buttons would be the page's to keep up with.
+- **A WebKit project in the end-to-end tests.** The checker reads the same markup in any engine, and the suite runs in Chromium alone ([ADR 0017](0017-end-to-end-tests-on-the-real-stack.md)). What the keys do in Safari's engine is looked at by hand.
+- **`role="region"`.** Each would be a landmark of the page, and several of one name fail the checker's `landmark-unique`.
+
+**Measured on what was built,** on 2027-01-01, on the end-to-end stack built from the tree, in the three engines, at 390 and at 1280 px, with real keys and nothing set by hand. The answer held two formulas that stand alone, three tables, one of them with a link, two blocks of code and a diagram as written, one of each kind fitting its box:
+
+- **each of the eight is a stop,** with the attributes above and no others, and code between words, a formula between words and the `pre` inside a block's box have none. From the question's button to the box a question is written in there were 29 stops in Chromium, 31 in Firefox and 29 in WebKit, and one more in Chromium where the button that leads to the newest message stood on the page;
+- **each shows the keyboard** by an outline of 2 px, 2 px inside its edge: on itself, and for each table on the box around it, with none on the table. After a press of the pointer on the code, on a table's cell, on the formula and on the diagram's text the keyboard was on that element and no outline was drawn;
+- **the arrow keys scrolled each one that is wider than its box,** as with the candidate: at 390 px, five presses of ArrowRight to 200 px in Chromium, to 203 to 232 in Firefox and to 80 in WebKit, and two of ArrowLeft back to 120, to 122 to 139, and to 16 to 40. At 1280 px the same, but for the one table that had 179 px to scroll, which went to its end in Chromium and Firefox. The keyboard stayed on each;
+- **PageDown, Space and ArrowDown scrolled the conversation** with the keyboard on one of each kind, by 441 to 445 px for a page and 40 to 60 for the arrow, and PageDown did after each press of the pointer. In one run of four in WebKit, on a machine doing other work, ArrowDown on a block's box had scrolled nothing half a second later;
+- **the checker was sure of nothing** with that answer on the page, in Chromium and in WebKit, at both widths. With a table on the full screen it was sure of the library's box at 390 px, and of nothing at 1280, where the table fits the window;
+- **nothing moved for the diagram's text:** the answer was as high with the `pre` as built as with the classes it had, 1,209.7 px in Chromium, 1,210.1 in Firefox and 1,209.4 in WebKit, and its letters began where they had. The `pre` is 8 px higher and begins 4 px further left, which its margin takes back;
+- **a formula in a link's words is no stop:** Tab went from the link's button to the next button, the three engines alike. On the first build it was one, inside that button, which the review read in the code;
+- **through a real model,** the shipped one, one guest and one question, in Chromium: the answer's block of code and its table were stops, with their attributes, a formula between words was none, and the checker was sure of nothing, in the light and in the dark at 1280 px, and at 390 px, where the code's box and the table's scrolled sideways. The keyboard put on the code's box 4.9 s into the answer was on nothing 1.2 s later: it was the page's first block of code, and the library had drawn its body anew for the colours. Put on that body, it was there still when the answer had ended;
+- **mistakes planted** in a copy of the tree, to see the checks fail, with nothing planted first, which passed:
+    - **twelve in the component tests, one at a time, each failed one:** a table, a block's box, a formula that stands alone and a diagram as written each no stop; code between words, a formula between words and a formula in a link's words each a stop; a block's name taken from its fence; a region's role; the attributes written before the library's cleaning; none under a turn that was shown passages; and another kind of plugin for formulas taken in silence;
+    - **seven in three stacks built from the copy, each failed a test:** a formula, a block's box and a diagram as written no stop, which the walk named one by one and both tests with real keys failed at; a table no stop, at the walk and at the keys' test; the table's box asked by the wrapper around it, which the stylesheet's check refused; no outline around a table's box, at the keys' test; and the code's outline at a press of the pointer too, at the pointer's test.
+
+#### Consequences
+
+- **More stops.** Every block of code, every table and every formula that stands alone is a stop of the Tab key, also one that fits its box. In an answer of two formulas, three tables, two blocks of code and a diagram as written, the stops from the question's button to the box a question is written in went from 25 to 29 in Chromium, from 26 to 31 in Firefox and from 21 to 29 in WebKit.
+- **In Firefox a table wider than its box is two stops,** the box, which Firefox makes one by itself, and the table.
+- **A press of the pointer on one of them puts the keyboard on it,** where it was on nothing.
+- **What "Copy table" puts on the clipboard as HTML has the table's `tabindex` in it:** the library copies the `<table>` as it stands on the page. Read in its source.
+
+**What it leaves:**
+
+- **The library's own boxes, which the page can't reach:** the table on the full screen, the walk's exception; and the box of an address longer than 100 characters in the dialog that shows a link's address, which scrolls down and holds nothing that takes the keyboard. Looked at on what was built, with an address of 733 characters, which its box scrolls by 356 px: in Chromium and in Firefox Tab stops at either box, and the arrow keys scroll it there; in WebKit at neither. The checker is sure of `scrollable-region-focusable` at the address's box too, in Chromium and in WebKit, and no state of the walk has so long an address.
+- **A formula in a link's words that is wider than its line** is scrolled by no key: the keyboard is on the link's button around it. And of a link whose only words are a formula the checker is sure that it has no name (`button-name`), in Chromium and in WebKit: seen in the look at such a link, which is drawn as it was before this step, and is in no state of the walk.
+- **Nobody has listened** to what a screen reader says of a group named "Code".
+- **The keyboard on a block's box while the library draws a page's first block of code a second time** goes with the first body: the plain one and the coloured one are two elements. Seen through the real model, above; a later block of the page is drawn once.
+
+**Why now, and not at the start:** Chromium and Firefox put the keyboard on most such boxes by themselves, and the tests run in Chromium. The checker, which reads the markup and not what the engine at hand makes of it, was the first to say so, and this was left for a step of its own then, since it needed a design.

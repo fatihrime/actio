@@ -193,6 +193,9 @@ const LET_THROUGH = [
   ".has-\\[\\~div\\:focus-within\\]\\:pr-16:has(~div:focus-within)",
   // `in-data-keys:has-focus:`, the choice of light or dark
   ":where([data-keys]) .in-data-keys\\:has-focus\\:outline-2:has(:focus)",
+  // the box around a table in an answer, by hand in app/globals.css: whether its own table
+  // has the keyboard. 0 to 1 ms, on a page of 22,793 elements with 185 tables (ADR 0103)
+  '[data-streamdown="table-wrapper"] > div:has(> table:focus-visible)',
   // `group-hover:`: the pointer's place, which is another matter
   ":is(:where(.group):hover .group-hover\\:pr-16)",
   // an element's own state, in classes no component has: on a dark page, where the

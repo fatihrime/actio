@@ -132,6 +132,35 @@ span.katex-display {
   overflow-y: hidden;
 }
 
+/* What scrolls sideways by itself in an answer is a stop of the keyboard, by attributes the
+   page writes on it (lib/chat/markdown.ts), and shows it as the list's region and `main`
+   do: 2 px in the ring's colour, inside its edge, where the browser says that the keyboard
+   is to be shown. Here, and not by the classes of a component: the box of a block of code is
+   the library's, which puts a class it is handed on the `pre` inside the box too, and a
+   formula's is KaTeX's. A diagram shown as written is the page's own, and has the classes. */
+[data-streamdown="code-block-body"]:focus-visible,
+.katex-display > .katex:focus-visible {
+  outline: 2px solid var(--color-ring);
+  outline-offset: -2px;
+}
+/* A table's goes around its box, which scrolls and has no attribute of the page's: on the
+   table itself it was cut off by that box wherever the table is the wider of the two, and
+   its top and bottom lines alone were seen. So the box is asked whether its own table has
+   the keyboard. That form costs a move of the keyboard nothing in Safari's engine, where
+   asking an element around cost 6 to 49 ms, by how it is spelled (ADR 0015, revision "the
+   keyboard's place is never asked of an element around it"): measured on a page of 22,793
+   elements with 185 tables, 0 to 1 ms of style in the middle of sixteen moves, as with no
+   rule at all, and as little while rows and tables are added to that page (ADR 0103).
+   e2e/keyboard.spec.ts lets through what an element is asked of itself, this form among
+   it, and holds that it does. */
+[data-streamdown="table-wrapper"] > div:has(> table:focus-visible) {
+  outline: 2px solid var(--color-ring);
+  outline-offset: -2px;
+}
+table[data-streamdown="table"]:focus-visible {
+  outline: none;
+}
+
 /* What is pressed is 24 px in both directions at the least (e2e/phone.spec.ts). The
    button that copies a table is Streamdown's own, and was 22: its picture is 14 px, where
    its neighbours' are 16. The row they stand in is as high as those, and stays so. */
