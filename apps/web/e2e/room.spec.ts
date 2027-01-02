@@ -27,17 +27,17 @@ const NUMBERS = Array.from({ length: 640 }, (_, at) =>
  * in for it. The fake counts a word a token, so its echo, 649 of them, isn't cut. */
 const LONG = `Which of these frame numbers is here twice? ${NUMBERS.join(" ")}`;
 
-/** What the meter says of a turn's figure in a window of `room` tokens, as the page
- * words both. */
-function filled(turn: Turn, room: string): RegExp {
+/** What the meter says of a turn's figure of Narrow's room, its share in the words that
+ * `share` matches, as the page words both. */
+function filled(turn: Turn, share: string): RegExp {
   if (turn.context_tokens === null) {
     throw new Error("the turn has no figure");
   }
   const tokens = new Intl.NumberFormat("en").format(turn.context_tokens);
-  return new RegExp(`^(under 1%|\\d+%) full: ${tokens} of ${room} tokens$`);
+  return new RegExp(`^${share} full: ${tokens} of 5,000 tokens$`);
 }
 
-test("a question larger than a model's room is answered by the model that stands in for it, and a short one by the model itself, each said in its own room", async ({
+test("a question larger than a model's room is answered by the model that stands in for it, and a short one by the model itself, and how full is said of the chosen model's room after both", async ({
   chat,
   page,
 }) => {
@@ -68,8 +68,12 @@ test("a question larger than a model's room is answered by the model that stands
   await expect(figuresOf(page).last()).toHaveText(
     "answered by Fake model in place of Narrow, at the asked model's price",
   );
-  // The figure the model that answered counted, in its own window.
-  await expect(meter).toHaveAttribute("aria-valuetext", filled(long, "8,192"));
+  // The figure the model that answered counted, of the room of the one that was chosen,
+  // and not of that model's own window: an estimate, which "about" says.
+  await expect(meter).toHaveAttribute(
+    "aria-valuetext",
+    filled(long, "about \\d+%"),
+  );
 
   // The control, in a new chat: the short question fits, and the model chosen answers it
   // itself. The same server answers under either name, so the long question's record
@@ -86,5 +90,8 @@ test("a question larger than a model's room is answered by the model that stands
   await expect(figuresOf(page).last()).toHaveText("answered by Narrow");
   // Of its room, which the list of models says as its window: not the 8,192 its
   // server holds.
-  await expect(meter).toHaveAttribute("aria-valuetext", filled(short, "5,000"));
+  await expect(meter).toHaveAttribute(
+    "aria-valuetext",
+    filled(short, "(under 1%|\\d+%)"),
+  );
 });

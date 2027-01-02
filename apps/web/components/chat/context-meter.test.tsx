@@ -1,15 +1,20 @@
 // Under the box where a question is written, one line says how full the model's context
-// window is in this conversation (ADR 0015, revision "the page says how full the model's
-// window is"). The rule and its words are lib/chat/context.ts's, and tested there; here,
-// where the line stands, what a person and a screen reader find in it, and which figure
-// it says while answers come and go. That nothing moves when it does is for a real
-// browser to show: e2e/context.spec.ts.
+// window is in this conversation (ADR 0015, revisions "the page says how full the model's
+// window is" and "the line under the box is of the model that answers, whoever counted,
+// and its bar gives way before its words"). The rule and its words are
+// lib/chat/context.ts's, and tested there; here, where the line stands, what a person and
+// a screen reader find in it, which figure it says while answers come and go, and of
+// which window while the reader chooses. That nothing moves when it does, and that its
+// words are whole while its bar gives way, is for a real browser to show:
+// e2e/context.spec.ts.
 import { screen, waitFor, within } from "@testing-library/react";
+import type { UserEvent } from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 
 import type { MessageMetadata, Turn } from "@/lib/api/client";
 import {
   answer,
+  brokenAfter,
   chained,
   conversation,
   fakeApi,
@@ -69,6 +74,12 @@ function words(): HTMLElement {
     );
   }
   return only;
+}
+
+/** Choose the model called `title` in the picker, with the mouse. */
+async function choose(user: UserEvent, title: string): Promise<void> {
+  await user.click(await screen.findByRole("button", { name: /^Model: / }));
+  await user.click(screen.getByRole("menuitemradio", { name: title }));
 }
 
 /** The turn a recorded stream ends with: what the conversation says of it once it is
@@ -347,7 +358,7 @@ describe("how full the model's window is", () => {
     expect(shown?.firstElementChild).toHaveStyle({ width: "100%" });
   });
 
-  it("says the figure of a model that stood in for the one asked in that model's own window", async () => {
+  it("says the figure of a model that stood in for the one asked of the asked model's own window, as an estimate", async () => {
     // The default model names a second to stand in for it, with a window of 2,048, a
     // quarter of its own, and the second answered: 1,500 tokens read and 36 written.
     expect(recordedTurn("stood_in.sse")).toMatchObject({
@@ -365,24 +376,137 @@ describe("how full the model's window is", () => {
     await waitFor(() => {
       expect(meter()).toHaveAttribute(
         "aria-valuetext",
-        "75% full: 1,536 of 2,048 tokens",
+        "about 18% full: 1,536 of 8,192 tokens",
       );
     });
-    expect(words()).toHaveTextContent(/^75% full · 1,536 of 2,048 tokens$/);
+    expect(words()).toHaveTextContent(
+      /^about 18% full · 1,536 of 8,192 tokens$/,
+    );
+    // The bar is as full as the words say.
+    expect(meter()).toHaveAttribute("aria-valuenow", "18");
   });
 
-  it("goes when the model that answers is another than the one the figure is of", async () => {
-    // At a usage limit, the model that costs nothing carries on. The figure is the
-    // usual model's: those are tokens of another window.
-    fakeApi()
+  it("is of a model's window as soon as it is chosen, before any question to it, and of the first one's again once that is chosen again", async () => {
+    const api = fakeApi()
       .on(MODELS, () =>
-        json(200, { default: "standard", models: [model(), freeModel()] }),
+        json(200, {
+          default: "standard",
+          models: [model(), freeModel({ context_window: 32_768 })],
+        }),
       )
-      .on(CONVERSATION, () => answeredWith(3_214))
-      .on(TURNS, () => refused("limit_reached.json"));
+      .on(CONVERSATION, () => answeredWith(3_214));
     const user = open(`/c/${STORED.conversation}`);
     await screen.findByText("The saddle.");
-    expect(meter()).toBeInTheDocument();
+    await waitFor(() => {
+      expect(meter()).toHaveAttribute(
+        "aria-valuetext",
+        "39% full: 3,214 of 8,192 tokens",
+      );
+    });
+
+    await choose(user, "Local");
+
+    // The default model counted the figure: an estimate of Local's own tokens.
+    expect(meter()).toHaveAttribute(
+      "aria-valuetext",
+      "about 9% full: 3,214 of 32,768 tokens",
+    );
+    expect(words()).toHaveTextContent(
+      /^about 9% full · 3,214 of 32,768 tokens$/,
+    );
+
+    await choose(user, "Qwen 3.5 4B");
+
+    expect(meter()).toHaveAttribute(
+      "aria-valuetext",
+      "39% full: 3,214 of 8,192 tokens",
+    );
+    expect(words()).toHaveTextContent(/^39% full · 3,214 of 8,192 tokens$/);
+    expect(api.to(TURNS)).toHaveLength(0);
+  });
+
+  it("says that a new chat is due soon as soon as a model is chosen whose window is smaller than what the conversation takes", async () => {
+    const api = fakeApi()
+      .on(MODELS, () =>
+        json(200, {
+          default: "standard",
+          models: [model(), freeModel({ context_window: 2_048 })],
+        }),
+      )
+      .on(CONVERSATION, () => answeredWith(3_214));
+    const user = open(`/c/${STORED.conversation}`);
+    await screen.findByText("The saddle.");
+    await waitFor(() => {
+      expect(words()).toHaveTextContent(/^39% full · 3,214 of 8,192 tokens$/);
+    });
+
+    await choose(user, "Local");
+
+    expect(meter()).toHaveAttribute(
+      "aria-valuetext",
+      "about 100% full: 3,214 of 2,048 tokens. Start a new chat soon.",
+    );
+    expect(meter()).toHaveAttribute("aria-valuenow", "100");
+    expect(words()).toHaveTextContent(
+      /^about 100% full · 3,214 of 2,048 tokens · start a new chat soon$/,
+    );
+    expect(words()).toHaveClass("text-caution-foreground");
+    expect(api.to(TURNS)).toHaveLength(0);
+  });
+
+  it("is of the window of the model that costs nothing once that answers at a usage limit, an estimate until it has answered itself", async () => {
+    const own = turn({
+      model: "local",
+      answered_by: "local",
+      context_tokens: 3_300,
+      credits: 0,
+    });
+    const api = fakeApi()
+      .on(MODELS, () =>
+        json(200, {
+          default: "standard",
+          models: [model(), freeModel({ context_window: 32_768 })],
+        }),
+      )
+      .on(
+        TURNS,
+        () => refused("limit_reached.json"),
+        // Its connection is lost: what the page then shows is the conversation as the
+        // server has it, with the answer the model wrote.
+        () => brokenAfter("answer.sse", UP_TO_THE_WORDS),
+      );
+    api.on(
+      CONVERSATION,
+      () => answeredWith(3_214),
+      () => answeredWith(3_214),
+      () => {
+        const { message } = api.to(TURNS)[1]?.body as {
+          message: { id: string };
+        };
+        return json(
+          200,
+          conversation(STORED.conversation, [
+            question(STORED.question, "Name a bike part."),
+            answer(
+              STORED.answer,
+              "The saddle.",
+              STORED.question,
+              turn({ context_tokens: 3_214 }),
+            ),
+            question(message.id, "And another?", STORED.answer),
+            answer(RECORDED.answer, "The pedal.", message.id, own),
+          ]),
+        );
+      },
+    );
+    const user = open(`/c/${STORED.conversation}`);
+    await screen.findByText("The saddle.");
+    await waitFor(() => {
+      expect(meter()).toHaveAttribute(
+        "aria-valuetext",
+        "39% full: 3,214 of 8,192 tokens",
+      );
+    });
 
     await ask(user, "And another?");
     await user.click(
@@ -392,8 +516,22 @@ describe("how full the model's window is", () => {
     expect(
       await screen.findByText("Local is answering, at no cost."),
     ).toBeInTheDocument();
-    expect(meter()).not.toBeInTheDocument();
-    expect(place()).toBeEmptyDOMElement();
+    expect(meter()).toHaveAttribute(
+      "aria-valuetext",
+      "about 9% full: 3,214 of 32,768 tokens",
+    );
+
+    // The refused question is back in the box, and Local is asked it.
+    await waitFor(() => {
+      expect(screen.getByLabelText("Message")).toHaveValue("And another?");
+    });
+    await user.type(screen.getByLabelText("Message"), "{Enter}");
+
+    await screen.findByText("The pedal.");
+    expect(meter()).toHaveAttribute(
+      "aria-valuetext",
+      "10% full: 3,300 of 32,768 tokens",
+    );
   });
 
   it("says nothing until the models have been read, which say how large the window is", async () => {
@@ -408,6 +546,8 @@ describe("how full the model's window is", () => {
 
     await screen.findByText("The saddle.");
     expect(meter()).not.toBeInTheDocument();
+    // Its place is there all the same.
+    expect(place()).toBeEmptyDOMElement();
 
     models.release();
 

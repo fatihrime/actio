@@ -458,9 +458,9 @@ async function readConversation(
  * What answers cost is the server's to count too. A question refused at a usage limit
  * is handed to `usage`, which holds the limit until it starts over: nothing is sent
  * meanwhile, unless the model that answers is one of those the refusal named that cost
- * nothing, chosen to carry on with there or in the picker. And so is how much of the
- * model's window the conversation takes, which the line under the box says of the
- * model that answers, or of one that stands in for it (`ContextMeter`).
+ * nothing, chosen to carry on with there or in the picker. And so is how much of a
+ * window the conversation takes, which the line under the box says of the window of the
+ * model that answers, whichever model counted it (`ContextMeter`).
  *
  * A question refused for now, when no model that could answer it has budget left for
  * it, is that question's own problem: the page counts its wait down above the box
@@ -565,10 +565,9 @@ export function Chat({
    * draws this conversation again (`ModelPicker`). */
   picker: ReactElement | null;
   /** The models on offer, once read: which say the title of the model that wrote an
-   * answer, and of the one asked when another wrote it, and the window of one that
-   * stands in for `model`, and whether one of those runs outside the installation. Until
-   * they are read, a stored conversation's own read says the titles (`stored.models`),
-   * and nothing else. */
+   * answer, and of the one asked when another wrote it, and whether one that stands in
+   * for `model` runs outside the installation. Until they are read, a stored
+   * conversation's own read says the titles (`stored.models`), and nothing else. */
   models: readonly Model[] | null;
   /** Read the models again, at once, waiting for nothing: one function for as long as
    * whoever holds them is on the page. */
@@ -2737,7 +2736,7 @@ export function Chat({
           <div className="@container flex h-4 items-center gap-3">
             <div className="min-w-0 flex-1">
               <ContextMeter
-                fill={contextFill(messages, open?.turn ?? null, model, models)}
+                fill={contextFill(messages, open?.turn ?? null, model)}
               />
             </div>
             {model?.tools === true && (

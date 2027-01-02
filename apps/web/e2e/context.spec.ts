@@ -1,21 +1,31 @@
-// Under the box, one line says how full the model's context window is in this
-// conversation (ADR 0015, revision "the page says how full the model's window is").
-// What only the whole stack and a real browser show: the server's own figure behind the
-// line, of the window the models file gives the model, the same words after a reload,
-// and a line laid out by the real styles, which moves nothing when it comes and stays
-// one line in a narrow window. The rule's variants are the component tests'
-// (lib/chat/context.test.ts, components/chat/context-meter.test.tsx).
+// Under the box, one line says how full the context window of the model that answers is in
+// this conversation (ADR 0015, revisions "the page says how full the model's window is"
+// and "the line under the box is of the model that answers, whoever counted, and its bar
+// gives way before its words"). What only the whole stack and a real browser show: the
+// server's own figure behind the line, of the window the models file gives the model, the
+// one chosen in the picker too, also where another one answers in its place, the same
+// words after a reload, and a line laid out by the real styles, which moves nothing when
+// it comes, stays one line in a narrow window, and has its words whole there. The rule's
+// variants are the component tests' (lib/chat/context.test.ts,
+// components/chat/context-meter.test.tsx).
 import type { Locator, Page } from "@playwright/test";
 
 import { expect, test } from "./chat";
 import type { Chat } from "./chat";
+import { pickerOf } from "./models";
 
 /** The window of the stack's model (deploy/e2e/config/models.toml), as the page words
  * it. */
 const WINDOW = "8,192";
 
+/** The window of "Away", half of that, whose server isn't there, and which the default
+ * model stands in for. */
+const WINDOW_OF_AWAY = 4_096;
+
 /** What the API records of a turn, as far as these tests read it. */
 interface Turn {
+  model: string;
+  answered_by: string | null;
   input_tokens: number | null;
   output_tokens: number | null;
   context_tokens: number | null;
@@ -126,6 +136,113 @@ test("after an answer that thought, the meter says the server's figure, less tha
     "aria-valuetext",
     new RegExp(` ${figureOf(turn)} of ${WINDOW} tokens$`),
   );
+});
+
+test("once another model is chosen the line is of that model's window, at once and as an estimate, and so it stays when another one answers in its place, also after a reload", async ({
+  chat,
+  page,
+}) => {
+  /** What the line says of a turn's figure, which the default model counted, in Away's
+   * window: to a screen reader, and in sight. */
+  const ofAway = (turn: Turn) => {
+    const share = Math.floor(
+      (100 * (turn.context_tokens ?? 0)) / WINDOW_OF_AWAY,
+    );
+    const count = `${figureOf(turn)} of 4,096 tokens`;
+    return {
+      told: `about ${String(share)}% full: ${count}`,
+      seen: `about ${String(share)}% full · ${count}`,
+    };
+  };
+  const picker = pickerOf(page);
+  // Two hundred words there and back, a token each to the fake: more than 1% of either
+  // window, so that "about" has a number to stand before.
+  const question = Array.from({ length: 200 }, () => "spoke").join(" ");
+  await chat.open();
+  await chat.ask(question);
+  await expect(chat.answers).toHaveText(`Echo: ${question}`);
+  await chat.answered();
+  const first = await lastTurn(page);
+  expect([first.model, first.answered_by]).toEqual(["standard", "standard"]);
+  await expect(meterOf(page)).toHaveAttribute(
+    "aria-valuetext",
+    new RegExp(`^\\d+% full: ${figureOf(first)} of ${WINDOW} tokens$`),
+  );
+
+  await picker.button.click();
+  await picker.row("Away").click();
+  await expect(picker.button).toHaveAccessibleName("Model: Away");
+
+  // The same tokens, of the chosen model's window, with no question sent to it.
+  await expect(meterOf(page)).toHaveAttribute(
+    "aria-valuetext",
+    ofAway(first).told,
+  );
+  await expect(wordsOf(chat)).toHaveText(ofAway(first).seen);
+
+  await chat.ask("Name a bike part.");
+  await expect(chat.answers.last()).toHaveText("Echo: Name a bike part.");
+  await chat.answered();
+
+  // Away was asked, and the default model answered in its place: its count, of Away's
+  // window still, and not of its own.
+  const second = await lastTurn(page);
+  expect([second.model, second.answered_by]).toEqual(["away", "standard"]);
+  expect(second.context_tokens).toBeGreaterThan(first.context_tokens ?? 0);
+  await expect(meterOf(page)).toHaveAttribute(
+    "aria-valuetext",
+    ofAway(second).told,
+  );
+
+  await page.reload();
+
+  await expect(chat.answers.last()).toHaveText("Echo: Name a bike part.");
+  await expect(picker.button).toHaveAccessibleName("Model: Away");
+  await expect(meterOf(page)).toHaveAttribute(
+    "aria-valuetext",
+    ofAway(second).told,
+  );
+  await expect(wordsOf(chat)).toHaveText(ofAway(second).seen);
+});
+
+test("in a window 320 px wide the line's words are whole while its bar gives way", async ({
+  chat,
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await chat.open();
+  await chat.ask("Name a bike part.");
+  await expect(chat.answers).toHaveText("Echo: Name a bike part.");
+  await chat.answered();
+  // The share alone, and the switch for tools beside the line.
+  await expect(wordsOf(chat)).toHaveText("under 1% full", {
+    useInnerText: true,
+  });
+  await expect(page.getByRole("checkbox", { name: "Use tools" })).toBeVisible();
+
+  const bar = await meterOf(page).evaluate(
+    (drawn) => drawn.getBoundingClientRect().width,
+  );
+  const words = await wordsOf(chat).evaluate((drawn) => {
+    const whole = document.createRange();
+    whole.selectNodeContents(drawn);
+    return {
+      box: drawn.getBoundingClientRect().width,
+      whole: whole.getBoundingClientRect().width,
+    };
+  });
+
+  // The line has too little room for all of it, and the bar has given some of its own:
+  // 96 px where there is room, and 16 at the least.
+  expect(bar).toBeLessThan(96);
+  expect(bar).toBeGreaterThanOrEqual(16);
+  // And the words are in their box whole: any loss ends them in "…". In parts of a pixel,
+  // since they were 0.19 px short once, which whole pixels, as `fits` below reads them,
+  // don't show. And no loss at all, under the smallest length this engine lays out, 1/64
+  // px: at that much, the bar's factor at 1,000, this engine still drew the words whole,
+  // and Firefox and Safari's engine, which no test here runs, ended them in "…".
+  expect(words.whole).toBeGreaterThan(0);
+  expect(words.whole - words.box).toBeLessThan(0.01);
 });
 
 test("in a window 320 px wide the line is one line, as high as in a wide one, and says as much as it has room for: nothing in it overflows or is cut", async ({

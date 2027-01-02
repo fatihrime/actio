@@ -26,7 +26,8 @@ export const WHOLE = new Intl.NumberFormat("en", { maximumFractionDigits: 0 });
 /** The model whose answer a turn holds, and whose its figures are: the one its record
  * names (`answered_by`), the model asked or one asked in its place (ADR 0028). A turn
  * recorded before the record named one is taken for the asked model's, `model`. The
- * tokens a turn counted are that model's, in that model's own context window. */
+ * tokens a turn counted are that model's own count, which another model would count
+ * otherwise (`contextFill` in `./context`). */
 export function answeredBy(turn: Turn): string {
   return turn.answered_by ?? turn.model;
 }

@@ -8,9 +8,10 @@
 // the model that stands in is asked. What only the whole stack shows: real servers that
 // do so, the model that stands in asked through the real walk, a turn's record that names
 // the one that answered, with the moments of the server's clock, the line under the box
-// in that model's window, and the same after a reload. The rule's variants are the
-// API's tests (apps/api/tests/test_turns_stand_ins_api.py, test_catalog.py) and the
-// component tests' (lib/chat/figures.test.ts, lib/chat/context.test.ts,
+// of the model that answers on the page, whichever a turn asked, and the same after a
+// reload. The rule's variants are the API's tests
+// (apps/api/tests/test_turns_stand_ins_api.py, test_catalog.py) and the component tests'
+// (lib/chat/figures.test.ts, lib/chat/context.test.ts,
 // components/chat/answered-by.test.tsx).
 //
 // The second test needs its model to itself: "stuck", the fake under a name of its own
@@ -26,8 +27,8 @@ import { expect, test } from "./chat";
 import { figuresOf, pickerOf, untilAskedFirstItself } from "./models";
 import { lastTurn } from "./turns";
 
-/** The window of the model that stands in, the stack's default one
- * (deploy/e2e/config/models.toml), as the page words it. */
+/** The window of the model that answers on the page, the stack's default one, which nobody
+ * changes in the first test (deploy/e2e/config/models.toml), as the page words it. */
 const WINDOW = "8,192";
 
 /** The stack's model whose server is given 3 seconds to begin an answer, under a name of
@@ -52,7 +53,7 @@ const GIVEN_AT_LEAST_MS = 2_500;
  * longer than its provider states. */
 const GIVEN_AT_MOST_MS = 13_000;
 
-test("an answer written in the place of a model whose server isn't there says which model wrote it, and how full that one's window is, also after a reload", async ({
+test("an answer written in the place of a model whose server isn't there says which model wrote it, and the line under the box is of the model that answers on the page, also after a reload", async ({
   chat,
   page,
 }) => {
@@ -99,7 +100,10 @@ test("an answer written in the place of a model whose server isn't there says wh
   await expect(figures.last()).toHaveText(
     "answered by Fake model in place of Away, at the asked model's price",
   );
-  // The figure the model that answered counted, in its own window.
+  // The model that answers on the page is the default one, since nobody chose: the line is
+  // of its window, and not of the 4,096 of the model this turn asked. It counted the
+  // figure itself, as the one that stood in, so nothing says "about". What the line says
+  // with "away" chosen is e2e/context.spec.ts's.
   await expect(meter).toHaveAttribute(
     "aria-valuetext",
     new RegExp(`^(under 1%|\\d+%) full: ${tokens} of ${WINDOW} tokens$`),

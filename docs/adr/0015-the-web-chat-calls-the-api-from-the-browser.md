@@ -1658,3 +1658,80 @@ What no longer holds, in the revision "under a finger, and in a window as narrow
 Held by `e2e/phone.spec.ts`, at 320 and at 390 px with letters from 16 to 32 px, with a short title and with a long one: no part of the row on another or out of the box, nothing sideways, one line of the same height at 16 px, and at 32 px three lines at 320 px and two at 390; and, at 320 px with letters of 32 px, a model that can't reason has its title whole. In Chromium alone: a look in the three engines did the rest, on what was built, and found the same in each, by the size of the letters.
 
 **Mistakes planted** in what only a browser's styles show, in a scratch copy of the tree, two to a build of the end-to-end stack: a row that never folds, one whose left group has no least width, a picker that keeps room for a switch that isn't there, and a left group that never folds itself. The first three failed their line. The fourth failed nothing at first, since the test asked only for more than one line at the largest letters: it says how many now, and the mistake fails it.
+
+### 2027-01-02: the line under the box is of the model that answers, whoever counted, and its bar gives way before its words
+
+What no longer holds: in the revision "the page says how full the model's window is", that "when the newest figure is another model's, the line says nothing: those are tokens of another window"; in the revision "the page says which model answered", that the line "says a figure over the window of the model that counted it: the model that answers, or one that stands in for it. Any other model's figure says nothing, as before"; and in [ADR 0032](0032-the-reader-chooses-the-model-that-answers.md), that the line "says nothing of another model's figure".
+
+**What was seen,** on the page before the change, in a window 1280 px wide, on the end-to-end stack: its default model "Fake model" has a window of 8,192 tokens; "Away" one of 4,096, a server that isn't there, and the default model to stand in for it; and "Local" one of 8,192, and nobody that stands in for it.
+
+| What was done | The line said |
+|---|---|
+| the default model answered | `under 1% full · 65 of 8,192 tokens` |
+| then "Away" was chosen, and nothing asked | `under 1% full · 65 of 8,192 tokens`, where Away's own window is 4,096 |
+| "Away" was asked, and the default model answered in its place | `under 1% full · 70 of 8,192 tokens`, the window of the one that stood in |
+| then "Local" was chosen | nothing |
+| in a new chat, a question of 5,500 words to the default model | `92% full · 7,604 of 8,192 tokens · start a new chat soon` |
+| then "Away" was chosen | the same: nothing said that the conversation was larger than Away's window |
+| then "Local" was chosen | nothing |
+
+So the line was empty right after a change of model, when a reader needs it most, and where models stand in for each other it changed its window with whichever answered last, which nobody can see in the line.
+
+**Whose window the line is of:**
+
+1. **That of the model that counted the figure,** where it is the one that answers or stands in for it, and nothing otherwise, as it was.
+    - Pro: a model's tokens are only ever said of that model's own window.
+    - Con: the two things above.
+2. **That of the model that answers, whoever counted,** with an estimate said as one. Chosen: the reader's choice, or the model that costs nothing while a usage limit is reached, is the one thing the line can be about without changing under its reader. Each model counts tokens its own way, so one model's count over another's window is an estimate; and an estimate that says so is worth more than an empty line.
+
+**What the line says** (`contextFill` in `lib/chat/context.ts`):
+
+- **The figure is the newest one that a turn of the conversation has,** found as before: a turn that runs, was stopped or failed has none, and the one before it stands.
+- **The room is always the window of the model that answers,** as the list of models says it. So the line follows a choice in the picker at once, before any question is sent.
+- **"About" stands before the share where another model counted,** as in "about 39% full · 3,214 of 8,192 tokens": once in the line, the count of tokens as it is, and the same in the meter's words for a screen reader, "about 39% full: 3,214 of 8,192 tokens". "Under 1% full" is said without it, since a bound is loose already, and "about under" is no English. A turn whose record names no model that answered is taken for the asked model's, as before.
+- **That a new chat is due soon goes by the same share.** So a model whose window is smaller than what the conversation takes already says "about 100% full" and "start a new chat soon" as soon as it is chosen.
+- **Nothing is said** while no turn has a figure, and while the models aren't read, as before.
+
+**The bar gives way before the words.** "Should the words still not fit, the bar gives way first, down to 16 px, and then the words end in "…"" was the rule of the revision "the page says how full the model's window is", and not what the page did. The bar's factor for giving way was 100 and the words' 1, and a browser shares what a line has too little between the two in proportion, from the first pixel on: so the words lost a little as soon as the bar did, and any loss at all ends them in "…". In a window 320 px wide the page said "under 1% f…", with the bar at 72 px of its 96. Until the switch for the chat's tools came into the line ([ADR 0072](0072-the-page-has-a-switch-for-the-chats-tools.md)), that window left the line 288 px, where nothing had to give way (worked out). The end-to-end test in such a window saw nothing of it: its share, "92% full", is short enough to leave the bar whole, and it compared whole pixels.
+
+- **The bar's factor is 100,000,** so that the words' part of what is missing is under the smallest length an engine lays out, 1/64 px. 9,999 measured as nothing too, and 1,000 didn't (below). The larger is taken, since the part grows with the words' length. Nothing else of the line changed.
+
+**What it costs,** each worked out from the rule:
+
+- **a count is said of a window that it wasn't counted for:** how far one model's tokens are from another's isn't known to the page, so "about" says no more than that;
+- **a conversation that has outgrown the chosen model's window, and that a model with more room goes on answering in its place, keeps the line at "about 100% full" and "start a new chat soon":** true of the model that was chosen, and the line under each answer says which one answered;
+- **a model with less room than the chosen one, answering in its place, can be nearly full with nothing said of it here.** An answer that ends at that model's window says so (revision "the page says which model answered");
+- **the menu of models says nothing of a model's window against the conversation:** the line says it once the model is chosen.
+
+**Tests:**
+
+- **the rule** (`lib/chat/context.test.ts`): the count of the model that answers, without "about"; of one that stood in for it, of one it doesn't name, and of a turn that left its question open, each of the window of the model that answers, with "about"; a turn whose record names no model; the newest figure, and not the newest of the model that answers; nearly full by that model's window alone; and the words at 0 %, under 1 %, 1 % and 100 %;
+- **on the page** (`components/chat/context-meter.test.tsx`, `components/chat/model-picker.test.tsx`): a stand-in's answer as it arrives; another model chosen, which changes the line with no question sent, and the first one chosen again; one whose window is smaller than the conversation, to a screen reader too; the model that costs nothing at a usage limit, until it has answered itself; and the place, empty, before the models are read;
+- **end to end:** "Away" chosen after an answer of the default model's, then asked and answered in its place, then a reload, the line of 4,096 each time, and in a window 320 px wide the words no longer than their box by as much as 0.01 px, with the bar narrower than its 96 px (`e2e/context.spec.ts`): no loss of an engine's smallest length is let through, since Chromium, which the test runs in, still drew the words whole at one that Firefox and WebKit cut them at (below); a turn that asked "Away" while the page's model is the default one (`e2e/stand-in.spec.ts`); and a question too large for the chosen model's room, said of that room (`e2e/room.spec.ts`).
+
+**How to reverse it:** `contextFill` given the list of models again, with the window of the model that counted; the bar's factor in `components/chat/context-meter.tsx`; the tests above, and the sentences in `conventions/web/answers.md`.
+
+#### Measured
+
+On 2027-01-02, on the end-to-end stack built from `191e0a7`, the page before the change, in Chromium 158, Firefox 159 and WebKit 27.2, which agreed in every figure to a quarter of a pixel:
+
+- **what the line said,** in the table above;
+- **the line in a narrow window,** after a first short answer: at 320 px its place was 202.9 px wide and the bar 72.0, and the box of "under 1% full" 73.45 px, where the words are 73.64 px long. At 360 and at 390 px the bar was 96 px, and nothing was cut;
+- **the bar's factor tried by hand,** by how much the box was shorter than the words, at 320 px:
+
+    | Factor | "under 1% full" | "about 100% full" |
+    |---|---|---|
+    | 100 | 0.188 px | 0.359 px |
+    | 1,000 | 0.016 px | 0.031 px |
+    | 9,999 | 0 | 0 |
+    | 100,000 | 0 | 0 |
+
+    With letters as wide as Verdana's, "about 100% full" was whole at 100,000 too, the bar at 44.8 px;
+
+- **the longest words there can be, by hand,** "about 100% full" of a window of 1,048,576 tokens, at the two widths of the line where a part of them comes in: at 384 px, with the tokens, the bar was 58 px, and 29 with the wider letters; at 576 px, with the words about a new chat too, 96 px, and 76. Nothing reached out of the line.
+
+After the change, on the stack built from the tree of this revision, in the same three engines, which agreed:
+
+- **what the line said,** in the states of the table above, in their order: `under 1% full · 65 of 8,192 tokens`; with "Away" chosen, `about 1% full · 65 of 4,096 tokens`; once the default model had answered in its place, `about 1% full · 70 of 4,096 tokens`, and the same after a reload; with "Local" chosen, `under 1% full · 70 of 8,192 tokens`; after the long question, `92% full · 7,604 of 8,192 tokens · start a new chat soon`; with "Away" chosen, `about 100% full · 7,604 of 4,096 tokens · start a new chat soon`; and with "Local", `about 92% full · 7,604 of 8,192 tokens · start a new chat soon`;
+- **the line in a narrow window,** after a first short answer: the box of "under 1% full" as long as the words, with the bar at 71.8 px in a window 320 px wide, 91.8 at 340 and 96 at 360; and that of "about 100% full" at 320 px, the bar at 57.1 px, and at 44.8 with letters as wide as Verdana's;
+- **how small a loss cuts the words,** the bar's factor set by hand, at 320 px: at 1,000, where the box was 0.016 px short by Chromium's measure, 0.017 by Firefox's and 0.010 by WebKit's, Chromium drew "under 1% full" whole, and Firefox and WebKit drew "under 1% f…"; from 3,000 on the box was as long as the words in all three.

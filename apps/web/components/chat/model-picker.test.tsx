@@ -1234,9 +1234,9 @@ describe("the model picker", () => {
     ]);
   });
 
-  it("leaves the line under the box empty for another model than the one the figure is of", async () => {
+  it("has the line under the box say how full the window of the chosen model is, at once", async () => {
     fakeApi()
-      .on(MODELS, () => twoModels())
+      .on(MODELS, () => twoModels({ context_window: 4096 }))
       .on(TURNS, () => streamed("answer.sse"));
     const user = open();
     await ask(user, "Why is the sky blue?");
@@ -1250,9 +1250,11 @@ describe("the model picker", () => {
 
     await choose(user, "Local");
 
-    expect(
-      screen.queryByRole("meter", { name: "Context" }),
-    ).not.toBeInTheDocument();
+    // Of Local's own window, by the default model's count: "about" says so.
+    expect(screen.getByRole("meter", { name: "Context" })).toHaveAttribute(
+      "aria-valuetext",
+      "about 1% full: 67 of 4,096 tokens",
+    );
 
     await choose(user, DEFAULT);
 

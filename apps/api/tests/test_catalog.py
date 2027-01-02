@@ -306,8 +306,9 @@ def test_the_file_of_the_end_to_end_stack_offers_the_fake_under_the_same_name() 
     assert narrow.tokens_a_minute < narrow.context_window
     assert narrow.tokens_a_minute < standard.context_window
     # The stand-in's window, which the test's long question has to fit, about 6,500
-    # tokens by Actio's guess, and which the page says under the box once the stand-in
-    # answered (room.spec.ts, stand-in.spec.ts).
+    # tokens by Actio's guess. The page says it under the box where the stand-in is the
+    # model that answers there (stand-in.spec.ts), and Narrow's 5,000 where Narrow was
+    # chosen, whichever answered (room.spec.ts).
     assert standard.context_window == 8_192
     assert narrow.then == (file.default,)
     assert narrow.title not in {

@@ -151,8 +151,10 @@ thinking = true
 # it, and the page says under the answer that it did. Its test gives its question this
 # model's name on its way out, as for "hurried", and the picker's test chooses it in
 # the page. Priced like "standard" (plans.toml), so that it isn't offered at a limit
-# either. Its window is half of "standard"'s: a page that said the answer's tokens of
-# the asked model's window would say another number than the one the test waits for.
+# either. Its window is half of "standard"'s: with this model chosen in the page, the line
+# under the box is of this window, whichever of the two answered, and a page that said the
+# tokens of the other's would say another number than the one the test waits for
+# (apps/web/e2e/context.spec.ts).
 [models.away]
 title = "Away"
 provider = "nowhere"
@@ -213,8 +215,9 @@ thought_signatures = true
 # request is that, where its window is 8,192 (ADR 0029), and "standard", whose room is
 # its window, stands in for it. A test chooses it in the page's picker and asks a long
 # question, which is too large for its room: "standard" answers in its place, and the
-# page says so under the answer and under the box; and then, in a new chat, a short one,
-# which it answers itself (apps/web/e2e/room.spec.ts). After "signed", so that
+# page says so under the answer, and under the box what the conversation takes of this
+# model's room; and then, in a new chat, a short one, which it answers itself
+# (apps/web/e2e/room.spec.ts). After "signed", so that
 # the rows of the page's menu of models that a test of the picker walks stay where they
 # were, and priced like "standard" (plans.toml), so that it isn't offered at a limit
 # either.

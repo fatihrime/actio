@@ -2,13 +2,14 @@
 // words. The server says how many tokens of the window a conversation takes after each
 // turn (`context_tokens`): what goes back to a model with the next question, and what
 // doesn't, is its rule, and the page doesn't copy it. The page takes the newest figure
-// there is, divides it by the model's room, and adds up nothing (ADR 0015, revision
-// "the page says how full the model's window is"). The room is what the list of models
-// says as `context_window`: the model's context window, or what its server takes from
-// this installation's account in a minute, when that is less (ADR 0029). The figure is
-// the model's that answered its turn, which may be one asked in the place of the one
-// asked: so is the room (ADR 0028, revision "a turn says which model answered, and the
-// page says so").
+// there is, divides it by the room of the model that answers, and adds up nothing (ADR
+// 0015, revision "the page says how full the model's window is"). The room is what the
+// list of models says as `context_window`: the model's context window, or what its server
+// takes from this installation's account in a minute, when that is less (ADR 0029). The
+// figure is the count of the model that answered its turn, which may be another one: each
+// counts tokens its own way, so the share is then an estimate, and says "about" (ADR
+// 0015, revision "the line under the box is of the model that answers, whoever counted,
+// and its bar gives way before its words").
 import type { Model, Turn } from "@/lib/api/client";
 import { shareOf } from "@/lib/usage";
 
@@ -23,7 +24,8 @@ export const NEARLY_FULL = 90;
 export interface ContextFill {
   /** How full the room is, for a bar: from 0 to 100. */
   percent: number;
-  /** The same in words: "39% full", "under 1% full", never more than "100% full". */
+  /** The same in words: "39% full", "under 1% full", never more than "100% full", and
+   * "about 39% full" where another model counted the tokens. */
   share: string;
   /** The tokens the conversation takes, of those the room holds: "3,214 of 8,192
    * tokens". */
@@ -34,47 +36,39 @@ export interface ContextFill {
 
 /** What the meter says of the conversation `messages`, which `open` stands after when
  * it ends with a question (the turn that last tried to answer it), for `model`, the
- * model that answers, among `models`, the models on offer.
+ * model that answers: the reader's choice, or the one that costs nothing while a usage
+ * limit is reached.
  *
- * The newest figure is of the model that answered its turn (`answeredBy`), over that
- * model's own room. It is said when that model may answer the next question: the
- * model that answers, or one that stands in for it (`then`), whose room `models` says.
- * Nothing while no turn has a figure, before the models are known, or when the newest
- * figure is any other model's: those are another window's tokens, as when the model
- * that costs nothing answers at a usage limit. A turn that is running, was stopped or
- * failed has no figure, and the one before it stands. */
+ * The newest figure, whichever model counted it, over the room of `model`, and never over
+ * that of a model that stood in for it, or of whichever answered last: the reader sees
+ * which model they chose, and not which one a line is about. Where another model than
+ * `model` counted the figure (`answeredBy`), the share says "about", but for "under 1%",
+ * a bound that is loose already. Nothing while no turn has a figure, or before the models
+ * are known. A turn that is running, was stopped or failed has no figure, and the one
+ * before it stands. */
 export function contextFill(
   messages: ChatMessage[],
   open: Turn | null,
   model: Model | null,
-  models: readonly Model[] | null,
 ): ContextFill | null {
   const counted = newestCounted(messages, open);
   if (counted === null || model === null) {
     return null;
   }
-  const counter =
-    counted.model === model.id
-      ? model
-      : model.then.includes(counted.model)
-        ? models?.find((each) => each.id === counted.model)
-        : undefined;
-  if (counter === undefined) {
-    return null;
-  }
   const { tokens } = counted;
-  const window = counter.context_window;
+  const window = model.context_window;
   const { percent, label } = shareOf(tokens, window);
+  const about = counted.model !== model.id && !label.startsWith("under");
   return {
     percent,
-    share: `${label} full`,
+    share: `${about ? "about " : ""}${label} full`,
     count: `${WHOLE.format(tokens)} of ${WHOLE.format(window)} tokens`,
     nearlyFull: percent >= NEARLY_FULL,
   };
 }
 
-/** A turn's figure: the tokens its conversation takes, in the window of the model that
- * answered it. */
+/** A turn's figure: the tokens its conversation takes, as `model`, the one that answered
+ * it, counts them. */
 interface Figure {
   model: string;
   tokens: number;

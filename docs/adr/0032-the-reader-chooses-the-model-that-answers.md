@@ -823,6 +823,10 @@ What no longer holds, in the revision "the list says what a question to a model 
 
 **How to reverse it:** `passed_over` and `passed_over_for` in `ModelOut`, with the function that reads them (`actio.api.catalog`), then `make openapi`; `passedOver` in `lib/chat/outcomes.ts` and the lines of `meetsInShort` that use it; their tests, and the sentences in `conventions/api/models.md` and `conventions/web/picker.md`.
 
+### 2027-01-02: the line under the box follows a choice at once
+
+"The line under the box, which says nothing of another model's figure", in the decision, and "a long conversation can be continued with a model of a smaller window, and after a change of model the line under the box says nothing until that model has answered once", under its "Known, and left", no longer hold. The line is of the window of the model that answers from the moment it is chosen, by the newest count there is, and says "about" where another model counted it. So a model whose window is smaller than what the conversation takes already says "about 100% full" and "start a new chat soon" before any question is sent to it. Such a model can still be chosen, and asked: nothing keeps a question from it, and its row in the menu says nothing of it. The reasons, what it costs and the tests are in [ADR 0015](0015-the-web-chat-calls-the-api-from-the-browser.md), revision "the line under the box is of the model that answers, whoever counted, and its bar gives way before its words".
+
 ### 2027-01-02: an answer's line has no dot where a row begins
 
 The revision "an answer says which model wrote it, where there is a choice" left under "Known, and left" that "the dot before an item that folded over several rows stands at the middle of the item's height". With a model's name in it, or two, the line takes two rows or three in a window 320 px wide, as that revision measured, and two things of its dots were seen there:
