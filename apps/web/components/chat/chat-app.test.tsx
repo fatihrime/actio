@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import type {
   Conversation,
   MessageMetadata,
+  Model,
   StoredMessage,
   Turn,
 } from "@/lib/api/client";
@@ -21,11 +22,13 @@ import {
   heldAfter,
   json,
   later,
+  model,
   models,
   nothing,
   problem,
   question,
   refused,
+  secondModel,
   streamed,
   turn,
 } from "@/tests/fake-api";
@@ -275,6 +278,62 @@ describe("a first visit", () => {
     expect(
       await screen.findByText(/Actio's server can't be reached/),
     ).toBeInTheDocument();
+  });
+});
+
+describe("the empty conversation's sentence on the model that answers", () => {
+  const HERE = "Answered by Qwen 3.5 4B, which runs on this installation.";
+  const OUTSIDE =
+    "Answered by Qwen 3.5 4B, which runs outside this installation: what you write is sent to its server.";
+  const AT_TIMES =
+    "Answered by Qwen 3.5 4B, which runs on this installation, or by a model outside it when this one can't answer.";
+  /** The default model as the list says it of one whose server is away, and that
+   * `second` answers for now. */
+  const answeredFor: Partial<Model> = {
+    then: ["second"],
+    asked_first: "second",
+    passed_over: "unreachable",
+  };
+
+  it.each<[string, Partial<Model>, Partial<Model>, string]>([
+    ["runs here", {}, {}, HERE],
+    ["runs outside", { outside: true }, {}, OUTSIDE],
+    [
+      "runs here, with a model outside in its place when it can't answer",
+      { then: ["second"] },
+      { outside: true },
+      AT_TIMES,
+    ],
+    // It says where the model runs, and not who answers now.
+    ["runs here, and one here answers for now", answeredFor, {}, HERE],
+    [
+      "runs here, and one outside answers for now",
+      answeredFor,
+      { outside: true },
+      AT_TIMES,
+    ],
+    [
+      "runs outside, and one here answers for now",
+      { ...answeredFor, outside: true },
+      {},
+      OUTSIDE,
+    ],
+  ])("says of one that %s: %s", async (_, its, seconds, sentence) => {
+    fakeApi().on("GET /api/models", () =>
+      json(200, {
+        default: "standard",
+        models: [model(its), secondModel(seconds)],
+      }),
+    );
+
+    open();
+
+    // One paragraph, whole, under what the page asks.
+    const said = await screen.findByText(/^Answered by /);
+    expect(said.textContent).toBe(sentence);
+    expect(said.previousElementSibling).toHaveTextContent(
+      "What would you like to know?",
+    );
   });
 });
 
@@ -1962,7 +2021,7 @@ describe("a model that can't answer", () => {
       )
       .on(CONVERSATION, () => problem(404, "No such conversation."));
     const user = open();
-    await screen.findByText("Answered by Qwen 3.5 4B.");
+    await screen.findByText(/^Answered by Qwen 3\.5 4B/);
     expect(api.to("GET /api/models")).toHaveLength(1);
 
     await ask(user, "Why is the sky blue?");
@@ -1986,7 +2045,7 @@ describe("a model that can't answer", () => {
       )
       .on(CONVERSATION, () => problem(404, "No such conversation."));
     const user = open();
-    await screen.findByText("Answered by Qwen 3.5 4B.");
+    await screen.findByText(/^Answered by Qwen 3\.5 4B/);
 
     await ask(user, "Why is the sky blue?");
 

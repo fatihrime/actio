@@ -8,8 +8,11 @@
 // server isn't there, chosen, answered for by the one that stands in for it; what
 // each model costs, from the stack's plans file through the API, a line under its
 // title; and what a question to a model would meet now, by the API's look at the
-// stack's Valkey and its real chains, a line before the cost: which model answers for
-// one whose server isn't there, and that one is at its provider's limit; and the model
+// stack's Valkey and its real chains, a line before the cost: why one whose server isn't
+// there isn't given its own, and which model answers for it, and that one is at its
+// provider's limit; and that a model runs outside the installation, by the models file's
+// word for its server, a line between those two and a sentence of the empty chat's (ADR
+// 0104); and the model
 // named under a stored answer by the conversation's own read, before the list of models
 // is, so that nothing under the answer moves when the list comes. And what a real browser
 // does to the page: a window that changes its size while the menu is open, one that gives
@@ -39,6 +42,37 @@ function nextTurn(page: Page): Promise<Request> {
 /** What a request for an answer named, as far as this test reads it. */
 function asked(request: Request): { model?: string } {
   return request.postDataJSON() as { model?: string };
+}
+
+/** Hold that each line under a row's title is a line of its own letters, and the row as
+ * high as its lines, its title among `lines`, and no higher: left to stand in a line of the
+ * title's larger letters, as one is without its own class when the others have theirs, it
+ * stood 3 px lower and made its row 4 px higher, which no other check here sees (measured
+ * on 2026-11-30, the same in Chromium, Firefox and WebKit). By the lines' heights as the
+ * styles state them, and not by how high a line's own box is, which goes by its letters'
+ * font. */
+async function isAsHighAsItsLines(
+  row: Locator,
+  lines: readonly string[],
+): Promise<void> {
+  let stated = 0;
+  for (const line of lines) {
+    stated += await row
+      .getByText(line, { exact: true })
+      .evaluate((drawn) => parseFloat(getComputedStyle(drawn).lineHeight));
+  }
+  const high = await row.evaluate((drawn) => {
+    const style = getComputedStyle(drawn);
+    return {
+      row: drawn.getBoundingClientRect().height,
+      edges:
+        parseFloat(style.paddingTop) +
+        parseFloat(style.paddingBottom) +
+        parseFloat(style.borderTopWidth) +
+        parseFloat(style.borderBottomWidth),
+    };
+  });
+  expect(Math.abs(high.row - high.edges - stated)).toBeLessThan(0.5);
 }
 
 test("a model chosen with the mouse answers at its own price, and stays chosen after a reload and in a new chat", async ({
@@ -379,7 +413,7 @@ test("a model whose server isn't there, chosen, is answered for by the one that 
   );
 });
 
-test("the menu says under each model's title what it costs, and which model answers for one that can't, and a row is named by its title alone", async ({
+test("the menu says under each model's title what it costs, and a row is named by its title alone", async ({
   chat,
   page,
 }) => {
@@ -390,30 +424,24 @@ test("the menu says under each model's title what it costs, and which model answ
 
   await expect(picker.menu).toBeVisible();
   // The stack's prices (deploy/e2e/config/plans.toml): Local costs nothing, Namer has
-  // the shipped price, and the others a credit a word, read or written. Away's server
-  // isn't there, and the model that stands in for it is ready: the list says Away is
-  // ready, and that a question to it is given to the default model first, which its
-  // row says before its cost. The default model's row says nothing before its cost:
-  // its breaker, which Local and Signed share, opens when half or more of the calls it
-  // keeps have failed, five calls at the least and twenty at the most, and one run of
-  // these tests has the fake fail four, among all that model answers
-  // (e2e/turns.spec.ts, e2e/gateway.spec.ts): the log of a whole run had no line of
-  // that breaker (ADR 0017, revision "servers that fail are tested here too"). What a
-  // question would meet ends with a full stop that only a screen reader is given, so
-  // that the cost after it is a sentence of its own.
-  const lines = {
-    "Fake model": ["1 credit a token"],
-    Local: ["Free"],
-    Namer: ["1 credit a token written, 0.25 read"],
-    Away: ["Fake model answers for now.", "1 credit a token"],
+  // the shipped price, and the others a credit a word, read or written. None of the three
+  // rows says anything before its cost: each model runs on this installation, and its
+  // server answers. The default model's breaker, which Local and Signed share, opens when
+  // half or more of the calls it keeps have failed, five calls at the least and twenty at
+  // the most, and one run of these tests has the fake fail four, among all that model
+  // answers (e2e/turns.spec.ts, e2e/gateway.spec.ts): the log of a whole run had no line
+  // of that breaker (ADR 0017, revision "servers that fail are tested here too"). A row
+  // that says more is the next test's.
+  const costs = {
+    "Fake model": "1 credit a token",
+    Local: "Free",
+    Namer: "1 credit a token written, 0.25 read",
   };
-  for (const [title, said] of Object.entries(lines)) {
+  for (const [title, cost] of Object.entries(costs)) {
     const row = picker.row(title);
     await expect(row).toHaveAccessibleName(title);
-    await expect(row).toHaveAccessibleDescription(said.join(" "));
-    for (const line of said) {
-      await expect(row.getByText(line, { exact: true })).toBeVisible();
-    }
+    await expect(row).toHaveAccessibleDescription(cost);
+    await expect(row.getByText(cost, { exact: true })).toBeVisible();
   }
   // A line under the title, inside the menu.
   const namer = picker.row("Namer");
@@ -428,48 +456,67 @@ test("the menu says under each model's title what it costs, and which model answ
   expect(cost.y).toBeGreaterThanOrEqual(title.y + title.height - 1);
   expect(Math.abs(cost.x - title.x)).toBeLessThan(1);
   expect(cost.x + cost.width).toBeLessThanOrEqual(menu.x + menu.width);
-  // And as they are drawn, a row's two lines are in the order of its description: who
-  // answers above what it costs.
+  await isAsHighAsItsLines(namer, [
+    "Namer",
+    "1 credit a token written, 0.25 read",
+  ]);
+});
+
+test("a model that runs outside the installation says so in its row, after why it isn't given its own question and before its cost, and in the empty chat once it is chosen", async ({
+  chat,
+  page,
+}) => {
+  const picker = pickerOf(page);
+  const answeredBy = page.getByText(/^Answered by /);
+  await chat.open();
+  // The fake is a container of the stack's, by a name that no other network resolves.
+  await expect(answeredBy).toHaveText(
+    "Answered by Fake model, which runs on this installation.",
+  );
+
+  await picker.button.click();
+
+  // Away's server isn't there, and the model that stands in for it is ready: the list
+  // says Away is ready, that a question to it is given to the default model first, and
+  // why. And the stack's models file says that its server is outside (`outside`, in
+  // deploy/e2e/config/models.toml). Each of the two lines ends with a full stop that only
+  // a screen reader is given, so that what comes after it is a sentence of its own.
   const away = picker.row("Away");
-  const answers = await away
-    .getByText("Fake model answers for now.", { exact: true })
-    .boundingBox();
-  const awayCost = await away
-    .getByText("1 credit a token", { exact: true })
-    .boundingBox();
-  if (answers === null || awayCost === null) {
-    throw new Error("Something of Away's row isn't drawn.");
-  }
-  expect(awayCost.y).toBeGreaterThanOrEqual(answers.y + answers.height - 1);
-  // Each line under a title is a line of its own letters, and its row as high as its
-  // lines and no higher: left to stand in a line of the title's larger letters, as
-  // either is without its own class when the other has its, it stood 3 px lower and
-  // made its row 4 px higher, which the checks above don't see (measured on 2026-11-30,
-  // the same in Chromium, Firefox and WebKit). By the lines' heights as the styles state
-  // them, and not by how high a line's own box is, which goes by its letters' font.
-  for (const [row, said] of [
-    [namer, ["Namer", "1 credit a token written, 0.25 read"]],
-    [away, ["Away", "Fake model answers for now.", "1 credit a token"]],
-  ] as const) {
-    let lines = 0;
-    for (const line of said) {
-      lines += await row
-        .getByText(line, { exact: true })
-        .evaluate((drawn) => parseFloat(getComputedStyle(drawn).lineHeight));
+  const said = [
+    "Can't be reached: Fake model answers for now.",
+    "Runs outside this installation.",
+    "1 credit a token",
+  ];
+  await expect(away).toHaveAccessibleName("Away");
+  await expect(away).toHaveAccessibleDescription(said.join(" "));
+  // As they are drawn, the lines are in the order of the description, each under the one
+  // before it and in line with the title.
+  const title = await away.getByText("Away", { exact: true }).boundingBox();
+  let above = title;
+  for (const line of said) {
+    const drawn = away.getByText(line, { exact: true });
+    await expect(drawn).toBeVisible();
+    const box = await drawn.boundingBox();
+    if (title === null || above === null || box === null) {
+      throw new Error("Something of Away's row isn't drawn.");
     }
-    const high = await row.evaluate((drawn) => {
-      const style = getComputedStyle(drawn);
-      return {
-        row: drawn.getBoundingClientRect().height,
-        edges:
-          parseFloat(style.paddingTop) +
-          parseFloat(style.paddingBottom) +
-          parseFloat(style.borderTopWidth) +
-          parseFloat(style.borderBottomWidth),
-      };
-    });
-    expect(Math.abs(high.row - high.edges - lines)).toBeLessThan(0.5);
+    expect(box.y).toBeGreaterThanOrEqual(above.y + above.height - 1);
+    expect(Math.abs(box.x - title.x)).toBeLessThan(1);
+    above = box;
   }
+  await isAsHighAsItsLines(away, ["Away", ...said]);
+  // It is said of no other model: the others run here, and none of them has Away to
+  // answer in its place.
+  await expect(picker.menu.getByText(/outside this installation/)).toHaveCount(
+    1,
+  );
+
+  await away.click();
+
+  await expect(picker.button).toHaveAccessibleName("Model: Away");
+  await expect(answeredBy).toHaveText(
+    "Answered by Away, which runs outside this installation: what you write is sent to its server.",
+  );
 });
 
 test("a model chosen and asked until it is at its provider's limit says so in its row, before its cost", async ({

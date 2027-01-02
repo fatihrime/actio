@@ -259,7 +259,7 @@ describe("the control that attaches files", () => {
     const read = later(() => json(200, documentList()));
     fakeApi().on(DOCUMENTS, read.answer);
     open();
-    await screen.findByText("Answered by Qwen 3.5 4B.");
+    await screen.findByText(/^Answered by Qwen 3\.5 4B/);
 
     // Found by its label alone: a screen reader isn't told of it.
     const control = screen.getByLabelText("Attach files");
@@ -295,7 +295,7 @@ describe("the control that attaches files", () => {
       expect(api.to(DOCUMENTS)).toHaveLength(1);
     });
     listed.release();
-    await screen.findByText("Answered by Qwen 3.5 4B.");
+    await screen.findByText(/^Answered by Qwen 3\.5 4B/);
 
     expect(
       screen.queryByRole("button", { name: "Attach files" }),

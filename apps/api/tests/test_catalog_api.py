@@ -111,6 +111,8 @@ async def test_the_models_on_offer_and_the_default(api: httpx.AsyncClient) -> No
                 "title": "Qwen 3.5 4B",
                 "provider": "openai-compatible",
                 "model": "fake-chat",
+                # By its server's address, which only the tests' own machine reaches.
+                "outside": False,
                 "context_window": 8192,
                 "max_output_tokens": 1024,
                 "then": [],
@@ -123,6 +125,8 @@ async def test_the_models_on_offer_and_the_default(api: httpx.AsyncClient) -> No
                 "asked_first": "standard",
                 "failing": False,
                 "retry_after": None,
+                "passed_over": None,
+                "passed_over_for": None,
                 # The tests' plans: a credit a token, read or written.
                 "price": {"input": 1_000_000, "output": 1_000_000, "cached_input": 1_000_000},
             }
@@ -380,6 +384,90 @@ async def test_a_model_is_listed_at_its_own_price_while_one_asked_in_its_place_w
     }
 
 
+INSIDE_AND_OUTSIDE = CatalogFile.model_validate(
+    tomllib.loads(
+        """
+default = "local"
+
+[providers.ollama]
+kind = "ollama"
+
+[providers.cloud]
+kind = "openai-compatible"
+url = "https://api.groq.com/openai/v1"
+
+# A server of the installation's own under a public name, and one in it that passes its
+# questions on to a provider outside: what no address can tell.
+[providers.owned]
+kind = "openai-compatible"
+url = "https://llm.example.com/v1"
+outside = false
+
+[providers.proxied]
+kind = "openai-compatible"
+url = "http://127.0.0.1:4000/v1"
+outside = true
+"""
+        + "".join(
+            f"""
+[models.{name}]
+title = "{name.capitalize()}"
+provider = "{provider}"
+model = "a-model"
+context_window = 8192
+max_output_tokens = 2048
+then = {json.dumps(then)}
+"""
+            for name, provider, then in (
+                ("local", "ollama", ["cloudy"]),
+                ("cloudy", "cloud", ["local"]),
+                ("owned", "owned", []),
+                ("proxied", "proxied", []),
+            )
+        )
+    )
+)
+"""A model on each of four servers, two that are outside and two that aren't, one of each
+by its address and one by its table's `outside`, and the first two each stood in for by
+the other."""
+
+
+@pytest.mark.parametrize(
+    ("ollama_url", "local"),
+    [("http://host.docker.internal:11434", False), ("https://ollama.com", True)],
+)
+async def test_the_list_says_which_models_run_outside_the_installation(
+    start_app: Any,
+    settings: Settings,
+    migrated: str,
+    ollama_url: str,
+    local: bool,
+) -> None:
+    """By the server's address, or by its table's word over it, and of the model itself: a
+    stand-in that runs elsewhere changes nothing of it, nor does a server that is away, as
+    the Ollama is here."""
+    assert migrated
+    ollama = Ollama()
+    ollama.up = False
+    there = {name: lab_serving("a-model") for name in ("cloud", "owned", "proxied")}
+    async with catalogs.build(
+        INSIDE_AND_OUTSIDE,
+        ollama_url=ollama_url,
+        transports={"ollama": ollama.transport, **there},
+    ) as catalog:
+        browser = await start_app(settings, catalog=catalog)
+        await browser.post("/api/session/guest")
+
+        listed = (await browser.get("/api/models")).json()["models"]
+
+    assert {m["id"]: m["outside"] for m in listed} == {
+        "local": local,
+        "cloudy": True,
+        "owned": False,
+        "proxied": True,
+    }
+
+
 async def test_asking_often_does_not_question_the_providers_each_time(
     start_app: Any, settings: Settings, migrated: str, clock: Any
 ) -> None:
@@ -624,14 +712,45 @@ PRICE = {"input": 1_000_000, "output": 1_000_000, "cached_input": 1_000_000}
 """What the tests' plans make every model cost: a credit a token."""
 
 
+def whys(response: httpx.Response) -> list[dict[str, Any]]:
+    """The models of a list, with the rule held of every one of them that says why a model
+    isn't given the shortest question to it: nothing is said exactly when it is the one
+    asked first, and for how long exactly when the reason is its provider's limit."""
+    assert response.status_code == 200, response.text
+    models: list[dict[str, Any]] = response.json()["models"]
+    assert {m["id"]: m["passed_over"] is None for m in models} == {
+        m["id"]: m["asked_first"] == m["id"] for m in models
+    }
+    assert {m["id"]: m["passed_over_for"] is not None for m in models} == {
+        m["id"]: m["passed_over"] == "limit" for m in models
+    }
+    return models
+
+
+def passed_over(response: httpx.Response) -> dict[str, tuple[Any, ...]]:
+    """Each model of a list, by its id: its status, the model the shortest question to it
+    is given to first, for how many seconds that would be refused, and why it isn't given
+    to the model itself, with for how many seconds."""
+    return {
+        m["id"]: (
+            m["status"],
+            m["asked_first"],
+            m["retry_after"],
+            m["passed_over"],
+            m["passed_over_for"],
+        )
+        for m in whys(response)
+    }
+
+
 def meets(response: httpx.Response) -> dict[str, tuple[Any, ...]]:
     """Each model of a list, by its id: its status, whether a question to it can reason,
     the models asked in its place, and what the shortest question to it would meet now:
     the model it is given to first, whether that one keeps failing, and for how many
     seconds it would be refused for now. Each model's price is held here too: the
-    tests' own, whatever the rest says."""
-    assert response.status_code == 200, response.text
-    models = response.json()["models"]
+    tests' own, whatever the rest says. So is that the list says why a model isn't given
+    its own question (`whys`)."""
+    models = whys(response)
     assert [m["price"] for m in models] == [PRICE] * len(models)
     return {
         m["id"]: (
@@ -1126,6 +1245,175 @@ async def test_two_names_of_one_model_on_one_provider_say_the_same_of_its_breake
     }
 
 
+# --- Why a model isn't given its own question first -------------------------------------
+
+
+async def test_a_model_whose_own_server_cant_answer_says_so_while_a_stand_in_can(
+    start_app: Any, settings: Settings, migrated: str, lineup: Any
+) -> None:
+    """Its status is `ready`, through the stand-in that is given the question: what its own
+    server says is said beside it, a server that is away apart from one without the
+    model."""
+    assert migrated
+    lineup.add("standard", state="unreachable", then=["second"])
+    lineup.add("unpulled", state="missing", then=["second"])
+    lineup.add("second")
+    browser = await guest_on(start_app, settings, lineup)
+
+    [response] = await lists(browser)
+
+    assert passed_over(response) == {
+        "standard": ("ready", "second", None, "unreachable", None),
+        "unpulled": ("ready", "second", None, "missing", None),
+        "second": ("ready", "second", None, None, None),
+    }
+
+
+async def test_with_none_of_its_chain_ready_a_model_says_what_its_own_server_does(
+    start_app: Any, settings: Settings, migrated: str, lineup: Any
+) -> None:
+    """Nobody is given the question, and nothing refuses it for now: as its status says,
+    which is its own then, and never its stand-in's."""
+    assert migrated
+    lineup.add("standard", state="unreachable", then=["unpulled"])
+    lineup.add("unpulled", state="missing", then=["standard"])
+    lineup.add("alone", state="unreachable")
+    browser = await guest_on(start_app, settings, lineup)
+
+    [response] = await lists(browser)
+
+    assert passed_over(response) == {
+        "standard": ("unreachable", None, None, "unreachable", None),
+        "unpulled": ("missing", None, None, "missing", None),
+        "alone": ("unreachable", None, None, "unreachable", None),
+    }
+
+
+async def test_a_model_with_nothing_left_of_its_providers_limit_says_for_how_long(
+    start_app: Any,
+    settings: Settings,
+    migrated: str,
+    lineup: Any,
+    budgets: Budgets,
+    clock: Any,
+) -> None:
+    """Until it has something left itself, by Actio's count of its budget, 17.25 s after
+    its minute's one request was taken, or by the wait its provider named, whether or not
+    it has a budget. Once that is over, nothing is said."""
+    assert migrated
+    lineup.add("standard", then=["second"], budget={"requests_a_minute": 1})
+    lineup.add("told", then=["second"])
+    lineup.add("second", budget={"requests_a_day": 10})
+    browser = await guest_on(start_app, settings, lineup)
+    await spend_all(budgets, budget_of(lineup, "standard"), clock)
+    told_now(lineup, "told", clock, 49)
+    clock.advance(seconds=17.25)
+
+    [during] = await lists(browser)
+    clock.advance(seconds=42.75)
+    [after] = await lists(browser)
+
+    assert passed_over(during) == {
+        "standard": ("ready", "second", None, "limit", 43),
+        "told": ("ready", "second", None, "limit", 32),
+        "second": ("ready", "second", None, None, None),
+    }
+    assert passed_over(after) == {
+        "standard": ("ready", "standard", None, None, None),
+        "told": ("ready", "told", None, None, None),
+        "second": ("ready", "second", None, None, None),
+    }
+
+
+async def test_a_model_that_keeps_failing_says_so_where_a_stand_in_is_asked_before_it(
+    start_app: Any, settings: Settings, migrated: str, lineup: Any, clock: Any
+) -> None:
+    """And nothing where it is given its own question all the same, as a model alone is, or
+    one whose every stand-in keeps failing too: that it keeps failing is `failing`'s to
+    say."""
+    assert migrated
+    lineup.add("standard", then=["second"])
+    lineup.add("second")
+    lineup.add("alone")
+    lineup.add("both", then=["alone"])
+    for name in ("standard", "alone", "both"):
+        opened(lineup, name, clock)
+    browser = await guest_on(start_app, settings, lineup)
+
+    [response] = await lists(browser)
+
+    assert passed_over(response) == {
+        "standard": ("ready", "second", None, "failing", None),
+        "second": ("ready", "second", None, None, None),
+        "alone": ("ready", "alone", None, None, None),
+        "both": ("ready", "both", None, None, None),
+    }
+    assert {name: said[4] for name, said in meets(response).items()} == {
+        "standard": False,
+        "second": False,
+        "alone": True,
+        "both": True,
+    }
+
+
+async def test_a_model_at_its_limit_that_keeps_failing_too_says_the_limit(
+    start_app: Any, settings: Settings, migrated: str, lineup: Any, clock: Any
+) -> None:
+    """A model without budget is asked after those that have some, whatever its breaker
+    says. Also where its breaker moved it further still: of `standard`'s chain, `told` is
+    without budget too, and isn't failing."""
+    assert migrated
+    lineup.add("standard", then=["told", "second"])
+    lineup.add("told")
+    lineup.add("second")
+    lineup.add("short", then=["second"])
+    told_now(lineup, "standard", clock, 20)
+    told_now(lineup, "told", clock, 30)
+    told_now(lineup, "short", clock, 40)
+    opened(lineup, "standard", clock)
+    opened(lineup, "short", clock)
+    browser = await guest_on(start_app, settings, lineup)
+
+    [response] = await lists(browser)
+
+    assert passed_over(response) == {
+        "standard": ("ready", "second", None, "limit", 20),
+        "told": ("ready", None, 30, "limit", 30),
+        "second": ("ready", "second", None, None, None),
+        "short": ("ready", "second", None, "limit", 40),
+    }
+
+
+async def test_refused_for_now_a_model_says_its_own_wait_or_that_its_own_server_cant_answer(
+    start_app: Any,
+    settings: Settings,
+    migrated: str,
+    lineup: Any,
+    budgets: Budgets,
+    clock: Any,
+) -> None:
+    """`retry_after` is the shortest wait of the chain: a model whose own is longer says
+    its own, and one that isn't ready, whose stand-ins are all at their limit, says what
+    its server does, and no wait, which is none of its own."""
+    assert migrated
+    lineup.add("standard", then=["second"], budget={"requests_a_minute": 1})
+    lineup.add("second")
+    lineup.add("away", state="unreachable", then=["second", "standard"])
+    lineup.add("unpulled", state="missing", then=["standard"])
+    browser = await guest_on(start_app, settings, lineup)
+    await spend_all(budgets, budget_of(lineup, "standard"), clock)
+    told_now(lineup, "second", clock, 10)
+
+    [response] = await lists(browser)
+
+    assert passed_over(response) == {
+        "standard": ("ready", None, 10, "limit", 60),
+        "second": ("ready", None, 10, "limit", 10),
+        "away": ("ready", None, 10, "unreachable", None),
+        "unpulled": ("ready", None, 60, "missing", None),
+    }
+
+
 async def test_the_route_is_in_the_api_description(api: httpx.AsyncClient) -> None:
     paths = (await api.get("/api/openapi.json")).json()["paths"]
 
@@ -1149,6 +1437,41 @@ async def test_what_the_shortest_question_would_meet_is_described_member_by_memb
         assert members[name]["description"], name
     assert "shortest question" in members["asked_first"]["description"]
     assert "shortest question" in members["retry_after"]["description"]
+
+
+async def test_why_a_model_isnt_given_its_own_question_is_described_reason_by_reason(
+    api: httpx.AsyncClient,
+) -> None:
+    """For a reader of the API, in its description: each reason by its word, in a member
+    of the model's own, and for how long."""
+    schemas = (await api.get("/api/openapi.json")).json()["components"]["schemas"]
+    model = schemas["ModelOut"]
+    why, for_s = (model["properties"][name] for name in ("passed_over", "passed_over_for"))
+    reasons = ["unreachable", "missing", "limit", "failing"]
+
+    assert {"passed_over", "passed_over_for"} <= set(model["required"])
+    assert why["anyOf"] == [{"type": "string", "enum": reasons}, {"type": "null"}]
+    assert for_s["anyOf"] == [{"type": "integer"}, {"type": "null"}]
+    for reason in reasons:
+        assert f"`{reason}`" in why["description"], reason
+    assert "`asked_first`" in why["description"]
+    assert "`limit`" in for_s["description"]
+
+
+async def test_whether_a_model_runs_outside_the_installation_is_described(
+    api: httpx.AsyncClient,
+) -> None:
+    """For a reader of the API: what it means for a question, and whose it is."""
+    schemas = (await api.get("/api/openapi.json")).json()["components"]["schemas"]
+    model = schemas["ModelOut"]
+    outside = model["properties"]["outside"]
+
+    assert "outside" in model["required"]
+    assert outside["type"] == "boolean"
+    # As the reader's text has it: the description's lines are joined by the document.
+    said = " ".join(outside["description"].split())
+    assert "what is asked of it is sent there" in said
+    assert "a model asked in its place has its own" in said
 
 
 async def test_whether_a_question_can_ask_for_tools_is_described_with_what_it_never_does(

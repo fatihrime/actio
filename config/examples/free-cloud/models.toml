@@ -61,6 +61,9 @@ kind = "ollama"
 # the Gemini API's below has. A call after words has the client's 20 seconds between
 # two lines, which no key here sets:
 # docs/adr/0028-a-model-names-those-that-stand-in-for-it.md, revision of 2026-12-08.
+#
+# The page says of these providers' models that they run outside this installation, by the
+# addresses below: no key here says it (`outside`, in config/models.toml).
 
 # Groq's OpenAI-compatible API. A key is made at https://console.groq.com/keys.
 [providers.groq]

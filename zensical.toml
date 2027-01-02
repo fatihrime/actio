@@ -137,6 +137,7 @@ nav = [
     { "0101. The page's words stay in its code, in English, until a second language is built" = "adr/0101-the-pages-words-stay-in-its-code-in-english-until-a-second-language-is-built.md" },
     { "0102. Who may ask each route is on one list, and every route is asked as each asker" = "adr/0102-who-may-ask-each-route-is-on-one-list-and-every-route-is-asked-as-each-asker.md" },
     { "0103. An accessibility checker walks the page's places in the end-to-end tests" = "adr/0103-an-accessibility-checker-walks-the-pages-places-in-the-end-to-end-tests.md" },
+    { "0104. The list of models says which run outside the installation, and the page says so" = "adr/0104-the-list-of-models-says-which-run-outside-the-installation-and-the-page-says-so.md" },
     { "Template" = "adr/0000-template.md" },
   ] },
 ]

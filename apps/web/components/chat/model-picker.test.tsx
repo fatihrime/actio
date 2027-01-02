@@ -173,7 +173,9 @@ describe("the model picker", () => {
     open();
 
     // The models are read: the line under the empty page names the one that answers.
-    await screen.findByText("Answered by Qwen 3.5 4B.");
+    await screen.findByText(
+      "Answered by Qwen 3.5 4B, which runs on this installation.",
+    );
     expect(
       screen.queryByRole("button", { name: /^Model: /, hidden: true }),
     ).not.toBeInTheDocument();
@@ -268,7 +270,9 @@ describe("the model picker", () => {
     // The keyboard is back on the button.
     expect(button).toHaveFocus();
     expect(window.localStorage.getItem(CHOSEN)).toBe("local");
-    expect(screen.getByText("Answered by Local.")).toBeInTheDocument();
+    expect(
+      screen.getByText("Answered by Local, which runs on this installation."),
+    ).toBeInTheDocument();
 
     await ask(user, "Why is the sky blue?");
 
@@ -1408,6 +1412,7 @@ describe("the model picker's rows, of what a question to each model would meet n
             title: "Away",
             then: ["standard"],
             asked_first: "standard",
+            passed_over: "unreachable",
           }),
         ],
       }),
@@ -1418,7 +1423,7 @@ describe("the model picker's rows, of what a question to each model would meet n
 
     // Each line ends with a full stop that only a screen reader is given.
     const limit = "At its provider's limit for under a minute.";
-    const answers = `${DEFAULT} answers for now.`;
+    const answers = `Can't be reached: ${DEFAULT} answers for now.`;
     expect(row("Local")).toHaveAccessibleName("Local");
     expect(row("Local")).toHaveAccessibleDescription(`${limit} Free`);
     expect(linesNamedBy(row("Local"))).toEqual([limit, "Free"]);
@@ -1439,7 +1444,9 @@ describe("the model picker's rows, of what a question to each model would meet n
     expect(linesNamedBy(row("Away"))).toEqual([answers, SHIPPED]);
     expect(row("Away").textContent).toBe(`Away${answers}${SHIPPED}`);
     expect(
-      within(row("Away")).getByText(`${DEFAULT} answers for now`),
+      within(row("Away")).getByText(
+        `Can't be reached: ${DEFAULT} answers for now`,
+      ),
     ).toBeVisible();
     // The model that is given its own question says nothing of it.
     expect(row(DEFAULT)).toHaveAccessibleDescription(SHIPPED);
@@ -1459,6 +1466,8 @@ describe("the model picker's rows, of what a question to each model would meet n
             title: "Away",
             then: ["second"],
             asked_first: "second",
+            passed_over: "limit",
+            passed_over_for: 120,
           }),
         ],
       }),
@@ -1468,17 +1477,15 @@ describe("the model picker's rows, of what a question to each model would meet n
     await user.click(await picker());
 
     const limit = "At its provider's limit for about 10 minutes.";
+    const answers =
+      "At its provider's limit for about 2 minutes: Second model answers for now.";
     expect(row("Second model")).toHaveAccessibleDescription(limit);
     expect(linesNamedBy(row("Second model"))).toEqual([limit]);
     expect(row("Second model").textContent).toBe(`Second model${limit}`);
     expect(row("Third")).toHaveAccessibleDescription("Keeps failing.");
     expect(linesNamedBy(row("Third"))).toEqual(["Keeps failing."]);
-    expect(row("Away")).toHaveAccessibleDescription(
-      "Second model answers for now.",
-    );
-    expect(linesNamedBy(row("Away"))).toEqual([
-      "Second model answers for now.",
-    ]);
+    expect(row("Away")).toHaveAccessibleDescription(answers);
+    expect(linesNamedBy(row("Away"))).toEqual([answers]);
     expect(row(DEFAULT)).not.toHaveAttribute("aria-describedby");
     expect(row(DEFAULT).textContent).toBe(DEFAULT);
     expect(within(menu()).queryByText(/credit|Free/)).not.toBeInTheDocument();
@@ -1521,8 +1528,23 @@ describe("the model picker's rows, of what a question to each model would meet n
   });
 
   it.each([
-    ["is at its provider's limit", atItsLimit(600)],
+    [
+      "is at its provider's limit",
+      {
+        ...atItsLimit(600),
+        passed_over: "limit" as const,
+        passed_over_for: 600,
+      },
+    ],
     ["keeps failing", { failing: true }],
+    [
+      "can't be reached, which the one that is free answers for",
+      {
+        then: ["local"],
+        asked_first: "local",
+        passed_over: "unreachable" as const,
+      },
+    ],
   ])(
     "has nothing else on the page follow a model that answers and %s",
     async (_, changes) => {
@@ -1553,7 +1575,9 @@ describe("the model picker's rows, of what a question to each model would meet n
       // The menu is on the page, hidden, from when its button is.
       expect(
         screen
-          .queryAllByText(/provider's limit|Keeps failing/)
+          .queryAllByText(
+            /provider's limit|Keeps failing|be reached|answers for now/,
+          )
           .filter((said) => !menu().contains(said)),
       ).toEqual([]);
       // And the list isn't read again and again, as it is while the model that answers
@@ -1563,6 +1587,85 @@ describe("the model picker's rows, of what a question to each model would meet n
       expect(send()).toBeEnabled();
     },
   );
+});
+
+describe("the model picker's rows, of where each model runs", () => {
+  /** What a row says of a model whose server is outside the installation, and of one here
+   * that such a model is asked in the place of. Each ends with a full stop that only a
+   * screen reader is given. */
+  const OUTSIDE = "Runs outside this installation.";
+  const AT_TIMES = "A model outside this installation answers when it can't.";
+
+  it("say where a question to one goes, where it leaves the installation, between what it would meet and the cost, and nothing of one whose questions stay", async () => {
+    fakeApi().on(MODELS, () =>
+      json(200, {
+        default: "standard",
+        models: [
+          model(),
+          freeModel({ then: ["cloud"] }),
+          secondModel({
+            id: "cloud",
+            title: "Cloud",
+            outside: true,
+            then: ["standard"],
+            asked_first: "standard",
+            passed_over: "unreachable",
+          }),
+        ],
+      }),
+    );
+    const user = open();
+
+    await user.click(await picker());
+
+    const answers = `Can't be reached: ${DEFAULT} answers for now.`;
+    // Three sentences to a screen reader, and one that isn't the last of them has a full
+    // stop, unseen by its opacity, in the line's own flow.
+    expect(row("Cloud")).toHaveAccessibleName("Cloud");
+    expect(row("Cloud")).toHaveAccessibleDescription(
+      `${answers} ${OUTSIDE} ${SHIPPED}`,
+    );
+    expect(linesNamedBy(row("Cloud"))).toEqual([answers, OUTSIDE, SHIPPED]);
+    // Drawn in the same order, each line once.
+    expect(row("Cloud").textContent).toBe(
+      `Cloud${answers}${OUTSIDE}${SHIPPED}`,
+    );
+    expect(
+      within(row("Cloud")).getByText("Runs outside this installation"),
+    ).toBeVisible();
+    const stops = within(row("Cloud")).getAllByText(".");
+    expect(stops).toHaveLength(2);
+    for (const stop of stops) {
+      expect(stop).toHaveClass("opacity-0");
+    }
+    // One here, for which that one answers when it can't.
+    expect(row("Local")).toHaveAccessibleName("Local");
+    expect(row("Local")).toHaveAccessibleDescription(`${AT_TIMES} Free`);
+    expect(linesNamedBy(row("Local"))).toEqual([AT_TIMES, "Free"]);
+    expect(row("Local").textContent).toBe(`Local${AT_TIMES}Free`);
+    // And one here whose questions stay: its row is what it was.
+    expect(row(DEFAULT)).toHaveAccessibleDescription(SHIPPED);
+    expect(linesNamedBy(row(DEFAULT))).toEqual([SHIPPED]);
+    expect(row(DEFAULT).textContent).toBe(`${DEFAULT}${SHIPPED}`);
+  });
+
+  it("say it alone where nothing is in the question's way and no cost is said", async () => {
+    fakeApi().on(MODELS, () =>
+      json(200, {
+        default: "standard",
+        models: [model(), secondModel({ outside: true })],
+      }),
+    );
+    const user = open();
+
+    await user.click(await picker());
+
+    expect(row("Second model")).toHaveAccessibleDescription(OUTSIDE);
+    expect(linesNamedBy(row("Second model"))).toEqual([OUTSIDE]);
+    expect(row("Second model").textContent).toBe(`Second model${OUTSIDE}`);
+    expect(row(DEFAULT)).not.toHaveAttribute("aria-describedby");
+    expect(row(DEFAULT).textContent).toBe(DEFAULT);
+  });
 });
 
 describe("the model picker at a usage limit", () => {

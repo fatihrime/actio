@@ -3150,6 +3150,14 @@ export interface components {
              */
             model: string;
             /**
+             * Outside
+             * @description Whether its server is outside this installation, as a cloud provider's is, so that
+             *     what is asked of it is sent there: by what the models file says of the server, or
+             *     else by the server's address. Of the model itself: a model asked in its place has its
+             *     own.
+             */
+            outside: boolean;
+            /**
              * Context Window
              * @description How many tokens of a conversation the model takes here: its context window, which
              *     holds the conversation and its answer, or what its server takes from this
@@ -3223,6 +3231,25 @@ export interface components {
              *     may be refused for longer, or where this one isn't.
              */
             retry_after: number | null;
+            /**
+             * Passed Over
+             * @description Why the shortest question to it wouldn't be given to the model itself first, right
+             *     now, also when nobody would be asked. `unreachable`: its own server doesn't answer.
+             *     `missing`: its own server answers, but hasn't got it. Either is said also while
+             *     `status` is `ready`, through a model asked in its place. `limit`: it has nothing left
+             *     of what its provider lets this installation send it. `failing`: it keeps failing, and
+             *     a model asked in its place doesn't. `null` exactly when `asked_first` is its own `id`.
+             *     A longer question may be passed over for its size too (`context_window`).
+             */
+            passed_over: ("unreachable" | "missing" | "limit" | "failing") | null;
+            /**
+             * Passed Over For
+             * @description With `limit`, for how long, in whole seconds: until the model itself has something
+             *     left for the shortest question. It may be longer than `retry_after`, the shortest such
+             *     wait of it and the models asked in its place. `null` with every other value of
+             *     `passed_over`.
+             */
+            passed_over_for: number | null;
             /**
              * @description What a question to it is counted at: its own price, also when a model asked in
              *     its place answers. All three are 0 for a model that costs nothing.

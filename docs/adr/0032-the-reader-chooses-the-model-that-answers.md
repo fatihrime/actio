@@ -774,3 +774,51 @@ On 2027-01-02, on the end-to-end stack built from the tree as it is committed, b
 - **a row that left:** with the keyboard on a row whose model the next read no longer had, the keyboard was on the checked row after that read, and Escape closed the menu with the keyboard on its button.
 
 **Mistakes planted** in a scratch copy of the tree, one at a time, with the tests that should notice: 50 in the page's code, of which each fails a component test. On the tree as first built two of 45 had failed nothing: the memory answering while nothing reads a name, which the store's own tests didn't notice, since each loads the modules anew, and a read every 50 s, which the tests took by the constant's name. A test holds the first draw now, and one says 5,000 by its number.
+
+### 2027-01-02: a row says why its model isn't given its own question, and a model that runs outside the installation says so
+
+What no longer holds, in the revision "the list says what a question to a model would meet now, and the menu's rows say it": "**Who answers, and not why** another model does", and under "Known, and left" "a row says who answers, not why another does"; in its table, the two lines of a question given to another model first; and that three members of the list say what a question would meet, which are five now. And in the revision of 2026-11-30, that the empty conversation says "Answered by" and the model's title, "and nothing more", since "the list of models has no member that says where a model runs".
+
+**What was wrong, beside what was left.** A reader who chose a model and read "Fake model answers for now" under it didn't learn whether their own model was away for good, would be back in a minute, or kept failing, which is what the choice of another rests on. `status` couldn't say it: it is `ready` where the model or one that stands in for it can answer, so that a model whose own server is away says `ready` while a stand-in is there. And one row said what isn't so: of a model that isn't ready, whose stand-ins are ready and all at their providers' limits, the list said `ready`, nobody asked first and a wait, and the row said "At its provider's limit for about 2 minutes" under the title of a model whose own server was away. The limit was the stand-ins'. A row never says of its own model what is so of another.
+
+**The list** has two members more for each model (`actio.api.catalog`), said of the shortest question, as the three before them are:
+
+- **`passed_over`,** why that question wouldn't be given to the model itself first, right now, or `null`:
+    - `unreachable` and `missing`, its own server's word, whatever `status` says of its chain;
+    - `limit`, it has nothing left of its provider's budget, by Actio's count or by the provider's own wait ([ADR 0030](0030-the-providers-budgets-are-counted.md));
+    - `failing`, its breaker had it asked after a model that isn't failing ([ADR 0031](0031-a-model-that-keeps-failing-is-asked-last.md)).
+- **`passed_over_for`,** with `limit`, for how long, in whole seconds, by the model's own budget or wait. It may be longer than `retry_after`, which is the shortest of the chain's.
+
+**The rule: `passed_over` is `null` exactly when `asked_first` is the model's own `id`.** So it is said also when nobody would be asked: where none of the chain is ready it is what `status` says, and where the question would be refused for now it is `limit` for a model that is ready and its own server's word for one that isn't. And a model that keeps failing and is given its question all the same, as one that nothing stands in for, says nothing here: that is `failing`'s. Where two are so of one model, `limit` comes before `failing`, as it does in the rule: a model without budget is asked after those that have some, whatever its breaker says. There is no fourth reason: every model has room for the shortest question.
+
+**No second rule was written.** Both are read off what the route had: the chain's status, and what `Chain.asked_with` returned, which names the models without budget, each with its wait, and those a breaker moved. Nothing compares a budget or a breaker again.
+
+**What a row says,** the first of these that applies (`meetsInShort` in `lib/chat/outcomes.ts`); in bold what is new:
+
+| The list says | The row says |
+|---|---|
+| `status` `missing` or `unreachable` | "Isn't downloaded yet", "Can't be reached" |
+| `retry_after`, and `passed_over` `missing` or `unreachable` | **"Isn't downloaded yet, and nothing answers in its place for about 2 minutes", "Can't be reached, and nothing answers in its place for about 2 minutes"** |
+| `retry_after` otherwise | "At its provider's limit for about 2 minutes" |
+| `asked_first` `null` | nothing |
+| `asked_first` its own `id` | "Keeps failing", or nothing |
+| `asked_first` another, `passed_over` `unreachable` | **"Can't be reached: Fake model answers for now"** |
+| the same, `missing` | **"Isn't downloaded yet: Fake model answers for now"** |
+| the same, `limit` | **"At its provider's limit for about 2 minutes: Fake model answers for now"**, by `passed_over_for` |
+| the same, `failing` | **"Keeps failing: Fake model answers for now"** |
+
+- **", and keeps failing" still ends it** where the other model does.
+- **A list that gives no reason,** which the API's never does, has the row say the other model alone, as before; and a limit without its seconds is said without them. The page makes up nothing.
+- **Nothing else on the page follows the two:** not the picker's button, no notice, not Send, not the reads every 5 seconds, not the load ahead.
+
+**Where a model runs** is the row's second new thing, a line of its own between what a question would meet and the cost, and the empty conversation's sentence has its second half again, true of each model. Both, and how the list knows it, are decided in [ADR 0104](0104-the-list-of-models-says-which-run-outside-the-installation-and-the-page-says-so.md). A screen reader is given a row's lines as a sentence each, "Can't be reached: Fake model answers for now. Runs outside this installation. 1 credit a token": the second line ends with the same full stop as the first, made the same way.
+
+**Tests:** the list's in `apps/api/tests/test_catalog_api.py`, each reason, its seconds, both at once and nobody asked, and the rule with `asked_first` held of every model of every list that the tests of what a question would meet read; the words in `lib/chat/outcomes.test.ts`, each line of the table; the rows in `components/chat/model-picker.test.tsx`; and end to end `e2e/picker.spec.ts`, a server that isn't there, `e2e/breaker.spec.ts`, a breaker that is open, and `e2e/own-wait.spec.ts`, a wait that a provider named.
+
+**Known, and left** (worked out from the rule, and not seen):
+
+- **it is the shortest question's reason:** a longer one may be passed over for its size, which a row doesn't say ([ADR 0029](0029-a-model-is-passed-over-for-a-request-too-large.md));
+- **the line under an answer says who answered in whose place, and not why:** the turn's record doesn't keep it, and the API's log says it;
+- **a row with a reason is longer,** and folds where the menu is narrow.
+
+**How to reverse it:** `passed_over` and `passed_over_for` in `ModelOut`, with the function that reads them (`actio.api.catalog`), then `make openapi`; `passedOver` in `lib/chat/outcomes.ts` and the lines of `meetsInShort` that use it; their tests, and the sentences in `conventions/api/models.md` and `conventions/web/picker.md`.

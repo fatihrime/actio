@@ -263,32 +263,67 @@ export function isSessionEnd(error: unknown): boolean {
   return error instanceof ApiProblem && error.status === 401;
 }
 
+/** What a model's own server says of it, in a few words, when it can't answer. */
+const CANT_ANSWER = {
+  missing: "Isn't downloaded yet",
+  unreachable: "Can't be reached",
+} as const;
+
+/** Why the shortest question to a model isn't given to the model itself first, in a few
+ * words, as the list said it, or nothing where the list says no reason. */
+function passedOver(model: Model): string | null {
+  switch (model.passed_over) {
+    case "missing":
+    case "unreachable":
+      return CANT_ANSWER[model.passed_over];
+    case "limit":
+      // The list says for how long whenever it says this. The page believes what it is
+      // given, and says no time that it isn't told.
+      return model.passed_over_for === null
+        ? "At its provider's limit"
+        : atItsLimit(model.passed_over_for);
+    case "failing":
+      return "Keeps failing";
+    case null:
+      return null;
+  }
+}
+
+/** That a model is at its provider's limit, for `seconds`, as the list said it. */
+function atItsLimit(seconds: number): string {
+  return `At its provider's limit for ${timeLeftRoughly(seconds * 1000)}`;
+}
+
 /** What a question to a model would meet right now, in a few words: what the menu of
  * models says under its title (`ModelPicker`), from what the list said of the shortest
- * question to it (ADR 0032, revision "the list says what a question to a model would
- * meet now, and the menu's rows say it"). Nothing when nothing is in its way. The first
- * of these that applies:
+ * question to it (ADR 0032, revisions "the list says what a question to a model would
+ * meet now, and the menu's rows say it" and "a row says why its model isn't given its own
+ * question, and a model that runs outside the installation says so"). Nothing when nothing
+ * is in its way. The first of these that applies:
  *
- * - why it can't answer: the whole of it, with what to do about it, is `notReady`'s,
- *   which the page says once that model answers;
+ * - why it can't answer, when no model asked in its place can: the whole of it, with what
+ *   to do about it, is `notReady`'s, which the page says once that model answers;
+ * - why it can't answer, and that nothing answers in its place, and for how long: those
+ *   asked in its place can, and are all at their providers' limits;
  * - that it is at its provider's limit, and for how long, as the list said it: the
  *   row is no countdown, and the list is read again each time the menu opens;
  * - that it keeps failing, when it is given its own question all the same;
- * - which other model answers for now, by its title in `models`, or by its id where
- *   they have no model of that id, and that that one keeps failing, when it does: a
- *   row never says of its own model what is so of another. */
+ * - why it isn't given its own question, and which other model answers for now, by its
+ *   title in `models`, or by its id where they have no model of that id, and that that one
+ *   keeps failing, when it does: a row never says of its own model what is so of
+ *   another. */
 export function meetsInShort(
   model: Model,
   models: readonly Model[],
 ): string | null {
-  if (model.status === "missing") {
-    return "Isn't downloaded yet";
-  }
-  if (model.status === "unreachable") {
-    return "Can't be reached";
+  if (model.status !== "ready") {
+    return CANT_ANSWER[model.status];
   }
   if (model.retry_after !== null) {
-    return `At its provider's limit for ${timeLeftRoughly(model.retry_after * 1000)}`;
+    return model.passed_over === "missing" ||
+      model.passed_over === "unreachable"
+      ? `${CANT_ANSWER[model.passed_over]}, and nothing answers in its place for ${timeLeftRoughly(model.retry_after * 1000)}`
+      : atItsLimit(model.retry_after);
   }
   const first = model.asked_first;
   if (first === null) {
@@ -300,9 +335,11 @@ export function meetsInShort(
     return model.failing ? "Keeps failing" : null;
   }
   const title = models.find((each) => each.id === first)?.title ?? first;
-  return model.failing
+  const answers = model.failing
     ? `${title} answers for now, and keeps failing`
     : `${title} answers for now`;
+  const why = passedOver(model);
+  return why === null ? answers : `${why}: ${answers}`;
 }
 
 /** Why a model can't answer right now, and what to do about it. Nothing when it can. */

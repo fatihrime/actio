@@ -10,6 +10,7 @@ import gc
 import json
 import logging
 import math
+import socket
 import sys
 import tomllib
 import traceback
@@ -55,6 +56,7 @@ from actio.catalog import (
     counted,
     kept,
     look_at_chains,
+    outside_by_address,
     read_file,
 )
 from actio.core.budget import Bucket, Budgets, BudgetsUnavailableError
@@ -247,6 +249,12 @@ def test_the_file_of_the_end_to_end_stack_offers_the_fake_under_the_same_name() 
     # A window of its own, so that the test tells whose window the page divides by.
     assert away.context_window != standard.context_window
     assert (nowhere.kind, nowhere.url) == ("openai-compatible", "http://fakellm:8101/v1")
+    # Said to be outside the installation, so that a test sees the page say so of its model
+    # (apps/web/e2e/picker.spec.ts): its address, a container's, says of every server of
+    # this file that it isn't, and the file says nothing of the others.
+    assert {name: entry.outside for name, entry in file.providers.items()} == {
+        name: True if name == away.provider else None for name in file.providers
+    }
     # And the fake once more, with a budget of one request a minute, so that a test sees a
     # question refused for now (apps/web/e2e/no-budget.spec.ts). On a provider of its own
     # at the fake's address: on the fake's, it would share a budget with the models that
@@ -479,8 +487,10 @@ async def test_the_example_that_offers_free_cloud_models_opens_with_their_keys(
             for model in catalog
             if isinstance(model.chat, OpenAICompatible)
         }
+        outside = {model.name: model.outside for model in catalog}
     async with catalogs.build(shipped, ollama_url="http://127.0.0.1:1") as catalog:
         signed_shipped = {model.name: model.thought_signatures for model in catalog}
+        outside_shipped = {model.name: model.outside for model in catalog}
 
     assert (file.default, file.titles) == (shipped.default, shipped.titles)
     assert file.models[file.default] == shipped.models[shipped.default]
@@ -626,6 +636,19 @@ async def test_the_example_that_offers_free_cloud_models_opens_with_their_keys(
     # the signatures: the Gemini API's two alone, and none of the shipped file's.
     assert signed == {name: model.thought_signatures for name, model in file.models.items()}
     assert signed_shipped == {"standard": False}
+    # The page says of the cloud's models that they run outside the installation, and of
+    # the local one that it doesn't: by their servers' addresses, which neither file says
+    # a word over (ADR 0104).
+    for each in (file, shipped):
+        assert {provider.outside for provider in each.providers.values()} == {None}
+    assert outside == {
+        "standard": False,
+        "groq-large": True,
+        "groq-small": True,
+        "gemini-flash": True,
+        "gemini-lite": True,
+    }
+    assert outside_shipped == {"standard": False}
 
 
 def test_a_file_says_which_models_run_where(tmp_path: Path) -> None:
@@ -673,6 +696,178 @@ async def test_a_model_on_offer_is_sent_signatures_as_its_file_says(said: bool) 
 
     assert (big.thought_signatures, standard.thought_signatures) == (said, False)
     assert big.reads(1000, 100) == (1100 if said else 1000)
+
+
+# Addresses a models file could write, and whether the server at each is outside the
+# installation, where the file doesn't say (ADR 0104).
+ADDRESSES = {
+    # This machine, and the networks of one's own.
+    "http://127.0.0.1:1234/v1": False,  # the models file's LM Studio example
+    "http://localhost:1234/v1": False,
+    "http://[::1]:8000/v1": False,
+    "http://10.0.0.7:8000/v1": False,
+    "http://172.16.4.4:8000/v1": False,
+    "http://192.168.1.50:11434": False,
+    "http://100.64.0.3:8000/v1": False,  # the range carriers, and Tailscale, share
+    "http://169.254.10.10/v1": False,
+    "http://[fd00::7]:8000/v1": False,
+    "http://[fe80::1%25en0]:8000/v1": False,
+    "http://[::ffff:10.0.0.7]:8000/v1": False,
+    "http://0.0.0.0:8000/v1": False,
+    # Names that only such a network resolves: a container's, and the endings kept for it.
+    "http://fakellm:8100/v1": False,
+    "http://vllm:8000/v1": False,
+    "http://host.docker.internal:1234/v1": False,
+    "http://gpu-box.local:8000/v1": False,
+    "http://llm.lan/v1": False,
+    "http://llm.home.arpa/v1": False,
+    "http://models.corp.internal/v1": False,
+    "http://llm.localhost/v1": False,
+    "http://internal/v1": False,
+    "http://local/v1": False,
+    "http://notlocal/v1": False,
+    "http://xlocal/v1": False,
+    # Without regard to case, and a last dot is no part of a host.
+    "http://LOCALHOST.:1234/v1": False,
+    "http://Host.Docker.INTERNAL:1234/v1": False,
+    "http://llm.lan.:8000/v1": False,
+    "http://10.0.0.7.:8000/v1": False,
+    # What everyone reaches.
+    "https://api.groq.com/openai/v1": True,
+    "https://generativelanguage.googleapis.com/v1beta/openai": True,
+    "https://api.openai.com/v1": True,
+    "https://API.OPENAI.COM./v1": True,
+    "https://openrouter.ai/api/v1": True,
+    "https://ollama.com": True,
+    "http://8.8.8.8/v1": True,
+    "http://8.8.8.8./v1": True,
+    "http://[2606:4700::1111]/v1": True,
+    "http://[::ffff:8.8.8.8]/v1": True,
+    "http://evil.localhost.example.com/v1": True,
+    "http://x.notinternal/v1": True,
+    # Taken for outside, and may be the installation's own, which the file then says.
+    "https://llm.example.com/v1": True,
+    "http://box.tailnet-1234.ts.net:8000/v1": True,
+    # A number that a resolver reads as an address, in a spelling that `ipaddress` doesn't:
+    # the first three are 8.8.8.8, the next three this machine. What can't be judged is
+    # said to be outside, and so is a name of one's own that begins as a number does.
+    "http://134744072/v1": True,
+    "http://0x8080808/v1": True,
+    "http://8.8.2056/v1": True,
+    "http://2130706433/v1": True,
+    "http://0x7f000001/v1": True,
+    "http://127.1/v1": True,
+    "http://010.010.010.010/v1": True,
+    "http://2fast/v1": True,
+    # No host at all, which the file's own check lets through: no server is there, and
+    # nothing leaves for it. Nor for a host that no resolver knows, as the models' client
+    # reads these two: "%5Blab", and "api%2egroq%2ecom", whose dots it leaves written so.
+    "http:///v1": False,
+    "http://[lab/v1": False,
+    "http://api%2Egroq%2Ecom/v1": False,
+    # Judged as the models' client reads the URL, by the host it connects to: another
+    # script's full stops are dots to it, which they aren't to Python's own reader of a
+    # URL, a name that isn't ASCII is the one a resolver is asked for, and what stands
+    # before an `@` is no host, a backslash before it or not.
+    "https://api\u3002groq\u3002com/openai/v1": True,
+    "https://api\uff0egroq\uff0ecom/openai/v1": True,
+    "http://api.groq.com\\@localhost/v1": False,
+    "http://localhost\\@api.groq.com/v1": True,
+    "http://localhost@api.groq.com/v1": True,
+    "http://user:secret@localhost:1234/v1": False,
+    "http://b\u00fccher.example/v1": True,
+    "http://b\u00fccher.local/v1": False,
+    # One that the client can't read, or whose host it can't write in ASCII: what can't be
+    # judged is outside. The second is "localhost" in full-width letters, and the third an
+    # IPv6 address with a zone that isn't ASCII, at which the client's reader raises
+    # another error than its own.
+    "http://[::1/v1": True,
+    "http://\uff4c\uff4f\uff43\uff41\uff4c\uff48\uff4f\uff53\uff54:1234/v1": True,
+    "http://[fe80::1%\u00e9]:8000/v1": True,
+    # Addresses that are no network of one's own, though none is an ordinary public one:
+    # 6to4's and Teredo's, which carry a public address, NAT64's, a multicast one, a
+    # reserved one, the ranges kept for documentation and for benchmarks, a cloud's own,
+    # and the site-local ones of old. The rule the chat's tools read an address by calls
+    # them not public, but for NAT64's, which it judges by the address inside, and this
+    # one calls none of them the installation's.
+    "http://[2002:808:808::1]/v1": True,
+    "http://[2001:0:4136:e378:8000:63bf:3fff:fdd2]/v1": True,
+    "http://[64:ff9b::808:808]/v1": True,
+    "http://224.0.0.1/v1": True,
+    "http://240.0.0.1/v1": True,
+    "http://192.0.2.1/v1": True,
+    "http://198.18.0.1/v1": True,
+    "http://168.63.129.16/v1": True,
+    "http://[fec0::1]/v1": True,
+    # The address that names no machine, which a connection takes for this one, and this
+    # machine's and a shared one's inside an IPv6 address.
+    "http://[::]/v1": False,
+    "http://[::ffff:127.0.0.1]/v1": False,
+    "http://[::ffff:100.64.0.3]/v1": False,
+}
+
+
+@pytest.mark.parametrize("url", ADDRESSES)
+def test_an_address_says_whether_its_server_is_outside_the_installation(
+    monkeypatch: pytest.MonkeyPatch, url: str
+) -> None:
+    """From the address as it is written, with no question to a resolver."""
+
+    def resolving(*_: Any, **__: Any) -> None:
+        raise AssertionError("a name was looked up")
+
+    monkeypatch.setattr(socket, "getaddrinfo", resolving)
+
+    assert outside_by_address(url) is ADDRESSES[url]
+
+
+@pytest.mark.parametrize(
+    ("url", "said"),
+    [("http://lab.internal:8000/v1", True), ("https://llm.example.com/v1", False)],
+)
+async def test_a_file_says_whether_a_server_is_outside_over_its_address(
+    url: str, said: bool
+) -> None:
+    """A proxy in the installation that passes its questions on to a provider outside, and
+    a server of one's own under a public name. Left out, the address says."""
+    left_out = GOOD.replace("http://lab.internal:8000/v1", url)
+    file = parsed(left_out.replace(url + '"', f'{url}"\noutside = {str(said).lower()}'))
+
+    async with (
+        catalogs.build(file, ollama_url="http://ollama.internal:11434") as catalog,
+        catalogs.build(parsed(left_out), ollama_url="http://ollama.internal:11434") as without,
+    ):
+        outside = {model.name: model.outside for model in catalog}
+        by_address = {model.name: model.outside for model in without}
+
+    assert file.providers["lab"].outside is said
+    # The key is the one server's: the other model's says nothing else for it.
+    assert outside == {"standard": False, "big": said}
+    assert by_address == {"standard": False, "big": not said}
+
+
+@pytest.mark.parametrize(
+    ("table", "ollama_url", "outside"),
+    [
+        # Where the settings say that Ollama is.
+        ("", "http://host.docker.internal:11434", False),
+        ("", "https://ollama.com", True),
+        # Its table's own address, whatever the settings say.
+        ('url = "https://ollama.com"', "http://127.0.0.1:11434", True),
+        ('url = "http://192.168.1.50:11434"', "https://ollama.com", False),
+        # And its table's word, over either.
+        ("outside = true", "http://127.0.0.1:11434", True),
+        ('url = "https://ollama.com"\noutside = false', "https://ollama.com", False),
+    ],
+)
+async def test_an_ollama_is_outside_by_the_address_it_is_asked_at_unless_its_table_says(
+    table: str, ollama_url: str, outside: bool
+) -> None:
+    file = parsed(GOOD.replace('kind = "ollama"', f'kind = "ollama"\n{table}'))
+
+    async with catalogs.build(file, ollama_url=ollama_url) as catalog:
+        assert catalog.get("standard").outside is outside
+        assert catalog.get("big").outside is False
 
 
 async def test_a_file_names_the_model_that_writes_titles_or_none(tmp_path: Path) -> None:
@@ -898,6 +1093,16 @@ MISTAKES = {
         'url = "http://lab.internal:8000/v1"',
         'url = "http://lab.internal:8000/v1"\nanswers_within_seconds = nan',
         "providers.lab.answers_within_seconds",
+    ),
+    "outside written as a word": (
+        'url = "http://lab.internal:8000/v1"',
+        'url = "http://lab.internal:8000/v1"\noutside = "true"',
+        "providers.lab.outside: Input should be a valid boolean",
+    ),
+    "outside written as a number": (
+        'kind = "ollama"',
+        'kind = "ollama"\noutside = 0',
+        "providers.ollama.outside: Input should be a valid boolean",
     ),
     "how to tell a model not to reason, for one that can't reason": (
         "thinking = true",

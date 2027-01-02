@@ -6165,6 +6165,11 @@
             "title": "Model",
             "description": "Its name on that server: for Ollama, what `ollama pull` takes."
           },
+          "outside": {
+            "type": "boolean",
+            "title": "Outside",
+            "description": "Whether its server is outside this installation, as a cloud provider's is, so that\nwhat is asked of it is sent there: by what the models file says of the server, or\nelse by the server's address. Of the model itself: a model asked in its place has its\nown."
+          },
           "context_window": {
             "type": "integer",
             "title": "Context Window",
@@ -6231,6 +6236,36 @@
             "title": "Retry After",
             "description": "For how long the shortest question to it would be refused for now, in whole\nseconds, as the refusal of a question asked now would say: every model that could\ntake it has reached what its provider lets this installation send it. `null` when\nthe question would be asked, and when none of them can answer. A longer question\nmay be refused for longer, or where this one isn't."
           },
+          "passed_over": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "unreachable",
+                  "missing",
+                  "limit",
+                  "failing"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Passed Over",
+            "description": "Why the shortest question to it wouldn't be given to the model itself first, right\nnow, also when nobody would be asked. `unreachable`: its own server doesn't answer.\n`missing`: its own server answers, but hasn't got it. Either is said also while\n`status` is `ready`, through a model asked in its place. `limit`: it has nothing left\nof what its provider lets this installation send it. `failing`: it keeps failing, and\na model asked in its place doesn't. `null` exactly when `asked_first` is its own `id`.\nA longer question may be passed over for its size too (`context_window`)."
+          },
+          "passed_over_for": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Passed Over For",
+            "description": "With `limit`, for how long, in whole seconds: until the model itself has something\nleft for the shortest question. It may be longer than `retry_after`, the shortest such\nwait of it and the models asked in its place. `null` with every other value of\n`passed_over`."
+          },
           "price": {
             "$ref": "#/components/schemas/PriceOut",
             "description": "What a question to it is counted at: its own price, also when a model asked in\nits place answers. All three are 0 for a model that costs nothing."
@@ -6242,6 +6277,7 @@
           "title",
           "provider",
           "model",
+          "outside",
           "context_window",
           "max_output_tokens",
           "then",
@@ -6251,6 +6287,8 @@
           "asked_first",
           "failing",
           "retry_after",
+          "passed_over",
+          "passed_over_for",
           "price"
         ],
         "title": "ModelOut"

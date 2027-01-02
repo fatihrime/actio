@@ -47,10 +47,15 @@ answers_within_seconds = 3
 
 # The fakellm container at a port where nothing listens: a connection there is refused at
 # once, so the model on it is never ready, and the one that stands in for it answers
-# (apps/web/e2e/stand-in.spec.ts). Nothing else is asked here.
+# (apps/web/e2e/stand-in.spec.ts). Nothing else is asked here. Said to be outside this
+# installation, which a container's name isn't taken for, so that a test sees the page say
+# so of a model (apps/web/e2e/picker.spec.ts): this provider, since its one model's row in
+# the page's menu says what a question to it would meet too, and so has all three of a
+# row's lines, and since no other test reads that row, or its empty chat.
 [providers.nowhere]
 kind = "openai-compatible"
 url = "http://fakellm:8101/v1"
+outside = true
 
 # The same fakellm container once more, for the model with a budget below. A provider of
 # its own: on "fake", that model would share one budget with "standard" and "local",
@@ -336,7 +341,7 @@ then = ["standard"]
 # plain question is answered by the model itself, which closes it
 # (apps/web/e2e/breaker.spec.ts). Nothing stands in for it: while its breaker is open, a
 # question to it would be given to a stand-in that isn't failing first, and its row
-# would say that the stand-in answers for now, never that it keeps failing. On the
+# would say so, as "frail"'s does, and never that it keeps failing alone. On the
 # fake's own provider, with a name of its own there, as "frail" is: a breaker is kept
 # for each model on a provider, by its name on the provider's server, so this one is
 # its own. No other test asks it: their questions would count in its breaker. Last,

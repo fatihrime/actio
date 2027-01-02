@@ -687,7 +687,7 @@ describe("a question refused for now names the model it refused", () => {
     const user = open();
     // The models are read: the empty chat says which answers.
     expect(
-      await screen.findByText("Answered by Qwen 3.5 4B."),
+      await screen.findByText(/^Answered by Qwen 3\.5 4B/),
     ).toBeInTheDocument();
 
     await ask(user, QUESTION);

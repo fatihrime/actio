@@ -539,7 +539,9 @@ describe("a model that costs nothing", () => {
         /You’ve reached your usage limit for this session\. It resets at 5:00\sPM,/,
       ),
     ).toBeInTheDocument();
-    expect(screen.getByText("Answered by Local.")).toBeInTheDocument();
+    expect(
+      screen.getByText("Answered by Local, which runs on this installation."),
+    ).toBeInTheDocument();
     // The model that stands in can't reason, so the switch for it is gone.
     expect(
       screen.queryByLabelText("Think before answering"),
@@ -599,7 +601,11 @@ describe("a model that costs nothing", () => {
         screen.queryByText("Local is answering, at no cost."),
       ).not.toBeInTheDocument();
     }, SOON);
-    expect(screen.getByText("Answered by Qwen 3.5 4B.")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Answered by Qwen 3.5 4B, which runs on this installation.",
+      ),
+    ).toBeInTheDocument();
     await user.click(send());
     await screen.findByText("Echo: Why is the sky blue?");
     expect(api.to(TURNS)[1]?.body).not.toHaveProperty("model");
@@ -976,7 +982,11 @@ describe("a usage limit that is held, and another plan", () => {
         screen.queryByText("Local is answering, at no cost."),
       ).not.toBeInTheDocument();
     });
-    expect(screen.getByText("Answered by Qwen 3.5 4B.")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Answered by Qwen 3.5 4B, which runs on this installation.",
+      ),
+    ).toBeInTheDocument();
     await user.click(send());
     await screen.findByText("Echo: Why is the sky blue?");
     expect(api.to(TURNS)[1]?.body).not.toHaveProperty("model");

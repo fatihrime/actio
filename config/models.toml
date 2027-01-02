@@ -92,6 +92,20 @@ model = "bge-m3"
 #   more slowly, raise it:
 #
 #   answers_within_seconds = 600
+#
+# outside: whether the server is outside this installation, as a cloud provider's is, so
+#   that a question to one of its models is sent there: true or false. The page says so of
+#   the model that answers, before a first question, and in its row of the menu. Left out,
+#   the server's address says: its own `url`, or ACTIO_OLLAMA_URL. It is outside, but for
+#   an address of this machine or of a private network, a name without a dot, as
+#   localhost or a container's, and one that ends in .localhost, .internal, .local, .lan
+#   or .home.arpa. A name without a dot that begins with a digit is outside too, since it
+#   may be a public address written as one number. Nothing is looked up for it. Say it
+#   where the address can't: false for a server of your own under a public name, true for
+#   one in this installation that passes its questions on to a cloud provider. See
+#   docs/adr/0104-the-list-of-models-says-which-run-outside-the-installation-and-the-page-says-so.md:
+#
+#   outside = false
 
 [providers.ollama]
 kind = "ollama"

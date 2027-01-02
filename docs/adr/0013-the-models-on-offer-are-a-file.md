@@ -233,3 +233,11 @@ The decision had each model say "the most tokens one answer may have", and the s
 - **counted on one machine, one try a question:** a second run gives other numbers, as the palindrome's two tries did;
 - **a thought is counted and charged as words are,** by the plans file's `output`: 900 credits before a plain answer, of a guest's 25,000 in a session;
 - **the example's two models at Groq keep 2,048,** thoughts included: by the count above their thoughts leave room for the words, and one long answer in twelve was cut at it.
+
+### 2027-01-02: a provider's table may say whether its server is outside the installation
+
+A provider has one key more, `outside`: whether its server is outside this installation, as a cloud provider's is, so that what is asked of its models is sent there ([ADR 0104](0104-the-list-of-models-says-which-run-outside-the-installation-and-the-page-says-so.md)).
+
+- **Left out, the server's address says,** by a rule that asks nothing of DNS: so no file that is there has to change, and none of the repository's does but the end-to-end stack's, where a test needs a model that is said to be outside.
+- **Of either kind of provider,** and checked like every true/false of the file: `true` or `false` alone, and a string or a number stops the start, with one line.
+- `OfferedModel.outside` carries it, and `GET /api/models` says it of each model.

@@ -159,7 +159,7 @@ describe("the switch for the chat's tools", () => {
       .on(MODELS, () => json(200, models({ tools: false })))
       .on(TURNS, () => streamed("answer.sse"));
     const user = open();
-    await screen.findByText("Answered by Qwen 3.5 4B.");
+    await screen.findByText(/^Answered by Qwen 3\.5 4B/);
 
     expect(maybeSwitch()).not.toBeInTheDocument();
     await ask(user, "What time is it in Tokyo?");

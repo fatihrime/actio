@@ -269,7 +269,8 @@ test("a question to a model whose provider said to wait is answered by the model
   );
 
   // The list says so too, read again as the menu opens: Limited's row says, before its
-  // cost, that the default model answers for now. The last of what has to come inside
+  // cost, that its model is at its provider's limit, for "under a minute", a wait said
+  // roughly, and that the default model answers for now. The last of what has to come inside
   // the wait: the menu opens a few seconds after the refusal, and a list read once the
   // wait was over would say the cost alone, and the test would fail. The full stop is a
   // screen reader's alone.
@@ -277,7 +278,7 @@ test("a question to a model whose provider said to wait is answered by the model
   const row = picker.row("Limited");
   await expect(row).toHaveAccessibleName("Limited");
   await expect(row).toHaveAccessibleDescription(
-    "Fake model answers for now. 1 credit a token",
+    "At its provider's limit for under a minute: Fake model answers for now. 1 credit a token",
   );
   await page.keyboard.press("Escape");
   await expect(picker.menu).toBeHidden();

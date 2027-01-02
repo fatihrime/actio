@@ -235,6 +235,31 @@ describe("meetsInShort", () => {
     ["isn't downloaded", { status: "missing" }, "Isn't downloaded yet"],
     ["can't be reached", { status: "unreachable" }, "Can't be reached"],
     [
+      "isn't downloaded, and is refused by those in its place",
+      { asked_first: null, retry_after: 120, passed_over: "missing" },
+      "Isn't downloaded yet, and nothing answers in its place for about 2 minutes",
+    ],
+    [
+      "can't be reached, and is refused by those in its place",
+      { asked_first: null, retry_after: 120, passed_over: "unreachable" },
+      "Can't be reached, and nothing answers in its place for about 2 minutes",
+    ],
+    [
+      "can't be reached, and is refused by those in its place for a second",
+      { asked_first: null, retry_after: 1, passed_over: "unreachable" },
+      "Can't be reached, and nothing answers in its place for under a minute",
+    ],
+    [
+      "is refused for two minutes, and would be by it alone for longer",
+      {
+        asked_first: null,
+        retry_after: 120,
+        passed_over: "limit",
+        passed_over_for: 3600,
+      },
+      "At its provider's limit for about 2 minutes",
+    ],
+    [
       "is refused for a second",
       { asked_first: null, retry_after: 1 },
       "At its provider's limit for under a minute",
@@ -261,7 +286,44 @@ describe("meetsInShort", () => {
     ],
     ["is given to it, which keeps failing", { failing: true }, "Keeps failing"],
     [
-      "is given to another model first",
+      "is given to another model first, its own server away",
+      { asked_first: "second", passed_over: "unreachable" },
+      "Can't be reached: Second model answers for now",
+    ],
+    [
+      "is given to another model first, its own server without it",
+      { asked_first: "second", passed_over: "missing" },
+      "Isn't downloaded yet: Second model answers for now",
+    ],
+    [
+      "is given to another model first, at its limit for two minutes",
+      { asked_first: "second", passed_over: "limit", passed_over_for: 120 },
+      "At its provider's limit for about 2 minutes: Second model answers for now",
+    ],
+    [
+      "is given to another model first, at its limit for 59 seconds",
+      { asked_first: "second", passed_over: "limit", passed_over_for: 59 },
+      "At its provider's limit for under a minute: Second model answers for now",
+    ],
+    [
+      "is given to another model first, as it keeps failing",
+      { asked_first: "second", passed_over: "failing" },
+      "Keeps failing: Second model answers for now",
+    ],
+    [
+      "is given to another model first, its own server away, and that one keeps failing",
+      { asked_first: "second", passed_over: "unreachable", failing: true },
+      "Can't be reached: Second model answers for now, and keeps failing",
+    ],
+    // The list says neither of the two: the page says what it is told, and makes up
+    // nothing.
+    [
+      "is given to another model first, at its limit for nobody says how long",
+      { asked_first: "second", passed_over: "limit" },
+      "At its provider's limit: Second model answers for now",
+    ],
+    [
+      "is given to another model first, and nobody says why",
       { asked_first: "second" },
       "Second model answers for now",
     ],
@@ -290,6 +352,10 @@ describe("meetsInShort", () => {
       "Isn't downloaded yet",
     );
     expect(said({ status: "missing", asked_first: "second" })).toBe(
+      "Isn't downloaded yet",
+    );
+    // By its own status, whatever else says why: none of its chain can answer.
+    expect(said({ status: "missing", passed_over: "unreachable" })).toBe(
       "Isn't downloaded yet",
     );
   });

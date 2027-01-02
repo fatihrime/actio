@@ -439,6 +439,9 @@ export function model(changes: Partial<Model> = {}): Model {
     title: "Qwen 3.5 4B",
     provider: "ollama",
     model: "qwen3.5:4b-q4_K_M",
+    // On a server of the installation's own, as the shipped file's Ollama: a test of one
+    // that runs elsewhere says `outside: true`.
+    outside: false,
     context_window: 8192,
     max_output_tokens: 2048,
     then: [],
@@ -452,16 +455,34 @@ export function model(changes: Partial<Model> = {}): Model {
     // it isn't at its provider's limit.
     failing: false,
     retry_after: null,
+    passed_over: null,
+    passed_over_for: null,
     // The shipped price (config/plans.toml): a credit a token written, a quarter of
     // that read, and a tenth of reading from the cache.
     price: { input: 250_000, output: 1_000_000, cached_input: 25_000 },
     ...changes,
   };
   // As the API lists it: the shortest question to a model that can answer is its own,
-  // and nobody is given one to a model that can't. A test of another model given it
-  // first says so.
+  // and nobody is given one to a model that can't, which its status says why, nor one
+  // that would be refused for now. A test of another model given it first says so, and
+  // why.
   if (!("asked_first" in changes)) {
-    made.asked_first = made.status === "ready" ? made.id : null;
+    made.asked_first =
+      made.status === "ready" && made.retry_after === null ? made.id : null;
+  }
+  if (!("passed_over" in changes) && made.status !== "ready") {
+    made.passed_over = made.status;
+  }
+  // And a model that can answer, whose question would be refused for now, is at its
+  // provider's limit itself, for as long as the refusal, unless the test says for longer:
+  // the API says no such wait of a model without saying why it isn't asked.
+  if (
+    !("passed_over" in changes) &&
+    made.status === "ready" &&
+    made.retry_after !== null
+  ) {
+    made.passed_over = "limit";
+    made.passed_over_for = changes.passed_over_for ?? made.retry_after;
   }
   return made;
 }

@@ -7,6 +7,7 @@ import { CheckIcon, ChevronUpIcon } from "@/components/icons";
 import type { Model } from "@/lib/api/client";
 import { meetsInShort } from "@/lib/chat/outcomes";
 import { pricesSaid } from "@/lib/chat/prices";
+import { whereInShort } from "@/lib/chat/where";
 import { isInputMethods } from "@/lib/keyboard";
 
 /** The room kept between the menu and the button under it, and between the menu and
@@ -320,6 +321,7 @@ export function ModelPicker({
             key={model.id}
             model={model}
             why={meetsInShort(model, models)}
+            where={whereInShort(model, models)}
             price={prices.get(model.id) ?? null}
             checked={model.id === answering.id}
             onChoose={() => {
@@ -335,12 +337,14 @@ export function ModelPicker({
 
 /** One model of the menu: its title, and under it what a question to it would meet
  * right now, when anything is in its way, in a few words (`meetsInShort`): why it can't
- * answer, that it is at its provider's limit, that it keeps failing, or which model
- * answers for now; then what it costs, when the menu says that (`pricesSaid`), each a
- * line of its own. The title alone names the row; the other two, in that order, are its
- * description, the first ended by a full stop that only a screen reader is given: "Can't
- * be reached. 1 credit a token". It can be chosen all the same: chosen, a model that
- * can't answer has the page say what to do about it. The one that answers has a tick,
+ * answer, that it is at its provider's limit, or that it keeps failing, and which model
+ * answers for now; then that questions to it leave the installation, where they do
+ * (`whereInShort`); then what it costs, when the menu says that (`pricesSaid`), each a
+ * line of its own. The title alone names the row; the other three, in that order, are its
+ * description, the first two each ended by a full stop that only a screen reader is given:
+ * "Can't be reached: Local answers for now. Runs outside this installation. 1 credit a
+ * token". It can be chosen all the same: chosen, a model that can't answer has the page
+ * say what to do about it. The one that answers has a tick,
  * in the colour of the words, which shows where a system's own few colours take the
  * place of the page's too. There the row under the pointer, and the one that a press put
  * the keyboard on, have an outline in the place of their ground, by the names of the two
@@ -348,6 +352,7 @@ export function ModelPicker({
 function Choice({
   model,
   why,
+  where,
   price,
   checked,
   onChoose,
@@ -356,6 +361,9 @@ function Choice({
   /** What a question to it would meet right now, in words, or nothing where nothing is
    * in its way. */
   why: string | null;
+  /** That questions to it leave the installation, in words, or nothing where they
+   * don't. */
+  where: string | null;
   /** What it costs, in words, or nothing where the menu says no cost. */
   price: string | null;
   checked: boolean;
@@ -364,6 +372,7 @@ function Choice({
   const id = useId();
   const described = [
     ...(why === null ? [] : [`${id}why`]),
+    ...(where === null ? [] : [`${id}where`]),
     ...(price === null ? [] : [`${id}price`]),
   ];
   return (
@@ -386,19 +395,8 @@ function Choice({
         <span id={`${id}title`} className="block">
           {model.title}
         </span>
-        {why !== null && (
-          <span id={`${id}why`} className="block text-xs text-muted-foreground">
-            {why}
-            {/* A screen reader is given the row's description as one run of words:
-                the full stop ends the first line, so that the cost after it is a
-                sentence of its own. Unseen by its opacity, in the line's own flow:
-                taken out of the flow, the element is a block to the engine's reading,
-                which puts a space before the full stop, and a full stop that stands
-                alone may be read out as a word. Not by a colour that can't be seen:
-                with forced colours, the system gives the words its own. */}
-            <span className="opacity-0">.</span>
-          </span>
-        )}
+        {why !== null && <Sentence id={`${id}why`}>{why}</Sentence>}
+        {where !== null && <Sentence id={`${id}where`}>{where}</Sentence>}
         {price !== null && (
           <span
             id={`${id}price`}
@@ -409,6 +407,22 @@ function Choice({
         )}
       </span>
     </button>
+  );
+}
+
+/** A line of a row's that another may follow, ended by a full stop that only a screen
+ * reader is given. It is given the row's description as one run of words: the full stop
+ * makes the line a sentence, and what comes after it another. Unseen by its opacity, in
+ * the line's own flow: taken out of the flow, the element is a block to the engine's
+ * reading, which puts a space before the full stop, and a full stop that stands alone may
+ * be read out as a word. Not by a colour that can't be seen: with forced colours, the
+ * system gives the words its own. */
+function Sentence({ id, children }: { id: string; children: string }) {
+  return (
+    <span id={id} className="block text-xs text-muted-foreground">
+      {children}
+      <span className="opacity-0">.</span>
+    </span>
   );
 }
 

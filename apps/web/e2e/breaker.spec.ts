@@ -150,13 +150,14 @@ test("a model whose questions keep failing is asked after the model that stands 
   }
 
   // While it is open, which is 30 seconds, and what follows takes a few: Frail's row
-  // says, before its cost, that the default model answers for now, as the list says it,
-  // read again as the menu opens. The full stop is a screen reader's alone.
+  // says, before its cost, that it keeps failing and that the default model answers for
+  // now, as the list says it, read again as the menu opens. The full stop is a screen
+  // reader's alone.
   await picker.button.click();
   const row = picker.row("Frail");
   await expect(row).toHaveAccessibleName("Frail");
   await expect(row).toHaveAccessibleDescription(
-    "Fake model answers for now. 1 credit a token",
+    "Keeps failing: Fake model answers for now. 1 credit a token",
   );
   await page.keyboard.press("Escape");
   await expect(picker.menu).toBeHidden();

@@ -79,6 +79,7 @@ import { earlierQuestion, otherAnswers, placeOf } from "@/lib/chat/sending";
 import { turnTransport } from "@/lib/chat/turns";
 import type { JoinOptions, TurnOptions } from "@/lib/chat/turns";
 import { warmUp } from "@/lib/chat/warm-up";
+import { answeredWhere } from "@/lib/chat/where";
 import type { Documents } from "@/lib/documents";
 import { newId } from "@/lib/ids";
 import { keyboardLost } from "@/lib/keyboard";
@@ -565,8 +566,9 @@ export function Chat({
   picker: ReactElement | null;
   /** The models on offer, once read: which say the title of the model that wrote an
    * answer, and of the one asked when another wrote it, and the window of one that
-   * stands in for `model`. Until they are read, a stored conversation's own read says
-   * the titles (`stored.models`), and nothing else. */
+   * stands in for `model`, and whether one of those runs outside the installation. Until
+   * they are read, a stored conversation's own read says the titles (`stored.models`),
+   * and nothing else. */
   models: readonly Model[] | null;
   /** Read the models again, at once, waiting for nothing: one function for as long as
    * whoever holds them is on the page. */
@@ -2428,7 +2430,7 @@ export function Chat({
                 </p>
                 {model !== null && (
                   <p className="mt-2 text-sm text-muted-foreground">
-                    Answered by {model.title}.
+                    {answeredWhere(model, models ?? [])}
                   </p>
                 )}
               </div>

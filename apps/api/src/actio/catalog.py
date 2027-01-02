@@ -45,6 +45,9 @@ what to call it at its provider, its limits, and the client to stream an answer 
   one that stands in for it.
 - `Catalog.embedder` turns texts into vectors, with the model the file's `[embeddings]`
   names, or is `None` when it names none (`Embedder`, ADR 0054).
+- `OfferedModel.outside` says whether a model's server is outside this installation, so
+  that a question to it leaves the installation: by the file's word for the server, or
+  else by the server's address (`outside_by_address`, ADR 0104).
 
 A server writes only so many answers at once: a local one, such as Ollama, one. Each
 provider that has such a limit gets a `Gate`, shared by every model it runs, at which
@@ -54,6 +57,7 @@ Nothing here knows about HTTP: the routes are in `actio.api.catalog`.
 """
 
 import asyncio
+import ipaddress
 import logging
 import math
 import os
@@ -190,6 +194,19 @@ BELIEVED_AT_MOST = timedelta(days=1)
 provider's longest period is a day, of requests or of tokens: a wait named longer is
 taken for a day, after which one request finds out what the provider says then."""
 
+OWN_ENDINGS = (".localhost", ".internal", ".local", ".lan", ".home.arpa")
+"""How the names end that only a network of one's own resolves, `host.docker.internal`
+among them: a server under such a name is inside the installation
+(`outside_by_address`)."""
+
+OWN_NETWORKS = tuple(
+    ipaddress.ip_network(text)
+    for text in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "fc00::/7")
+)
+"""The addresses that only a network of one's own has, beside this machine's and a
+link's own: IPv4's three private ranges, the range carriers share, which Tailscale gives
+its machines theirs from, and IPv6's unique local ones (`_own`)."""
+
 type Kind = Literal["ollama", "openai-compatible"]
 
 
@@ -237,6 +254,19 @@ class ProviderEntry(BaseModel):
     line, and a load ahead, have to come within the shorter of the two, but for the
     first line of a request that offers tools on an Ollama, which has this time alone.
     Left out: the client's own (`Timeouts.answer_s`), 300 seconds."""
+    outside: bool | None = Field(default=None, strict=True)
+    """Whether the server is outside this installation, as a cloud provider's is, so that
+    what is asked of its models leaves the installation (ADR 0104). Of either kind of
+    server, and `true` or `false` alone: a string or a number is a mistake. Left out, its
+    address says: see `is_outside`."""
+
+    def is_outside(self, ollama_url: str) -> bool:
+        """Whether the server is outside this installation: the table's own word
+        (`outside`), or else its address's (`outside_by_address`), which is its `url`, or
+        `ollama_url` for an Ollama without one."""
+        if self.outside is not None:
+            return self.outside
+        return outside_by_address(self.url or ollama_url)
 
     @property
     def timeouts(self) -> Timeouts:
@@ -456,6 +486,68 @@ class CatalogFile(BaseModel):
 
 def _said(figure: int | None) -> str:
     return "left out" if figure is None else str(figure)
+
+
+def outside_by_address(url: str) -> bool:
+    """Whether the server at `url` is outside this installation, told from the address as
+    it is written, where the models file doesn't say (ADR 0104): it is, unless only a
+    network of the installation's own reaches such an address. Nothing is asked of DNS,
+    and nothing connects.
+
+    The host is the one the models' client connects to, by that client's own reading of
+    the URL (`httpx2.URL`), never another reader's: two readers of one URL disagree about
+    some, as about a name whose dots are another script's full stops, which the client
+    takes for dots and Python's own reader for none. A URL the client can't read, or
+    whose host it can't write in ASCII, as an IPv6 address with a zone that isn't, is
+    outside: what can't be judged is said to be outside.
+
+    - An IP address is inside when it is one that only a network of one's own has
+      (`_own`), and outside otherwise: so is every address the registry sets apart without
+      its being a private one, as 6to4's, a multicast one and a reserved one.
+    - A name is inside when it ends in one of `OWN_ENDINGS`, or has no dot, as
+      `localhost` and a container's name have none, and outside otherwise. Without regard
+      to case, and a last dot is no part of it.
+    - But one without a dot that begins with a digit is outside. A resolver may read such
+      a host as a number, and that as an address, `134744072` as 8.8.8.8, which
+      `ipaddress` doesn't: what can't be judged is said to be outside, this machine as
+      `2130706433` among it.
+
+    What no address can tell, the file says (`ProviderEntry.outside`): a server of the
+    installation's own under a public name, and one in it that passes questions on to a
+    provider outside. A URL that names no host leads to no server: nothing leaves for it,
+    and it isn't outside."""
+    try:
+        # In lower case, and a name that isn't ASCII as a resolver is asked for it.
+        host = httpx2.URL(url).raw_host.decode("ascii").removesuffix(".")
+    except (httpx2.InvalidURL, UnicodeError):
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:  # a name, or a number in another spelling than an address's
+        if "." not in host:
+            return host[:1].isdigit()
+        return not host.endswith(OWN_ENDINGS)
+    return not _own(address)
+
+
+def _own(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Whether `address` is one that only a network of the installation's own has: this
+    machine's, a link's own, the one that names no machine, which a connection takes for
+    this one, or one of `OWN_NETWORKS`. An IPv6 address that holds an IPv4 address, mapped
+    (`::ffff:a.b.c.d`), is judged by that address.
+
+    Not the rule by which the chat's tools read an address (`actio.core.fetching.public`),
+    turned round: that one refuses what isn't surely public, and this one takes for the
+    installation's own only what surely is. Each is wrong on its own safe side about the
+    addresses between, which neither calls the other's."""
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        return _own(address.ipv4_mapped)
+    return (
+        address.is_loopback
+        or address.is_link_local
+        or address.is_unspecified
+        or any(address in network for network in OWN_NETWORKS)
+    )
 
 
 def read_file(path: Path) -> CatalogFile:
@@ -877,6 +969,11 @@ class OfferedModel:
     """Whether it is sent back the thought's signature each earlier call of a tool came
     with, as the models file says and its own client was told (ADR 0038): then a request
     to it is larger, by Actio's guess, by those signatures (`reads`)."""
+    outside: bool = False
+    """Whether its server is outside this installation, so that what is asked of it leaves
+    the installation: by its provider's table, or else by the server's address
+    (`ProviderEntry.is_outside`, ADR 0104). Of the model itself, and never of one asked in
+    its place."""
     breaker: Breaker = field(default_factory=Breaker, compare=False, repr=False)
     """Whether it keeps failing, from each try of it that ended (ADR 0031): a ready model
     whose breaker says so is asked after the models of its chain that aren't failing,
@@ -2082,6 +2179,7 @@ async def build(
                 tokens_a_minute=entry.tokens_a_minute,
                 budget=budget_of(entry.provider, entry.model, entry.stated),
                 thought_signatures=entry.thought_signatures,
+                outside=file.providers[entry.provider].is_outside(ollama_url),
                 breaker=breakers[entry.provider, entry.model],
                 own_wait=own_waits[entry.provider, entry.model],
             )

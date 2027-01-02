@@ -2,13 +2,14 @@
 
 `GET /api/models` says what can be chosen, which one is the default, whether each is
 ready to answer right now, by itself or through a model that stands in for it (ADR
-0028), whether a question to each can ask for the chat's tools (ADR 0072), what the
-shortest question to each would meet right now (ADR 0032), and what each costs. Which
-models there are comes from the models file (`actio.catalog`); whether one is ready,
-and can call tools, is asked from its provider, and whether there are tools to offer is
-the app's toolbox's to say; what a question would meet is the rule a turn is decided
-by, with the reads a turn makes; what it costs is the plans file's (`actio.usage`, ADR
-0020), joined to it here.
+0028), whether its server is outside this installation (ADR 0104), whether a question to
+each can ask for the chat's tools (ADR 0072), what the shortest question to each would
+meet right now, and why it wouldn't be given to the model itself first (ADR 0032), and
+what each costs. Which models there are, and whether one runs outside, comes from the
+models file (`actio.catalog`); whether one is ready, and can call tools, is asked from
+its provider, and whether there are tools to offer is the app's toolbox's to say; what a
+question would meet is the rule a turn is decided by, with the reads a turn makes; what
+it costs is the plans file's (`actio.usage`, ADR 0020), joined to it here.
 
 `POST /api/models/{model_id}/warm-up` has a model's server load it into memory before
 the first question to it, so that the question doesn't wait for the load (ADR 0026).
@@ -34,7 +35,7 @@ from actio.api.dependencies import (
 from actio.api.described import Described
 from actio.api.problems import Problem
 from actio.api.rate_limits import Limits
-from actio.catalog import Spent, UnknownModelError, look_at_chains
+from actio.catalog import Asked, Chain, Spent, UnknownModelError, look_at_chains
 from actio.chat.starting import NOT_READY
 from actio.core.budget import BudgetsUnavailableError
 
@@ -48,6 +49,10 @@ wait longer, be given to another model, or be refused where this one isn't; and 
 longer than every model's room is asked all the same, where this one may be refused,
 since a guess at a request's size never refuses it (ADR 0029), unless every ready
 model's provider said to wait (ADR 0030, revision of 2026-12-07)."""
+
+PassedOver = Literal["unreachable", "missing", "limit", "failing"]
+"""Why the shortest question to a model wouldn't be given to the model itself first. No
+`type` statement: the API's description would have a schema of this name for it."""
 
 
 def not_ready(model: str, state: str) -> Problem:
@@ -79,6 +84,11 @@ class ModelOut(Described):
     """What kind of server runs it."""
     model: str
     """Its name on that server: for Ollama, what `ollama pull` takes."""
+    outside: bool
+    """Whether its server is outside this installation, as a cloud provider's is, so that
+    what is asked of it is sent there: by what the models file says of the server, or
+    else by the server's address. Of the model itself: a model asked in its place has its
+    own."""
     context_window: int
     """How many tokens of a conversation the model takes here: its context window, which
     holds the conversation and its answer, or what its server takes from this
@@ -127,6 +137,19 @@ class ModelOut(Described):
     take it has reached what its provider lets this installation send it. `null` when
     the question would be asked, and when none of them can answer. A longer question
     may be refused for longer, or where this one isn't."""
+    passed_over: PassedOver | None
+    """Why the shortest question to it wouldn't be given to the model itself first, right
+    now, also when nobody would be asked. `unreachable`: its own server doesn't answer.
+    `missing`: its own server answers, but hasn't got it. Either is said also while
+    `status` is `ready`, through a model asked in its place. `limit`: it has nothing left
+    of what its provider lets this installation send it. `failing`: it keeps failing, and
+    a model asked in its place doesn't. `null` exactly when `asked_first` is its own `id`.
+    A longer question may be passed over for its size too (`context_window`)."""
+    passed_over_for: int | None
+    """With `limit`, for how long, in whole seconds: until the model itself has something
+    left for the shortest question. It may be longer than `retry_after`, the shortest such
+    wait of it and the models asked in its place. `null` with every other value of
+    `passed_over`."""
     price: PriceOut
     """What a question to it is counted at: its own price, also when a model asked in
     its place answers. All three are 0 for a model that costs nothing."""
@@ -136,6 +159,24 @@ class ModelList(Described):
     default: str
     """The `id` of the model that is used when a request names none."""
     models: list[ModelOut]
+
+
+def passed_over(chain: Chain, asked: Asked) -> tuple[PassedOver | None, int | None]:
+    """Why the shortest question to the chain's model isn't given to the model itself
+    first, and with `limit` for how many whole seconds: both read off what its server
+    said and what the rule answered for that question (`Chain.asked_with`), and never
+    worked out beside the rule. Nothing exactly when the model is asked first."""
+    offered, status = chain.models[0]
+    if asked.models and asked.models[0][0].name == offered.name:
+        return None, None
+    if status.state != "ready":
+        return status.state, None
+    for model, short in asked.spent:
+        if model.name == offered.name:
+            return "limit", short.seconds
+    # Every model has room for the shortest question, so there is one reason left: its
+    # breaker moved it after a model that isn't failing (`Asked.failing` names it).
+    return "failing", None
 
 
 @router.get("/api/models")
@@ -175,6 +216,7 @@ async def list_models(
         failing = chain.failing(now)
         asked = chain.asked_with(SHORTEST_QUESTION, spent, failing)
         asked_first = asked.models[0][0].name if asked.models else None
+        why, for_s = passed_over(chain, asked)
         # By its own name: a question to it costs this, whichever of its chain answers.
         # Every model on offer has a price, which the app checked when it started.
         price = usage.plans.price_of(offered.name)
@@ -184,6 +226,7 @@ async def list_models(
                 title=offered.title,
                 provider=offered.kind,
                 model=offered.model,
+                outside=offered.outside,
                 # Its room: what the page divides a conversation's tokens by.
                 context_window=offered.room,
                 max_output_tokens=offered.max_output_tokens,
@@ -197,6 +240,8 @@ async def list_models(
                 asked_first=asked_first,
                 failing=asked_first in failing,
                 retry_after=None if asked.refused is None else asked.refused.seconds,
+                passed_over=why,
+                passed_over_for=for_s,
                 price=PriceOut(
                     input=price.input,
                     output=price.output,
