@@ -116,6 +116,17 @@ describe("what an answer took", () => {
     expect(shown.textContent).toBe(WORDS);
     // Only the figures: what stands between them says nothing to anyone.
     expect(said(took)).toEqual(TOOK);
+    // A dot before each of them, the first too: whichever item begins a row in a narrow
+    // window has one that the list cuts off (ADR 0032, revision "an answer's line has no
+    // dot where a row begins"), which a real browser shows (e2e/figures.spec.ts). Each is
+    // drawn, and hidden from a screen reader.
+    for (const item of within(took).getAllByRole("listitem")) {
+      expect(item.children).toHaveLength(1);
+      const [dot] = item.children;
+      expect(item.firstChild).toBe(dot);
+      expect(dot).toHaveAttribute("aria-hidden", "true");
+      expect(dot).toBeEmptyDOMElement();
+    }
     // The log says what is added to it, and this is no news: a screen reader finds it
     // after the answer, and isn't told of it when it appears.
     expect(took).toHaveAttribute("aria-live", "off");

@@ -950,7 +950,17 @@ function namedBy(article: Element | null): number[] {
  * wider than the whole row, as a model's long title can make it, shrinks to the row,
  * and its words fold there, inside a word when one word alone is wider than the row:
  * never wider than the conversation, which would scroll sideways. `wrap-anywhere`,
- * unlike `wrap-break-word`, lets the item's smallest width shrink with it. */
+ * unlike `wrap-break-word`, lets the item's smallest width shrink with it.
+ *
+ * A dot is between two items of one row, and none is seen where a row begins, the first
+ * or a later one. Which item begins a row is the browser's to say, and no style can ask:
+ * so every item begins with a dot, and the list begins a dot and its gap, 11 px, left of
+ * the conversation's column and cuts off what it shows there. What begins a row begins
+ * with its words, at the column's edge. An item that folds is wider than a row, so it
+ * begins one: its dot is among those cut off, and a dot that is seen stands beside an
+ * item of one row. The cut is at the list's left edge alone: at its three other edges it
+ * lies a line's height outside the list, so that a letter's tail under the last row is
+ * drawn whole (ADR 0032, revision "an answer's line has no dot where a row begins"). */
 function Figures({ figures }: { figures: string[] }) {
   return (
     <ul
@@ -960,19 +970,20 @@ function Figures({ figures }: { figures: string[] }) {
       // The log is a live region, which says what is added to it. This is no news:
       // it is there for whoever looks for it, and isn't read out after every answer.
       aria-live="off"
-      className="-mt-4 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground"
+      // The margin at its left and what it cuts off there are one length, a dot and the
+      // gap after it, as both are written below. The cut's other three sides are a line's
+      // height outside the list.
+      className="-mt-4 -ml-2.75 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground [clip-path:inset(-1rem_-1rem_-1rem_--spacing(2.75))]"
     >
-      {figures.map((figure, index) => (
+      {figures.map((figure) => (
         <li key={figure} className="flex items-center gap-2 wrap-anywhere">
-          {index > 0 && (
-            <span
-              aria-hidden="true"
-              // A dot is a ground and nothing else: where a system's colours take the
-              // place of the page's, it has the colour of the words by its role
-              // (app/globals.css).
-              className="size-0.75 shrink-0 rounded-full bg-current forced-colors:bg-foreground"
-            />
-          )}
+          <span
+            aria-hidden="true"
+            // A dot is a ground and nothing else: where a system's colours take the
+            // place of the page's, it has the colour of the words by its role
+            // (app/globals.css).
+            className="size-0.75 shrink-0 rounded-full bg-current forced-colors:bg-foreground"
+          />
           {figure}
         </li>
       ))}

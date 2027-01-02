@@ -149,10 +149,11 @@ test("what stood apart by its ground has a line around it, and a meter's bar the
   // What is a ground and nothing else, a bar's filling and the dot between an
   // answer's figures, is in the colour of the words, on the ground of the page: with
   // a colour of the page's own, the system gives it that ground, and it isn't seen.
+  // The second item's dot: the first one's is cut off, as of any item that begins a row.
   const dot = page
     .getByRole("list", { name: "What this answer took" })
     .locator("span[aria-hidden]")
-    .first();
+    .nth(1);
   const inWords = await words(chat);
   for (const { bar, filled } of [usage, context]) {
     expect(await ground(filled)).toBe(inWords);

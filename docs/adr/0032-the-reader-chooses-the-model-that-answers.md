@@ -822,3 +822,56 @@ What no longer holds, in the revision "the list says what a question to a model 
 - **a row with a reason is longer,** and folds where the menu is narrow.
 
 **How to reverse it:** `passed_over` and `passed_over_for` in `ModelOut`, with the function that reads them (`actio.api.catalog`), then `make openapi`; `passedOver` in `lib/chat/outcomes.ts` and the lines of `meetsInShort` that use it; their tests, and the sentences in `conventions/api/models.md` and `conventions/web/picker.md`.
+
+### 2027-01-02: an answer's line has no dot where a row begins
+
+The revision "an answer says which model wrote it, where there is a choice" left under "Known, and left" that "the dot before an item that folded over several rows stands at the middle of the item's height". With a model's name in it, or two, the line takes two rows or three in a window 320 px wide, as that revision measured, and two things of its dots were seen there:
+
+- **a row began with a dot:** the item that goes to the next row took the dot before it along, so that the row began with a dot and its words 11 px in, where the first row begins with words;
+- **the dot stood beside the wrong row:** at the middle of its item's whole height, which for an item of two rows or more isn't that of its first one.
+
+**The rule:**
+
+- **an item that begins a row begins with its words,** at the left edge of the conversation's column, as the first item does, and no dot is seen before it;
+- **between two items of one row there is a dot,** with 8 px on each side, as before.
+
+**How** (`Figures` in `components/chat/message.tsx`): which item begins a row is the browser's to say as it lays the line out, and no style can ask it. So every item has its dot, the first too; the list begins 11 px left of the column, a dot of 3 px and its gap of 8, and cuts off that much at its left edge (`clip-path`), where the dot of whichever item begins a row stands. The margin and the cut go by the letters' size, so that larger letters change nothing of it.
+
+- **The second thing seen goes with the first.** A row breaks before an item that doesn't fit whole beside the one before it, so an item that folds, which is wider than a row, begins one: its dot is among those cut off, and a dot that is seen stands beside an item of one row, at the middle of it, as before. The first build of this also placed each dot at its item's first row, by a margin of half of what a line's height has over the dot's: that decided where a dot stands that nobody can see, and came out again.
+- **The cut is at the list's left edge alone.** Its three other sides lie a line's height, 1 rem, outside the list. As first built they lay at the list's own edges, and there the cut took the tail of a letter under the last row, in two engines of three (below).
+- **Another way to cut was tried by hand:** no margin on the list, each item a dot and its gap left of its place, a gap of 19 px between two items, and the list's `overflow-x: clip`. It drew the same line, took nothing over or under the list, and cost the same frames (below). Not taken: the way above was built and reviewed, and needed one value changed.
+- **Unchanged:** an item that doesn't fit beside the one before it goes to the next row whole, and one wider than a row shrinks to it and folds there; the items stand at the middle of their rows; the list's role, its name and `aria-live`; the dots are drawn, hidden from a screen reader, and in the colour of the words where colours are forced; the list is 8 px under what is before it.
+
+**What it costs:** an element more in every answer's line, the first item's dot, and a cut on every such line, neither of which cost a frame that the measure below could tell; and a browser that is asked how much of the line is in view never says all of it, since what is cut off counts as out of sight, so that a test asks it of an item. An item that begins a later row has 11 px more for its words than it had.
+
+**Tests:** end to end, in `e2e/figures.spec.ts`, in a window 320 px wide, under an answer that another model wrote in the place of the one asked, with the stack's titles and with two of 80 letters, each one word: each row begins with words, at the column's edge, and the browser, asked what is where its item's dot stands, finds no dot; one between two items of one row, 8 px from each and at the middle of the row, both items of one row; the cut, by the styles as the browser computed them, at the column's edge on the left and a line's height or more outside the list on its three other sides; the list never left of the window, and neither the page nor the conversation scrolling sideways. The long titles hold the fold too, which no test did. And of the components (`components/chat/figures.test.tsx`): each item has its one dot, hidden from a screen reader, and says what it said. But for one: no test shows a letter's tail drawn whole, since Chromium, which the tests run in, drew it whole either way.
+
+**How to reverse it:** `Figures` with a dot before every item but the first, and no margin or cut at the list's left; the tests above, and the sentences in `conventions/web/answers.md`.
+
+#### Measured
+
+On 2027-01-02, on the end-to-end stack built from `191e0a7`, the page before the change, in Chromium 158, Firefox 159 and WebKit 27.2, which agreed, under an answer with "first word after 20 ms", "65 credits" and "answered by Fake model in place of Away, at the asked model's price":
+
+- **at 320 and at 390 px** the third item began the second row, its dot at the row's left edge and its words 11 px in;
+- **that dot stood 8 px under the middle of its item's first row** where the item had two rows, and with titles of 80 characters 24 px under it at four rows, and 32 at five;
+- **the rule's styles put on by hand,** at both widths, with short and with long titles: the third item's words at the column's edge and nothing seen of its dot, the second item's dot with 8 px on each side as before, the list's left edge at 5 px in a window 320 px wide, and the page scrolling sideways by nothing.
+
+After the change, on the stack built from the tree of this revision, in the same three engines, which agreed:
+
+- **at 320 and at 390 px,** with the stack's titles and with titles of 80 characters, each row began with words at the column's edge, nothing was seen of the dot of an item that began a row, and the dot between the first two items stood 8 px from each; the last item had two rows with the stack's titles, and five and four with the long ones;
+- **at 1,280 px** the three items stood in one row with the stack's titles, two dots seen, and with the long ones the last item began a second row;
+- **the list's left edge** was at 5 px in a window 320 px wide, the list 8 px under what is before it, and nothing scrolled sideways;
+- **under titles with Thai letters that have marks over and under them,** each engine's picture of the line right of the column's edge was the one it drew with the cut taken off by hand.
+
+And on the page as first built, with what was tried put on by hand:
+
+- **the cut at the list's own edges,** under titles with Thai letters that have marks over and under them, each engine's picture right of the column's edge held against its picture with no cut. Chromium's was the same. Firefox's differed in 3 pixels at 320 px and in 11 at 1,280, all in the first row of pixels under the list; WebKit's in 13 and in 32, in the three rows of pixels under it. With the cut's three other sides 1 rem outside the list, each engine's picture was the one with no cut;
+- **frames under 100 answers** of one conversation, in a window 1,280 by 800, with the cut as built, with none, and with the other way to cut, in turns, five rounds each engine. A scroll by the wheel through the conversation and back: no frame over 21 ms, but one of 33 ms, once, in Chromium with the cut. A change to dark and back, three times over:
+
+    | Engine | With the cut | With none | The other way |
+    |---|---|---|---|
+    | Chromium, rounds with a frame over 45 ms, and the longest | 3 of 5, 50 ms | 3 of 5, 50 ms | 2 of 5, 50 ms |
+    | Firefox | none, 42 ms | none, 42 ms | none, 43 ms |
+    | WebKit | 5 of 5, 56 ms | 4 of 5, 60 ms | 5 of 5, 59 ms |
+
+    A first run of three rounds had 50 ms with the cut and 33 without in Chromium, each time: the five rounds show that for chance.
