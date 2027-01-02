@@ -31,8 +31,9 @@ function inTheTab(): unknown {
 const ADA = "ada/0";
 const BEN = "ben/0";
 
-const SPOT = { message: "m1", path: [0, 2], offset: 30 };
-const ANOTHER = { message: "m2", path: [], offset: 12 };
+const SPOT = { message: "m1", path: [0, 2], offset: 30, wide: 768, high: 91.5 };
+// Read from no block, as the place of a message that was found.
+const ANOTHER = { message: "m2", path: [], offset: -16, wide: 0, high: 0 };
 
 let places: typeof Places;
 
@@ -107,8 +108,8 @@ it("writes the places for the tab when the page is left, and not before", () => 
 
   leaveThePage();
 
-  // Whose they are, and the places, the one left longest ago first: ids, paths and
-  // offsets alone.
+  // Whose they are, and the places, the one left longest ago first: ids, paths, offsets
+  // and sizes alone.
   expect(inTheTab()).toEqual({
     account: "ada",
     places: [
@@ -128,12 +129,15 @@ it.each([
     places.keepPlace(before, "c1", SPOT);
     places.keepPlace(before, "c2", ANOTHER);
     places.keepPlace(before, "c2", null); // left at its end
+    places.keepPlace(before, "c3", ANOTHER);
     leaveThePage();
 
     const again = await aPage();
 
+    // Each whole, with its two sizes.
     expect(again.placeLeft(ADA, "c1")).toEqual(SPOT);
     expect(again.placeLeft(ADA, "c2")).toBeNull();
+    expect(again.placeLeft(ADA, "c3")).toEqual(ANOTHER);
   },
 );
 
@@ -310,6 +314,38 @@ it.each<{ what: string; stored: string }>([
       places: [["c1", SPOT]],
     }).replace('"offset":30', '"offset":1e999'),
   },
+  {
+    // As a page from before the sizes were kept wrote it: the tab's conversations open at
+    // their ends once.
+    what: "has a place without its sizes",
+    stored: JSON.stringify({
+      account: "ada",
+      places: [["c1", { message: "m1", path: [0, 2], offset: 30 }]],
+    }),
+  },
+  ...(["wide", "high"] as const).flatMap((size) => [
+    {
+      what: `has a size, "${size}", that isn't a number`,
+      stored: JSON.stringify({
+        account: "ada",
+        places: [["c1", { ...SPOT, [size]: "91.5" }]],
+      }),
+    },
+    {
+      what: `has a size, "${size}", below nought`,
+      stored: JSON.stringify({
+        account: "ada",
+        places: [["c1", { ...SPOT, [size]: -1 }]],
+      }),
+    },
+    {
+      what: `has a size, "${size}", too large to be a number`,
+      stored: JSON.stringify({
+        account: "ada",
+        places: [["c1", SPOT]],
+      }).replace(`"${size}":${String(SPOT[size])}`, `"${size}":1e999`),
+    },
+  ]),
   {
     what: "holds more places than are kept",
     stored: JSON.stringify({

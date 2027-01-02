@@ -55,6 +55,89 @@ test("an answer in markdown is formatted: headings, formulas, a table, coloured 
   await expect(chat.questions.getByRole("heading")).toHaveCount(0);
 });
 
+/** What is seen of a formula, without the MathML beside it, which a screen reader is told. */
+const DRAWN_FORMULA = ".katex-html";
+
+/** In the page, for what is seen of a formula: how far its box's bottom edge is below the
+ * lowest ink of its letters, in pixels, and less than nothing where a letter reaches out of
+ * it. By the ink, since the box around a letter goes as far down as any letter of its font:
+ * the pen of a canvas says where a text's begins and ends. */
+async function belowItsLetters(formula: Element): Promise<number> {
+  await document.fonts.ready;
+  const pen = document.createElement("canvas").getContext("2d");
+  if (pen === null) {
+    throw new Error("This browser has no pen to measure letters with.");
+  }
+  const lowest = [...formula.querySelectorAll("*")].flatMap((element) => {
+    const text = element.firstChild;
+    if (!(text instanceof Text) || text.data.trim() === "") {
+      return [];
+    }
+    pen.font = getComputedStyle(element).font;
+    const { fontBoundingBoxAscent, actualBoundingBoxDescent } = pen.measureText(
+      text.data,
+    );
+    const letters = document.createRange();
+    letters.selectNode(text);
+    const { top } = letters.getBoundingClientRect();
+    return [top + fontBoundingBoxAscent + actualBoundingBoxDescent];
+  });
+  return formula.getBoundingClientRect().bottom - Math.max(...lowest);
+}
+
+test("a formula in a link's words has a line under all of it, as the words have, and makes its paragraph no higher", async ({
+  chat,
+}) => {
+  await chat.open();
+  await chat.ask(
+    [
+      "this:",
+      "",
+      "Linked: [the law $E = mc^2$](https://velora.example/law) and [$\\dfrac{a}{b}$](https://velora.example/part).",
+      "",
+      "Linked: the law $E = mc^2$ and $\\dfrac{a}{b}$.",
+    ].join("\n"),
+  );
+  await chat.answered();
+  // The same words twice, the second time with no link.
+  const linked = chat.answers.locator("p", { hasText: "Linked:" }).first();
+  const plain = chat.answers.locator("p", { hasText: "Linked:" }).last();
+  /** The line under each formula, and whether it is in the colour of the words around it. */
+  const under = (paragraph: Locator) =>
+    paragraph.locator(DRAWN_FORMULA).evaluateAll((formulas) =>
+      formulas.map((formula) => {
+        const { borderBottomWidth, borderBottomStyle, borderBottomColor } =
+          getComputedStyle(formula);
+        const around = formula.closest("button, p") ?? formula;
+        return {
+          line: `${borderBottomWidth} ${borderBottomStyle}`,
+          inItsWordsColour:
+            borderBottomColor === getComputedStyle(around).color,
+        };
+      }),
+    );
+  const height = (paragraph: Locator) =>
+    paragraph.evaluate((element) => element.getBoundingClientRect().height);
+  await expect(linked.getByRole("button").first()).toHaveCSS(
+    "text-decoration-line",
+    "underline",
+  );
+
+  const seen = { line: "1px solid", inItsWordsColour: true };
+  expect(await under(linked)).toEqual([seen, seen]);
+  expect((await under(plain)).map(({ line }) => line)).toEqual([
+    expect.stringMatching(/^0px /),
+    expect.stringMatching(/^0px /),
+  ]);
+  // Under the fraction's lower letter, and not across it.
+  expect(
+    await linked.locator(DRAWN_FORMULA).last().evaluate(belowItsLetters),
+  ).toBeGreaterThanOrEqual(0);
+  expect(Math.abs((await height(linked)) - (await height(plain)))).toBeLessThan(
+    0.1,
+  );
+});
+
 test("an answer can't fetch, run a script or cover the page, and a link asks first", async ({
   chat,
   page,

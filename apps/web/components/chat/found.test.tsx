@@ -822,7 +822,7 @@ describe("the reader's place in the conversation", () => {
     leaveThePage();
 
     expect(placesInTheTab()).toEqual([
-      [BIKES, { message: "a5", path: [], offset: -16 }],
+      [BIKES, { message: "a5", path: [], offset: -16, wide: 0, high: 0 }],
     ]);
 
     cleanup();

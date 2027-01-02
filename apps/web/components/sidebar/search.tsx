@@ -223,15 +223,12 @@ export function Found({
               />
             ))}
           </ul>
-          {/* There with the rows, and out of sight while there are no older ones: the
-              rows never start or stop being last in what scrolls (ADR 0015, revision
-              "nothing is added after an element that holds much"). Held too while the rows
-              are the search's before, whose older ones nobody asks for any more. */}
+          {/* There with the rows, in sight or not. Held too while the rows are the search's
+              before, whose older ones nobody asks for any more. */}
           <OlderOnes
             ref={older}
             rows={rows}
             more={found.more}
-            stays
             reading={search.readingMore}
             held={busy}
             onShow={search.showMore}

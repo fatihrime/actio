@@ -1,19 +1,19 @@
 // Where the reader left each conversation, so that it opens there again.
 //
-// A place is a message, the block of it at the top of the reader's window, and how far
-// below that block's top the window began: not how far down the conversation the
-// reader was, which a window of another width, or messages that came meanwhile, would
-// change. It is kept for one session (`Session.holder`): a new one finds none of the
-// last one's. A reader who left a conversation at its end has no place there, and it
-// opens at its end.
+// A place is a message, the block of it at the top of the reader's window, how far below
+// that block's top the window began, how high the block was, and how wide the room for the
+// conversation: not how far down the conversation the reader was, which a window of another
+// width, or messages that came meanwhile, would change. It is kept for one session
+// (`Session.holder`): a new one finds none of the last one's. A reader who left a
+// conversation at its end has no place there, and it opens at its end.
 //
 // The places are kept in the page's memory, which is the truth while the page lives,
 // and for the tab, in its `sessionStorage`, written when the page is left (`pagehide`),
 // not at every scroll, and read once, and again when the page comes back from the
 // browser's back/forward cache: so a conversation opens at its place after the page
 // is loaded again, in the same tab, for the same account. Another tab has its own.
-// What is stored is ids, paths and offsets, nothing a message says, and nothing of it
-// is believed without looking: what isn't as this module writes it is as if there
+// What is stored is ids, paths, offsets and sizes, nothing a message says, and nothing of
+// it is believed without looking: what isn't as this module writes it is as if there
 // were none, and so is storage the browser refuses.
 import { accountOf } from "@/lib/session";
 
@@ -42,6 +42,17 @@ export interface Spot {
   /** How far the top edge of the element that scrolls was below that block's top
    * edge, in pixels: less than nothing where it was above it, between two messages. */
   offset: number;
+  /** How wide the column of the conversation was then, in pixels: the element that grows,
+   * which holds the messages. Not that block's own width, which may go by what the block
+   * holds, nor that of the element that scrolls, which is wider with the list of
+   * conversations put away while the column is as wide as before. In a column of another
+   * width the same words stand in a block of another height, where `offset` pixels lead to
+   * another line, and the same share of the block to about the same one (`offsetIn` in
+   * components/chat/follow.ts). */
+  wide: number;
+  /** How high that block was then, in pixels. Both are 0 for a place that was read from no
+   * block, as that of a message that was found. */
+  high: number;
 }
 
 /** How many conversations' places are kept at the most: those most recently left. */
@@ -213,7 +224,13 @@ function fromTab(): { account: string; places: [string, Spot][] } | null {
     }
     stored.push([
       conversation,
-      { message: spot.message, path: [...spot.path], offset: spot.offset },
+      {
+        message: spot.message,
+        path: [...spot.path],
+        offset: spot.offset,
+        wide: spot.wide,
+        high: spot.high,
+      },
     ]);
   }
   return { account: value.account, places: stored };
@@ -223,8 +240,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** Whether `value` is a place: a message's id, a short list of whole numbers, and an
- * offset that is a number. */
+/** Whether `value` is a place: a message's id, a short list of whole numbers, an offset
+ * that is a number, and two sizes. A copy that a page from before the sizes were kept wrote
+ * has none, and is none. */
 function isSpot(value: unknown): value is Spot {
   return (
     isRecord(value) &&
@@ -235,6 +253,13 @@ function isSpot(value: unknown): value is Spot {
       (step) => typeof step === "number" && Number.isInteger(step) && step >= 0,
     ) &&
     typeof value.offset === "number" &&
-    Number.isFinite(value.offset)
+    Number.isFinite(value.offset) &&
+    isSize(value.wide) &&
+    isSize(value.high)
   );
+}
+
+/** Whether `value` is how wide or how high something is. */
+function isSize(value: unknown): boolean {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
 }

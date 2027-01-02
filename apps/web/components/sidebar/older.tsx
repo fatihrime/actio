@@ -4,10 +4,8 @@ import type { RefObject } from "react";
 interface Props {
   /** The rows over the button, which the older ones join. */
   rows: RefObject<HTMLUListElement | null>;
-  /** Whether there are older ones to read. */
+  /** Whether there are older ones to read: the button is out of sight while there are none. */
   more: boolean;
-  /** Whether the button stays on the page while there are none, out of sight. */
-  stays?: boolean;
   /** Whether older ones are being read. */
   reading: boolean;
   /** Whether a press asks nothing for another reason. */
@@ -18,10 +16,14 @@ interface Props {
 /** The button that reads older conversations, under the list's rows and under those a
  * search found.
  *
+ * While there are no older ones it is `hidden`, and never taken off the page: the rows
+ * before it hold much, and would start or stop being the last thing in what scrolls (ADR
+ * 0015, revision "nothing is added after an element that holds much").
+ *
  * While older ones are read a press asks nothing, and the button says so and is not turned
- * off, which would take the keyboard off it. It goes with the last page, and then the
- * keyboard, if it was on it, goes on the first of the rows that page brought, or on the
- * last row where it brought none, as where they were deleted meanwhile.
+ * off, which would take the keyboard off it. It goes out of sight with the last page, and
+ * then the keyboard, if it was on it, goes on the first of the rows that page brought, or
+ * on the last row where it brought none, as where they were deleted meanwhile.
  *
  * Whether the keyboard is on it is asked right before the page changes. After that it is
  * too late: Chromium has the keyboard on nothing at once, and Firefox and WebKit tell
@@ -55,10 +57,7 @@ export class OlderOnes extends Component<Props> {
   }
 
   override render() {
-    const { more, stays = false, reading, held = false, onShow } = this.props;
-    if (!more && !stays) {
-      return null;
-    }
+    const { more, reading, held = false, onShow } = this.props;
     const waits = reading || held;
     return (
       <button

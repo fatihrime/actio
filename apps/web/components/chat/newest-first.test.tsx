@@ -860,6 +860,10 @@ function layOut({ room: first = ROOM }: { room?: number } = {}): {
     Element.prototype,
     "clientHeight",
   );
+  const clientWidth = Object.getOwnPropertyDescriptor(
+    Element.prototype,
+    "clientWidth",
+  );
   const offsetTop = Object.getOwnPropertyDescriptor(
     HTMLElement.prototype,
     "offsetTop",
@@ -893,6 +897,14 @@ function layOut({ room: first = ROOM }: { room?: number } = {}): {
       return isScroller(this)
         ? room
         : (clientHeight?.get?.call(this) as number);
+    },
+  );
+  vi.spyOn(Element.prototype, "clientWidth", "get").mockImplementation(
+    function (this: Element) {
+      // The column, the log inside what scrolls, which a place's width is read from.
+      return this.getAttribute("role") === "log"
+        ? 800
+        : (clientWidth?.get?.call(this) as number);
     },
   );
   vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(
@@ -2345,7 +2357,13 @@ describe("a long stored conversation its reader left away from its end", () => {
       // Noted since: the reader's place, when they leave, and nothing before.
       await leave(user);
       expect(kept).toEqual([
-        { message: PLACE.message, path: [], offset: PLACE.offset },
+        {
+          message: PLACE.message,
+          path: [],
+          offset: PLACE.offset,
+          wide: 800,
+          high: TALL,
+        },
       ]);
     },
   );

@@ -24,38 +24,62 @@ const ROOM = 500;
  * they are drawn in, in pixels. */
 const TALL = 100;
 
+/** How wide everything in the conversation is, where a test doesn't say, in pixels. */
+const WIDE = 800;
+
 type Follow = ReturnType<typeof useFollow>;
 
 /** What the page hands the hook. */
 type Given = Parameters<typeof useFollow>[0];
 
+/** Room in a block that no element in it takes, `high` pixels of it: `words` of the block's
+ * own, or nothing, as between two blocks. */
+interface Room {
+  words: string;
+  high: number;
+}
+
 /** A block a message is drawn in: how tall it is, in pixels, and 0 for one that isn't
- * drawn, such as what a folded thought holds; or the blocks inside it, one under
- * another. */
-type Block = number | Block[];
+ * drawn, such as what a folded thought holds; or what is inside it, one under another,
+ * blocks and the room around them. */
+type Block = number | (Block | Room)[];
 
 /** A message on the page: its id, and the blocks it is drawn in, one under another
  * inside one element, as markdown is, which stands `INSET` pixels inside the message's
  * own top and bottom. Its id alone for a message `TALL` pixels high, with nothing
  * inside. */
-type Shown = string | { id: string; blocks: Block[] };
+type Shown = string | { id: string; blocks: (Block | Room)[] };
 
 /** How far inside a message drawn in blocks the element that holds them stands, above
  * and below, in pixels: so the two can be told apart. */
 const INSET = 10;
 
-/** How tall `block` is. */
-function heightOf(block: Block): number {
-  return typeof block === "number"
-    ? block
-    : block.reduce<number>((sum, inside) => sum + heightOf(inside), 0);
+/** The place `offset` pixels into `message`, `TALL` pixels high with nothing inside. */
+function into(message: string, offset: number): Spot {
+  return { message, path: [], offset, wide: WIDE, high: TALL };
 }
 
-/** `blocks` as elements: a paragraph for each height, an element for each group. */
-function Blocks({ blocks }: { blocks: Block[] }) {
+function isRoom(block: Block | Room): block is Room {
+  return typeof block === "object" && "words" in block;
+}
+
+/** How tall `block` is. */
+function heightOf(block: Block | Room): number {
+  return typeof block === "number"
+    ? block
+    : isRoom(block)
+      ? block.high
+      : block.reduce<number>((sum, inside) => sum + heightOf(inside), 0);
+}
+
+/** `blocks` as elements: a paragraph for each height, an element for each group, and a
+ * text alone for the words of the block around them. */
+function Blocks({ blocks }: { blocks: (Block | Room)[] }) {
   return blocks.map((block, index) =>
     typeof block === "number" ? (
       <p key={index} />
+    ) : isRoom(block) ? (
+      block.words
     ) : (
       <div key={index}>
         <Blocks blocks={block} />
@@ -159,16 +183,28 @@ beforeEach(() => {
 
 /** A conversation of `height` pixels on the page, and what a browser would do to it.
  * Nothing has said yet that a size changed: the test does, with `resize`. The page hands
- * the hook what is `given`, and shows `messages` first, from the top of what is shown.
- * While the page is hidden (`hide`), or gone from the document, nothing on it has a
- * box, as in a browser; nor has a block of no height. */
+ * the hook what is `given`, and shows `messages` first, from the top of what is shown,
+ * in a column `wide` pixels wide, the element that grows, as each of them and of their blocks
+ * is, unless they are `blocksWide`; the element that scrolls is as wide, unless it is
+ * `roomWide`. While the page is hidden (`hide`), or gone from the
+ * document, nothing on it has a box, as in a browser; nor has a block of no height. */
 function conversation(
   height: number,
   {
     painting,
     given,
     messages = [],
-  }: { painting?: () => void; given?: Given; messages?: Shown[] } = {},
+    wide = WIDE,
+    blocksWide = wide,
+    roomWide = wide,
+  }: {
+    painting?: () => void;
+    given?: Given;
+    messages?: Shown[];
+    wide?: number;
+    blocksWide?: number;
+    roomWide?: number;
+  } = {},
 ) {
   let tall = height;
   let top = 0;
@@ -182,29 +218,38 @@ function conversation(
     // A box `down` pixels below the top of what is shown, as the screen has it.
     const box = (down: number, high: number) =>
       drawn() && high > 0
-        ? new DOMRect(0, above + down - top, 800, high)
+        ? new DOMRect(0, above + down - top, blocksWide, high)
         : new DOMRect();
     const boxed = (element: Element, down: number, high: number) => {
       Object.defineProperty(element, "getBoundingClientRect", {
         value: () => box(down, high),
       });
     };
-    // Each of `blocks` gives its element its box, from `down` on.
-    const lay = (elements: HTMLCollection, blocks: Block[], down: number) => {
+    // Each of `blocks` gives its element its box, from `down` on. Room has none.
+    const lay = (
+      elements: HTMLCollection,
+      blocks: (Block | Room)[],
+      down: number,
+    ) => {
       let from = down;
-      blocks.forEach((block, at) => {
-        const element = elements[at];
-        if (element !== undefined) {
-          boxed(element, from, heightOf(block));
-          if (typeof block !== "number") {
-            lay(element.children, block, from);
+      let at = 0;
+      for (const block of blocks) {
+        if (!isRoom(block)) {
+          const element = elements[at];
+          at += 1;
+          if (element !== undefined) {
+            boxed(element, from, heightOf(block));
+            if (typeof block !== "number") {
+              lay(element.children, block, from);
+            }
           }
         }
         from += heightOf(block);
-      });
+      }
     };
     Object.defineProperties(scroller, {
       clientHeight: { get: () => room },
+      clientWidth: { get: () => roomWide },
       scrollHeight: { get: () => tall },
       scrollTop: {
         get: () => top,
@@ -213,14 +258,16 @@ function conversation(
       },
       // The top of the screen's room for the conversation.
       getBoundingClientRect: {
-        value: () => (drawn() ? new DOMRect(0, 0, 800, room) : new DOMRect()),
+        value: () =>
+          drawn() ? new DOMRect(0, 0, roomWide, room) : new DOMRect(),
       },
     });
-    Object.defineProperty(
-      scroller.querySelector('[data-testid="shown"]'),
-      "offsetTop",
-      { get: () => above },
-    );
+    const shown = scroller.querySelector('[data-testid="shown"]');
+    Object.defineProperty(shown, "offsetTop", { get: () => above });
+    // The column, the element that grows: what a place's width is read from.
+    Object.defineProperty(shown?.parentElement, "clientWidth", {
+      get: () => wide,
+    });
     let down = 0;
     scroller.querySelectorAll("article").forEach((article, index) => {
       const message = messages[index];
@@ -377,7 +424,7 @@ function conversation(
       const standsAt = (down: number, itself: number) => {
         const element = document.createElement("div");
         Object.defineProperty(element, "getBoundingClientRect", {
-          value: () => new DOMRect(0, above + down - top, 800, itself),
+          value: () => new DOMRect(0, above + down - top, wide, itself),
         });
         scroller.append(element);
         return element;
@@ -1227,11 +1274,11 @@ test("where the reader is, is said once it is done: the message at the top of th
   });
   page.scroll(640);
   act(frame);
-  expect(told).toEqual([{ message: "m6", path: [], offset: 40 }]);
+  expect(told).toEqual([into("m6", 40)]);
 
   page.changeAround({ from: 700, to: 900, height: 2200 });
 
-  expect(told.slice(1)).toEqual([{ message: "m8", path: [], offset: 40 }]);
+  expect(told.slice(1)).toEqual([into("m8", 40)]);
 });
 
 // Older messages are shown only while the reader is still: in Firefox and WebKit a
@@ -1350,7 +1397,7 @@ test("a conversation opens at the place where its reader left it, from its first
 
   const page = conversation(2000, {
     messages: ids(20),
-    given: { at: { message: "m3", path: [], offset: 30 } },
+    given: { at: into("m3", 30) },
     painting: () => {
       painted = screen.getByTestId("scroller").scrollTop;
     },
@@ -1383,7 +1430,9 @@ test("a place is the block of its message at the top of the screen: a block abov
   // third, which is 300 + 10 + 50 + 352 down.
   before.scroll(732);
   before.leave();
-  expect(told).toEqual([{ message: "m3", path: [0, 2], offset: 20 }]);
+  expect(told).toEqual([
+    { message: "m3", path: [0, 2], offset: 20, wide: WIDE, high: 60 },
+  ]);
 
   const after = conversation(3000, {
     messages: drawn(218),
@@ -1412,20 +1461,392 @@ test("a place is the block at the top of the screen, found among blocks of which
 
   page.leave();
 
-  expect(told).toEqual([{ message: "m3", path: [0, 1], offset: 20 }]);
+  expect(told).toEqual([
+    { message: "m3", path: [0, 1], offset: 20, wide: WIDE, high: 60 },
+  ]);
 });
 
-test("a place whose block isn't drawn now goes down its way as far as there is, and no further than the end of what it finds", () => {
-  // Its message is drawn in two blocks now, and the place was in the fourth of four:
-  // the element that holds the two, from 310 down and 110 high, is as far as it goes.
-  // From the message itself, from 300 down and 130 high, the reader would be at 430.
+test.each([
+  { how: "", wide: WIDE },
+  // No share of it: that one's share would be of another block.
+  { how: ", in a window of another width too", wide: 300 },
+])(
+  "a place whose block isn't drawn now goes down its way as far as there is, and no further than the end of what it finds$how",
+  ({ wide }) => {
+    // Its message is drawn in two blocks now, and the place was in the fourth of four:
+    // the element that holds the two, from 310 down and 110 high, is as far as it goes.
+    // From the message itself, from 300 down and 130 high, the reader would be at 430.
+    const page = conversation(3000, {
+      messages: [
+        ...ids(3),
+        { id: "m3", blocks: [50, 60] },
+        ...ids(20).slice(4),
+      ],
+      given: {
+        at: {
+          message: "m3",
+          path: [0, 3],
+          offset: 500,
+          wide: WIDE,
+          high: 600,
+        },
+      },
+      wide,
+    });
+
+    expect(page.at()).toBe(420);
+  },
+);
+
+// In a window of another width the same words stand in a block of another height: the
+// reader is put at the same share of the way down it.
+
+/** A conversation whose fourth message is drawn in `blocks`, from 310 down. */
+function drawnIn(...blocks: (Block | Room)[]): Shown[] {
+  return [...ids(3), { id: "m3", blocks }, ...ids(20).slice(4)];
+}
+
+/** A paragraph: `above` pixels of its own words, a word set apart on a line of 20, as one in
+ * bold, and `below` pixels of its own words again. */
+function paragraph(above: number, below: number): Block {
+  return [{ words: "Lace it, ", high: above }, 20, { words: ".", high: below }];
+}
+
+/** Where the hook says that the reader is as they leave a conversation drawn as `messages`
+ * in a window `wide` pixels wide, its blocks as wide or `blocksWide`, `into` pixels below the
+ * top of its fourth message's blocks. */
+function placeRead(
+  messages: Shown[],
+  into: number,
+  wide: number,
+  blocksWide?: number,
+): Spot | null | undefined {
+  holdFrames();
+  const told: (Spot | null)[] = [];
   const page = conversation(3000, {
-    messages: [...ids(3), { id: "m3", blocks: [50, 60] }, ...ids(20).slice(4)],
-    given: { at: { message: "m3", path: [0, 3], offset: 500 } },
+    messages,
+    given: { remember: (spot) => told.push(spot) },
+    wide,
+    blocksWide,
+  });
+  page.scroll(310 + into);
+  page.leave();
+  expect(told).toHaveLength(1);
+  return told[0];
+}
+
+test.each<{
+  how: string;
+  left: Shown[];
+  now: Shown[];
+  blocksWide?: number;
+}>([
+  { how: "", left: drawnIn(100), now: drawnIn(300) },
+  // The word begins 60 pixels down the paragraph as it was read, and 140 down it now: a place
+  // held by the word would be 10 pixels above it both times, at 130 now.
+  {
+    how: ", a paragraph with a word in bold on a later line too",
+    left: drawnIn(paragraph(60, 20)),
+    now: drawnIn(paragraph(140, 140)),
+  },
+  {
+    how: ", whatever the block's own width is",
+    left: drawnIn(100),
+    now: drawnIn(300),
+    blocksWide: 250,
+  },
+])(
+  "a place opens at the same share of its block in a window of another width$how",
+  ({ left, now, blocksWide }) => {
+    // The column's width, and not the block's.
+    const at = placeRead(left, 50, 600, blocksWide);
+    expect(at).toEqual({
+      message: "m3",
+      path: [0, 0],
+      offset: 50,
+      wide: 600,
+      high: 100,
+    });
+
+    const after = conversation(3000, {
+      messages: now,
+      given: { at },
+      wide: 300,
+      blocksWide,
+    });
+
+    expect(after.at()).toBe(310 + 150);
+  },
+);
+
+// How far down in its message a place goes: to the element at the top of the screen, but no
+// further than a block whose own words are there.
+test.each<{
+  what: string;
+  blocks: (Block | Room)[];
+  into: number;
+  place: Partial<Spot>;
+}>([
+  {
+    what: "the paragraph, whose own words are at the edge, and not the word in bold on a later line",
+    blocks: [paragraph(200, 80)],
+    into: 50,
+    place: { path: [0, 0], offset: 50, high: 300 },
+  },
+  {
+    what: "the word in bold that crosses the edge",
+    blocks: [paragraph(200, 80)],
+    into: 210,
+    place: { path: [0, 0, 0], offset: 10, high: 20 },
+  },
+  {
+    what: "the paragraph, past the word in bold",
+    blocks: [paragraph(200, 80)],
+    into: 250,
+    place: { path: [0, 0], offset: 250, high: 300 },
+  },
+  {
+    what: "the paragraph, between two words in bold",
+    blocks: [[20, { words: " or ", high: 60 }, 20]],
+    into: 50,
+    place: { path: [0, 0], offset: 50, high: 100 },
+  },
+  {
+    what: "the second of two blocks, from the room between them",
+    blocks: [100, { words: "", high: 16 }, 80],
+    into: 108,
+    place: { path: [0, 1], offset: -8, high: 80 },
+  },
+  {
+    what: "the second of two blocks, from the room between them, with blank space there",
+    blocks: [100, { words: "\n  ", high: 16 }, 80],
+    into: 108,
+    place: { path: [0, 1], offset: -8, high: 80 },
+  },
+  {
+    what: "the second of two blocks inside one, whose own words are before the first",
+    blocks: [[{ words: "Tools", high: 24 }, 30, { words: "", high: 16 }, 40]],
+    into: 62,
+    place: { path: [0, 0, 1], offset: -8, high: 40 },
+  },
+  {
+    what: "the item of a list, whose own words are at the edge, and not the list in it",
+    blocks: [[{ words: "Tools", high: 24 }, [50, 50]]],
+    into: 10,
+    place: { path: [0, 0], offset: 10, high: 124 },
+  },
+  {
+    what: "the paragraph, whose own words are at the edge, past an element that isn't drawn",
+    blocks: [[{ words: "Lace it, ", high: 200 }, 0, 20]],
+    into: 50,
+    place: { path: [0, 0], offset: 50, high: 220 },
+  },
+])("a place is $what", ({ blocks, into, place }) => {
+  expect(placeRead(drawnIn(...blocks), into, WIDE)).toEqual({
+    message: "m3",
+    wide: WIDE,
+    ...place,
+  });
+});
+
+test("a place read in a paragraph's own words opens, at the same width, where one held by the word in bold after them did", () => {
+  const messages = drawnIn(paragraph(200, 80));
+  const inTheParagraph = placeRead(messages, 50, WIDE);
+  expect(inTheParagraph?.path).toEqual([0, 0]);
+
+  const opened = [
+    inTheParagraph,
+    // As the page before this rule read it: in the word, 150 pixels above it.
+    { message: "m3", path: [0, 0, 0], offset: -150, wide: WIDE, high: 20 },
+  ].map((at) => {
+    const page = conversation(3000, { messages, given: { at } });
+    const top = page.at();
+    page.leave();
+    return top;
   });
 
-  expect(page.at()).toBe(420);
+  expect(opened).toEqual([360, 360]);
 });
+
+test.each<{
+  what: string;
+  left: Partial<Spot>;
+  wide: number;
+  blocksWide?: number;
+  roomWide?: number;
+}>([
+  {
+    what: "whose block is higher now, as one that grew at its end, in a window as wide as it was,",
+    left: {},
+    wide: 600,
+  },
+  {
+    what: "whose block is higher now, and wider too, as a table that grew, in a window as wide as it was,",
+    left: {},
+    wide: 600,
+    blocksWide: 640,
+  },
+  {
+    what: "whose block is higher now, in a column as wide as it was inside room that is wider, as with the list of conversations put away,",
+    left: {},
+    wide: 600,
+    roomWide: 888,
+  },
+  {
+    what: "in a window of another width by no more than a pixel",
+    left: {},
+    wide: 599,
+  },
+  {
+    what: "above its block, in a window of another width",
+    left: { offset: -8 },
+    wide: 300,
+  },
+  {
+    what: "past its block's end, in a window of another width",
+    left: { offset: 104 },
+    wide: 300,
+  },
+  {
+    what: "that was read from no block, in a window of another width",
+    left: { wide: 0, high: 0 },
+    wide: 300,
+  },
+])(
+  "a place $what is as many pixels below its top",
+  ({ left, wide, blocksWide, roomWide }) => {
+    const at = {
+      message: "m3",
+      path: [0, 0],
+      offset: 50,
+      wide: 600,
+      high: 100,
+      ...left,
+    };
+
+    const page = conversation(3000, {
+      messages: drawnIn(300),
+      given: { at },
+      wide,
+      blocksWide,
+      roomWide,
+    });
+
+    expect(page.at()).toBe(310 + at.offset);
+  },
+);
+
+// The message that the page put its reader in is marked, for as long as they are where it put
+// them: a diagram in it that is drawn then keeps its own top in place (app/globals.css, and
+// e2e/code.spec.ts for what a browser makes of it).
+
+/** The messages that are marked as the one the page put its reader in, by their ids. */
+function marked(): (string | undefined)[] {
+  return Array.from(
+    document.querySelectorAll<HTMLElement>("[data-placed]"),
+    (message) => message.dataset.messageId,
+  );
+}
+
+test("the message of the place that a conversation opens at is marked, and no other, also while the page shows older messages above and an answer grows at the end", () => {
+  const page = conversation(2000, {
+    messages: ids(20),
+    given: { at: into("m3", 30) },
+  });
+  expect(marked()).toEqual(["m3"]);
+
+  page.addAbove(1000);
+  page.resize(3400);
+  fireEvent.scroll(page.scroller); // the browser tells of the page's move
+
+  expect(marked()).toEqual(["m3"]);
+});
+
+test("the message of a place is marked once more is shown below for it, too", () => {
+  let more = 0;
+  const given: Given = {
+    at: into("m8", 30),
+    heldBelow: true,
+    showBelow: () => {
+      more += 1;
+    },
+  };
+  // Of 1,000 pixels, 500 are in the window: the place, 830 down, is out of reach.
+  const page = conversation(1000, { messages: ids(10), given });
+  expect(more).toBe(1);
+
+  page.give({ ...given, heldBelow: false });
+
+  expect(marked()).toEqual(["m8"]);
+});
+
+test.each<{
+  what: string;
+  does: (page: ReturnType<typeof conversation>) => void;
+}>([
+  {
+    what: "a wheel turned",
+    does: (page) => {
+      fireEvent.wheel(page.scroller, { deltaY: 100 });
+    },
+  },
+  {
+    what: "a key that scrolls",
+    does: () => {
+      fireEvent.keyDown(document.body, { key: "PageDown" });
+    },
+  },
+  {
+    what: "a press on the button to the newest message",
+    does: () => {
+      fireEvent.click(screen.getByRole("button", { name: "Newest" }));
+    },
+  },
+  {
+    what: "another version of a message shown",
+    does: (page) => {
+      page.changeAround({ from: 400, to: 500, height: 2200 });
+    },
+  },
+])("after $what no message is marked any more", ({ does }) => {
+  const page = conversation(2000, {
+    messages: ids(20),
+    given: { at: into("m3", 30) },
+  });
+  expect(marked()).toEqual(["m3"]);
+
+  does(page);
+
+  expect(marked()).toEqual([]);
+});
+
+test("a scroll that nothing of the reader's was heard before leaves the message marked: a browser tells its own move of the scroller so too", () => {
+  const page = conversation(2000, {
+    messages: ids(20),
+    given: { at: into("m3", 30) },
+  });
+  expect(marked()).toEqual(["m3"]);
+
+  // As a browser moves the scroller by what grew above the window.
+  page.scroll(400);
+
+  expect(marked()).toEqual(["m3"]);
+});
+
+test.each([
+  { how: "", given: undefined },
+  {
+    how: ", as one whose place's message isn't shown",
+    given: { at: into("elsewhere", 30) },
+  },
+])(
+  "a conversation that opens at its end has no message marked$how",
+  ({ given }) => {
+    conversation(2000, { messages: ids(20), given });
+
+    expect(marked()).toEqual([]);
+  },
+);
 
 test("a place in a thought that is folded when the conversation is drawn anew is the folded thought, and draws nothing below for it", () => {
   holdFrames();
@@ -1445,7 +1866,9 @@ test("a place in a thought that is folded when the conversation is drawn anew is
   // which is 300 + 10 + 40 down.
   before.scroll(450);
   before.leave();
-  expect(told).toEqual([{ message: "m3", path: [0, 0, 1], offset: 100 }]);
+  expect(told).toEqual([
+    { message: "m3", path: [0, 0, 1], offset: 100, wide: WIDE, high: 260 },
+  ]);
   let asked = 0;
 
   const after = conversation(3000, {
@@ -1467,7 +1890,7 @@ test("a place in a thought that is folded when the conversation is drawn anew is
 test("a place whose message isn't shown is no place: the conversation opens at its end", () => {
   const page = conversation(2000, {
     messages: ids(20),
-    given: { at: { message: "elsewhere", path: [], offset: 30 } },
+    given: { at: into("elsewhere", 30) },
   });
 
   expect(page.at()).toBe(1500);
@@ -1477,7 +1900,7 @@ test("a place whose message isn't shown is no place: the conversation opens at i
 });
 
 test("while messages are held back below what is shown, a reader at its end isn't at the conversation's end", () => {
-  const at = { message: "m3", path: [], offset: 30 };
+  const at = into("m3", 30);
   const page = conversation(2000, {
     messages: ids(20),
     given: { at, heldBelow: true },
@@ -1513,7 +1936,7 @@ test("where the reader is, is read once a frame while they scroll, and not for t
   act(frame);
 
   // "m6" is 600 down: the screen begins 40 below its top.
-  expect(told).toEqual([{ message: "m6", path: [], offset: 40 }]);
+  expect(told).toEqual([into("m6", 40)]);
 
   // Older messages shown above, and an answer that grows at the end.
   page.addAbove(1000);
@@ -1540,12 +1963,7 @@ test("a reader at the end has no place", async () => {
   act(frame);
   await user.click(screen.getByRole("button", { name: "Newest" }));
 
-  expect(told).toEqual([
-    { message: "m7", path: [], offset: 0 },
-    null,
-    { message: "m7", path: [], offset: 0 },
-    null,
-  ]);
+  expect(told).toEqual([into("m7", 0), null, into("m7", 0), null]);
 });
 
 test.each([
@@ -1554,7 +1972,7 @@ test.each([
     goes: (page: ReturnType<typeof conversation>) => {
       page.scroll(640);
     },
-    told: [{ message: "m6", path: [], offset: 40 }],
+    told: [into("m6", 40)],
   },
   { where: "at its end", goes: () => undefined, told: [null] },
 ])(
@@ -1588,7 +2006,7 @@ test("a conversation that is hidden, and kept, keeps its reader's place", () => 
 
   page.hide();
 
-  expect(said).toEqual([{ message: "m6", path: [], offset: 40 }]);
+  expect(said).toEqual([into("m6", 40)]);
   expect(page.scroller).not.toBeVisible();
   page.leave();
   expect(said).toHaveLength(1);

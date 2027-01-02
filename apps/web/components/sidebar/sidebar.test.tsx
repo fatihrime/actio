@@ -369,6 +369,55 @@ describe("a long list", () => {
     ).not.toBeInTheDocument();
   });
 
+  // Safari's engine works out the style of every row anew where something is added after
+  // the rows, or taken away from after them (ADR 0015, revision "nothing is added after an
+  // element that holds much").
+  describe("has the button for older ones after its rows from its first draw", () => {
+    /** That button, whether or not it is in sight. */
+    const button = () =>
+      screen.getByText("Show older conversations", { selector: "button" });
+    /** The rows, once `name` is among them. */
+    const rowsWith = async (name: string) => {
+      const link = await screen.findByRole("link", { name });
+      return link.closest("ul");
+    };
+
+    it("out of sight while there are none", async () => {
+      const reading = later(() => json(200, listed([tyres, sky])));
+      fakeApi().on(LIST, reading.answer);
+      open();
+      await within(
+        await screen.findByRole("navigation", { name: "Conversations" }),
+      ).findByText("Loading…", { selector: "p" });
+      const before = button();
+      expect(before).not.toBeVisible();
+
+      reading.release();
+
+      const rows = await rowsWith("Flat tyres");
+      expect(rows?.nextElementSibling).toBe(before);
+      expect(button()).toBe(before);
+      expect(before).not.toBeVisible();
+    });
+
+    it("and the same one still, out of sight, once the last page is read", async () => {
+      fakeApi().on(LIST, (call) =>
+        call.query.cursor === undefined ? firstPage() : secondPage(),
+      );
+      const user = open();
+      const rows = await rowsWith("Flat tyres");
+      const before = button();
+      expect(before).toBeVisible();
+      expect(rows?.nextElementSibling).toBe(before);
+
+      await user.click(before);
+
+      expect(await rowsWith("Bread without yeast")).toBe(rows);
+      expect(rows?.nextElementSibling).toBe(before);
+      expect(before).not.toBeVisible();
+    });
+  });
+
   it("asks again for a page that didn't arrive", async () => {
     let lost = false;
     fakeApi().on(LIST, (call) => {
@@ -495,8 +544,11 @@ describe("a long list", () => {
 
       await user.keyboard("{Enter}");
 
+      // Out of sight, the button is none that anybody finds.
       await waitFor(() => {
-        expect(screen.queryByText(/older conversations|Loading/)).toBeNull();
+        expect(
+          screen.queryByRole("button", { name: /older conversations|Loading/ }),
+        ).toBeNull();
       });
       expect(await row("Why is the sky blue?")).toHaveFocus();
     });

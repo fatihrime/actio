@@ -12,6 +12,16 @@
    to say, never a document's. */
 @source not "../AGENTS.md";
 
+/* Nor two classes that Streamdown names for a picture's overlay and for the button that
+   downloads it: no answer shows a picture (components/chat/markdown.tsx), so no element has
+   either. A rule costs whether or not an element has its class, and these two ask the
+   element around whether the pointer is on it: where such rules stood in the styles, a
+   pointer that crossed from the list of conversations into a long conversation made
+   Safari's engine work out much of the page anew (ADR 0015, revision "a place is a share of
+   its block in a window of another width, the list's button stays, and the pointer's place
+   is never asked of an element around it"). e2e/keyboard.spec.ts fails at either. */
+@source not inline("group-hover:{block,opacity-100}");
+
 /* `list-away:…`: while this browser has put the list of conversations away. The page's
    root element says so from before the first paint (lib/frame.ts), so the list's place
    is decided before any of the app's scripts run. The root element's selector makes
@@ -153,6 +163,53 @@
   contain-intrinsic-size: none !important;
 }
 
+/* A diagram's block is as high as its placeholder until its drawing is in it. Streamdown
+   draws a diagram only once its block has been in the window for a moment, and what the
+   block holds until then is a placeholder, for one draw the empty box of the drawing, and
+   the words "Loading diagram…": 292, 172 and 144 px high, and then the drawing at its own
+   height, 369 to 420 px for the two measured. So a reader who came up to a diagram saw the
+   text under it jump up by 148 px and down again by 225 to 276. Now the block changes its
+   height once.
+   - By what the block holds, and not by the library's classes of each state: the drawing
+     is the one `svg` right inside an element with an image's role.
+   - The height is the sum of the placeholder's parts, so that it is right with larger
+     letters too: its own 200 px, the two lines around the block and the two around the box
+     in it, of 1 px each, and 5.5rem, of which the placeholder's margins are 2, the block's
+     padding 1, the row of its name 2 and the gap under that 0.5.
+   - Not for a diagram that can't be drawn, which the page shows as it was written and
+     marks (`NoDiagram` in components/chat/markdown.tsx): that one is as high as its words.
+   And it is not what a browser holds on to. While something above the window's top edge
+   changes its height, a browser keeps in its place what is first in the window, which is
+   the block itself where it crosses that edge: its top stayed where it was, and the text
+   under it moved by all that the block grew. Without the block it is the text under it that
+   stays, and the browser moves the scroller. Measured in Chromium, Firefox and WebKit, as a
+   reader came up with the wheel: the text under the block moved 0 px at each change of its
+   height.
+   But in the message that the page has just put its reader in, as a conversation opens where
+   they left it, it is (`data-placed`, which components/chat/follow.ts writes on the message,
+   and takes off once the reader does something that scrolls, a press in the conversation
+   and a key that scrolls among it): they may have been put in a diagram, or right over
+   one, and the diagram's top is what stays then. Held by the text under it, a reader left
+   100 px into a diagram was 93 to 99 px from there once it was drawn again, and one left
+   right over it had its top gone out of the window. On the message, since an engine looks
+   through all that is inside an element whose attribute a rule asks for: set and taken away
+   by hand on the element that scrolls, under 600 messages, it cost 7 to 11 ms of style in
+   WebKit and Chromium, which would fall into the reader's first turn of the wheel; on a
+   message, 0 to 1 ms, and 5 to 10 in WebKit on an answer of 1,500 lines of code.
+   e2e/code.spec.ts holds all three (ADR 0016, revision "a diagram's block keeps its height
+   until it is drawn and is no anchor, and a formula in a link has a line under it"). */
+[data-streamdown="mermaid-block"] {
+  overflow-anchor: none;
+}
+[data-placed] [data-streamdown="mermaid-block"] {
+  overflow-anchor: auto;
+}
+[data-streamdown="mermaid-block"]:not(
+  :has([role="img"] > svg, [data-as-written])
+) {
+  min-height: calc(204px + 5.5rem);
+}
+
 /* A formula that stands alone scrolls sideways by itself where it is wider than its
    line, as a table and a block of code do: KaTeX breaks no such formula, and the whole
    conversation scrolled sideways for one. The element inside KaTeX's block scrolls, and
@@ -175,6 +232,29 @@ span.katex-display {
   padding-block: 0.5rem;
   overflow-x: auto;
   overflow-y: hidden;
+}
+
+/* A formula in a link's words has a line under it, as the words have. Streamdown underlines
+   a link, and a browser draws no such line under what stands in a box of its own, as each
+   part of a formula does: a link that is a formula alone had no line at all, and nothing
+   told it from a formula that is no link. It is one line, in the colour of the link's words,
+   under the lowest part of the formula.
+   - On the element inside KaTeX's that holds what is seen of the formula, made one box: so
+     it is as high as the formula's parts. KaTeX's own element ends where a line of its
+     letters does, and a border on it struck through a fraction's denominator and crossed
+     the lower limit of a sum.
+   - The border's pixel is taken back by a margin, or the paragraph is higher than without
+     it: by 2 px, where it was measured.
+   - Not by an underline of the formula's parts, which was broken into pieces, left an
+     exponent out, or stood under a fraction's numerator too, where it reads as a part of
+     the formula. Nor by a shadow, which looks the same and is gone where a system's own
+     colours take the place of the page's.
+   An upgrade of KaTeX is checked against the element it names. e2e/answers.spec.ts holds
+   it. */
+[data-streamdown="link"] .katex-html {
+  display: inline-block;
+  border-bottom: 1px solid currentColor;
+  margin-bottom: -1px;
 }
 
 /* What scrolls sideways by itself in an answer is a stop of the keyboard, by attributes the

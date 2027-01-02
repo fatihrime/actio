@@ -269,6 +269,7 @@ export function Sidebar({
                   ))}
                 </ul>
               )}
+              {/* There from the list's first draw, before there are rows, in sight or not. */}
               <OlderOnes
                 rows={rows}
                 more={list.more}

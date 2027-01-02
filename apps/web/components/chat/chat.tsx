@@ -606,7 +606,13 @@ export function Chat({
     const itsFound = initial.find((message) => message.id === found) ?? null;
     const left =
       itsFound !== null
-        ? { message: itsFound.id, path: [], offset: -FOUND_BELOW_EDGE_PX }
+        ? {
+            message: itsFound.id,
+            path: [],
+            offset: -FOUND_BELOW_EDGE_PX,
+            wide: 0,
+            high: 0,
+          }
         : stored === null
           ? null
           : placeLeft(holder, id);

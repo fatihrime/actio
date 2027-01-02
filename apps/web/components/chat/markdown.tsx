@@ -327,10 +327,14 @@ export default function Markdown({
  * wrong, so this shows what they wrote, in a box that scrolls sideways by itself where a
  * line is wider than it: a stop of the keyboard, as the library's boxes that do are
  * (`keyboardStops`). The room around its letters, where its outline is drawn, is taken back
- * by a margin, so that nothing moves for it. */
+ * by a margin, so that nothing moves for it.
+ *
+ * Marked as what it is, `data-as-written`, which says nothing of what a model wrote: by it
+ * the styles leave its block as high as it is, where a diagram that isn't drawn yet has its
+ * placeholder's height (app/globals.css). */
 function NoDiagram({ chart }: MermaidErrorComponentProps) {
   return (
-    <div className="space-y-2 p-4">
+    <div data-as-written="" className="space-y-2 p-4">
       <p className="text-sm text-muted-foreground">
         This diagram can&apos;t be drawn as it was written.
       </p>

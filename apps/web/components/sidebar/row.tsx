@@ -126,36 +126,44 @@ export function Row({
     );
   }
   return (
-    <li className="group relative">
+    <li className="relative">
       <InAppLink
         href={conversationPath(conversation.id)}
         onFollow={onOpen}
         aria-current={current ? "page" : undefined}
         title={label}
         // Room for the two buttons, when they show: always where nothing can hover
-        // (`no-hover:`), and with the keyboard on this link (`focus:`) or on one of the
-        // buttons after it (`has-[~div:focus-within]:`).
-        // Where the keyboard is, each piece says by its own state or its neighbour's,
-        // and the row is never asked whether the keyboard is in it
-        // (`group-focus-within:`): asked so, Safari's engine went through the whole
-        // page at every move of the keyboard, anywhere on it (ADR 0015, revision "the
-        // keyboard's place is never asked of an element around it"). And where a system's
-        // own colours take the place of the page's, which has no grounds there, a line
-        // around every row (app/globals.css): in the colour of its words around the
-        // conversation on the page, and around the others in the ground's own, where
-        // nobody sees it. So every row is as high as that one, and none moves when
-        // another becomes it.
-        className="peer block truncate rounded-lg px-3 py-2 text-sm group-hover:bg-muted group-hover:pr-16 focus:pr-16 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring has-[~div:focus-within]:pr-16 aria-[current=page]:bg-muted aria-[current=page]:pr-16 aria-[current=page]:font-medium forced-colors:border forced-colors:border-background forced-colors:aria-[current=page]:border-current no-hover:pr-16"
+        // (`no-hover:`), and with the pointer or the keyboard on this link (`hover:`,
+        // `focus:`) or on one of the buttons after it (`has-[~div:hover]:`,
+        // `has-[~div:focus-within]:`). And its ground, with the pointer on either.
+        // Where the two are, each piece says by its own state or its neighbour's, and the
+        // row is never asked whether one of them is in it (`group-hover:`,
+        // `group-focus-within:`): asked so, Safari's engine went through the whole page at
+        // every move of the keyboard, anywhere on it, and through much of it as the pointer
+        // crossed from the list into the conversation (ADR 0015, revisions "the keyboard's
+        // place is never asked of an element around it" and "a place is a share of its
+        // block in a window of another width, the list's button stays, and the pointer's
+        // place is never asked of an element around it"). Tailwind keeps its own `hover:` to
+        // where something can hover, and not a variant that is written out, so the one that
+        // gives the ground says it too (`[@media(hover:hover)]:`): without that, a button
+        // that a browser takes for hovered once a finger tapped it would leave the row its
+        // ground.
+        // And where a system's own colours take the place of the page's, which has no
+        // grounds there, a line around every row (app/globals.css): in the colour of its
+        // words around the conversation on the page, and around the others in the ground's
+        // own, where nobody sees it. So every row is as high as that one, and none moves
+        // when another becomes it.
+        className="peer block truncate rounded-lg px-3 py-2 text-sm hover:bg-muted hover:pr-16 focus:pr-16 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring has-[~div:focus-within]:pr-16 has-[~div:hover]:pr-16 aria-[current=page]:bg-muted aria-[current=page]:pr-16 aria-[current=page]:font-medium forced-colors:border forced-colors:border-background forced-colors:aria-[current=page]:border-current no-hover:pr-16 [@media(hover:hover)]:has-[~div:hover]:bg-muted"
       >
         {label}
       </InAppLink>
       {/* Shown for the row the pointer or the keyboard is on, for the conversation on
           the page, and for every row where nothing can hover (`no-hover:`), as under a
           finger, which would press them unseen: opacity hides them from no press.
-          Always there for the keyboard and for screen readers. The keyboard is on the
-          row when it is on one of the two (`focus-within:`) or on the link before them
-          (`peer-focus:`). */}
-      <div className="absolute inset-y-0 right-1 flex items-center opacity-0 group-hover:opacity-100 peer-focus:opacity-100 peer-aria-[current=page]:opacity-100 focus-within:opacity-100 no-hover:opacity-100">
+          Always there for the keyboard and for screen readers. Either is on the row when
+          it is on the two (`hover:`, `focus-within:`) or on the link before them
+          (`peer-hover:`, `peer-focus:`). */}
+      <div className="absolute inset-y-0 right-1 flex items-center opacity-0 peer-hover:opacity-100 peer-focus:opacity-100 peer-aria-[current=page]:opacity-100 focus-within:opacity-100 hover:opacity-100 no-hover:opacity-100">
         <button
           ref={renameButton}
           type="button"

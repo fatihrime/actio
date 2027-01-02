@@ -118,10 +118,39 @@ function firstAcross(children: HTMLCollection, edge: number): number | null {
   return drawnFrom(low)?.at ?? null;
 }
 
+/** Whether `child` begins below `edge`, with words of its parent's own before it: as a word in
+ * bold further down a paragraph than the line at the edge, or the list in an item that has
+ * words of its own. The words are looked for from `child` back to the drawn element before
+ * it, or to its parent's beginning. Blank space is no word, and there is nothing else
+ * between two blocks. */
+function wordsBefore(child: Element, edge: number): boolean {
+  if (child.getBoundingClientRect().top <= edge) {
+    return false;
+  }
+  let before = child.previousSibling;
+  while (
+    before !== null &&
+    !(before instanceof Element && drawnBox(before) !== null)
+  ) {
+    if (before instanceof Text && before.data.trim() !== "") {
+      return true;
+    }
+    before = before.previousSibling;
+  }
+  return false;
+}
+
 /** Where the reader is in `growing`, which `scrolling` scrolls: the first message shown
  * whose bottom edge is below the top edge of `scrolling`, the block of it that crosses
- * that edge, and how far the edge is below the block's top edge. Nothing when no
- * message is. */
+ * that edge, how far the edge is below the block's top edge, how high the block is, and how
+ * wide the room for it. Nothing when no message is.
+ *
+ * The block is as far down in the message as its elements lead, but no further than one
+ * whose own words are at the edge (`wordsBefore`): a word set apart on a later line of a
+ * paragraph is no place in it. Held by that word, the edge would be a number of pixels above
+ * it, which in a window of another width is another line. Between two blocks the place is
+ * the second's, and above it: what is in view, and not what is above the window, which may
+ * be another height when the message is drawn anew. */
 function spotIn(scrolling: HTMLElement, growing: HTMLElement): Spot | null {
   const messages = growing.querySelectorAll<HTMLElement>(SHOWN_MESSAGES);
   const edge = scrolling.getBoundingClientRect().top;
@@ -144,33 +173,59 @@ function spotIn(scrolling: HTMLElement, growing: HTMLElement): Spot | null {
     return null;
   }
   // Down from the message, at each level to the first child that is drawn and whose
-  // bottom edge is below the window's top edge: what is in view.
+  // bottom edge is below the window's top edge, unless words of the block's own come
+  // before it there: what is in view.
   const path: number[] = [];
   let block: Element = found;
   for (let level = 0; level < PATH_LONGEST; level++) {
     const index = firstAcross(block.children, edge);
     const child = index === null ? undefined : block.children[index];
-    if (index === null || child === undefined) {
+    if (index === null || child === undefined || wordsBefore(child, edge)) {
       break;
     }
     path.push(index);
     block = child;
   }
+  const box = block.getBoundingClientRect();
   return {
     message: id,
     path,
-    offset: edge - block.getBoundingClientRect().top,
+    offset: edge - box.top,
+    wide: growing.clientWidth,
+    high: box.height,
   };
+}
+
+/** How far below the top edge of `spot`'s block the window's top edge goes, in pixels, where
+ * the block is `high` pixels high now, and the column of the conversation, the element that
+ * grows, `wide` pixels wide.
+ *
+ * As many pixels as it was, but where the column is of another width now, as in a narrower
+ * window: the block's words stand in more lines there, or in fewer, and the edge goes the
+ * same share of the way down it. In a column as wide as it was never, whatever the block's
+ * height is now: one that grew at its end, as the last one of an answer that was still
+ * arriving, has its earlier lines where they were. And whatever the block's own width is:
+ * some are as wide as what they hold, as a table wider than its box, and grow wider as they
+ * grow. Nor by the width of the element that scrolls, which is wider with the list of
+ * conversations put away, and in a wider window, while the column is as wide as before. Nor
+ * where the edge was no part of the way down the block: above it, as between two messages,
+ * or past its end. */
+function offsetIn(spot: Spot, high: number, wide: number): number {
+  const inside = spot.offset > 0 && spot.offset < spot.high;
+  return inside && high > 0 && Math.abs(wide - spot.wide) > 1
+    ? spot.offset * (high / spot.high)
+    : spot.offset;
 }
 
 /** Put the reader at `spot` in `growing`, which `scrolling` scrolls: the window's top
  * edge at the place's block, down the place's path from its message as far as the path
- * leads. It leads no further where the message is drawn otherwise now, as when it is
- * shown as written, and where what it leads to isn't drawn now, as in a thought that
- * was open and is folded: the window's top edge goes into the deepest element found
- * that is drawn, but no further than its end. Says how far short of the place the
- * reader is then, in pixels, when the end of what is shown held them back: 0 at the
- * place. Nothing when the place's message isn't shown, and then nothing moved. */
+ * leads, and as far into that block as it was, by `offsetIn`. It leads no further where the
+ * message is drawn otherwise now, as when it is shown as written, and where what it leads to
+ * isn't drawn now, as in a thought that was open and is folded: the window's top edge goes
+ * into the deepest element found that is drawn, but no further than its end. Says how far
+ * short of the place the reader is then, in pixels, when the end of what is shown held them
+ * back: 0 at the place. Nothing when the place's message isn't shown, and then nothing
+ * moved. */
 function goTo(
   scrolling: HTMLElement,
   growing: HTMLElement,
@@ -190,9 +245,10 @@ function goTo(
     }
     block = child;
   }
+  const { height } = block.getBoundingClientRect();
   const offset = whole
-    ? spot.offset
-    : Math.min(spot.offset, block.getBoundingClientRect().height);
+    ? offsetIn(spot, height, growing.clientWidth)
+    : Math.min(spot.offset, height);
   const at = () =>
     scrolling.getBoundingClientRect().top - block.getBoundingClientRect().top;
   scrolling.scrollTop += offset - at();
@@ -341,6 +397,25 @@ export function useFollow({
   // page's own change, told of a moment later, is no answer that grew, and moves nobody
   // who is near the end, and follows it, the rest of the way.
   const placed = useRef<{ high: number; room: number } | null>(null);
+  // The message that the page put its reader in as the conversation opened, while they are
+  // where it put them.
+  const marked = useRef<HTMLElement | null>(null);
+
+  /** Mark `message` as the one the page put its reader in, and no other, or none. By an
+   * attribute written on its element, `data-placed`, which the styles ask for a diagram in
+   * it: one that is drawn then, at the window's top edge or under it, keeps its own top in
+   * place, where for a reader who comes to one themselves it is what is under it that stays
+   * (app/globals.css). On the message, and not on the element that scrolls: an engine works
+   * out the styles of everything inside an element that gets such an attribute or loses it,
+   * which falls into the reader's first turn of the wheel. No state of the page's either,
+   * which would draw the message again. */
+  const mark = useCallback((message: HTMLElement | null) => {
+    if (marked.current !== message) {
+      marked.current?.removeAttribute("data-placed");
+      message?.setAttribute("data-placed", "");
+      marked.current = message;
+    }
+  }, []);
 
   useLayoutEffect(() => {
     if (heldBelow && !endHeld.current) {
@@ -416,12 +491,13 @@ export function useFollow({
 
   const follow = useCallback(() => {
     following.current = true;
+    mark(null);
     setAway(false);
     toEnd();
     // A reader at the end has no place.
     tell.current?.(null);
     fill();
-  }, [toEnd, fill]);
+  }, [mark, toEnd, fill]);
 
   const untilStill = useCallback(() => {
     const since = Date.now() - moved.current;
@@ -486,6 +562,7 @@ export function useFollow({
       if (scrolling === null) {
         return;
       }
+      mark(null);
       // How high what is shown is from `now`'s top edge on.
       const fromItOn = (it: Element) =>
         scrolling.scrollHeight - scrolling.scrollTop - belowEdge(scrolling, it);
@@ -565,11 +642,11 @@ export function useFollow({
       // was read in gone.
       say();
     },
-    [say, follow],
+    [mark, say, follow],
   );
 
-  /** Put the reader at `spot` as the conversation opens, away from its end. Says
-   * whether its message is shown. When what is shown holds them short of it, or doesn't
+  /** Put the reader at `spot` as the conversation opens, away from its end, and mark its
+   * message as the one they were put in. Says whether that message is shown. When what is shown holds them short of it, or doesn't
    * fill the window, the next step of the messages held back is shown, below or else
    * above, and they are put there again once it is drawn (`reaching`). */
   const reach = useCallback(
@@ -584,6 +661,7 @@ export function useFollow({
       if (scrolling === null || short === null) {
         return false;
       }
+      mark(messageShown(growing, spot.message));
       following.current = false;
       top.current = scrolling.scrollTop;
       setAway(
@@ -611,7 +689,7 @@ export function useFollow({
       }
       return true;
     },
-    [unfilled],
+    [mark, unfilled],
   );
 
   // What was asked for to fill the window is drawn now: the reader is put at their
@@ -674,6 +752,10 @@ export function useFollow({
       // anywhere else, by the reader.
       if (Math.abs(scrolling.scrollTop - top.current) >= 1) {
         moved.current = Date.now();
+        // The mark of the message the reader was put in stays: a browser tells its own
+        // move of the scroller the same way, as when it makes up for what grew above the
+        // window while a page that was loaded again is still drawn, and the diagram at the
+        // place comes after that. What the reader does to scroll takes it off (`theirs`).
         // Where they are now is read at the next frame, once however often the
         // browser tells of their scroll before it. A move of the page's own changes
         // nothing of their place: it is the page's to keep.
@@ -746,6 +828,7 @@ export function useFollow({
     const theirs = () => {
       moved.current = Date.now();
       movedFrom.current = null;
+      mark(null);
     };
     const turned = (event: WheelEvent) => {
       theirs();
@@ -796,7 +879,7 @@ export function useFollow({
       window.removeEventListener("keydown", pressed, { capture: true });
       sizes.disconnect();
     };
-  }, [toEnd, say]);
+  }, [mark, toEnd, say]);
 
   return {
     scroller,
