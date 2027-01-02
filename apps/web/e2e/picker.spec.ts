@@ -11,14 +11,18 @@
 // stack's Valkey and its real chains, a line before the cost: which model answers for
 // one whose server isn't there, and that one is at its provider's limit; and the model
 // named under a stored answer by the conversation's own read, before the list of models
-// is, so that nothing under the answer moves when the list comes. The stack
+// is, so that nothing under the answer moves when the list comes. And what a real browser
+// does to the page: a window that changes its size while the menu is open, one that gives
+// the page no storage, and a second tab, which the browser tells of what the first one
+// keeps. The stack
 // offers fourteen models, one of them under a title of 21 characters
 // (deploy/e2e/config/models.toml), at three kinds of price (plans.toml beside it). The
 // rule's variants are the component tests' (components/chat/model-picker.test.tsx,
-// lib/chat/chosen.test.ts, lib/chat/prices.test.ts, lib/chat/outcomes.test.ts).
+// components/chat/kept.test.tsx, lib/chat/chosen.test.ts, lib/kept.test.ts,
+// lib/chat/prices.test.ts, lib/chat/outcomes.test.ts).
 import type { Locator, Page, Request } from "@playwright/test";
 
-import { expect, test } from "./chat";
+import { Chat, expect, test } from "./chat";
 import { figuresOf, pickerOf } from "./models";
 
 /** The page's next request for an answer. */
@@ -108,6 +112,19 @@ test("the picker is used with the keys alone, and the keyboard is put on a row o
   await expect(picker.row("Local")).toBeFocused();
   await page.keyboard.press("ArrowDown");
   await expect(picker.row("Namer")).toBeFocused();
+
+  // A letter goes to the next row whose title begins with it, and the same one again to
+  // the one after: of the stack's models, in the list's order, Signed, then Stuck. None of
+  // them comes into the box that the picker stands in.
+  await page.keyboard.press("s");
+  await expect(picker.row("Signed")).toBeFocused();
+  await page.keyboard.press("s");
+  await expect(picker.row("Stuck")).toBeFocused();
+  // And one that no title begins with moves nothing.
+  await page.keyboard.press("x");
+  await expect(picker.row("Stuck")).toBeFocused();
+  await expect(chat.box).toHaveValue("Not sent yet.");
+  await expect(chat.questions).toHaveCount(0);
   await page.keyboard.press("Escape");
 
   await expect(picker.menu).toBeHidden();
@@ -207,6 +224,138 @@ test("in a window 320 px wide the box's row stays one line, and the switch for r
   expect(
     await page.evaluate(() => document.documentElement.scrollWidth),
   ).toBeLessThanOrEqual(320);
+});
+
+test("a menu that is open has the room of its window once that was made smaller or larger, also where the list beside the chat goes or comes with it", async ({
+  chat,
+  page,
+}) => {
+  const picker = pickerOf(page);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await chat.open();
+  await picker.button.click();
+  await expect(picker.menu).toBeVisible();
+
+  // At 700 px the list beside the chat is gone, and the button is further left for it.
+  for (const size of [
+    { width: 700, height: 470 },
+    { width: 1280, height: 900 },
+  ]) {
+    await page.setViewportSize(size);
+
+    // 8 px clear of the window's top edge at the least, and of its right one, by what the
+    // menu may be at the most: its rows take all of that height, and not of that width.
+    await expect
+      .poll(() =>
+        picker.button.evaluate((button) => {
+          const menu = button.nextElementSibling;
+          if (menu === null) {
+            throw new Error("The picker's button has no menu after it.");
+          }
+          const { maxHeight, maxWidth } = getComputedStyle(menu);
+          const { bottom, left } = menu.getBoundingClientRect();
+          return {
+            inner: [window.innerWidth, window.innerHeight],
+            top: Math.round(bottom - Number.parseFloat(maxHeight)),
+            right: Math.round(
+              window.innerWidth - left - Number.parseFloat(maxWidth),
+            ),
+          };
+        }),
+      )
+      .toEqual({ inner: [size.width, size.height], top: 8, right: 8 });
+    const menu = await picker.menu.boundingBox();
+    expect(menu?.y).toBeGreaterThanOrEqual(0);
+  }
+  // The keyboard is where it was.
+  await expect(picker.row("Fake model")).toBeFocused();
+});
+
+test("in a browser that gives the page no storage, a model chosen and the two switches stay as they were set for as long as the page is open", async ({
+  chat,
+  page,
+}) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(window, "localStorage", {
+      get() {
+        throw new DOMException("The operation is insecure.", "SecurityError");
+      },
+    });
+  });
+  const picker = pickerOf(page);
+  const reasoning = page.getByRole("checkbox", {
+    name: "Think before answering",
+  });
+  const tools = page.getByRole("checkbox", { name: "Use tools" });
+  await chat.open();
+  // The control: the script works, and the page is there all the same.
+  expect(
+    await page.evaluate(() => {
+      try {
+        return typeof window.localStorage;
+      } catch (error) {
+        return (error as Error).name;
+      }
+    }),
+  ).toBe("SecurityError");
+  await picker.button.click();
+  await picker.row("Hurried, in 3 seconds").click();
+  await reasoning.check();
+  await tools.check();
+
+  // The form that logs in takes the chat's place, and the picker and the switches with it.
+  await chat.logInLink.click();
+  await expect(chat.email).toBeVisible();
+  await expect(picker.button).toHaveCount(0);
+  await page.goBack();
+
+  await expect(picker.button).toHaveAccessibleName(
+    "Model: Hurried, in 3 seconds",
+  );
+  await expect(reasoning).toBeChecked();
+  await expect(tools).toBeChecked();
+
+  await chat.ask("Name a bike part.");
+  await expect(chat.answers).toContainText("Echo: Name a bike part.");
+  await chat.answered();
+  await chat.newChat.click();
+  await expect(chat.questions).toHaveCount(0);
+
+  await expect(picker.button).toHaveAccessibleName(
+    "Model: Hurried, in 3 seconds",
+  );
+  await expect(reasoning).toBeChecked();
+  await expect(tools).toBeChecked();
+});
+
+test("a second tab follows the model chosen and the two switches set in the first, and keeps its list of conversations", async ({
+  chat,
+  page,
+  context,
+}) => {
+  await chat.open();
+  const first = pickerOf(page);
+  await expect(first.button).toHaveAccessibleName("Model: Fake model");
+  const tab = await context.newPage();
+  const other = new Chat(tab);
+  await other.open();
+  const second = pickerOf(tab);
+  await expect(second.button).toHaveAccessibleName("Model: Fake model");
+  await expect(other.list).toBeVisible();
+
+  const switches = ["Think before answering", "Use tools"];
+  for (const name of switches) {
+    await page.getByRole("checkbox", { name }).check();
+    await expect(tab.getByRole("checkbox", { name })).toBeChecked();
+  }
+  // Put away here, before the choice whose arrival there says that this was heard too.
+  await chat.listButton.click();
+  await expect(chat.list).toBeHidden();
+  await first.button.click();
+  await first.row("Local").click();
+
+  await expect(second.button).toHaveAccessibleName("Model: Local");
+  await expect(other.list).toBeVisible();
 });
 
 test("a model whose server isn't there, chosen, is answered for by the one that stands in for it, and the answer says so", async ({

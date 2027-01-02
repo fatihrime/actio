@@ -691,3 +691,86 @@ So the item stands, and the picker's button has its times now: 358 to 526 ms aft
 ### 2027-01-01: with forced colours, the row under the pointer and the row a press put the keyboard on have an outline
 
 "With forced colours, the row the pointer is over, and the row the keyboard was put on by a press, show by no ground", under "Known, and left", no longer holds: each has an outline of 1 px there, inside its edge, in the system's own colour for what is picked out. It is the page's one rule for what the pointer is over, and a second one beside it for what holds the keyboard, each told by the text of the row's classes, `hover:bg-` and `focus:bg-`. Once a key is used, the row with the keyboard has the keyboard's own outline of 2 px, as before. The reasons and the measurements are in [ADR 0015](0015-the-web-chat-calls-the-api-from-the-browser.md), revision "with forced colours, no row moves, what the pointer is over has an outline, and code within a line has a line"; `e2e/forced-colours.spec.ts` holds it.
+
+### 2027-01-02: the menu takes letters, reads while it is open and is measured again at a resize; a choice is kept in the page's memory, followed from another tab and forgotten when it is no longer on offer
+
+Five things that the decision left under "Known, and left" no longer hold: "no type-ahead"; "a choice made in another tab isn't followed"; "storage that is off limits keeps the choice only while the chat is on the page"; "the menu's height and width are measured as it opens"; and, of "a stored choice that is no longer on offer, named by a question sent before the list is read", that it is so at every load. With them go, in the decision, "A choice made in another tab is not followed", "A stored choice that isn't on offer is left in storage, and not used" and "Nothing is read again and again while it is open", and, in the revision "the list says what a question to a model would meet now, and the menu's rows say it", "a row is as old as the last read of the list".
+
+**Measured before the build,** on 2027-01-02, on the end-to-end stack built from `ebade91`, in Chromium 158, Firefox 159 and WebKit 27.2, which agreed in every line:
+
+- **the menu and the window:** opened at 1280 by 720 px, the window then made 700 by 470, the menu's top was 242 px above the window; opened in the small window and that made larger, the menu kept its 373 px;
+- **two tabs:** a model chosen in one, the other said the old one until it was loaded again;
+- **a storage that throws:** the page worked. A model chosen was the default again after the form that logs in and back, and the switch for reasoning, turned on, was off after "New chat";
+- **a choice no longer on offer,** `gone`, and a question sent before the list was read: refused with 422, "No model is called 'gone'. See GET /api/models.", the question back in the box, and answered by the default when sent again. The browser kept `gone` all the same, so that it was so at every load.
+
+**The menu takes letters** (`ledTo` in `components/chat/model-picker.tsx`):
+
+- **A character leads to the next row after the one the keyboard is on whose title begins with it,** round the end, without regard to case; from the menu's own edge, to the first. Typed within 500 ms of the one before it goes on from that one: the keyboard stays on a row whose title begins with all of them, or goes to the next that does. The time is the two key events' own: no clock is read, and no timer is set.
+- **The same character again is the first one once more,** however soon it comes, unless a title begins with the two: a reader who taps a letter goes through its rows without having to wait half a second at each.
+- **One that leads nowhere moves nothing,** and what was typed before it is let go, so that the next one begins anew.
+- **Space always chooses,** whatever was typed. A title may have a space in it, so a prefix could go on past one, but a key that chooses or types by what came half a second before is one whose reader can't know what it will do.
+- **It counts as a key of the picker's own,** so the row it led to is outlined as after an arrow. A key held with Ctrl, Cmd or Alt, and an input method's, are left alone.
+
+**A choice is kept in the page's memory** (`lib/kept.ts`), and the stored switches with it: reasoning, the chat's tools, and the list of conversations put away.
+
+1. **A state of the component that reads it, filled from the storage as it appears,** as it was.
+    - Con: it goes with its component, and the storage is then all there is of it.
+2. **The page's memory as the truth, the storage as its copy,** as the drafts and the places of the conversations are kept. Chosen.
+    - Con: the memory has to be told of what another tab writes.
+
+- **Every write goes to the memory first.** Where the browser refuses the write, the page has all there is of it, and never looks for it in the storage until another tab writes there.
+- **The storage is asked again when something begins to read a name that nothing was reading.** A tab at the form that logs in listens for nothing, so a choice made elsewhere meanwhile is found as the picker comes back, as it was when each component read the storage itself.
+- **The first draw is what it was,** the stored value, also while React takes over what the server sent: the store's snapshot for that draw is the same read, where a value of its own would have drawn the list of conversations for a moment to a reader who had put it away.
+
+**Another tab is followed,** as the scheme is ([ADR 0015](0015-the-web-chat-calls-the-api-from-the-browser.md), revision "the reader chooses light or dark"): at the browser's `storage` event, for the name or with none, and as the page comes back from the back/forward cache.
+
+- **The model, reasoning and tools are,** since each is one choice for every conversation of this browser's.
+- **The list of conversations shown or hidden is not.** It is about the room in one window: two windows side by side may be one wide and one narrow, and a press in the one must not take the list from the other. A page that is loaded begins with what was set last, as before.
+- **A choice heard from another tab ends no stand-in at a usage limit.** A press in this page's picker ends it, as its reader's newest decision about what answers here. One made elsewhere is as one read at the page's load: it is the choice that answers once the limit is over, and the model that costs nothing goes on answering until then.
+
+**A choice that the list no longer has is forgotten** (`forgetUnlessOffered` in `lib/chat/chosen.ts`), in the memory and in the storage.
+
+1. **At the refusal:** the 422 names the model, and the page could let the choice go then.
+    - Con: a question has to be refused for it, and a reader who never sends one that early keeps a dead choice.
+    - Con: the page would read a meaning out of a refusal that has no member for it.
+2. **As the list is read.** Chosen: the list says what is on offer, and every load reads it.
+
+- **Only by a list that has just been read,** at each read that was answered, and never by the one the page has already. A choice heard from another tab may name a model that came with a newer list than this tab's: decided by the older one, this tab would take it out of the storage, and so away from the tab it was made in.
+- **Nothing on the page changes by it:** the default answers before and after, and a question names none.
+
+**The menu is measured again while it is open,** when the window changes its size: in the frame that follows the event, and not at the event itself, where the button still stood where it had, at 317 px of a window already 700 px wide, in the three engines; in that frame it stood at 29, the list of conversations gone with the width.
+
+**The list is read again while the menu is open,** every 5 s with the page in view, by the function that opening it calls. A row still counts nothing down and reads no clock: it says what the last read said, which is now no older than that and the read's own time. Opening the menu still draws nothing of the conversation again where the list didn't change: the timer is the picker's own.
+
+**Two things the review found in those reads,** each measured or read first, and mended:
+
+- **The function that reads the list reads one at a time** (`useModels` in `components/chat/chat-app.tsx`). Asked while a read is on its way, SWR 2.5.1 begins another and drops the answer of the first when it comes, which its own source says: so where the list takes longer than the 5 s between two reads, none would arrive for as long as the menu is open, and neither the rows nor the notice of a model that isn't ready would change. A read asked for meanwhile asks nothing now: one is on its way.
+- **A row that leaves the menu while it is open leaves the keyboard on the checked row,** where the keyboard was on that row. Measured as first built, in the three engines: a read that no longer had the model took the row away, the keyboard was on nothing, and Escape closed nothing, since the picker hears its keys inside itself. Before this revision only the read at opening could bring that about; every read of an open menu can.
+
+**Tests:** `components/chat/model-picker.test.tsx`, each of the above that is the menu's, by key events with times of their own, by the page's timers moved by the test, and by a button whose place the test says; `components/chat/kept.test.tsx`, through the whole page, each from modules loaded anew, as a page that was just opened: a storage that throws at every use, what another tab keeps, and what of it isn't followed; `lib/kept.test.ts` and `lib/chat/chosen.test.ts`, the two modules by themselves, the first draw while React takes the page over among them; and `e2e/picker.spec.ts`: real letters with a question in the box, the window made smaller and larger with the menu open, a browser whose `localStorage` throws, and two tabs.
+
+**Known, and left** (worked out from the code, and not seen, but for the first):
+
+- **the first question after the model was taken away is still refused once in a browser,** where it is sent before the list is read: "No model is called …", in the API's words, with the question back in the box. The choice is forgotten as that page's list comes;
+- **a tab that is open asks for the model that another tab chose to be loaded ahead,** once a minute at the most, as it asks for one chosen in it ([ADR 0026](0026-models-loaded-ahead-of-the-first-question.md)): a browser with five tabs open on the chat asks five times for one choice;
+- **while the model that answers can't, and the menu is open, the list is read by two timers,** the page's and the menu's;
+- **each read of an open menu that fails plans a next try of its own,** SWR's, after 5 or 10 s and then about twice as long each time, read in its source: a menu left open for a minute while the server is away leaves about a dozen of them, and each asks once more when the server is back, also after the menu was closed. The list's read keeps that retry: it is how the picker comes at all where the server was away as the page loaded;
+- **a list that is read with one model left takes the picker off the page,** and the keyboard with it where it was on the picker's button or in its menu: nothing puts it anywhere then. So it was before this revision, at a return to the window, which reads the list too;
+- **a tab whose storage is full has a choice that no other tab hears of;**
+- **the menu shows nowhere what was typed in it.**
+
+**How to reverse it:** in `components/chat/model-picker.tsx`, `ledTo` with `onTyped` and `isTyped`, the effect that measures the menu again and the one that has the list read again; `lib/kept.ts`, with `useState` and the storage back in `lib/chat/chosen.ts` and `lib/stored-switch.ts`; `forgetUnlessOffered`, and the `onSuccess` of `useModels` that calls it; the sentences in `conventions/web/picker.md`, and the tests above.
+
+#### Measured on what was built
+
+On 2027-01-02, on the end-to-end stack built from the tree as it is committed, by a look outside the repository, in Chromium 158, Firefox 159 and WebKit 27.2, which agreed in every line:
+
+- **the menu and the window:** open at 1280 by 720 px and the window made 700 by 470, the menu's top stayed 8 px under the window's, its height bound 373 px where it had been 623; the window made 1280 by 900, the bound was 803;
+- **two tabs:** "Think" and "Use tools" turned on, the list put away and a model chosen in one; the other then had both switches on and that model, and its list still shown, and a question sent there named the model and asked for tools;
+- **a storage that throws:** both switches were on after "New chat", and a model chosen was still chosen after the form that logs in and back, with no error of the page's;
+- **a choice no longer on offer:** the question sent before the list was read was refused as before; once the list was read the storage had no choice, and at the next load a question sent before the list named none and was answered;
+- **letters, by real keys, among 14 rows:** "l" led to "Local", and again, 0.7 s later, to "Limited"; "n" to "Namer"; "f" to "Frail", and again to "Fake model", round the end; "z" moved nothing; "s" and "t", 60 ms apart, led to "Stuck"; "L" to "Lone". The row had its outline, 2 px; the question in the box was as it had been, and nothing was sent; Space chose;
+- **the reads:** 3 of the list in 11.5 s with the menu open, the opening's among them, and none in the 6.5 s after it closed;
+- **a row that left:** with the keyboard on a row whose model the next read no longer had, the keyboard was on the checked row after that read, and Escape closed the menu with the keyboard on its button.
+
+**Mistakes planted** in a scratch copy of the tree, one at a time, with the tests that should notice: 50 in the page's code, of which each fails a component test. On the tree as first built two of 45 had failed nothing: the memory answering while nothing reads a name, which the store's own tests didn't notice, since each loads the modules anew, and a read every 50 s, which the tests took by the constant's name. A test holds the first draw now, and one says 5,000 by its number.

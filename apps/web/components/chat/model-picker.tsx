@@ -7,14 +7,24 @@ import { CheckIcon, ChevronUpIcon } from "@/components/icons";
 import type { Model } from "@/lib/api/client";
 import { meetsInShort } from "@/lib/chat/outcomes";
 import { pricesSaid } from "@/lib/chat/prices";
+import { isInputMethods } from "@/lib/keyboard";
 
 /** The room kept between the menu and the button under it, and between the menu and
  * the window's top and right edges. */
 const GAP_PX = 8;
 
 /** The keys that move the keyboard in the picker, or choose. Once one of them is used,
- * the row the keyboard is on is outlined (`data-keys`). */
+ * or a character that leads to a row, the row the keyboard is on is outlined
+ * (`data-keys`). */
 const KEYS = new Set(["ArrowDown", "ArrowUp", "Home", "End", "Enter", " "]);
+
+/** How long after one typed character the next still goes on from it, as the beginning of
+ * one title. */
+const TYPED_ON_WITHIN_MS = 500;
+
+/** How often what is known of the models is read again while the menu is open, and the page
+ * in view: as often as while the one that answers can't (`useModels` in ./chat-app.tsx). */
+export const READ_WHILE_OPEN_MS = 5000;
 
 /** Which of the models on offer answers: a button in the row under the box, which says
  * the title of the model that answers, and opens a menu of the models above it (ADR
@@ -28,8 +38,11 @@ const KEYS = new Set(["ArrowDown", "ArrowUp", "Home", "End", "Enter", " "]);
  * Escape closes. Each of those three puts the keyboard back on the button. Tab closes,
  * and the keyboard goes where Tab takes it. A press outside closes, and moves the
  * keyboard nowhere; a press on the menu's own edge, between its rows, leaves the
- * keyboard in the menu. No type-ahead. Every button is `type="button"`: the picker is
- * inside the form of the box, where any other would send the question.
+ * keyboard in the menu. A character typed in the menu leads to the next row whose title
+ * begins with it, and several typed one after another to the one that begins with all of
+ * them (`ledTo`); Space is no such character, and chooses whatever was typed before. Every
+ * button is `type="button"`: the picker is inside the form of the box, where any other
+ * would send the question.
  *
  * WebKit puts the keyboard on no button that is clicked, so nothing here rests on the
  * button having it after a click: the keyboard is put on a row, and back on the button,
@@ -52,15 +65,13 @@ export function ModelPicker({
   answering: Model;
   /** The reader chose `model`, by its id. */
   onChoose: (model: string) => void;
-  /** The menu opens: what is known of the models is read again, and nothing waits for
-   * it. */
+  /** The menu opens, or has been open for a while: what is known of the models is read
+   * again, and nothing waits for it. One function for as long as the picker is there. */
   onOpen: () => void;
 }) {
   const [open, setOpen] = useState(false);
-  // How high and how wide the menu may be: the room above the button, and from the
-  // button's left edge to the window's right one, measured as it opens. A title may be
-  // 80 characters long: wider than that room, the menu made the whole page scroll
-  // sideways, and its rows fold their titles instead.
+  // How high and how wide the menu may be, measured as it opens, and again when the window
+  // changes its size while it is open.
   const [room, setRoom] = useState({ height: 0, width: 0 });
   // Whether a key of the picker's own was the last thing used in it, and not the
   // pointer. Where the browser says that the keyboard is in use, the outline is drawn
@@ -71,21 +82,19 @@ export function ModelPicker({
   const button = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const menuId = useId();
+  // The characters typed in the menu that the next one goes on from, and when the last of
+  // them was typed, by its own event.
+  const typed = useRef({ text: "", at: 0 });
   // What each row says of its model's cost, from the list as it was read last: where
   // the models' words differ, and nowhere when they are all the same. What a question
   // to each would meet is said from the same list, and never counted down: it is as old
-  // as the read, which opening the menu makes anew.
+  // as the read, which opening the menu makes anew, and then every few seconds for as long
+  // as the menu is open.
   const prices = pricesSaid(models);
 
   function show() {
-    const at = button.current?.getBoundingClientRect();
-    setRoom({
-      height: Math.max(0, (at?.top ?? 0) - 2 * GAP_PX),
-      width: Math.max(
-        0,
-        document.documentElement.clientWidth - (at?.left ?? 0) - GAP_PX,
-      ),
-    });
+    setRoom(roomBeside(button.current));
+    typed.current = { text: "", at: 0 };
     setOpen(true);
     onOpen();
   }
@@ -108,6 +117,22 @@ export function ModelPicker({
     )?.focus();
   }, [open]);
 
+  // A row that leaves the menu while it is open, as when a read of the list finds its
+  // model on offer no longer, takes the keyboard with it where the keyboard was on it: a
+  // browser leaves it on nothing then, where no key of the picker's is heard, Escape among
+  // them. It goes on the checked row, as at opening. Only from nothing: a row that stays
+  // keeps it, and so does the menu's own edge.
+  const offered = models.map(({ id }) => id).join("\n");
+  useLayoutEffect(() => {
+    if (!open || document.activeElement !== document.body) {
+      return;
+    }
+    const rows = rowsOf(menu.current);
+    (
+      rows.find((row) => row.getAttribute("aria-checked") === "true") ?? rows[0]
+    )?.focus();
+  }, [open, offered]);
+
   // A press anywhere outside the picker closes the menu, and leaves the keyboard where
   // the press puts it.
   useEffect(() => {
@@ -127,6 +152,68 @@ export function ModelPicker({
       document.removeEventListener("pointerdown", pressed, true);
     };
   }, [open]);
+
+  // The window changes its size while the menu is open: the menu has the room it would have
+  // if it opened now. Measured in the frame that the change is painted in, and not at the
+  // event, which comes before the page has followed the window's width: the list of
+  // conversations comes or goes then, and the button moves with it.
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    let frame = 0;
+    const resized = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        setRoom(roomBeside(button.current));
+      });
+    };
+    window.addEventListener("resize", resized);
+    return () => {
+      window.removeEventListener("resize", resized);
+      cancelAnimationFrame(frame);
+    };
+  }, [open]);
+
+  // While the menu is open, what its rows say is read again and again, so that it is no
+  // older than a few seconds: not while nobody sees the page, and the return to the window
+  // reads by itself.
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    let timer = setTimeout(read, READ_WHILE_OPEN_MS);
+    function read() {
+      if (document.visibilityState !== "hidden") {
+        onOpen();
+      }
+      timer = setTimeout(read, READ_WHILE_OPEN_MS);
+    }
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [open, onOpen]);
+
+  /** A character typed in the menu, with the keyboard on the row `at`, or on none: the
+   * keyboard goes to the row it leads to, if it leads to one. */
+  function onTyped(event: KeyboardEvent, rows: HTMLElement[], at: number) {
+    // The menu's, whether or not a row begins with it: the browser does nothing of its own
+    // with it.
+    event.preventDefault();
+    const { timeStamp } = event.nativeEvent;
+    const goesOn = timeStamp - typed.current.at <= TYPED_ON_WITHIN_MS;
+    const led = ledTo(
+      models.map(({ title }) => title),
+      at,
+      goesOn ? typed.current.text : "",
+      event.key,
+    );
+    typed.current = { text: led?.text ?? "", at: timeStamp };
+    if (led !== null) {
+      rows[led.row]?.focus();
+      setByKeys(true);
+    }
+  }
 
   function onMenuKey(event: KeyboardEvent<HTMLDivElement>) {
     const rows = rowsOf(menu.current);
@@ -155,6 +242,10 @@ export function ModelPicker({
         // its key is handled as from one that is shown.
         setOpen(false);
         break;
+      default:
+        if (isTyped(event)) {
+          onTyped(event, rows, at);
+        }
     }
   }
 
@@ -321,9 +412,73 @@ function Choice({
   );
 }
 
-/** The menu's rows, in their order. */
+/** The menu's rows, in their order: that of the models. */
 function rowsOf(menu: HTMLElement | null): HTMLElement[] {
   return menu === null
     ? []
     : Array.from(menu.querySelectorAll<HTMLElement>('[role="menuitemradio"]'));
+}
+
+/** How high and how wide the menu may be now: the room above the button, and from the
+ * button's left edge to the window's right one. A title may be 80 characters long: wider
+ * than that room, the menu made the whole page scroll sideways, and its rows fold their
+ * titles instead. */
+function roomBeside(button: HTMLElement | null): {
+  height: number;
+  width: number;
+} {
+  const at = button?.getBoundingClientRect();
+  return {
+    height: Math.max(0, (at?.top ?? 0) - 2 * GAP_PX),
+    width: Math.max(
+      0,
+      document.documentElement.clientWidth - (at?.left ?? 0) - GAP_PX,
+    ),
+  };
+}
+
+/** Whether a key is a character typed for a row's title. Not Space, which chooses; not one
+ * held with Ctrl, Cmd or Alt, which is the browser's or the system's; nor an input
+ * method's. A key that types nothing has a name of several letters, such as "Escape". */
+function isTyped(event: KeyboardEvent): boolean {
+  return (
+    Array.from(event.key).length === 1 &&
+    event.key !== " " &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    !event.altKey &&
+    !isInputMethods(event.nativeEvent)
+  );
+}
+
+/** Where `character` leads, typed right after `before`, with the keyboard on the row `at`,
+ * or on none, -1: the row, by its place among `titles`, and what the next character then
+ * goes on from. Nothing where no title begins so. Compared without regard to case.
+ *
+ * The first character leads to the next row after that one whose title begins with it, round
+ * the end. Those after it are one beginning with it, and the row the keyboard is on is then
+ * as good as any. But the same character again, where no title begins with the two, is the
+ * first one once more: it goes on to the next such row, however soon it comes. */
+function ledTo(
+  titles: readonly string[],
+  at: number,
+  before: string,
+  character: string,
+): { row: number; text: string } | null {
+  const first = character.toLowerCase();
+  const text = before + first;
+  const from = (start: number, beginning: string) => {
+    for (let step = 0; step < titles.length; step++) {
+      const row = (start + step) % titles.length;
+      if (titles[row]?.toLowerCase().startsWith(beginning) === true) {
+        return { row, text: beginning };
+      }
+    }
+    return null;
+  };
+  const sameAgain = text === first.repeat(text.length / first.length);
+  return (
+    (before === "" ? null : from(Math.max(0, at), text)) ??
+    (before === "" || sameAgain ? from(at + 1, first) : null)
+  );
 }

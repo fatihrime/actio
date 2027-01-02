@@ -3,10 +3,19 @@
 // (tests/fake-api.ts). The rule for which model answers and what a question names is
 // lib/chat/chosen.ts's, and tested there too; here, what the page does with it. When a
 // chosen model is asked to be loaded ahead is in warm-up.test.tsx, which loads the
-// app's modules anew for each test.
-import { cleanup, screen, waitFor, within } from "@testing-library/react";
+// app's modules anew for each test, and so does kept.test.tsx, which has what becomes of a
+// choice in a browser that gives the page no storage, and of one made in another tab.
+import {
+  act,
+  cleanup,
+  createEvent,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { clockAt, SECOND, timersByHand, timersPass } from "@/tests/clock";
 import {
@@ -25,7 +34,9 @@ import {
   streamed,
 } from "@/tests/fake-api";
 import type { Call, FakeApi } from "@/tests/fake-api";
-import { ask, narrowWindow, open } from "@/tests/open";
+import { ask, narrowWindow, open, windowIs } from "@/tests/open";
+
+import { READ_WHILE_OPEN_MS } from "./model-picker";
 
 const MODELS = "GET /api/models";
 const TURNS = "POST /api/conversations/*/turns";
@@ -54,6 +65,13 @@ function pastTheNextLook(): Promise<void> {
  * which can't and costs nothing. `changes` says how the second differs. */
 const twoModels = (changes: Parameters<typeof freeModel>[0] = {}) =>
   json(200, { default: "standard", models: [model(), freeModel(changes)] });
+
+/** The same two and a third, last in the list. */
+const threeModels = () =>
+  json(200, {
+    default: "standard",
+    models: [model(), freeModel(), secondModel()],
+  });
 
 /** What the API says of a conversation whose first question it refused. */
 const missing = () => problem(404, "No such conversation.");
@@ -100,6 +118,44 @@ function send(): HTMLElement {
 async function choose(user: UserEvent, name: string): Promise<void> {
   await user.click(await picker());
   await user.click(row(name));
+}
+
+/** An installation of five models, three of whose titles begin with the same letter, two of
+ * them with the same two. */
+const fiveModels = () =>
+  json(200, {
+    default: "standard",
+    models: [
+      model(),
+      freeModel(),
+      model({ id: "signed", title: "Signed" }),
+      model({ id: "stuck", title: "Stuck" }),
+      model({ id: "steady", title: "Steady" }),
+    ],
+  });
+
+/** Type `key` on whatever has the keyboard, `at` milliseconds into the page's life by the
+ * event's own time, held with `more`. Says whether the browser was left to do something of
+ * its own with it. */
+function type(key: string, at: number, more: KeyboardEventInit = {}): boolean {
+  const on = document.activeElement ?? document.body;
+  const event = createEvent.keyDown(on, { key, ...more });
+  Object.defineProperty(event, "timeStamp", { value: at });
+  return fireEvent(on, event);
+}
+
+/** The next frames come, and whatever waited for one of them has run. */
+async function aFrameLater(): Promise<void> {
+  await act(
+    () =>
+      new Promise<void>((done) => {
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            done();
+          });
+        });
+      }),
+  );
 }
 
 /** The model each question named, in the order they were sent: nothing for one that
@@ -284,6 +340,191 @@ describe("the model picker", () => {
     expect(row("Second model")).toHaveFocus();
     await user.keyboard("{ArrowDown}");
     expect(row(DEFAULT)).toHaveFocus();
+  });
+
+  it("goes from a typed letter to the next row whose title begins with it, round the end, in either case", async () => {
+    fakeApi().on(MODELS, fiveModels);
+    const user = open();
+    await user.click(await picker());
+    expect(row(DEFAULT)).toHaveFocus();
+
+    // Each more than half a second after the one before: a letter of its own.
+    type("s", 1000);
+    expect(row("Signed")).toHaveFocus();
+    type("S", 2000);
+    expect(row("Stuck")).toHaveFocus();
+    type("s", 3000);
+    expect(row("Steady")).toHaveFocus();
+    type("s", 4000);
+    expect(row("Signed")).toHaveFocus();
+    type("q", 5000);
+    expect(row(DEFAULT)).toHaveFocus();
+    // The one row that begins with it has the keyboard already.
+    type("Q", 6000);
+    expect(row(DEFAULT)).toHaveFocus();
+    expect(menu()).toBeVisible();
+  });
+
+  it("goes from letters typed within half a second of each other to the row that begins with all of them, and stays on one that does", async () => {
+    fakeApi().on(MODELS, fiveModels);
+    const user = open();
+    await user.click(await picker());
+
+    type("s", 1000);
+    expect(row("Signed")).toHaveFocus();
+    type("t", 1500);
+    expect(row("Stuck")).toHaveFocus();
+    type("u", 2000);
+    expect(row("Stuck")).toHaveFocus();
+
+    // A millisecond more than half a second, and the letter is one of its own: no title
+    // begins with it.
+    type("s", 3000);
+    expect(row("Steady")).toHaveFocus();
+    type("i", 3501);
+    expect(row("Steady")).toHaveFocus();
+
+    // A title of several words, its space apart, which chooses.
+    type("q", 4000);
+    type("w", 4100);
+    type("e", 4200);
+    type("n", 4300);
+    expect(row(DEFAULT)).toHaveFocus();
+  });
+
+  it("goes on to the next such row at the same letter typed again, however soon", async () => {
+    fakeApi().on(MODELS, fiveModels);
+    const user = open();
+    await user.click(await picker());
+
+    type("s", 1000);
+    type("s", 1100);
+    expect(row("Stuck")).toHaveFocus();
+    type("s", 1200);
+    expect(row("Steady")).toHaveFocus();
+    type("s", 1300);
+    expect(row("Signed")).toHaveFocus();
+    // And what follows goes on from the one letter.
+    type("t", 1400);
+    expect(row("Stuck")).toHaveFocus();
+  });
+
+  it("moves nothing at a letter that no title begins with, and lets go of those before it", async () => {
+    fakeApi().on(MODELS, fiveModels);
+    const user = open();
+    await user.click(await picker());
+
+    type("s", 1000);
+    type("x", 1100);
+    expect(row("Signed")).toHaveFocus();
+    expect(menu()).toBeVisible();
+
+    type("l", 1200);
+
+    expect(row("Local")).toHaveFocus();
+  });
+
+  it("goes from a letter to the first such row where the keyboard is on the menu's own edge", async () => {
+    fakeApi().on(MODELS, fiveModels);
+    const user = open();
+    await user.click(await picker());
+    await user.keyboard("{End}");
+    expect(row("Steady")).toHaveFocus();
+    await user.pointer({ keys: "[MouseLeft]", target: menu() });
+    expect(menu()).toHaveFocus();
+
+    type("s", 1000);
+
+    expect(row("Signed")).toHaveFocus();
+  });
+
+  it("begins anew with what is typed each time the menu opens", async () => {
+    fakeApi().on(MODELS, fiveModels);
+    const user = open();
+    const button = await picker();
+    await user.click(button);
+    type("s", 1000);
+    await user.keyboard("{Escape}");
+    await user.click(button);
+    expect(row(DEFAULT)).toHaveFocus();
+
+    type("l", 1100);
+
+    expect(row("Local")).toHaveFocus();
+  });
+
+  it("chooses with Space and with Enter, whatever was typed before", async () => {
+    fakeApi().on(MODELS, fiveModels);
+    const user = open();
+    const button = await picker();
+    await user.click(button);
+
+    type("s", 1000);
+    type("t", 1100);
+    expect(row("Stuck")).toHaveFocus();
+    await user.keyboard(" ");
+
+    expect(menu()).not.toBeVisible();
+    expect(button).toHaveAccessibleName("Model: Stuck");
+
+    await user.keyboard("{Enter}");
+    type("l", 1000);
+    await user.keyboard("{Enter}");
+
+    expect(menu()).not.toBeVisible();
+    expect(button).toHaveAccessibleName("Model: Local");
+  });
+
+  it.each([
+    ["held with Ctrl", { ctrlKey: true }],
+    ["held with Cmd", { metaKey: true }],
+    ["held with Alt", { altKey: true }],
+    ["of an input method that composes", { isComposing: true }],
+    ["that an input method took", { keyCode: 229 }],
+  ])("leaves a letter %s alone", async (_, more) => {
+    fakeApi().on(MODELS, fiveModels);
+    const user = open();
+    await user.click(await picker());
+
+    expect(type("l", 1000, more)).toBe(true);
+
+    expect(row(DEFAULT)).toHaveFocus();
+    // The control: the same letter by itself is the menu's, and the browser's no more.
+    expect(type("l", 2000)).toBe(false);
+    expect(row("Local")).toHaveFocus();
+  });
+
+  it("outlines the row that a letter led to, as after an arrow, and nothing at one that led nowhere", async () => {
+    fakeApi().on(MODELS, fiveModels);
+    const user = open();
+    // By the mouse, which outlines nothing.
+    await user.click(await picker());
+    expect(menu()).not.toHaveAttribute("data-keys");
+
+    type("x", 1000);
+    expect(menu()).not.toHaveAttribute("data-keys");
+
+    type("l", 2000);
+
+    expect(menu()).toHaveAttribute("data-keys");
+    expect(row("Local")).toHaveFocus();
+  });
+
+  it("puts no letter typed in the menu into the box it stands in, and sends nothing", async () => {
+    const api = fakeApi().on(MODELS, fiveModels);
+    const user = open();
+    await user.type(await screen.findByLabelText("Message"), "Not sent yet.");
+    await user.click(await picker());
+
+    await user.keyboard("lx");
+    // Neither one that leads to a row nor one that leads nowhere is the browser's.
+    expect(type("l", 1e7)).toBe(false);
+    expect(type("x", 2e7)).toBe(false);
+
+    expect(row("Local")).toHaveFocus();
+    expect(menu()).toBeVisible();
+    expect(box()).toHaveValue("Not sent yet.");
+    expect(api.to(TURNS)).toHaveLength(0);
   });
 
   it("keeps the keyboard at a press on the menu's own edge, between its rows", async () => {
@@ -522,7 +763,7 @@ describe("the model picker", () => {
     expect(await picker()).toHaveAccessibleName("Model: Local");
   });
 
-  it("leaves a stored choice that isn't on offer, and the default answers, named by none", async () => {
+  it("forgets a stored choice that the list, once read, no longer has, and the default answers, named by none", async () => {
     window.localStorage.setItem(CHOSEN, "gone");
     const api = fakeApi()
       .on(MODELS, () => twoModels())
@@ -532,13 +773,77 @@ describe("the model picker", () => {
     const button = await picker();
 
     expect(button).toHaveAccessibleName(`Model: ${DEFAULT}`);
+    // No entry, as before anyone chose: the next load of the page names none either.
+    expect(window.localStorage.getItem(CHOSEN)).toBeNull();
     await user.click(button);
     expect(row(DEFAULT)).toHaveAttribute("aria-checked", "true");
     await user.keyboard("{Escape}");
     await ask(user, "Why is the sky blue?");
     await screen.findByText("Echo: Why is the sky blue?");
     expect(named(api)).toEqual([undefined]);
+  });
+
+  it("keeps a stored choice while no list is read, which a question then names and is refused for once", async () => {
+    window.localStorage.setItem(CHOSEN, "gone");
+    const models = later(() => twoModels());
+    const api = fakeApi()
+      .on(MODELS, models.answer)
+      .on(
+        TURNS,
+        () => problem(422, "No model is called 'gone'. See GET /api/models."),
+        () => streamed("answer.sse"),
+      )
+      .on(CONVERSATION, missing);
+    const user = open();
+
+    await ask(user, "Why is the sky blue?");
+
+    expect(await screen.findByText(/No model is called 'gone'/)).toBeVisible();
+    expect(box()).toHaveValue("Why is the sky blue?");
     expect(window.localStorage.getItem(CHOSEN)).toBe("gone");
+
+    models.release();
+
+    expect(await picker()).toHaveAccessibleName(`Model: ${DEFAULT}`);
+    expect(window.localStorage.getItem(CHOSEN)).toBeNull();
+    await user.click(send());
+    await screen.findByText("Echo: Why is the sky blue?");
+    expect(named(api)).toEqual(["gone", undefined]);
+  });
+
+  it("keeps a stored choice where the list can't be read", async () => {
+    window.localStorage.setItem(CHOSEN, "gone");
+    const api = fakeApi().on(MODELS, () =>
+      problem(503, "The service is restarting."),
+    );
+    open();
+    await screen.findByLabelText("Message");
+    await waitFor(() => {
+      expect(api.to(MODELS)).toHaveLength(1);
+    });
+    await aFrameLater();
+
+    expect(window.localStorage.getItem(CHOSEN)).toBe("gone");
+  });
+
+  it("keeps a stored choice that is on offer, the default's own too, at each read of the list", async () => {
+    for (const [id, title] of [
+      ["local", "Local"],
+      ["standard", DEFAULT],
+    ] as const) {
+      window.localStorage.setItem(CHOSEN, id);
+      const api = fakeApi().on(MODELS, () => twoModels());
+      const user = open();
+      const button = await picker();
+      await user.click(button);
+      await waitFor(() => {
+        expect(api.to(MODELS)).toHaveLength(2);
+      });
+
+      expect(button).toHaveAccessibleName(`Model: ${title}`);
+      expect(window.localStorage.getItem(CHOSEN)).toBe(id);
+      cleanup();
+    }
   });
 
   it("with two models on offer, and never opened, sends the question as it was sent before there was a picker", async () => {
@@ -650,6 +955,246 @@ describe("the model picker", () => {
     await waitFor(() => {
       expect(api.to(MODELS)).toHaveLength(3);
     });
+  });
+
+  it("reads the models again every five seconds while the menu is open, and a row says what changed", async () => {
+    timersByHand();
+    const api = fakeApi().on(
+      MODELS,
+      // When the page opens, when the menu does, and from then on.
+      () => twoModels(),
+      () => twoModels(),
+      () => twoModels({ status: "unreachable" }),
+      () => twoModels(),
+    );
+    const user = open();
+    const button = await picker();
+    // None while it was never opened.
+    await timersPass(2 * READ_WHILE_OPEN_MS);
+    expect(api.to(MODELS)).toHaveLength(1);
+
+    await user.click(button);
+    await waitFor(() => {
+      expect(api.to(MODELS)).toHaveLength(2);
+    });
+    // Five seconds, by the number and not by its name.
+    await timersPass(4_999);
+    expect(api.to(MODELS)).toHaveLength(2);
+    await timersPass(1);
+
+    expect(api.to(MODELS)).toHaveLength(3);
+    await waitFor(() => {
+      expect(row("Local")).toHaveAccessibleDescription(
+        "Can't be reached. Free",
+      );
+    });
+    await timersPass(READ_WHILE_OPEN_MS);
+    expect(api.to(MODELS)).toHaveLength(4);
+    await waitFor(() => {
+      expect(row("Local")).toHaveAccessibleDescription("Free");
+    });
+    // The keyboard stayed where opening put it, and nothing counts down.
+    expect(row(DEFAULT)).toHaveFocus();
+    expect(within(menu()).queryByRole("timer")).not.toBeInTheDocument();
+
+    await user.keyboard("{Escape}");
+    await timersPass(2 * READ_WHILE_OPEN_MS);
+
+    expect(api.to(MODELS)).toHaveLength(4);
+  });
+
+  it("asks for no read of the models while one is on its way, and for the next once that one has arrived", async () => {
+    timersByHand();
+    const slow = later(() => twoModels({ status: "unreachable" }));
+    const api = fakeApi().on(
+      MODELS,
+      // When the page opens, when the menu does, one that takes long, and from then on.
+      () => twoModels(),
+      () => twoModels(),
+      slow.answer,
+      () => twoModels(),
+    );
+    const user = open();
+    await user.click(await picker());
+    await waitFor(() => {
+      expect(api.to(MODELS)).toHaveLength(2);
+    });
+    await timersPass(5_000);
+    expect(api.to(MODELS)).toHaveLength(3);
+
+    // Fifteen seconds without its answer: a read begun meanwhile would have that answer
+    // dropped when it comes, and so would each one after it.
+    await timersPass(15_000);
+    expect(api.to(MODELS)).toHaveLength(3);
+
+    slow.release();
+    await waitFor(() => {
+      expect(row("Local")).toHaveAccessibleDescription(
+        "Can't be reached. Free",
+      );
+    });
+    await timersPass(5_000);
+    expect(api.to(MODELS)).toHaveLength(4);
+  });
+
+  it("reads them once every five seconds in React's StrictMode too, which runs an effect twice", async () => {
+    timersByHand();
+    const api = fakeApi().on(MODELS, () => twoModels());
+    const user = open("/", { strict: true });
+    const button = await picker();
+    const unopened = api.to(MODELS).length;
+    await user.click(button);
+    await waitFor(() => {
+      expect(api.to(MODELS)).toHaveLength(unopened + 1);
+    });
+
+    await timersPass(5_000);
+    expect(api.to(MODELS)).toHaveLength(unopened + 2);
+    await timersPass(5_000);
+    expect(api.to(MODELS)).toHaveLength(unopened + 3);
+
+    await user.keyboard("{Escape}");
+    await timersPass(10_000);
+    expect(api.to(MODELS)).toHaveLength(unopened + 3);
+  });
+
+  it("puts the keyboard on the checked row when the row it was on leaves the list, so that the menu's keys are heard", async () => {
+    timersByHand();
+    const api = fakeApi().on(
+      MODELS,
+      // When the page opens and when the menu does; then the installation offers the third
+      // model no longer.
+      () => threeModels(),
+      () => threeModels(),
+      () => twoModels(),
+    );
+    const user = open();
+    await user.click(await picker());
+    await waitFor(() => {
+      expect(api.to(MODELS)).toHaveLength(2);
+    });
+    await user.keyboard("{End}");
+    expect(row("Second model")).toHaveFocus();
+
+    await timersPass(5_000);
+    await waitFor(() => {
+      expect(within(menu()).getAllByRole("menuitemradio")).toHaveLength(2);
+    });
+
+    // A browser leaves the keyboard on nothing when what it was on is taken away.
+    expect(row(DEFAULT)).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(menu()).not.toBeVisible();
+    expect(await picker()).toHaveFocus();
+  });
+
+  it("leaves the keyboard on its row when another row leaves the list", async () => {
+    timersByHand();
+    const api = fakeApi().on(
+      MODELS,
+      () => threeModels(),
+      () => threeModels(),
+      () => twoModels(),
+    );
+    const user = open();
+    await user.click(await picker());
+    await waitFor(() => {
+      expect(api.to(MODELS)).toHaveLength(2);
+    });
+    await user.keyboard("{ArrowDown}");
+    expect(row("Local")).toHaveFocus();
+
+    await timersPass(5_000);
+    await waitFor(() => {
+      expect(within(menu()).getAllByRole("menuitemradio")).toHaveLength(2);
+    });
+
+    expect(row("Local")).toHaveFocus();
+  });
+
+  it("reads none of them while the page is hidden, and goes on once it is seen", async () => {
+    timersByHand();
+    const api = fakeApi().on(MODELS, () => twoModels());
+    const user = open();
+    await user.click(await picker());
+    await waitFor(() => {
+      expect(api.to(MODELS)).toHaveLength(2);
+    });
+
+    windowIs("hidden");
+    await timersPass(3 * READ_WHILE_OPEN_MS);
+    expect(api.to(MODELS)).toHaveLength(2);
+
+    windowIs("visible");
+    await timersPass(READ_WHILE_OPEN_MS);
+    expect(api.to(MODELS)).toHaveLength(3);
+  });
+
+  it("reads none of them once the picker left the page with its menu open", async () => {
+    timersByHand();
+    const api = fakeApi()
+      .on(MODELS, () => twoModels())
+      .on(CONVERSATION, () =>
+        json(
+          200,
+          conversation(STORED, [
+            question("01900000-0000-7000-8000-0000000000d1", "Hello?"),
+            answer(
+              "01900000-0000-7000-8000-0000000000d2",
+              "Hello.",
+              "01900000-0000-7000-8000-0000000000d1",
+            ),
+          ]),
+        ),
+      );
+    const user = open(`/c/${STORED}`);
+    await screen.findByText("Hello.");
+    await user.click(await picker());
+    await waitFor(() => {
+      expect(api.to(MODELS)).toHaveLength(2);
+    });
+
+    // The browser's Back, which presses nothing on the page: to a new chat, whose picker is
+    // another one, over the same list.
+    act(() => {
+      window.history.replaceState(null, "", "/");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    await screen.findByText("What would you like to know?");
+    expect(menu()).not.toBeVisible();
+    await timersPass(3 * READ_WHILE_OPEN_MS);
+
+    expect(api.to(MODELS)).toHaveLength(2);
+  });
+
+  it("gives the menu the room it has now when the window changes its size while it is open, and not once it is closed", async () => {
+    fakeApi().on(MODELS, () => twoModels());
+    const width = vi.spyOn(document.documentElement, "clientWidth", "get");
+    width.mockReturnValue(1280);
+    const user = open();
+    const button = await picker();
+    const at = vi.spyOn(button, "getBoundingClientRect");
+    at.mockReturnValue({ top: 639, left: 429 } as DOMRect);
+    await user.click(button);
+    // 8 px to the button and to the window's top edge, and 8 to its right one.
+    expect(menu()).toHaveStyle({ maxHeight: "623px", maxWidth: "843px" });
+
+    width.mockReturnValue(700);
+    at.mockReturnValue({ top: 389, left: 29 } as DOMRect);
+    fireEvent(window, new Event("resize"));
+
+    await waitFor(() => {
+      expect(menu()).toHaveStyle({ maxHeight: "373px", maxWidth: "663px" });
+    });
+
+    // Measured by nobody once it is closed, and not in a frame that was waited for as it
+    // closed either.
+    at.mockClear();
+    fireEvent(window, new Event("resize"));
+    await user.keyboard("{Escape}");
+    fireEvent(window, new Event("resize"));
+    await aFrameLater();
+    expect(at).not.toHaveBeenCalled();
   });
 
   it("brings the switch for reasoning with the model that can, and asks only that one to", async () => {

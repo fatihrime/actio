@@ -26,7 +26,7 @@ import {
   showBranch,
 } from "@/lib/api/client";
 import type { Conversation, Me, Model, ModelList } from "@/lib/api/client";
-import { answering, useChosen } from "@/lib/chat/chosen";
+import { answering, forgetUnlessOffered, useChosen } from "@/lib/chat/chosen";
 import { holdDraftsFor, letDraftGo } from "@/lib/chat/drafts";
 import { useConversations } from "@/lib/chat/list";
 import { explain } from "@/lib/chat/outcomes";
@@ -203,9 +203,13 @@ export function ChatApp() {
   }, [known, listRead]);
 
   // In a wide window the list stands beside the chat, unless it was put away. In a
-  // narrow one it lies over the chat while it is wanted, and is away otherwise.
+  // narrow one it lies over the chat while it is wanted, and is away otherwise. Whether it
+  // was put away is about the room in one window: a press in another tab, whose window may
+  // be another, doesn't take the list from this one.
   const wide = useMedia(WIDE, true);
-  const [putAway, setPutAway] = useStoredSwitch(LIST_HIDDEN_KEY);
+  const [putAway, setPutAway] = useStoredSwitch(LIST_HIDDEN_KEY, {
+    followed: false,
+  });
   const [over, setOver] = useState(false);
   const listShown = wide ? !putAway : over;
   const listButton = useRef<HTMLButtonElement>(null);
@@ -689,7 +693,9 @@ function Current({
         onChoose={(model) => {
           choose(model);
           // The reader's newest decision counts: a model that stood in at a usage
-          // limit answers no longer, and the limit stays.
+          // limit answers no longer, and the limit stays. So for a choice made here
+          // alone: one that is heard from another tab is as one read at the page's load,
+          // and the model that stands in goes on answering before it.
           if (usage.standIn !== null) {
             usage.endStandIn();
           }
@@ -932,7 +938,8 @@ function useStored(id: string, found: string | null): Stored {
 /** The models on offer, with whether each can answer right now (`list`), nothing until
  * the API has said, and a way to read them again, which nothing waits for. Asked again
  * and again while the one that answers can't, whichever answers: the one that stands
- * in at a usage limit (`standIn`), the reader's choice (`chosen`), or the default.
+ * in at a usage limit (`standIn`), the reader's choice (`chosen`), or the default. And as
+ * it is read, a choice that it no longer has is forgotten.
  *
  * Held under the session it was read in, like everything read from the API: a new
  * session reads it anew, instead of looking where the last one's answer was. */
@@ -950,10 +957,25 @@ function useModels(
         answering(latest, standIn, chosen).model?.status !== "ready"
           ? UNREADY_POLL_MS
           : 0,
+      // Of every read that was answered, one that says what the last one said too, and
+      // right before the page is given the list: both are drawn at once.
+      onSuccess: forgetUnlessOffered,
     },
   );
+  // One at a time. Asked while a read is on its way, SWR begins another and drops the
+  // answer of the first: where the list takes longer than the 5 s between two reads of an
+  // open menu, none would ever arrive, and the menu's rows, and the notice of a model that
+  // isn't ready, would stand still for as long as it is open.
+  const reading = useRef(false);
   const readAgain = useCallback(() => {
-    void mutate();
+    if (reading.current) {
+      return;
+    }
+    reading.current = true;
+    const over = () => {
+      reading.current = false;
+    };
+    void mutate().then(over, over);
   }, [mutate]);
   return { list: data ?? null, readAgain };
 }

@@ -1,19 +1,26 @@
 // The reader's choice of the model that answers (lib/chat/chosen.ts): what this browser
 // keeps of it, and which model answers and what a question names, from it, from the
 // model that stands in at a usage limit, and from the models on offer.
+//
+// Each test of the hook, and of what forgets a choice, loads the module anew, as a page that
+// was just opened: what a page keeps in its memory is that page's own (lib/kept.ts, whose
+// tests have when a choice is heard from another tab).
 import { act, renderHook } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ModelList } from "@/lib/api/client";
 import { freeModel, model, secondModel } from "@/tests/fake-api";
 
-import {
-  answering,
-  CHOSEN_KEY,
-  chosenIn,
-  MODEL_ID_MAX,
-  useChosen,
-} from "./chosen";
+import { answering, CHOSEN_KEY, chosenIn, MODEL_ID_MAX } from "./chosen";
+import type * as Chosen from "./chosen";
+
+let useChosen: typeof Chosen.useChosen;
+let forgetUnlessOffered: typeof Chosen.forgetUnlessOffered;
+
+beforeEach(async () => {
+  vi.resetModules();
+  ({ useChosen, forgetUnlessOffered } = await import("./chosen"));
+});
 
 /** The installation's three models: the default, one that costs nothing, and a third. */
 const OFFERED: ModelList = {
@@ -75,6 +82,37 @@ describe("useChosen", () => {
     });
 
     expect(result.current[0]).toBe("local");
+  });
+});
+
+describe("forgetUnlessOffered", () => {
+  it("takes a choice that the list doesn't have out of the page and the browser, and changes nothing of what answers", () => {
+    window.localStorage.setItem(CHOSEN_KEY, "gone");
+    const { result } = renderHook(() => useChosen());
+    expect(result.current[0]).toBe("gone");
+    const before = answering(OFFERED, null, result.current[0]);
+
+    act(() => {
+      forgetUnlessOffered(OFFERED);
+    });
+
+    expect(result.current[0]).toBeNull();
+    expect(window.localStorage.getItem(CHOSEN_KEY)).toBeNull();
+    expect(answering(OFFERED, null, result.current[0])).toEqual(before);
+  });
+
+  it("leaves one that the list has, the default's own too, and none where there is none", () => {
+    for (const id of ["second", "standard"]) {
+      window.localStorage.setItem(CHOSEN_KEY, id);
+      forgetUnlessOffered(OFFERED);
+      expect(window.localStorage.getItem(CHOSEN_KEY)).toBe(id);
+    }
+    window.localStorage.removeItem(CHOSEN_KEY);
+    const removed = vi.spyOn(Storage.prototype, "removeItem");
+
+    forgetUnlessOffered(OFFERED);
+
+    expect(removed).not.toHaveBeenCalled();
   });
 });
 
