@@ -6,7 +6,7 @@
 // conversation has documents is lib/chat/attached.test.ts's, as plain values; that the
 // line stays one line, the switch beside the meter, is e2e/tools.spec.ts's, which has
 // a layout.
-import { act, cleanup, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
@@ -93,7 +93,31 @@ function offForDocuments(control: HTMLElement): void {
   expect(control).toHaveFocus();
   expect(control).toHaveAccessibleDescription(NO_TOOLS_WITH_DOCUMENTS);
   expect(labelOf(control)).toHaveAttribute("title", NO_TOOLS_WITH_DOCUMENTS);
-  expect(labelOf(control)).toHaveClass("opacity-50");
+  // Dimmed: the box, and its own two words, each by itself.
+  expect(control).toHaveClass("opacity-50");
+  expect(within(labelOf(control)).getByText("Use tools")).toHaveClass(
+    "opacity-50",
+  );
+  // And in sight, after its own words: for sight alone, since its description says it, so
+  // its name is the two words it always is. For reading, so not dimmed, and in nothing
+  // that is: at half the line's colour they had 2.0 to 1 against the page. Whether the
+  // line has room for them is the styles' to say: e2e/tools.spec.ts.
+  expect(labelOf(control).textContent).toBe("Use tools · not with files");
+  expect(control).toHaveAccessibleName("Use tools");
+  const why = within(labelOf(control)).getByText("· not with files");
+  for (
+    let around: HTMLElement | null = why;
+    around !== null && around !== labelOf(control).parentElement;
+    around = around.parentElement
+  ) {
+    expect(around).not.toHaveClass("opacity-50");
+  }
+}
+
+/** That the switch says nothing but its own words, as without documents. */
+function saysItsNameAlone(control: HTMLElement): void {
+  expect(labelOf(control).textContent).toBe("Use tools");
+  expect(control).toHaveAccessibleName("Use tools");
 }
 
 function stored(name: string): Conversation {
@@ -116,7 +140,11 @@ describe("the switch for the chat's tools", () => {
     expect(control).not.toHaveAttribute("aria-disabled");
     expect(control).not.toHaveAccessibleDescription();
     expect(labelOf(control)).toHaveAttribute("title", TOOLS_HINT);
-    expect(labelOf(control)).not.toHaveClass("opacity-50");
+    expect(control).not.toHaveClass("opacity-50");
+    expect(within(labelOf(control)).getByText("Use tools")).not.toHaveClass(
+      "opacity-50",
+    );
+    saysItsNameAlone(control);
     // In the line under the box, beside how full the model's window is: never in the
     // box's own row.
     const form = screen.getByLabelText("Message").closest("form");
@@ -253,6 +281,7 @@ describe("the switch for the chat's tools, in a conversation with documents", ()
     expect(control).not.toHaveAttribute("aria-disabled");
     expect(control).not.toHaveAccessibleDescription();
     expect(labelOf(control)).toHaveAttribute("title", TOOLS_HINT);
+    saysItsNameAlone(control);
   });
 
   it("keeps nothing of a press while the box holds a file, where it was never turned on: it is off once the file is taken off", async () => {

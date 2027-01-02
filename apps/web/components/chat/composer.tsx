@@ -225,23 +225,43 @@ export function Composer({
         // that don't know `field-sizing` keep the two rows.
         className="field-sizing-content max-h-[min(15rem,40dvh)] w-full resize-none bg-transparent px-2 py-1.5 outline-none placeholder:text-muted-foreground"
       />
-      <div className="flex items-center justify-between gap-3 px-1">
+      {/* One line at ordinary letters, in a window of 320 px or wider. The switch's place takes the room the
+          picker leaves, and never less than "Think" needs: the switch's words give way
+          first, and then the picker's title, which ends in "…". With the reader's letters
+          larger, as in a window 320 px wide from 18 px on, the row folds instead: the group
+          at its end goes under the other once that one would have less than 7rem, which is
+          the least that the picker, with hardly any of its title, and "Think" take side by
+          side. And where the whole row has less, the switch goes under the picker.
+          By the least width of each and no window's: nothing lies under anything else
+          with letters up to 32 px, in a window 320 px wide too. Past that the group at the
+          row's end, which never gives way, has no room there: Send reaches out of the box
+          from 36 px on. Without a picker the row never folds. */}
+      <div
+        className={`flex items-center justify-between gap-x-3 gap-y-2 px-1 ${picker === null ? "" : "flex-wrap"}`}
+      >
         {picker === null ? (
           (reasoning ?? <span />)
         ) : (
-          // One line in any width. The switch's place takes the room the picker leaves,
-          // and never less than "Think" needs: the switch's words give way first, and
-          // then the picker's title, which ends in "…".
-          <div className="flex min-w-0 flex-1 items-center gap-3">
-            {picker}
+          <div className="flex min-w-[min(7rem,100%)] flex-1 flex-wrap items-center gap-x-3 gap-y-2">
+            {/* Beside the switch the picker is as wide at the most as the switch's least and
+                the gap between the two leave: wider, a long title would have the switch go
+                under it, where the title is to give way. Where there are less than 7rem for
+                the two, the switch is under it, and it has the line to itself: what is
+                multiplied by 999 is less than nothing until then, and wider than any line
+                from there on. */}
+            <div
+              className={`min-w-10 ${reasoning === null ? "max-w-full" : "max-w-[min(100%,max(100%-4.5rem,(7rem-100%)*999))]"}`}
+            >
+              {picker}
+            </div>
             {reasoning !== null && (
               <div className="@container flex min-w-15 flex-1">{reasoning}</div>
             )}
           </div>
         )}
         {/* At the row's end, in one group: a third child of the row would stand in its
-            middle. */}
-        <div className="flex shrink-0 items-center gap-2">
+            middle. And at the right end of its own line, where the row folds. */}
+        <div className="ml-auto flex shrink-0 items-center gap-2">
           {/* In its place from the box's first render, unseen and out of reach until
               the documents are read and the plan lets the account keep some: nothing
               else in the row moves when it shows. Usable while an answer is written. */}

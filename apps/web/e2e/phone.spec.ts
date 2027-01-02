@@ -604,6 +604,146 @@ test("the header folds where large letters leave it no room, a guest's and an ac
   await stands("an account's, in its place");
 });
 
+/** How the box's row stands, with the picker and the switch for reasoning in it: which of
+ * its four parts lie on each other, and which reach out of the form's box, by their
+ * rectangles; how far the page scrolls sideways; on how many lines the parts stand, by
+ * their middles; and how high the row is. */
+async function boxsRowOf(chat: Chat) {
+  const { page } = chat;
+  const reasoning = page.getByRole("checkbox", {
+    name: "Think before answering",
+    exact: true,
+  });
+  const parts = {
+    picker: pickerOf(page).button,
+    switch: page.locator("label").filter({ has: reasoning }),
+    attach: page.getByRole("button", { name: "Attach files" }),
+    send: chat.send,
+  };
+  const form = chat.box.locator("xpath=ancestor::form[1]");
+  const around = await boxOf(form);
+  const boxes = await Promise.all(
+    Object.entries(parts).map(async ([name, part]) => ({
+      name,
+      ...(await boxOf(part)),
+    })),
+  );
+  // Half a pixel is a rounding's.
+  const over = (from: number, to: number, start: number, end: number) =>
+    Math.min(to, end) - Math.max(from, start) > 0.5;
+  const onEachOther = boxes.flatMap((one, at) =>
+    boxes
+      .slice(at + 1)
+      .filter(
+        (two) =>
+          over(one.x, one.x + one.width, two.x, two.x + two.width) &&
+          over(one.y, one.y + one.height, two.y, two.y + two.height),
+      )
+      .map((two) => `${one.name} and ${two.name}`),
+  );
+  const outside = boxes
+    .filter(
+      ({ x, y, width, height }) =>
+        x < around.x ||
+        y < around.y ||
+        x + width > around.x + around.width ||
+        y + height > around.y + around.height,
+    )
+    .map(({ name }) => name);
+  const middles = boxes
+    .map(({ y, height }) => y + height / 2)
+    .sort((one, two) => one - two);
+  const sideways = await page.evaluate(
+    () =>
+      document.documentElement.scrollWidth -
+      document.documentElement.clientWidth,
+  );
+  const wrong = { onEachOther, outside, sideways };
+  return {
+    wrong,
+    lines: middles.filter(
+      (middle, at) => at === 0 || middle - (middles[at - 1] ?? 0) > 4,
+    ).length,
+    height: await form.evaluate(
+      (element) => element.lastElementChild?.getBoundingClientRect().height,
+    ),
+  };
+}
+
+/** The sizes of the root's letters at which the box's row is looked at, 16 px the
+ * ordinary one. */
+const LETTERS = [16, 18, 20, 22, 24, 28, 32];
+
+/** Hold the box's row at each size of the letters, with a short title and with a long one:
+ * nothing of it lies on anything else or reaches out of the form, and the page doesn't
+ * scroll sideways. At ordinary letters it is the one line, 34 px high, that it was before
+ * it could fold, and with the largest it has folded, onto as many lines as `atTheLargest`
+ * says: two where "Attach files" and Send are under the picker and the switch, and three
+ * where the switch is under the picker too, which then has a line for its title. */
+async function theBoxsRowHolds(
+  chat: Chat,
+  width: number,
+  atTheLargest: 2 | 3,
+): Promise<void> {
+  const { page } = chat;
+  const picker = pickerOf(page);
+  const fine = { onEachOther: [], outside: [], sideways: 0 };
+  await chat.open();
+  for (const title of ["Fake model", "Hurried, in 3 seconds"]) {
+    await picker.button.tap();
+    await picker.row(title).tap();
+    await expect(picker.button).toHaveAccessibleName(`Model: ${title}`);
+    const lines: number[] = [];
+    for (const size of LETTERS) {
+      await lettersOf(page, `${String(size)}px`);
+      const row = await boxsRowOf(chat);
+      expect(
+        row.wrong,
+        `${title}, letters of ${String(size)} px, ${String(width)} px wide`,
+      ).toEqual(fine);
+      lines.push(row.lines);
+      if (size === 16) {
+        expect(row.height).toBe(34);
+      }
+    }
+    expect(lines[0], `${title}, at ordinary letters`).toBe(1);
+    expect(lines.at(-1), `${title}, at the largest`).toBe(atTheLargest);
+    await lettersOf(page, "");
+  }
+}
+
+test("the box's row folds where large letters leave it no room, and nothing in it lies under anything else", async ({
+  chat,
+}) => {
+  await theBoxsRowHolds(chat, 320, 3);
+});
+
+test("a model that can't reason has the picker's place to itself: its title is whole where the line has room for it", async ({
+  chat,
+}) => {
+  const { page } = chat;
+  const picker = pickerOf(page);
+  await chat.open();
+  await picker.button.tap();
+  await picker.row("Local").tap();
+  await expect(picker.button).toHaveAccessibleName("Model: Local");
+  await expect(
+    page.getByRole("checkbox", { name: "Think before answering" }),
+  ).toHaveCount(0);
+
+  // With the largest letters the row has folded, and the picker has a line to share with
+  // nothing: room kept there for a switch that isn't on the page would cut its title.
+  await lettersOf(page, "32px");
+  const title = picker.button.locator("span").first();
+  await expect(title).toHaveText("Local");
+  await expect
+    .poll(() =>
+      title.evaluate((words) => words.scrollWidth - words.clientWidth),
+    )
+    .toBe(0);
+  await lettersOf(page, "");
+});
+
 test("Enter starts a new line, and Send sends both", async ({ chat, page }) => {
   await chat.open();
   await chat.box.tap();
@@ -636,6 +776,12 @@ test.describe("in a window with room beside the list", () => {
 
     await signUp(chat);
     expect(await headerOf(chat)).toEqual(row);
+  });
+
+  test("the box's row folds here with larger letters still, and nothing in it lies under anything else", async ({
+    chat,
+  }) => {
+    await theBoxsRowHolds(chat, 390, 2);
   });
 
   test("a table's open menu is under the shade that the list lays over the chat", async ({

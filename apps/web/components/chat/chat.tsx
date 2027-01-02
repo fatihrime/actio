@@ -2730,8 +2730,9 @@ export function Chat({
               without. How full the model's window is, in the room the switch for tools
               leaves it, which goes by its own room; and at the line's right end that
               switch, while the model that answers can be asked for tools, which never
-              gives way. Nothing else on the page moves when it comes or goes. */}
-          <div className="flex h-4 items-center gap-3">
+              gives way, and says why it is off as far as the line has room (a container
+              query on the line). Nothing else on the page moves when it comes or goes. */}
+          <div className="@container flex h-4 items-center gap-3">
             <div className="min-w-0 flex-1">
               <ContextMeter
                 fill={contextFill(messages, open?.turn ?? null, model, models)}

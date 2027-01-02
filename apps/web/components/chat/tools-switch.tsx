@@ -11,6 +11,9 @@ export const TOOLS_HINT =
 export const NO_TOOLS_WITH_DOCUMENTS =
   "Tools aren't used in a conversation with documents: its answers are written from the documents.";
 
+/** How the box and its own words look while the switch can't be turned. */
+const DIMMED = "opacity-50";
+
 /** The switch for the chat's tools, "Use tools" (ADR 0072): in the line under the box,
  * at its right end, beside how full the model's window is, and never in the box's row,
  * which a narrow window leaves no room in. Small and muted as the line is, and as wide as
@@ -20,10 +23,17 @@ export const NO_TOOLS_WITH_DOCUMENTS =
  * answers can be asked for tools, and holds what it is set to, this browser's own.
  *
  * While the conversation has documents (`withDocuments`) it shows off whatever it is
- * set to, and turning it changes nothing: it is dimmed, and says why, as its description
- * and in its hint. It stays where the keyboard can reach it, `aria-disabled` and never
- * `disabled`, so that a screen reader's user lands on it and hears why. What it is set
- * to is kept for a conversation without documents.
+ * set to, and turning it changes nothing: it is dimmed, and says why, as its description,
+ * in its hint, and in three words after its own, for whoever has no pointer to bring the
+ * hint up. Those are for sight alone: its name stays "Use tools", and its description says
+ * the whole sentence. And they are for reading, so they aren't dimmed: the box and its own
+ * two words are, each by itself, and the three after them have the line's colour whole. At
+ * half of it they had 2.0 to 1 against the page in the light, where words are held to 4.5.
+ * They are there while the line under the box, which `Chat` draws, is
+ * 17rem wide at the least (a container query on it), so that a narrower one leaves the
+ * meter beside the switch its room. It stays where the keyboard can reach it,
+ * `aria-disabled` and never `disabled`, so that a screen reader's user lands on it and
+ * hears why. What it is set to is kept for a conversation without documents.
  *
  * Memoized on plain values: `Chat` is drawn at each piece of an answer that arrives, and
  * nothing here changes then. */
@@ -44,7 +54,7 @@ export const ToolsSwitch = memo(function ToolsSwitch({
     <div className="flex shrink-0 text-xs text-muted-foreground">
       <label
         title={withDocuments ? NO_TOOLS_WITH_DOCUMENTS : TOOLS_HINT}
-        className={`flex min-h-6 items-center gap-1.5 whitespace-nowrap select-none ${withDocuments ? "cursor-not-allowed opacity-50" : "cursor-pointer"}`}
+        className={`flex min-h-6 items-center gap-1.5 whitespace-nowrap select-none ${withDocuments ? "cursor-not-allowed" : "cursor-pointer"}`}
       >
         <input
           type="checkbox"
@@ -58,9 +68,16 @@ export const ToolsSwitch = memo(function ToolsSwitch({
               set(event.target.checked);
             }
           }}
-          className="size-3.5 accent-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          className={`size-3.5 accent-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ${withDocuments ? DIMMED : ""}`}
         />
-        Use tools
+        <span>
+          <span className={withDocuments ? DIMMED : undefined}>Use tools</span>
+          {withDocuments && (
+            <span aria-hidden="true" className="hidden @[17rem]:inline">
+              {" · not with files"}
+            </span>
+          )}
+        </span>
       </label>
       {/* What the description says, apart from the label, whose words are the switch's
           name. Never shown: the hint says it to a pointer. */}

@@ -1632,3 +1632,29 @@ Measured on 2027-01-01, on the end-to-end stack built from `49b2ca8`, in Chromiu
 - **Most of what is pressed stays under 44 px in a direction,** which the page of [known limitations](../known-limitations.md#a-narrow-window-or-one-that-changes-size) says.
 
 **Why now, and not at the start:** the survey of 2026-12-31 didn't come to these three, and named them and the 44 px when it was done, a row of the backlog each for the two. The step of accessibility is where they were placed.
+
+### 2027-01-02: the box's row folds with large letters
+
+What no longer holds, in the revision "under a finger, and in a window as narrow as a phone's", under "What this leaves": that "with letters at 200 % in a window 320 px wide, the box's row has no room: "Think" lies under "Attach files"". The row of the box a question is written in holds the picker of the model, the switch for reasoning, "Attach files" and Send, and was one line in any width ([ADR 0032](0032-the-reader-chooses-the-model-that-answers.md)).
+
+**Measured before,** on 2027-01-02, on the end-to-end stack built from `ebade91`, in Chromium 158, Firefox 159 and WebKit 27.2, the same in each, by the size of the root's letters: at 320 px the picker's title had 30 px at 16 and none from 18 on; from 21 the picker lay under the switch, and from 22 the switch under "Attach files", by 4 px, by 31 at 24 and by 66 at 32. At 390 px something lay under something from 28 on.
+
+**The row folds by the least width of what is in it,** and asks neither the window's width nor the letters' size (`components/chat/composer.tsx`):
+
+- **the picker and the switch have 7rem together at the least,** the picker's 2.5, a gap, and the 3.75 of "Think": where the row has less for them, "Attach files" and Send go under them, at the right end still;
+- **the picker has no more than the switch and the gap leave it,** so that a long title gives way, as it did, and doesn't push the switch under it;
+- **where the whole row has less than 7rem,** the switch goes under the picker, which then has the line to itself;
+- **at ordinary letters nothing changed:** one line, 34 px high, at 320 px too, the title giving way first;
+- **without a picker the row never folds.** An installation that offers one model has the row it had, whose words fold within the switch's label.
+
+**What was built instead of other ways:** a smaller least for each part had nothing left to give, the title being gone by 18 px; and a row that always folds in a narrow window would be a line higher for everybody at 320 px, where ordinary letters have room.
+
+**Known, and left:**
+
+- **with letters that large in a window that narrow, the box is a row higher once the models are read** than before, when the picker isn't there yet: the page moves once then. At ordinary letters nothing moves, as before;
+- **past 32 px the row's end has no room in a window 320 px wide.** "Attach files" and Send never give way, and stand side by side: measured on what was built, in the three engines, nothing is out of place up to 34 px; at 36 px Send reaches 18 px out of the box, and at 40 px 55, where the page scrolls sideways by 17. At 390 px nothing does up to 40 px, and at 48 Send is 59 px out. 32 px is twice the ordinary size, which is as far as WCAG 2.2's 1.4.4 asks a page's words to grow;
+- **under 292 px of width the row is two lines at ordinary letters too,** from 290 px on: narrower than the 320 px the page is held to.
+
+Held by `e2e/phone.spec.ts`, at 320 and at 390 px with letters from 16 to 32 px, with a short title and with a long one: no part of the row on another or out of the box, nothing sideways, one line of the same height at 16 px, and at 32 px three lines at 320 px and two at 390; and, at 320 px with letters of 32 px, a model that can't reason has its title whole. In Chromium alone: a look in the three engines did the rest, on what was built, and found the same in each, by the size of the letters.
+
+**Mistakes planted** in what only a browser's styles show, in a scratch copy of the tree, two to a build of the end-to-end stack: a row that never folds, one whose left group has no least width, a picker that keeps room for a switch that isn't there, and a left group that never folds itself. The first three failed their line. The fourth failed nothing at first, since the test asked only for more than one line at the largest letters: it says how many now, and the mistake fails it.

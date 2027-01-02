@@ -292,6 +292,57 @@ test("with a file attached, the switch shows off though it was on, and the quest
   await toolsSwitch(page).focus();
   await expect(toolsSwitch(page)).toBeFocused();
 
+  // It says why in sight too, after its own words, and is named by those alone. In a window
+  // as narrow as a phone's as well, where the line stays the one line it is, and nothing on
+  // the page is anywhere else than without the words.
+  const label = page.locator("label").filter({ has: toolsSwitch(page) });
+  const SAID = "Use tools · not with files";
+  await expect(label).toHaveText(SAID, { useInnerText: true });
+  await expect(toolsSwitch(page)).toHaveAccessibleName("Use tools");
+  const wide = page.viewportSize();
+  await page.setViewportSize({ width: 320, height: 640 });
+  await expect(label).toHaveText(SAID, { useInnerText: true });
+  const form = chat.box.locator("xpath=ancestor::form[1]");
+  const line = form.locator("xpath=following-sibling::*[1]");
+  const stands = async () => ({
+    form: await form.boundingBox(),
+    line: await line.boundingBox(),
+    conversation: await chat.scroller.boundingBox(),
+    sideways: await page.evaluate(
+      () =>
+        document.documentElement.scrollWidth -
+        document.documentElement.clientWidth,
+    ),
+    // One line of words in the 24 px that a finger has, and nothing past the line's end.
+    label: (await label.boundingBox())?.height,
+    past: await line.evaluate(
+      (element) => element.scrollWidth - element.clientWidth,
+    ),
+  });
+  const withWords = await stands();
+  expect(withWords).toMatchObject({ sideways: 0, label: 24, past: 0 });
+  expect(withWords.line).toMatchObject({ x: 16, width: 288, height: 16 });
+  // With letters a little larger the line has less than 17rem, and the words are gone: the
+  // switch is as it is without documents, the meter's place has their room, and nothing
+  // else changed for it.
+  await page.evaluate(() => {
+    document.documentElement.style.fontSize = "18px";
+  });
+  await expect(label).toHaveText("Use tools", { useInnerText: true });
+  await page.evaluate(() => {
+    document.documentElement.style.fontSize = "";
+  });
+  await expect(label).toHaveText(SAID, { useInnerText: true });
+  const hidden = await page.addStyleTag({
+    content: 'label [aria-hidden="true"] { display: none !important }',
+  });
+  await expect(label).toHaveText("Use tools", { useInnerText: true });
+  expect(await stands()).toEqual(withWords);
+  await hidden.evaluate((style) => {
+    (style as Element).remove();
+  });
+  await page.setViewportSize(wide ?? { width: 1280, height: 720 });
+
   expect(await asked(chat, `${QUESTION} How often must I oil my chain?`)).toBe(
     "none",
   );

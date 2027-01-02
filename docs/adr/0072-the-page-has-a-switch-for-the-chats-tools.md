@@ -222,3 +222,15 @@ What no longer holds: of the revision of 2026-12-15, under "Left", "Why a new co
 - **The ones that don't end are the same few questions:** the haiku and the joke in Turkish in both runs, the translation in one.
 
 The default stays off: nothing here changes it.
+
+### 2027-01-02: the dimmed switch says why in sight
+
+"On a touch screen, why the switch is off is its dimmed look and its description alone: a `title` needs a pointer", under "Known, and left", no longer holds. While the conversation has documents the label says " · not with files" after "Use tools".
+
+- **The added words aren't dimmed.** They were built first in the label's dimmed look, at half the line's colour, and the review asked how well they could be read: 2.04 to 1 against the page in the light, and 2.59 to 2.69 in the dark, in Chromium 158, Firefox 159 and WebKit 27.2, where the page's words are held to 4.5 ([ADR 0103](0103-an-accessibility-checker-walks-the-pages-places-in-the-end-to-end-tests.md)). They are what a reader without a pointer has of the reason, so they are for reading: the box and its own two words are dimmed, each by itself, and the three after them have the line's colour whole: 5.27 to 1 in the light and 6.36 to 7.14 in the dark, by the same reckoning, on what was built.
+- **The checkbox's name stays "Use tools".** The added words are hidden from a screen reader (`aria-hidden`): the switch's description says the whole sentence there already, "Tools aren't used in a conversation with documents: its answers are written from the documents.", and a name that changes with the conversation is another control to whoever goes by names.
+- **Three ways to say it were tried by hand** at 320 px, on 2027-01-02: the meter beside the switch, which has 203 px of the line without any, had 82 with "(not with documents)", 87 with "· off with documents" and 124 with "· not with files". The shortest was taken. As built, with the space before its dot, it leaves the meter 120, the same in Chromium 158, Firefox 159 and WebKit 27.2.
+- **They show where the line under the box is 17rem wide at the least,** by a container query on that line: at 320 px with letters of 16 px it is 18rem. In a narrower one, as with larger letters, the switch is as it was, and the meter keeps its room. The meter's place has a container query of its own inside the line, and goes by that as before.
+- **The line stays one line, 16 px high,** and nothing else on the page moves for the words.
+
+Held by `components/chat/tools-switch.test.tsx`, the words and the name, with documents and without, and by `e2e/tools.spec.ts`, at 320 px: the line, the page beside it with the words and without them, and letters of 18 px, where they are gone.
