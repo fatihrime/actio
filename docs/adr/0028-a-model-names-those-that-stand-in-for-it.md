@@ -880,3 +880,13 @@ The revision "the example gives `gemini-3.6-flash` a table of its own, and two m
 ### 2026-12-28: another try is offered after words too
 
 "Another try is offered as for the size limit: after an answer without words, and not after one with them", in the revision "the longest an answer may take", and the same of a stand-in's own limits in the revision "a limit of a model that stood in is said as its own", no longer hold: since [ADR 0092](0092-another-answer-is-asked-for-under-the-conversations-last-answer.md) another answer is asked for under a conversation's last answer whatever its turn left. That such a try costs again, and may meet the same stand-in, is as true as it was, and is the reader's to weigh. At the end of the window, one is still offered only where a model answered in the place of the one asked.
+
+### 2027-01-02: the line under a stand-in's answer says whose price it was
+
+"Nothing says that a question to a model costs its price also when another model answers in its place", under "Known, and left" of [ADR 0032](0032-the-reader-chooses-the-model-that-answers.md)'s revision "the list says what a model costs, and the menu's rows say it where the models differ", no longer holds. The line under such an answer says it with the two names: "answered by Local in place of Qwen 3.5 4B, at the asked model's price" (`writtenBy` in `apps/web/lib/chat/figures.ts`). The credits stand beside it in the same line, where nothing said which of the two models' price they were at.
+
+- **Only where another model answered.** The asked model's own answer is at its own price, as anyone would take it.
+- **Only where the turn's record counts credits above 0.** With none there is no price to name: a model that costs nothing was asked, or the record of a turn has no count.
+- **In the words of the record alone:** the page compares no two prices. Where the two models cost the same, as all do in the cloud example's plans file, it says so all the same, and is as true.
+
+Held by `lib/chat/figures.test.ts` and `components/chat/answered-by.test.tsx`, and end to end, where every model that another stands in for costs a credit a word, by `e2e/stand-in.spec.ts`, `e2e/picker.spec.ts`, `e2e/breaker.spec.ts`, `e2e/own-wait.spec.ts` and `e2e/room.spec.ts`.

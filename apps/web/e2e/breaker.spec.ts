@@ -137,7 +137,7 @@ test("a model whose questions keep failing is asked after the model that stands 
     const failed = await ask(FAILING);
     expect([failed.model, failed.answered_by]).toEqual([FRAIL, STANDARD]);
     await expect(figuresOf(page).last()).toHaveText(
-      "answered by Fake model in place of Frail",
+      "answered by Fake model in place of Frail, at the asked model's price",
     );
     if ((await askedFirst(page, FRAIL)) === STANDARD) {
       openedAt = Date.now();
@@ -167,7 +167,7 @@ test("a model whose questions keep failing is asked after the model that stands 
   const meanwhile = await ask(PLAIN);
   expect([meanwhile.model, meanwhile.answered_by]).toEqual([FRAIL, STANDARD]);
   await expect(figuresOf(page).last()).toHaveText(
-    "answered by Fake model in place of Frail",
+    "answered by Fake model in place of Frail, at the asked model's price",
   );
 
   // The wait ends by itself: the list says Frail again, no sooner than `OPEN_AT_LEAST_MS`

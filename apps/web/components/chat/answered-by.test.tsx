@@ -1,10 +1,12 @@
 // Under an answer that a model wrote in the place of the one asked, the line of what it
 // took says so, last: "answered by" that model's title "in place of" the asked one's
-// (ADR 0028, revision "a turn says which model answered, and the page says so"). And
-// where more than one model is on offer, it names the model that wrote an answer of its
-// own too, "answered by" and its title (ADR 0032, revision "an answer says which model
-// wrote it, where there is a choice"). The rule and its words are lib/chat/figures.ts's,
-// and tested there; here, when the item is on the page, which models it is named from,
+// (ADR 0028, revision "a turn says which model answered, and the page says so"), and, where
+// the turn cost credits, "at the asked model's price" (the same record, revision "the line
+// under a stand-in's answer says whose price it was"). And where more than one model is on
+// offer, it names the model that wrote an answer of its own too, "answered by" and its
+// title (ADR 0032, revision "an answer says which model wrote it, where there is a
+// choice"). The rule and its words are lib/chat/figures.ts's, and tested there; here, when
+// the item is on the page, which models it is named from,
 // and that they draw nothing of an answer again, when they come or when they are read
 // again. A stored conversation's own read names the models on offer, and its answers
 // are named by them until the list of models is read, from the render in which they
@@ -63,7 +65,7 @@ const WORDS = "From the model that stood in.";
 const TOOK = [
   "first word after 10 ms",
   "1,536 credits",
-  "answered by Second model in place of Qwen 3.5 4B",
+  "answered by Second model in place of Qwen 3.5 4B, at the asked model's price",
 ];
 // Its events: `start`, `start-step`, `text-start` and the two pieces of its words,
 // then `text-end`, `finish-step` and `finish`, and the line that ends the stream. So

@@ -1,6 +1,7 @@
 "use client";
 
 import type { UsageWindow } from "@/lib/api/client";
+import { WHOLE } from "@/lib/chat/figures";
 import { atTime, useNow } from "@/lib/time";
 import { shareUsed } from "@/lib/usage";
 import type { UsageLimits } from "@/lib/usage";
@@ -17,7 +18,8 @@ const MINUTE_MS = 60_000;
 /** From this share on, a window's bar says that the limit is close. */
 const CLOSE = 90;
 
-/** How much of each usage limit is used, and when each starts over.
+/** How much of each usage limit is used, as a share and in credits, and when each starts
+ * over.
  *
  * It shows what the API said last, and nothing the page worked out (`lib/usage.ts`).
  * A plan without limits has nothing to show. */
@@ -83,7 +85,13 @@ function Window({ window, now }: { window: UsageWindow; now: number }) {
           style={{ width: `${String(percent)}%` }}
         />
       </div>
+      {/* In the unit that prices and answers are said in, so that either can be held against
+          what is left. Both numbers are the server's. */}
       <p className="mt-1.5 text-muted-foreground">
+        {WHOLE.format(window.used)} of {WHOLE.format(window.limit)}{" "}
+        {window.limit === 1 ? "credit" : "credits"}
+      </p>
+      <p className="text-muted-foreground">
         {window.resets_at === null
           ? // A session opens with the first question that costs something.
             "Starts with your next question"

@@ -105,6 +105,47 @@ describe("the usage meter", () => {
     ).toBeInTheDocument();
   });
 
+  it("says the credits used of each limit too, as the API counted them, between its bar and when it resets", async () => {
+    clockAt();
+    fakeApi().on(USAGE, () =>
+      json(
+        200,
+        usage([
+          // What is held for answers under way isn't used yet, and isn't said.
+          usageWindow("session", { used: 612, limit: 50_000, reserved: 300 }),
+          // The last answer may pass the limit a little.
+          usageWindow("week", { used: 1_000_250, limit: 1_000_000 }),
+        ]),
+      ),
+    );
+
+    open();
+
+    const region = await screen.findByRole("region", { name: "Usage" });
+    const session = within(region).getByText("612 of 50,000 credits");
+    expect(session.previousElementSibling).toBe(meter("Session"));
+    expect(session.nextElementSibling).toHaveTextContent(
+      "Starts with your next question",
+    );
+    const week = within(region).getByText("1,000,250 of 1,000,000 credits");
+    expect(week.previousElementSibling).toBe(meter("Week"));
+    expect(week.nextElementSibling).toHaveTextContent(/^Resets on /);
+    // The share is said as before, and is all that the meter itself says.
+    expect(meter("Session")).toHaveAttribute("aria-valuetext", "1% used");
+    expect(within(region).getByText("1% used")).toBeInTheDocument();
+    expect(meter("Week")).toHaveAttribute("aria-valuetext", "100% used");
+  });
+
+  it("says a limit of one credit in the singular", async () => {
+    fakeApi().on(USAGE, () =>
+      json(200, usage([usageWindow("session", { limit: 1 })])),
+    );
+
+    open();
+
+    expect(await screen.findByText("0 of 1 credit")).toBeInTheDocument();
+  });
+
   it("says that a session starts with the next question", async () => {
     fakeApi();
 

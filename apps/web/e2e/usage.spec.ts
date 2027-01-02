@@ -13,6 +13,7 @@ import type { Page } from "@playwright/test";
 import { expect, test } from "./chat";
 import type { Chat } from "./chat";
 import { pickerOf } from "./models";
+import { lastTurn } from "./turns";
 
 const PASSWORD = "correct horse battery";
 
@@ -50,6 +51,7 @@ async function signUp(chat: Chat): Promise<void> {
 
 test("a guest sees a meter that fills with what answers cost", async ({
   chat,
+  page,
 }) => {
   await chat.open();
   await expect(chat.usage).toContainText("Guest plan");
@@ -58,6 +60,8 @@ test("a guest sees a meter that fills with what answers cost", async ({
     "0% used",
   );
   await expect(chat.usage).toContainText("Starts with your next question");
+  await expect(chat.usage).toContainText("0 of 100,000 credits");
+  await expect(chat.usage).toContainText("0 of 400,000 credits");
 
   await chat.ask("Why is the sky blue?");
   await expect(chat.answers).toHaveText("Echo: Why is the sky blue?");
@@ -67,6 +71,16 @@ test("a guest sees a meter that fills with what answers cost", async ({
     "aria-valuetext",
     "under 1% used",
   );
+  // And said as such, of each limit: what the answer's own record says that it cost.
+  const { credits } = await lastTurn(page);
+  expect(credits).toBeGreaterThan(0);
+  for (const limit of ["100,000", "400,000"]) {
+    await expect(
+      chat.usage.getByText(`${String(credits)} of ${limit} credits`, {
+        exact: true,
+      }),
+    ).toBeVisible();
+  }
   await expect(chat.usage).toContainText(/Resets (at|on) /);
   await expect(chat.send).toBeVisible();
 });

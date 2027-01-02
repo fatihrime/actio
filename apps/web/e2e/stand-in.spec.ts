@@ -93,9 +93,11 @@ test("an answer written in the place of a model whose server isn't there says wh
   expect(turn.context_tokens).not.toBeNull();
   const tokens = new Intl.NumberFormat("en").format(turn.context_tokens ?? 0);
   // Last in the line under the answer, by its title in the models file, and the model
-  // asked by its own.
+  // asked by its own, at whose price the API counted the question: a credit a word, on
+  // this stack (deploy/e2e/config/plans.toml).
+  expect(turn.credits).toBeGreaterThan(0);
   await expect(figures.last()).toHaveText(
-    "answered by Fake model in place of Away",
+    "answered by Fake model in place of Away, at the asked model's price",
   );
   // The figure the model that answered counted, in its own window.
   await expect(meter).toHaveAttribute(
@@ -159,7 +161,7 @@ test("a model whose server takes a question and doesn't begin its answer is give
   const held = await ask(HELD, "Name another bike part.", 15_000);
   expect([held.model, held.answered_by]).toEqual([STUCK, "standard"]);
   await expect(figuresOf(page).last()).toHaveText(
-    "answered by Fake model in place of Stuck",
+    "answered by Fake model in place of Stuck, at the asked model's price",
   );
   // The turn's record says when it began and when its first word came, both by the
   // server's clock: the first word, the stand-in's, after the seconds Stuck was given.

@@ -26,6 +26,8 @@ export interface Turn {
   /** How many tokens its model read: everything it was sent. */
   input_tokens: number | null;
   context_tokens: number | null;
+  /** What it cost, at the price of `model`, whoever answered. */
+  credits: number | null;
   /** When the turn was asked, by the server's clock. */
   started_at: string;
   /** When the first piece of its answer came, by the same clock. */

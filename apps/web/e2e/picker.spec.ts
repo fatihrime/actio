@@ -375,7 +375,7 @@ test("a model whose server isn't there, chosen, is answered for by the one that 
   await expect(chat.answers).toHaveText("Echo: Name a bike part.");
   await chat.answered();
   await expect(figuresOf(page).last()).toHaveText(
-    "answered by Fake model in place of Away",
+    "answered by Fake model in place of Away, at the asked model's price",
   );
 });
 

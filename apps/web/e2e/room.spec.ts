@@ -66,7 +66,7 @@ test("a question larger than a model's room is answered by the model that stands
   // The turn is the model asked's, and its record names the one that wrote the answer.
   expect([long.model, long.answered_by]).toEqual(["narrow", "standard"]);
   await expect(figuresOf(page).last()).toHaveText(
-    "answered by Fake model in place of Narrow",
+    "answered by Fake model in place of Narrow, at the asked model's price",
   );
   // The figure the model that answered counted, in its own window.
   await expect(meter).toHaveAttribute("aria-valuetext", filled(long, "8,192"));

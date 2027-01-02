@@ -251,7 +251,7 @@ test("a question to a model whose provider said to wait is answered by the model
   const told = await ask(TOLD_LIMITED, QUESTION);
   expect([told.model, told.answered_by]).toEqual([LIMITED, STANDARD]);
   await expect(figuresOf(page).last()).toHaveText(
-    "answered by Fake model in place of Limited",
+    "answered by Fake model in place of Limited, at the asked model's price",
   );
 
   // Right after, the list gives a question to Limited to the default model first. Timed
@@ -265,7 +265,7 @@ test("a question to a model whose provider said to wait is answered by the model
   const meanwhile = await ask(QUESTION, QUESTION);
   expect([meanwhile.model, meanwhile.answered_by]).toEqual([LIMITED, STANDARD]);
   await expect(figuresOf(page).last()).toHaveText(
-    "answered by Fake model in place of Limited",
+    "answered by Fake model in place of Limited, at the asked model's price",
   );
 
   // The list says so too, read again as the menu opens: Limited's row says, before its

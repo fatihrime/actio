@@ -396,21 +396,27 @@ describe("figuresOf", () => {
         by: "second",
         offered: "both",
         models: CHAINED,
-        said: ["answered by Second model in place of Qwen 3.5 4B"],
+        said: [
+          "answered by Second model in place of Qwen 3.5 4B, at the asked model's price",
+        ],
       },
       {
         asked: "standard",
         by: "second",
         offered: "the one asked alone",
         models: OFFERED,
-        said: ["answered by second in place of Qwen 3.5 4B"],
+        said: [
+          "answered by second in place of Qwen 3.5 4B, at the asked model's price",
+        ],
       },
       {
         asked: "gone",
         by: "standard",
         offered: "the one that wrote it alone",
         models: OFFERED,
-        said: ["answered by Qwen 3.5 4B in place of gone"],
+        said: [
+          "answered by Qwen 3.5 4B in place of gone, at the asked model's price",
+        ],
       },
     ])(
       "asked of $asked and written by $by, with $offered on offer, says $said",
@@ -434,7 +440,7 @@ describe("figuresOf", () => {
       expect(figuresOf(answered("standard", "second", took), CHAINED)).toEqual([
         ...figures,
         "2 credits",
-        "answered by Second model in place of Qwen 3.5 4B",
+        "answered by Second model in place of Qwen 3.5 4B, at the asked model's price",
       ]);
       expect(
         figuresOf(answered("standard", "standard", took), CHAINED),
@@ -445,6 +451,26 @@ describe("figuresOf", () => {
       expect(
         figuresOf(answered("standard", "standard", { credits: null }), CHAINED),
       ).toEqual(["answered by Qwen 3.5 4B"]);
+    });
+
+    // The API counts a question at the asked model's price, whoever answers it: the line
+    // says so where another model did, and the turn cost credits.
+    it("says whose price it was of another model's answer alone, and only where the turn cost credits", () => {
+      const inPlace = "answered by Second model in place of Qwen 3.5 4B";
+
+      expect(
+        figuresOf(answered("standard", "second", { credits: 1 }), CHAINED),
+      ).toEqual(["1 credit", `${inPlace}, at the asked model's price`]);
+      expect(
+        figuresOf(answered("standard", "second", { credits: 0 }), CHAINED),
+      ).toEqual(["0 credits", inPlace]);
+      expect(
+        figuresOf(answered("standard", "second", { credits: null }), CHAINED),
+      ).toEqual([inPlace]);
+      // The asked model's own answer is at its own price, as anyone would take it.
+      expect(
+        figuresOf(answered("standard", "standard", { credits: 1 }), CHAINED),
+      ).toEqual(["1 credit", "answered by Qwen 3.5 4B"]);
     });
 
     it.each([

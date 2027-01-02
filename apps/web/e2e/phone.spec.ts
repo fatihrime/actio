@@ -413,6 +413,9 @@ test("every row of the list shows its two buttons and keeps their room, and a fi
     { current: null, ...shows },
   ]);
 
+  // In a window this low the list has room for one row over what stands under it, and
+  // scrolls by itself: the other row is scrolled to, as a finger would.
+  await rows.last().scrollIntoViewIfNeeded();
   const row = await boxOf(rows.last());
   await page.touchscreen.tap(row.x + row.width - 20, row.y + row.height / 2);
 
