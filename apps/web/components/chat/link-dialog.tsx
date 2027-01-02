@@ -1,6 +1,6 @@
 import { useId, useLayoutEffect, useRef } from "react";
 import type { MouseEvent } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 
 import { PLAIN_BUTTON } from "@/components/account/form";
 import { useCopying } from "@/lib/copying";
@@ -68,7 +68,14 @@ export function LinkDialog({
    * can take the keyboard again, and the conversation stays where it is. The link takes it,
    * but where the link was folded away meanwhile: a thought is open while it arrives and
    * folded once its answer begins, and nothing in a folded line takes the keyboard. Then the
-   * line that opens it does, the outermost that is folded. */
+   * line that opens it does, the outermost that is folded.
+   *
+   * And the library is told at once, and draws at once: the dialog is off the page before this
+   * task ends. Told in a task of its own later, a press on the link that came before that, as
+   * of an Enter held down while Escape closed the dialog, found the link still told that its
+   * dialog is shown: nothing opened, and no later press opened it either, since the dialog
+   * that is shown once was on the page, closed (ADR 0016, revision "a link's dialog is gone
+   * in the task that closes it"). */
   function closed() {
     const link = besideTheLink.current?.previousElementSibling;
     if (link instanceof HTMLElement) {
@@ -77,7 +84,7 @@ export function LinkDialog({
         lineThatOpens(link)?.focus({ preventScroll: true });
       }
     }
-    onClosed();
+    flushSync(onClosed);
   }
 
   async function copyAddress() {

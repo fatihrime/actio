@@ -1067,3 +1067,15 @@ Four rules in `app/globals.css`, and two attributes of the page's own, one of wh
 #### Why now, and not at the start
 
 The run of 2026-12-01 measured the diagram's jump, and the revision of 2026-12-09 wrote it down as a limit and changed nothing. The line was seen to be missing when a formula in a link was given its name, on 2027-01-01. Each is small by itself, and they were taken together with three others that a reader of a conversation meets ([ADR 0015](0015-the-web-chat-calls-the-api-from-the-browser.md), revision "a place is a share of its block in a window of another width, the list's button stays, and the pointer's place is never asked of an element around it").
+
+### 2027-01-02: a link's dialog is gone in the task that closes it
+
+The revision "the dialog that shows a link's address is the page's own, and a formula in a link is named" has the page tell the library that a dialog was closed when the browser says so, at the dialog's `close`, and the library takes the dialog off the page at its next draw. React made that draw in a task of its own, some milliseconds later.
+
+**A press on the link that came in between opened nothing, and neither did any press after it.** The library was told to show a dialog that it took for shown, so nothing was drawn anew; and the dialog, which is shown once, as it comes onto the page, stayed on the page, closed. An Enter held down on a link does that to a person who closes the dialog with Escape, where a repeat of the key falls into those milliseconds. It did so to an end-to-end test, in the fourth run of the whole suite on the tree of the revision above, on a busy machine, the three runs before having passed: `e2e/link-dialog.spec.ts`, "Enter pressed again, or held down, on a link opens no address that nobody has seen", at Escape, then Enter down, and no dialog in 5 s.
+
+**Decision:** the page tells the library inside `flushSync` (`closed` in `components/chat/link-dialog.tsx`): the dialog is off the page before the task that closed it ends, and the next press finds a link whose dialog is not shown. The keyboard is put on the link first, as before.
+
+**Tests:** `components/chat/link-dialog.test.tsx`, "opens again at a press on its link that comes in the very task in which it was closed", which closes the dialog as a browser does and presses the link before anything is drawn. It fails with the mend taken out, at a dialog that isn't there. The end-to-end test is as it was.
+
+**Why now, and not at the start:** the gap is some milliseconds wide, and nothing had pressed into it until a run on a machine that was doing other work.

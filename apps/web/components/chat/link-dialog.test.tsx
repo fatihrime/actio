@@ -104,6 +104,25 @@ describe("the dialog that shows a link's address", () => {
     expect(opened).toEqual([]);
   });
 
+  it("opens again at a press on its link that comes in the very task in which it was closed", async () => {
+    const user = userEvent.setup();
+    render(<Markdown text={TEXT} writing={false} />);
+    await user.click(link());
+    const first = dialog() as HTMLDialogElement;
+
+    // As a browser closes it at Escape, with Enter held down on the link behind it: the
+    // press comes before the page has drawn anything.
+    act(() => {
+      first.close();
+      fireEvent.click(link());
+    });
+
+    expect(dialog()).not.toBe(first);
+    expect(dialog()).toHaveAccessibleDescription(ADDRESS);
+    expect(dialog()).toHaveFocus();
+    expect(opened).toEqual([]);
+  });
+
   it("stays as it is while more of its answer arrives", async () => {
     const user = userEvent.setup();
     const { rerender } = render(<Markdown text={TEXT} writing />);
