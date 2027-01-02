@@ -888,6 +888,10 @@ describe("an answer that doesn't arrive whole", () => {
         expect(
           screen.queryByRole("button", { name: "Try again" }),
         ).not.toBeInTheDocument();
+        // And no row for buttons where there is none: empty, it still took a row of
+        // the notice, and left its words 8 px too many under them.
+        const notice = screen.getByText(said).closest('[role="status"]');
+        expect(notice?.children).toHaveLength(1);
       }
     },
   );

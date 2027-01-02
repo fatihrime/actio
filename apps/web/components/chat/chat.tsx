@@ -2515,23 +2515,28 @@ export function Chat({
             )}
             {endShown && outcome !== null && turn !== null && (
               <Notice
+                // No row of buttons where there is no button, as at the end of a context
+                // window that another try would meet again: an empty one still took a row
+                // of the notice, and left 8 px too many under its words.
                 actions={
-                  <>
-                    {again && (
-                      <NoticeButton onClick={retry}>Try again</NoticeButton>
-                    )}
-                    {newest !== undefined && (
-                      <NoticeButton
-                        onClick={(event) => {
-                          showVersion(newest, event.currentTarget);
-                        }}
-                      >
-                        {earlier.length > 1
-                          ? "Earlier answers"
-                          : "Earlier answer"}
-                      </NoticeButton>
-                    )}
-                  </>
+                  again || newest !== undefined ? (
+                    <>
+                      {again && (
+                        <NoticeButton onClick={retry}>Try again</NoticeButton>
+                      )}
+                      {newest !== undefined && (
+                        <NoticeButton
+                          onClick={(event) => {
+                            showVersion(newest, event.currentTarget);
+                          }}
+                        >
+                          {earlier.length > 1
+                            ? "Earlier answers"
+                            : "Earlier answer"}
+                        </NoticeButton>
+                      )}
+                    </>
+                  ) : undefined
                 }
               >
                 {outcome}
