@@ -180,8 +180,10 @@ async def test_a_question_is_answered_as_a_stream(chat: Chat, server_ids: Any) -
     assert finish["messageMetadata"]["turn"] == {
         "id": turn_id,
         "model": "standard",
-        # The model asked wrote the answer itself: none stood in for it.
+        # The model asked wrote the answer itself: none stood in for it, and there is
+        # nothing to say of why it didn't.
         "answered_by": "standard",
+        "passed_over": None,
         "thinking": False,
         "status": "completed",
         "finish_reason": "stop",

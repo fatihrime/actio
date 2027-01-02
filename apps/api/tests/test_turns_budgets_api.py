@@ -38,6 +38,7 @@ from actio.usage.models import UsageEntry
 from actio.usage.plans import Plans
 from actio_llm import (
     ConnectionFailedError,
+    ContextOverflowError,
     Finish,
     FinishReason,
     ProviderUnavailableError,
@@ -320,8 +321,8 @@ async def test_a_model_with_no_budget_left_is_asked_after_its_stand_in_which_ans
 ) -> None:
     """Its stand-in, which has budget, is asked first, and answers: the asked model is
     sent nothing. The turn is the asked model's all the same, at its price, where the
-    stand-in costs nothing, and its record names the stand-in. The log says why, with
-    names and numbers alone."""
+    stand-in costs nothing, and its record names the stand-in, and why. The log says it
+    with names and numbers alone."""
     assert migrated
     asked = lineup.add(
         "standard", TextDelta("Never."), DONE, then=["second"], budget={"requests_a_day": 1}
@@ -336,7 +337,7 @@ async def test_a_model_with_no_budget_left_is_asked_after_its_stand_in_which_ans
     assert said(response) == "From the stand-in."
     turn = turn_of(response)
     assert (turn["status"], turn["model"], turn["credits"]) == ("completed", "standard", COUNTED)
-    assert await answered_by(chat, response) == "second"
+    assert (await answered_by(chat, response), turn["passed_over"]) == ("second", "limit")
     assert asked.requests == []
     [entry] = (await db.scalars(select(UsageEntry))).all()
     assert (entry.model, entry.credits) == ("standard", COUNTED)
@@ -521,8 +522,9 @@ async def test_a_model_without_budget_is_asked_last_and_answers_when_the_one_wit
 ) -> None:
     """The asked model has nothing left of its budget, and its stand-in, which has
     budget, fails before its first word: the asked model is asked after it, and its
-    answer is the turn's, by its own name. Actio keeps a tenth of each figure back, so a
-    model its count calls spent may still answer."""
+    answer is the turn's, by its own name, with nothing that says why it didn't answer.
+    Actio keeps a tenth of each figure back, so a model its count calls spent may still
+    answer."""
     assert migrated
     asked = lineup.add(
         "standard",
@@ -541,10 +543,53 @@ async def test_a_model_without_budget_is_asked_last_and_answers_when_the_one_wit
     assert (len(stand_in.requests), len(asked.requests)) == (1, 1)
     turn = turn_of(response)
     assert (turn["status"], await answered_by(chat, response)) == ("completed", "standard")
+    assert turn["passed_over"] is None
+    assert "message-metadata" not in [c["type"] for c in chunks(response)[:-1]]
     assert told(caplog, turn["id"]) == [
         asked_last(turn["id"], "standard", 86_400, "requests a day"),
         f"turn {turn['id']}: model second failed (ProviderUnavailableError), and standard is"
         " asked next",
+    ]
+
+
+async def test_a_model_without_budget_that_was_asked_last_and_failed_says_its_own_failure(
+    start_app: Any,
+    settings: Settings,
+    migrated: str,
+    lineup: Any,
+    spending: Spending,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Three models, the asked one and the third without budget: the second, which has
+    some, fails, then the asked one, asked after it, fails too, and the third answers.
+    Why the asked one didn't is its own failure, which happened last: not its budget,
+    which had it asked later, nor the second's failure."""
+    assert migrated
+    asked = lineup.add(
+        "standard",
+        ContextOverflowError("too long"),
+        then=["second", "third"],
+        budget={"requests_a_day": 1},
+    )
+    lineup.add("second", ProviderUnavailableError("busy"))
+    lineup.add("third", TextDelta("From the third."), DONE, budget={"requests_a_day": 1})
+    chat = Chat(await guest_on(start_app, settings, lineup))
+    await spending.all_of(budget_of(lineup, "standard"))
+    await spending.all_of(budget_of(lineup, "third"))
+
+    response = await chat.ask()
+
+    assert said(response) == "From the third."
+    assert len(asked.requests) == 1
+    turn = turn_of(response)
+    assert (await answered_by(chat, response), turn["passed_over"]) == ("third", "context_overflow")
+    assert told(caplog, turn["id"]) == [
+        asked_last(turn["id"], "standard", 86_400, "requests a day"),
+        asked_last(turn["id"], "third", 86_400, "requests a day"),
+        f"turn {turn['id']}: model second failed (ProviderUnavailableError), and standard is"
+        " asked next",
+        f"turn {turn['id']}: model standard failed (ContextOverflowError), and third is asked next",
+        f"turn {turn['id']}: model third answered in place of standard",
     ]
 
 

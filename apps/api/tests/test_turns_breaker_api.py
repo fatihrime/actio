@@ -214,7 +214,8 @@ async def test_after_five_failed_questions_the_stand_in_is_asked_first_and_the_m
     fifth failure opens its breaker, which the log says by the model's name; the sixth
     question is asked of the stand-in first, which answers, and the asked model is sent
     nothing. The turn is the asked model's all the same, and its record names the
-    stand-in. Names and numbers alone in the log."""
+    stand-in, and why: the fifth's the model's own failure, the sixth's that it keeps
+    failing. Names and numbers alone in the log."""
     assert migrated
     model = lineup.add("standard", busy(), then=["second"])
     stand_in = lineup.add("second", TextDelta("From the stand-in."), DONE)
@@ -231,6 +232,10 @@ async def test_after_five_failed_questions_the_stand_in_is_asked_first_and_the_m
         "standard",
         "second",
     )
+    assert [turn_of(each)["passed_over"] for each in (fifth, sixth)] == [
+        "model_unavailable",
+        "failing",
+    ]
     fifth_id, sixth_id = turn_of(fifth)["id"], turn["id"]
     assert [
         message

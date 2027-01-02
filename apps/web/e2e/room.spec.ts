@@ -65,8 +65,10 @@ test("a question larger than a model's room is answered by the model that stands
   const long = await lastTurn(page);
   // The turn is the model asked's, and its record names the one that wrote the answer.
   expect([long.model, long.answered_by]).toEqual(["narrow", "standard"]);
+  // And says why the one asked didn't: for its room, and not for its budget.
+  expect(long.passed_over).toBe("room");
   await expect(figuresOf(page).last()).toHaveText(
-    "answered by Fake model in place of Narrow, at the asked model's price",
+    "answered by Fake model in place of Narrow, which had no room for this conversation",
   );
   // The figure the model that answered counted, of the room of the one that was chosen,
   // and not of that model's own window: an estimate, which "about" says.

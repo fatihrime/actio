@@ -35,7 +35,7 @@ from actio.api.dependencies import (
 from actio.api.described import Described
 from actio.api.problems import Problem
 from actio.api.rate_limits import Limits
-from actio.catalog import Asked, Chain, Spent, UnknownModelError, look_at_chains
+from actio.catalog import Spent, UnknownModelError, look_at_chains, why_not_first
 from actio.chat.starting import NOT_READY
 from actio.core.budget import BudgetsUnavailableError
 
@@ -161,24 +161,6 @@ class ModelList(Described):
     models: list[ModelOut]
 
 
-def passed_over(chain: Chain, asked: Asked) -> tuple[PassedOver | None, int | None]:
-    """Why the shortest question to the chain's model isn't given to the model itself
-    first, and with `limit` for how many whole seconds: both read off what its server
-    said and what the rule answered for that question (`Chain.asked_with`), and never
-    worked out beside the rule. Nothing exactly when the model is asked first."""
-    offered, status = chain.models[0]
-    if asked.models and asked.models[0][0].name == offered.name:
-        return None, None
-    if status.state != "ready":
-        return status.state, None
-    for model, short in asked.spent:
-        if model.name == offered.name:
-            return "limit", short.seconds
-    # Every model has room for the shortest question, so there is one reason left: its
-    # breaker moved it after a model that isn't failing (`Asked.failing` names it).
-    return "failing", None
-
-
 @router.get("/api/models")
 async def list_models(
     _: CurrentPrincipal,
@@ -216,7 +198,11 @@ async def list_models(
         failing = chain.failing(now)
         asked = chain.asked_with(SHORTEST_QUESTION, spent, failing)
         asked_first = asked.models[0][0].name if asked.models else None
-        why, for_s = passed_over(chain, asked)
+        why, for_s = why_not_first(chain, asked)
+        # Never its room, which a turn's start may say: the models file holds a window to
+        # 256 tokens or more and `tokens_a_minute` to 1 or more (`ModelEntry`), so that
+        # every model has room for a question of one.
+        assert why != "room"  # noqa: S101 - the shortest question fits every model's room
         # By its own name: a question to it costs this, whichever of its chain answers.
         # Every model on offer has a price, which the app checked when it started.
         price = usage.plans.price_of(offered.name)

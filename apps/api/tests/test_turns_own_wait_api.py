@@ -256,8 +256,9 @@ async def test_a_model_told_to_wait_is_asked_after_its_stand_in_until_the_wait_i
     """The turn that meets the 429 is answered by the stand-in, as before. The next is
     asked of the stand-in first, and the told model is sent nothing, for as long as is
     left of the wait by the test's clock; at its very moment, the model is asked first
-    again, and answers. Names and numbers alone in the log, never a word of the question
-    or of the error."""
+    again, and answers. The first turn's record says the model's own failure, and the two
+    after it its provider's limit. Names and numbers alone in the log, never a word of the
+    question or of the error."""
     assert migrated
     model = lineup.add("standard", once(told_to_wait()), TextDelta("Mine."), DONE, then=["second"])
     stand_in = lineup.add("second", TextDelta("From the stand-in."), DONE)
@@ -275,6 +276,9 @@ async def test_a_model_told_to_wait_is_asked_after_its_stand_in_until_the_wait_i
         "Mine.",
     ]
     assert (len(model.requests), len(stand_in.requests)) == (2, 3)
+    assert [
+        turn_of(response)["passed_over"] for response in (met, after, nearly, at_its_moment)
+    ] == ["model_unavailable", "limit", "limit", None]
     first = turn_of(met)
     assert (first["status"], first["model"], first["answered_by"]) == (
         "completed",

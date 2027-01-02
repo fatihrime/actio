@@ -35,6 +35,7 @@ interface Metadata {
   turn: {
     model: string;
     answered_by: string | null;
+    passed_over: string | null;
     status: string;
     finish_reason: string | null;
     error: string | null;
@@ -347,10 +348,11 @@ describe("a recorded turn, read by the ai package", () => {
     });
   });
 
-  it("carries in the metadata which model wrote an answer, when one stood in for the model asked", async () => {
+  it("carries in the metadata which model wrote an answer, when one stood in for the model asked, and why, from before its first words", async () => {
     // The model asked failed before its first word, and the one it names to stand in
     // for it answered, with a window of its own.
     const { states, errors } = await replay("stood_in.sse");
+    const chunks = await chunksOf("stood_in.sse");
 
     expect(errors).toEqual([]);
     expect(last(states).parts).toEqual([
@@ -361,13 +363,44 @@ describe("a recorded turn, read by the ai package", () => {
     expect(states[0]?.metadata?.turn).toMatchObject({
       model: "standard",
       answered_by: null,
+      passed_over: null,
       status: "running",
+    });
+    // Said once, before the answer's own chunks, by a chunk of a kind the library has: it
+    // merges it into the message's metadata, and hands the message on.
+    expect(chunks.map((chunk) => chunk.type).slice(0, 4)).toEqual([
+      "start",
+      "start-step",
+      "message-metadata",
+      "text-start",
+    ]);
+    const named = states.findIndex(
+      (state) => state.metadata?.turn.answered_by === "second",
+    );
+    expect(named).toBeGreaterThan(0);
+    expect(states[named]?.parts).toEqual([{ type: "step-start" }]);
+    for (const state of states.slice(named)) {
+      expect(state.metadata?.turn).toMatchObject({
+        model: "standard",
+        answered_by: "second",
+        passed_over: "model_unavailable",
+      });
+    }
+    // And nothing else of the metadata is changed by it: the turn runs on.
+    expect(states[named]?.metadata).toEqual({
+      ...states[0]?.metadata,
+      turn: {
+        ...states[0]?.metadata?.turn,
+        answered_by: "second",
+        passed_over: "model_unavailable",
+      },
     });
     // The turn is the asked model's, and its record names the one that answered, whose
     // figure the window's is: 1,500 tokens read and 36 written.
     expect(last(states).metadata?.turn).toMatchObject({
       model: "standard",
       answered_by: "second",
+      passed_over: "model_unavailable",
       status: "completed",
       finish_reason: "stop",
       context_tokens: 1536,
@@ -380,6 +413,7 @@ describe("a recorded turn, read by the ai package", () => {
     expect(last(states).metadata?.turn).toMatchObject({
       model: "standard",
       answered_by: "standard",
+      passed_over: null,
     });
   });
 

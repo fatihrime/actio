@@ -312,6 +312,33 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(waiting).toBeVisible();
     });
 
+    test("the checker finds nothing wrong with an answer that another model than the one asked is writing, which the line under it says", async ({
+      chat,
+      page,
+    }) => {
+      const picker = pickerOf(page);
+      await chat.open();
+      await picker.button.click();
+      // A model whose server isn't there: the default one answers in its place.
+      await picker.row("Away").click();
+      await expect(picker.button).toHaveAccessibleName("Model: Away");
+
+      // A word every two seconds, for longer than the checker reads. Kept to the model that
+      // answers, as above.
+      await chat.ask(
+        "[[only: fake-chat]] [[pace: 2]] one two three four five six seven eight nine ten",
+      );
+      await expect(chat.answers).toContainText("one");
+      const line = page.getByRole("list", { name: "What this answer took" });
+      await expect(line.getByRole("listitem")).toHaveText([
+        "answered by Fake model in place of Away, which couldn't be reached",
+      ]);
+      await holds(page, "an answer that another model writes, as it arrives");
+      // It was read while it arrived: its last word hasn't come meanwhile.
+      await expect(chat.stop).toBeVisible();
+      await expect(chat.answers).not.toContainText("ten");
+    });
+
     test("the checker finds nothing wrong with an answer of everything that markdown can hold, or with a thought, folded and opened", async ({
       chat,
       page,

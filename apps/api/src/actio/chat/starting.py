@@ -54,7 +54,7 @@ from datetime import datetime, timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from actio.catalog import Asked, Catalog, Chain, Embedder, OfferedModel
+from actio.catalog import Asked, Catalog, Chain, Embedder, OfferedModel, why_not_first
 from actio.chat import answering, attachments, context, turns
 from actio.chat.answering import Asking, Ended, Halt, Step, Tooled
 from actio.chat.parts import TextPart
@@ -290,7 +290,8 @@ class Started:
     ) -> Ended:
         """Run the turn, once its caller has committed it: ask its models, hand what the
         one that answers writes to `emit`, step by step, run the tools it calls and ask
-        it again, and record the turn at the end (`answering.answer`).
+        it again, and record the turn at the end (`answering.answer`), told why the model
+        asked isn't the first to be asked, where it isn't (`catalog.why_not_first`).
 
         At a model's gate the turn waits as the answer of the account that asked it. What
         each request to a model takes of its budget is counted from the guess at the
@@ -317,6 +318,9 @@ class Started:
             on_beat=on_beat,
             ask_for_title=self.ask_for_title,
             tooled=self.tooled,
+            # Read off the rule's answer, as the list of models reads it of the shortest
+            # question: what the turn's record says where another model answers.
+            passed_over=why_not_first(self.chain, self.asked)[0],
         )
 
 

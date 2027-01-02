@@ -65,6 +65,11 @@ const STOOD_IN_FILLED =
   "Another model answered in place of the one you asked, and the conversation has filled its context window: the answer stops here. Try again, or start a new chat to go on.";
 const STOOD_IN_FILLED_EMPTY =
   "Another model answered in place of the one you asked, and the conversation has filled its context window: it wrote no answer. Try again, or start a new chat to go on.";
+/** The same, where the one asked had no room for the conversation either. */
+const NEITHER_HAD_ROOM =
+  "Another model answered in place of the one you asked, which had no room for this conversation, and the conversation has filled its context window too: the answer stops here. Start a new chat to go on.";
+const NEITHER_HAD_ROOM_EMPTY =
+  "Another model answered in place of the one you asked, which had no room for this conversation, and the conversation has filled its context window too: it wrote no answer. Start a new chat to go on.";
 /** The code of a turn whose model tried to use a tool, which its turn didn't offer, and
  * what the page says of it: then, where the server counted it all the same, more. */
 const TOOL_NOT_OFFERED = "tool_not_offered";
@@ -761,6 +766,46 @@ describe("an answer that doesn't arrive whole", () => {
       left: "nothing",
       said: STOOD_IN_FILLED_EMPTY,
       again: true,
+    },
+    {
+      ending:
+        "the end of the window of a model that stood in for one that kept failing",
+      by: {
+        finish_reason: "context_window",
+        answered_by: "second",
+        passed_over: "failing",
+      },
+      left: "words",
+      said: STOOD_IN_FILLED,
+      again: true,
+    },
+    // The model asked had no room for the conversation either, and can't answer another
+    // try: no button, neither the notice's nor the quiet one under the answer (the same
+    // record, revision "a turn says why its model didn't answer, and the page says so from
+    // the stand-in's first piece on").
+    {
+      ending:
+        "the end of the window of a model that stood in for one with no room, after words",
+      by: {
+        finish_reason: "context_window",
+        answered_by: "second",
+        passed_over: "room",
+      },
+      left: "words",
+      said: NEITHER_HAD_ROOM,
+      again: false,
+    },
+    {
+      ending:
+        "the end of the window of a model that stood in for one whose server called it too long, before a word",
+      by: {
+        finish_reason: "context_window",
+        answered_by: "second",
+        passed_over: "context_overflow",
+      },
+      left: "nothing",
+      said: NEITHER_HAD_ROOM_EMPTY,
+      again: false,
     },
     {
       // Recorded before the record named one: taken for the asked model's own.

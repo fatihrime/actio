@@ -20,6 +20,16 @@ turn at its model's gate, and reasons first:
     data: {"type":"finish","finishReason":"stop","messageMetadata":{…}}
     data: [DONE]
 
+For an answer that another model than the one asked writes, in its place, one line more
+stands right before the answer's first, after `start-step` and any `data-waits`:
+
+    data: {"type":"message-metadata","messageMetadata":{…}}
+
+It is the metadata `start` said, its turn still `running`, with who answers and why the
+model asked doesn't (`answered_by`, `passed_over`), which nobody knew at `start`: the
+library merges it into the message's. A turn its own model answers has none there. The
+same kind of line says a failed turn's outcome, before its `error`.
+
 The `data-waits` lines are there only for a turn that waited at a model's gate: how many
 answers have to end before it starts, each time that changed, and 0 once its turn has
 come. Each has the same `id`, so the library keeps one part of the message for them,
@@ -54,18 +64,20 @@ reads the stream skips it.
 
 import json
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, assert_never
 
 from actio.api.no_store import NO_STORE
 from actio.chat.answering import (
     AskedAgain,
     CallAnswered,
     CallAsked,
+    Called,
     CallFailed,
     Closed,
     Opened,
-    Step,
     Waits,
+    Written,
+    Wrote,
 )
 
 MEDIA_TYPE = "text/event-stream"
@@ -134,6 +146,17 @@ def usage_warning(window: str, percent: int) -> dict[str, Any]:
     }
 
 
+def metadata(about: Mapping[str, Any]) -> dict[str, Any]:
+    """The chunk that says an answer's metadata again between `start` and the stream's
+    end, `about` whole, its turn's record as it is by then: who answers, and why, once a
+    model asked in another's place begins to (`actio.chat.answering.StandsIn`); and the
+    outcome of a failed turn, before its `error`, at which the library stops reading.
+
+    Of a kind the library has: it merges the object into the message's metadata, wherever
+    in the stream it comes, and hands the message on."""
+    return {"type": "message-metadata", "messageMetadata": about}
+
+
 WAITS_ID = "waits"
 """The `id` of every `data-waits` chunk of a turn: one part of the message holds them."""
 
@@ -149,10 +172,13 @@ def waits(behind: int) -> dict[str, Any]:
     return {"type": "data-waits", "id": WAITS_ID, "data": {"behind": behind}}
 
 
-def for_step(step: Step) -> list[dict[str, Any]]:
+def for_step(step: Written | Waits | Called | AskedAgain) -> list[dict[str, Any]]:
     """The chunks for one step of an answer: the turn waits at a gate; a part opens,
     grows, or closes; a call of a tool is asked for, and ends; or the model is asked
-    again, which ends one step of the library's and starts the next."""
+    again, which ends one step of the library's and starts the next.
+
+    Every step but `StandsIn`, whose chunk is the answer's metadata, which the route has
+    (`metadata`). A step it doesn't know is refused, never written as a piece of text."""
     match step:
         case Waits(behind=behind):
             return [waits(behind)]
@@ -190,11 +216,7 @@ def for_step(step: Step) -> list[dict[str, Any]]:
             return [{"type": f"{kind}-start", "id": f"{kind}-{number}"}]
         case Closed(kind=kind, number=number):
             return [{"type": f"{kind}-end", "id": f"{kind}-{number}"}]
+        case Wrote(kind=kind, number=number, text=text):
+            return [{"type": f"{kind}-delta", "id": f"{kind}-{number}", "delta": text}]
         case _:
-            return [
-                {
-                    "type": f"{step.kind}-delta",
-                    "id": f"{step.kind}-{step.number}",
-                    "delta": step.text,
-                }
-            ]
+            assert_never(step)

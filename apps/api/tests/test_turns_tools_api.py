@@ -67,6 +67,7 @@ from actio_llm import (
     StreamInterruptedError,
     System,
     TextDelta,
+    TookTooLongError,
     ToolCall,
     ToolResult,
     ToolSpec,
@@ -1873,7 +1874,8 @@ async def test_a_turn_answered_by_a_model_that_stood_in_reads_by_that_models_req
     """The model asked failed, and another of the chain answered: what its calls are
     handed is what its own requests held, the search's results among them, so that a
     result's address is read and that address with a word of the question added
-    refused."""
+    refused. Who answers, and why, is said once, before its first call, and its later
+    requests change nothing of it."""
     lineup.add("standard", ProviderUnavailableError("busy"), then=["second"])
     second = lineup.add(
         "second",
@@ -1899,7 +1901,44 @@ async def test_a_turn_answered_by_a_model_that_stood_in_reads_by_that_models_req
     assert isinstance(read, ToolResult)
     assert read.content.startswith(f'<page address="{SADDLES}"')
     assert refused == ToolResult("call_3", "read_page", NOT_GIVEN)
-    assert turn_of(response)["answered_by"] == "second"
+    who = {"answered_by": "second", "passed_over": "model_unavailable"}
+    assert turn_of(response).items() >= who.items()
+    assert kinds(response)[:4] == [
+        "start",
+        "start-step",
+        "message-metadata",
+        "tool-input-available",
+    ]
+    told_who = chunk(response, "message-metadata")  # one, of three requests
+    assert told_who["messageMetadata"]["turn"].items() >= who.items()
+
+
+@pytest.mark.parametrize("by", ["standard", "second"])
+async def test_a_later_requests_failure_says_nothing_of_why_the_model_asked_didnt_answer(
+    by: str, started: Any, lineup: Any
+) -> None:
+    """A model called a tool, and asked again failed: the turn's failure is that. Where
+    it stood in, why the model asked didn't answer is still the first request's; where it
+    is the model asked, there is nothing to say."""
+    script = [calling("look_up", {"word": "saddle"}), CALLED]
+    later = [[TookTooLongError("still answering")]]
+    if by == "standard":
+        lineup.add("standard", *script, later=later, then=["second"])
+        lineup.add("second", TextDelta("Never."), ANSWERED)
+    else:
+        lineup.add("standard", ProviderUnavailableError("busy"), then=["second"])
+        lineup.add("second", *script, later=later)
+    chat = await started(lineup.catalog(), LookUp())
+
+    response = await chat.ask()
+
+    turn = turn_of(response)
+    assert (turn["status"], turn["error"], turn["answered_by"], turn["passed_over"]) == (
+        "failed",
+        "model_too_slow",
+        by,
+        "model_unavailable" if by == "second" else None,
+    )
 
 
 async def test_a_model_that_stood_in_reads_what_an_earlier_turns_tools_gave(

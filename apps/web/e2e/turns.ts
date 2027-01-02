@@ -19,6 +19,8 @@ export interface Turn {
   id: string;
   model: string;
   answered_by: string | null;
+  /** Why `model` didn't write the answer, as a code, where another did. */
+  passed_over: string | null;
   /** `running`, `completed`, `stopped`, `failed` or `interrupted`. */
   status: string;
   /** For a failed turn, what went wrong, as a code, such as `model_unavailable`. */

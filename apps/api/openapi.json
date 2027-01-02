@@ -1202,7 +1202,7 @@
           "conversations"
         ],
         "summary": "Start Turn",
-        "description": "Ask a model something, and stream its answer.\n\nWhen the model can't answer before its first word, a model asked in its place does,\nas `GET /api/models` lists them (`then`). The turn is the asked model's all the\nsame, and costs what a question to it costs: its `answered_by` says which model\nwrote the answer.\n\nThe answer is written whether or not this response is read to its end. To stop it,\ncancel the turn: closing the connection doesn't.\n\nA question may bring documents of yours (`documents`). The answer to it, and to\nevery later question of its branch, is then written from passages of the documents\nthe branch's questions brought, found for each question by its meaning and by its\nwords, which the model is shown before the question. Before those passages it is\nalso shown an outline of each of the documents that has headings, its headings,\nunless the outlines are too long together. A question that follows others on its\nbranch is searched for with the three questions before it too, so that one that\ndoesn't name its subject finds what they named. The turn's `passages` say which\npassages, from the stream's first event on. A question answered again is searched\nfor in the documents of its branch, with the questions before it.\n\nWith `tools`, the model may call the chat's tools, which the server runs: each call\nstreams as a part of the answer, and the model goes on with what it gave.",
+        "description": "Ask a model something, and stream its answer.\n\nWhen the model can't answer before its first word, a model asked in its place does,\nas `GET /api/models` lists them (`then`). The turn is the asked model's all the\nsame, and costs what a question to it costs: its `answered_by` says which model\nwrote the answer, and its `passed_over` why the model asked didn't. The stream says\nboth from that model's first piece on.\n\nThe answer is written whether or not this response is read to its end. To stop it,\ncancel the turn: closing the connection doesn't.\n\nA question may bring documents of yours (`documents`). The answer to it, and to\nevery later question of its branch, is then written from passages of the documents\nthe branch's questions brought, found for each question by its meaning and by its\nwords, which the model is shown before the question. Before those passages it is\nalso shown an outline of each of the documents that has headings, its headings,\nunless the outlines are too long together. A question that follows others on its\nbranch is searched for with the three questions before it too, so that one that\ndoesn't name its subject finds what they named. The turn's `passages` say which\npassages, from the stream's first event on. A question answered again is searched\nfor in the documents of its branch, with the questions before it.\n\nWith `tools`, the model may call the chat's tools, which the server runs: each call\nstreams as a part of the answer, and the model goes on with what it gave.",
         "operationId": "start_turn",
         "parameters": [
           {
@@ -8027,7 +8027,19 @@
               }
             ],
             "title": "Answered By",
-            "description": "The model that answered, by its `id` in `GET /api/models`: the one that was\nasked, or one asked in its place (`then`) because that one couldn't answer before\nits first word. A model that ended its answer without writing a word has answered\ntoo. Empty while the turn runs; when no model answered, because every one failed\nbefore its first word, or the turn was stopped or interrupted while it waited; for a\nturn that was given up on; and for turns recorded before this was kept."
+            "description": "The model that answered, by its `id` in `GET /api/models`: the one that was\nasked, or one asked in its place (`then`) because that one couldn't answer before\nits first word. A model that ended its answer without writing a word has answered\ntoo. Empty while the turn runs, but in the turn's stream, which names a model that\nanswers in the asked one's place from that model's first piece on; when no model\nanswered, because every one failed before its first word, or the turn was stopped or\ninterrupted while it waited; for a turn that was given up on; and for turns recorded\nbefore this was kept."
+          },
+          "passed_over": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Passed Over",
+            "description": "Why the model that was asked didn't write the answer, when `answered_by` names\nanother. Where the question was never sent to it, what kept it back: `unreachable`,\nits server didn't answer; `missing`, its server answered, but hadn't got it; `room`,\nit had less room than the question and the conversation before it needed, and a model\nasked in its place had enough; `limit`, it had nothing left of what its provider lets\nthis installation send it, so that another was asked before it; `failing`, it kept\nfailing, so that one that didn't was asked before it. Where the question was sent to\nit and it failed before its first word, that failure's code, as `error` has them for\na failed turn, whatever had kept it back before: `model_unavailable`,\n`model_missing`, `context_overflow`, `model_refused`, `answer_interrupted`,\n`model_too_slow` or `model_error`. Empty whenever `answered_by` is empty or names the\nmodel that was asked, and for turns recorded before this was kept."
           },
           "thinking": {
             "type": "boolean",
@@ -8223,6 +8235,7 @@
           "id",
           "model",
           "answered_by",
+          "passed_over",
           "thinking",
           "status",
           "finish_reason",

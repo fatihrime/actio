@@ -1,13 +1,16 @@
 // A model whose server can't answer is answered for by one that it names to stand in for
 // it (ADR 0028), and the page says under the answer which model wrote it (revision "a
-// turn says which model answered, and the page says so"). Two servers that can't: one
+// turn says which model answered, and the page says so"), and why, while the answer arrives
+// and after (revision "a turn says why its model didn't answer, and the page says so from
+// the stand-in's first piece on"). Two servers that can't: one
 // that refuses the connection, whose model is never ready and is passed over without
 // being asked, and one that takes the question and doesn't begin its answer, whose model
 // is given the seconds its provider states to begin (`begins_within_seconds`, revision
 // "a model is asked once more, and a server says how long it may take to begin") before
 // the model that stands in is asked. What only the whole stack shows: real servers that
 // do so, the model that stands in asked through the real walk, a turn's record that names
-// the one that answered, with the moments of the server's clock, the line under the box
+// the one that answered and says why, with the moments of the server's clock, its stream
+// that says both while it is written, through the proxy, the line under the box
 // of the model that answers on the page, whichever a turn asked, and the same after a
 // reload. The rule's variants are the API's tests
 // (apps/api/tests/test_turns_stand_ins_api.py, test_catalog.py) and the component tests'
@@ -53,7 +56,12 @@ const GIVEN_AT_LEAST_MS = 2_500;
  * longer than its provider states. */
 const GIVEN_AT_MOST_MS = 13_000;
 
-test("an answer written in the place of a model whose server isn't there says which model wrote it, and the line under the box is of the model that answers on the page, also after a reload", async ({
+/** What the line under an answer says, last, of one that the default model wrote in the
+ * place of Away, whose server isn't there. */
+const IN_PLACE_OF_AWAY =
+  "answered by Fake model in place of Away, which couldn't be reached";
+
+test("an answer written in the place of a model whose server isn't there says which model wrote it and why, and the line under the box is of the model that answers on the page, also after a reload", async ({
   chat,
   page,
 }) => {
@@ -94,11 +102,15 @@ test("an answer written in the place of a model whose server isn't there says wh
   expect(turn.context_tokens).not.toBeNull();
   const tokens = new Intl.NumberFormat("en").format(turn.context_tokens ?? 0);
   // Last in the line under the answer, by its title in the models file, and the model
-  // asked by its own, at whose price the API counted the question: a credit a word, on
-  // this stack (deploy/e2e/config/plans.toml).
+  // asked by its own, with why that one didn't write it, as the record says it. Before
+  // it, what the answer cost, at the price of the model asked, by which the API counted
+  // the question: a credit a word, on this stack (deploy/e2e/config/plans.toml).
+  expect(turn.passed_over).toBe("unreachable");
   expect(turn.credits).toBeGreaterThan(0);
-  await expect(figures.last()).toHaveText(
-    "answered by Fake model in place of Away, at the asked model's price",
+  await expect(figures.last()).toHaveText(IN_PLACE_OF_AWAY);
+  const credits = new Intl.NumberFormat("en").format(turn.credits ?? 0);
+  await expect(figures.nth(-2)).toHaveText(
+    `${credits} credits at the asked model's price`,
   );
   // The model that answers on the page is the default one, since nobody chose: the line is
   // of its window, and not of the 4,096 of the model this turn asked. It counted the
@@ -164,8 +176,12 @@ test("a model whose server takes a question and doesn't begin its answer is give
   // back under Stuck's name.
   const held = await ask(HELD, "Name another bike part.", 15_000);
   expect([held.model, held.answered_by]).toEqual([STUCK, "standard"]);
+  // A server that hasn't begun within its seconds counts as one that can't be reached: the
+  // model's client raises the same kind of error for both, and a failed turn says it so
+  // too.
+  expect(held.passed_over).toBe("model_unavailable");
   await expect(figuresOf(page).last()).toHaveText(
-    "answered by Fake model in place of Stuck, at the asked model's price",
+    "answered by Fake model in place of Stuck, which couldn't be reached, or was too busy",
   );
   // The turn's record says when it began and when its first word came, both by the
   // server's clock: the first word, the stand-in's, after the seconds Stuck was given.
@@ -179,4 +195,36 @@ test("a model whose server takes a question and doesn't begin its answer is give
   const after = await ask("Name a last bike part.", "Name a last bike part.");
   expect([after.model, after.answered_by]).toEqual([STUCK, STUCK]);
   await expect(figuresOf(page).last()).toHaveText("answered by Stuck");
+});
+
+test("which model writes an answer in another's place, and why, is said while the answer arrives, and last in the whole line once it has ended", async ({
+  chat,
+  page,
+}) => {
+  const picker = pickerOf(page);
+  await chat.open();
+  await picker.button.click();
+  await picker.row("Away").click();
+  await expect(picker.button).toHaveAccessibleName("Model: Away");
+
+  // Ten words, a second apart: long enough to look at while they come. Kept to the model
+  // that answers, by its name on its server: the one that names conversations would take
+  // as long over this one's title.
+  await chat.ask(
+    "[[only: fake-chat]] [[pace: 1]] one two three four five six seven eight nine ten",
+  );
+
+  await expect(figuresOf(page)).toHaveText([IN_PLACE_OF_AWAY]);
+  // The answer is being written still, and its last word hasn't come.
+  await expect(chat.stop).toBeVisible();
+  await expect(chat.answers).not.toContainText("ten");
+
+  await expect(chat.answers).toContainText("ten", { timeout: 20_000 });
+  await chat.answered();
+  await expect(figuresOf(page)).toHaveText([
+    /^(\d\.\d|\d[\d,]*) tokens a second$/,
+    /^first word after (\d+ ms|\d\.\d s|\d+ s)$/,
+    /^\d[\d,]* credits at the asked model's price$/,
+    IN_PLACE_OF_AWAY,
+  ]);
 });

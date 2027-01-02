@@ -18,6 +18,7 @@ import type { Conversation } from "@/lib/api/client";
 import { clockAt, SECOND } from "@/tests/clock";
 import {
   answer,
+  chained,
   conversation,
   fakeApi,
   GUEST,
@@ -1063,6 +1064,43 @@ describe("an answer that arrives while the code is on its way", () => {
     for (const name of ["Try again", "Good answer", "Bad answer"]) {
       expect(screen.getByRole("button", { name })).toBeVisible();
     }
+  });
+
+  it("says that another model than the one asked wrote it, and why, while its words wait for the code, and the rest once they are shown", async () => {
+    // One thing of the line doesn't wait for the words: who writes them, said from before
+    // the first of them on (ADR 0028, revision "a turn says why its model didn't answer,
+    // and the page says so from the stand-in's first piece on").
+    clockAt();
+    const arrive = holdCode();
+    fakeApi()
+      .on("GET /api/models", () => json(200, chained()))
+      .on(TURNS, () => streamed("stood_in.sse"));
+    const { ask, open } = await newPage();
+    const user = open();
+    await screen.findByLabelText("Message");
+
+    await ask(user, "Who answers?");
+    await screen.findByRole("button", { name: "Send" });
+    await afterAMoment();
+    expect(screen.getByRole("article", { name: "Actio" })).toHaveTextContent(
+      ONLY_WAITING,
+    );
+    const line = await screen.findByRole("list", {
+      name: "What this answer took",
+    });
+    const [item, ...others] = within(line).getAllByRole("listitem");
+    expect(item).toHaveTextContent(
+      "answered by Second model in place of Qwen 3.5 4B, which couldn't be reached, or was too busy",
+    );
+    expect(others).toEqual([]);
+
+    arrive();
+
+    await waitFor(() => {
+      expect(within(line).getAllByRole("listitem")).toHaveLength(3);
+    });
+    expect(within(line).getAllByRole("listitem").at(-1)).toBe(item);
+    expect(screen.getByText("From the model that stood in.")).toBeVisible();
   });
 
   it("is shown as written at once when the code turns out not to be had", async () => {

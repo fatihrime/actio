@@ -455,7 +455,8 @@ export interface paths {
          *     When the model can't answer before its first word, a model asked in its place does,
          *     as `GET /api/models` lists them (`then`). The turn is the asked model's all the
          *     same, and costs what a question to it costs: its `answered_by` says which model
-         *     wrote the answer.
+         *     wrote the answer, and its `passed_over` why the model asked didn't. The stream says
+         *     both from that model's first piece on.
          *
          *     The answer is written whether or not this response is read to its end. To stop it,
          *     cancel the turn: closing the connection doesn't.
@@ -4400,11 +4401,29 @@ export interface components {
              * @description The model that answered, by its `id` in `GET /api/models`: the one that was
              *     asked, or one asked in its place (`then`) because that one couldn't answer before
              *     its first word. A model that ended its answer without writing a word has answered
-             *     too. Empty while the turn runs; when no model answered, because every one failed
-             *     before its first word, or the turn was stopped or interrupted while it waited; for a
-             *     turn that was given up on; and for turns recorded before this was kept.
+             *     too. Empty while the turn runs, but in the turn's stream, which names a model that
+             *     answers in the asked one's place from that model's first piece on; when no model
+             *     answered, because every one failed before its first word, or the turn was stopped or
+             *     interrupted while it waited; for a turn that was given up on; and for turns recorded
+             *     before this was kept.
              */
             answered_by: string | null;
+            /**
+             * Passed Over
+             * @description Why the model that was asked didn't write the answer, when `answered_by` names
+             *     another. Where the question was never sent to it, what kept it back: `unreachable`,
+             *     its server didn't answer; `missing`, its server answered, but hadn't got it; `room`,
+             *     it had less room than the question and the conversation before it needed, and a model
+             *     asked in its place had enough; `limit`, it had nothing left of what its provider lets
+             *     this installation send it, so that another was asked before it; `failing`, it kept
+             *     failing, so that one that didn't was asked before it. Where the question was sent to
+             *     it and it failed before its first word, that failure's code, as `error` has them for
+             *     a failed turn, whatever had kept it back before: `model_unavailable`,
+             *     `model_missing`, `context_overflow`, `model_refused`, `answer_interrupted`,
+             *     `model_too_slow` or `model_error`. Empty whenever `answered_by` is empty or names the
+             *     model that was asked, and for turns recorded before this was kept.
+             */
+            passed_over: string | null;
             /**
              * Thinking
              * @description Whether the model was asked to reason before answering.

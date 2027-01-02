@@ -98,6 +98,7 @@ async def test_finishing_a_turn_writes_the_answer_and_what_it_cost(db: AsyncSess
         first_word_at=NOON + timedelta(seconds=1),
         first_word_tokens=2,
         answered_by="second",  # a model asked in the place of the one asked
+        passed_over="unreachable",  # and why that one didn't answer
     )
 
     recorded = await turns.finish(
@@ -111,7 +112,11 @@ async def test_finishing_a_turn_writes_the_answer_and_what_it_cost(db: AsyncSess
     assert (turn.answer_id, turn.finished_at) == (answer_id, later)
     assert turn.first_word_at == NOON + timedelta(seconds=1)
     assert turn.first_word_tokens == 2
-    assert (turn.model, turn.answered_by) == ("standard", "second")
+    assert (turn.model, turn.answered_by, turn.passed_over) == (
+        "standard",
+        "second",
+        "unreachable",
+    )
     assert (turn.input_tokens, turn.cached_input_tokens, turn.output_tokens) == (11, 6, 3)
     assert (turn.load_ms, turn.prompt_ms, turn.generation_ms) == (1800, 120, 75)
     answer = await db.get(Message, answer_id)
@@ -276,10 +281,11 @@ async def test_a_turn_is_given_up_on_only_after_a_minute_of_silence(db: AsyncSes
 
     assert (before, begun.turn.status) == ("running", "interrupted")
     # Whoever gives up on a turn doesn't know when its first word came, if one did, what
-    # was counted by then, nor which model wrote it.
+    # was counted by then, nor which model wrote it, or why that one did.
     assert begun.turn.first_word_at is None
     assert begun.turn.first_word_tokens is None
     assert begun.turn.answered_by is None
+    assert begun.turn.passed_over is None
 
 
 async def test_a_turn_that_says_it_is_alive_is_not_given_up_on_however_long_it_takes(

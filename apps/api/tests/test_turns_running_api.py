@@ -2,7 +2,8 @@
 while they are written, and ended by a shutdown. And how many run at once: turns that
 wait at the gate in front of a model's server, the answers one account may have being
 written at once, and the readers it may have open. And when a turn's first word came,
-however it ended, and what its model's server had counted by then.
+however it ended, and what its model's server had counted by then; and what is said of a
+model that answers in another's place, while it writes and however that ended.
 
 The app runs in process, and a request's response comes back whole, once its stream has
 ended. So a test starts a request as a task, does what it is about while the model is
@@ -3005,6 +3006,107 @@ async def test_an_answer_by_a_model_that_stood_in_keeps_that_models_count(
         36,
         30,
     )
+
+
+# --- Who answers, and why, while a model that stands in writes ------------------------
+#
+# The model asked failed before its first word, and another of its chain is writing (ADR
+# 0028): the stream says so from that model's first piece on, and the record with the
+# turn's outcome, which its process writes, and nobody else can.
+
+
+def stood_in_for(lineup: Any, *script: Any) -> Any:
+    """`standard`, too busy to answer, and `second`, which stands in for it with this
+    script. Returns `second`."""
+    lineup.add("standard", ProviderUnavailableError("busy"), then=["second"])
+    return lineup.add("second", *script)
+
+
+async def test_whoever_joins_a_stand_ins_answer_is_told_who_writes_it_and_why(
+    start_app: Any, settings: Settings, migrated: str, lineup: Any
+) -> None:
+    """Byte for byte what its first reader was sent, the chunk that says so among it. A
+    read of the conversation says neither while the turn runs: the row has them with the
+    outcome."""
+    assert migrated
+    hold = asyncio.Event()
+    stand_in = stood_in_for(lineup, TextDelta("Half an "), hold, TextDelta("answer."), DONE)
+    chat = Chat(await guest_on(start_app, settings, lineup))
+    asked = chat.asking()
+    await held(stand_in)
+
+    while_written = (await chat.read())["unanswered"]
+    joined = chat.reading_along(await chat.running_turn())
+    await asyncio.sleep(0.05)  # it is reading before the rest is written
+    hold.set()
+    first, second = await ended(asked, joined)
+
+    assert second.status_code == 200
+    assert first.text == second.text
+    assert kinds(second)[:4] == ["start", "start-step", "message-metadata", "text-start"]
+    turn = chunk(second, "message-metadata")["messageMetadata"]["turn"]
+    assert (turn["status"], turn["answered_by"], turn["passed_over"]) == (
+        "running",
+        "second",
+        "model_unavailable",
+    )
+    assert while_written["status"] == "running"
+    assert (while_written["answered_by"], while_written["passed_over"]) == (None, None)
+
+
+async def test_a_stand_ins_answer_that_a_shutdown_interrupted_keeps_who_wrote_it_and_why(
+    open_app: Any, settings: Settings, lineup: Any, db: AsyncSession
+) -> None:
+    never = asyncio.Event()
+    stand_in = stood_in_for(lineup, TextDelta("Half an "), never, DONE)
+    async with open_app(settings, catalog=lineup.catalog()) as browser:
+        await browser.post("/api/session/guest")
+        asked = Chat(browser).asking()
+        await held(stand_in)
+        # Leaving the block is the shutdown: it halts the turn.
+    await ended(asked)
+
+    turn = await the_turn(db)
+    assert (turn.status, turn.answered_by, turn.passed_over) == (
+        "interrupted",
+        "second",
+        "model_unavailable",
+    )
+
+
+async def test_a_turn_given_up_on_while_a_stand_in_wrote_says_neither_who_nor_why(
+    start_app: Any,
+    settings: Settings,
+    migrated: str,
+    lineup: Any,
+    db: AsyncSession,
+    clock: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its beats saved what the answer held by then, and neither of the two, and its
+    process fell silent. What it knew when it ended after all isn't written either: the
+    turn is left as giving up recorded it."""
+    assert migrated
+    monkeypatch.setattr(turns, "BEAT", timedelta(milliseconds=10))
+    hold = asyncio.Event()
+    stand_in = stood_in_for(lineup, TextDelta("Sorry, "), hold, TextDelta("I'm late."), DONE)
+    chat = Chat(await guest_on(start_app, settings, lineup))
+    asked = chat.asking()
+    await held(stand_in)
+    await beaten(lambda: drafted(db, "Sorry, "))
+
+    async def lost(*_: Any, **__: Any) -> None:
+        """A beat that doesn't reach the database."""
+
+    monkeypatch.setattr(turns, "still_alive", lost)
+    clock.advance(seconds=60)
+    given_up_on = (await chat.read())["messages"][1]["metadata"]["turn"]
+    hold.set()
+    await ended(asked)
+
+    assert given_up_on["status"] == "interrupted"
+    assert (given_up_on["answered_by"], given_up_on["passed_over"]) == (None, None)
+    assert (await chat.read())["messages"][1]["metadata"]["turn"] == given_up_on
 
 
 # --- The description ------------------------------------------------------------------

@@ -296,7 +296,8 @@ async def start_turn(
     When the model can't answer before its first word, a model asked in its place does,
     as `GET /api/models` lists them (`then`). The turn is the asked model's all the
     same, and costs what a question to it costs: its `answered_by` says which model
-    wrote the answer.
+    wrote the answer, and its `passed_over` why the model asked didn't. The stream says
+    both from that model's first piece on.
 
     The answer is written whether or not this response is read to its end. To stop it,
     cancel the turn: closing the connection doesn't.
@@ -679,7 +680,8 @@ async def _write(
     """The turn itself, `started`, once it is committed: ask its models, the one it names
     and those that stand in for it, that are ready, and send what the one that answers
     writes as chunks, from `start-step` to `[DONE]` (`Started.answer`). `start` was sent
-    when the stream was opened.
+    when the stream was opened. Where a model that stands in answers, the answer's
+    metadata is sent again before its first piece, saying which one and why.
 
     This runs in a task of its own (`actio.chat.running`), whoever reads."""
     begun = started.begun
@@ -688,6 +690,17 @@ async def _write(
     await out.send({"type": "start-step"})
 
     async def emit(step: answering.Step) -> None:
+        nonlocal running
+        if isinstance(step, answering.StandsIn):
+            # The turn as it runs says who answers from here on, in the answer's metadata
+            # as `start` said it: said again, since nobody knew it then. The turn's row
+            # says it with its outcome.
+            running = running.model_copy(
+                update={"answered_by": step.answered_by, "passed_over": step.passed_over}
+            )
+            about = _metadata(begun, started.answer_id, running, turn.created_at)
+            await out.send(ui_stream.metadata(about))
+            return
         for chunk in ui_stream.for_step(step):
             await out.send(chunk)
 
@@ -716,7 +729,7 @@ async def _write(
         for warning in ended.warnings:
             await out.send(ui_stream.usage_warning(warning.bucket, warning.percent))
         # The details first: the chunk after them ends the stream for the reader.
-        await out.send({"type": "message-metadata", "messageMetadata": about})
+        await out.send(ui_stream.metadata(about))
         explanation = answering.EXPLANATIONS[ended.ending.error or "internal_error"]
         if ended.credits:
             # Counted, and it cost something. A model that costs nothing is counted too,
@@ -809,6 +822,7 @@ def _ended(running: TurnOut, ended: Ended) -> TurnOut:
             "first_word_at": ending.first_word_at,
             "first_word_tokens": ending.first_word_tokens,
             "answered_by": ending.answered_by,
+            "passed_over": ending.passed_over,
             "finished_at": ended.at,
         }
     )

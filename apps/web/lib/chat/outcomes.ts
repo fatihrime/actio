@@ -75,8 +75,9 @@ const COUNTED = "What the model wrote was counted against your usage.";
  * model asked in the place of the one asked, the page says so: the model asked may
  * have more room, or be given longer (ADR 0028, revision "a turn says which model
  * answered, and the page says so"). At the end of its window too another try is offered,
- * which the model asked may answer (`canRetry`). A usage limit that left an answer no
- * more room is said as it is, whoever answered. */
+ * which the model asked may answer, but where that one had no room for the conversation
+ * either, which is said then, and no try (`canRetry`). A usage limit that left an answer
+ * no more room is said as it is, whoever answered. */
 export function outcomeOf(turn: Turn, answered: boolean): string | null {
   switch (turn.status) {
     case "failed": {
@@ -104,6 +105,11 @@ export function outcomeOf(turn: Turn, answered: boolean): string | null {
 
 /** What is said of a turn that completed. */
 function completedWith(turn: Turn, answered: boolean): string | null {
+  if (turn.finish_reason === "context_window" && hadNoRoomEither(turn)) {
+    return answered
+      ? "Another model answered in place of the one you asked, which had no room for this conversation, and the conversation has filled its context window too: the answer stops here. Start a new chat to go on."
+      : "Another model answered in place of the one you asked, which had no room for this conversation, and the conversation has filled its context window too: it wrote no answer. Start a new chat to go on.";
+  }
   if (turn.finish_reason === "context_window" && answeredInPlace(turn)) {
     return answered
       ? "Another model answered in place of the one you asked, and the conversation has filled its context window: the answer stops here. Try again, or start a new chat to go on."
@@ -159,17 +165,32 @@ function completedWith(turn: Turn, answered: boolean): string | null {
     : "The model reached the longest a single answer may be, and wrote no answer.";
 }
 
+/** Whether another model answered a turn because the one asked had no room for the
+ * conversation: by Actio's guess before it was asked (`room`), or by its own server's word
+ * (`context_overflow`). By the turn's record alone, never by what the list of models says
+ * of that model now, which is said of the shortest question and read when the menu opens.
+ * Any other reason, none, as of a turn recorded before the record said one, and a code this
+ * page doesn't know say nothing of its room. */
+function hadNoRoomEither(turn: Turn): boolean {
+  return (
+    answeredInPlace(turn) &&
+    (turn.passed_over === "room" || turn.passed_over === "context_overflow")
+  );
+}
+
 /** Whether another try of a turn's question can be offered, once the turn is over,
  * however it ended and whatever it left: a good answer can be asked for again as well
  * as one that broke off (ADR 0092). Not at the end of the context window: another try of
  * the same question meets it again. But for the window of a model asked in the place of
- * the one asked: the one asked may answer another try. */
+ * the one asked: the one asked may answer another try, unless it had no room for the
+ * conversation itself (ADR 0028, revision "a turn says why its model didn't answer, and the
+ * page says so from the stand-in's first piece on"). */
 export function canRetry(turn: Turn): boolean {
   if (turn.status === "running") {
     return false;
   }
   if (turn.status === "completed" && turn.finish_reason === "context_window") {
-    return answeredInPlace(turn);
+    return answeredInPlace(turn) && !hadNoRoomEither(turn);
   }
   return true;
 }

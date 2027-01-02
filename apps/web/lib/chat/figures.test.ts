@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { Turn } from "@/lib/api/client";
 import { chained, model, secondModel, turn } from "@/tests/fake-api";
 
-import { figuresOf, SHORTEST_WRITING_MS } from "./figures";
+import { figuresOf, SHORTEST_WRITING_MS, whileWritten } from "./figures";
 
 const ASKED = Date.parse("2026-11-10T12:00:00Z");
 const SECOND = 1000;
@@ -356,7 +356,10 @@ describe("figuresOf", () => {
   // since ADR 0032 the reader chooses the model that answers, so that two answers of one
   // conversation can be two models' own: the line names the model that wrote each,
   // wherever a reader could take it for another's (ADR 0032, revision "an answer says
-  // which model wrote it, where there is a choice").
+  // which model wrote it, where there is a choice"). Where another than the one asked wrote
+  // it, the record says why that one didn't, and so does the line (ADR 0028, revision "a
+  // turn says why its model didn't answer, and the page says so from the stand-in's first
+  // piece on").
   describe("which model wrote it", () => {
     /** The models of an installation whose default one names a second to stand in for
      * it: "Qwen 3.5 4B" and "Second model". */
@@ -368,6 +371,8 @@ describe("figuresOf", () => {
       by: string | null,
       changes: Partial<Turn> = {},
     ) => ended({ model: asked, answered_by: by, credits: 2, ...changes });
+    /** What it cost, where another model than the one asked wrote the answer. */
+    const AT_THE_ASKED_PRICE = "2 credits at the asked model's price";
 
     it.each([
       {
@@ -375,21 +380,21 @@ describe("figuresOf", () => {
         by: "standard",
         offered: "it alone",
         models: OFFERED,
-        said: [],
+        said: ["2 credits"],
       },
       {
         asked: "standard",
         by: "standard",
         offered: "it and another",
         models: CHAINED,
-        said: ["answered by Qwen 3.5 4B"],
+        said: ["2 credits", "answered by Qwen 3.5 4B"],
       },
       {
         asked: "local",
         by: "local",
         offered: "another alone",
         models: OFFERED,
-        said: ["answered by local"],
+        said: ["2 credits", "answered by local"],
       },
       {
         asked: "standard",
@@ -397,7 +402,8 @@ describe("figuresOf", () => {
         offered: "both",
         models: CHAINED,
         said: [
-          "answered by Second model in place of Qwen 3.5 4B, at the asked model's price",
+          AT_THE_ASKED_PRICE,
+          "answered by Second model in place of Qwen 3.5 4B",
         ],
       },
       {
@@ -406,7 +412,8 @@ describe("figuresOf", () => {
         offered: "the one asked alone",
         models: OFFERED,
         said: [
-          "answered by second in place of Qwen 3.5 4B, at the asked model's price",
+          AT_THE_ASKED_PRICE,
+          "answered by second in place of Qwen 3.5 4B",
         ],
       },
       {
@@ -414,19 +421,62 @@ describe("figuresOf", () => {
         by: "standard",
         offered: "the one that wrote it alone",
         models: OFFERED,
-        said: [
-          "answered by Qwen 3.5 4B in place of gone, at the asked model's price",
-        ],
+        said: [AT_THE_ASKED_PRICE, "answered by Qwen 3.5 4B in place of gone"],
       },
     ])(
       "asked of $asked and written by $by, with $offered on offer, says $said",
       ({ asked, by, models, said }) => {
-        expect(figuresOf(answered(asked, by), models)).toEqual([
-          "2 credits",
-          ...said,
-        ]);
+        expect(figuresOf(answered(asked, by), models)).toEqual(said);
       },
     );
+
+    describe("and why the one asked didn't", () => {
+      const inPlace = "answered by Second model in place of Qwen 3.5 4B";
+
+      it.each([
+        ["unreachable", "which couldn't be reached"],
+        ["missing", "which its server didn't have"],
+        ["room", "which had no room for this conversation"],
+        ["limit", "which was at its provider's limit"],
+        ["failing", "which kept failing"],
+        ["model_unavailable", "which couldn't be reached, or was too busy"],
+        ["model_missing", "which its server didn't have"],
+        ["model_refused", "whose server refused the request"],
+        ["model_too_slow", "which took too long to begin"],
+        ["answer_interrupted", "whose answer broke off before its first word"],
+        ["context_overflow", "which had no room for this conversation"],
+        ["model_error", "whose server failed"],
+      ])(
+        "where the record says %s, says %s, last in the line",
+        (code, clause) => {
+          expect(
+            figuresOf(
+              answered("standard", "second", { passed_over: code }),
+              CHAINED,
+            ),
+          ).toEqual([AT_THE_ASKED_PRICE, `${inPlace}, ${clause}`]);
+        },
+      );
+
+      it.each([
+        // As of every turn recorded before the record said why.
+        { record: "says nothing of it", code: null },
+        // As an API from before it answers: its turn has no such member.
+        { record: "has no such member", code: undefined },
+        { record: "says it by a code of a later API", code: "asleep" },
+        { record: "says it by an empty one", code: "" },
+      ])(
+        "where the record $record, says who answered, and no more",
+        ({ code }) => {
+          expect(
+            figuresOf(
+              answered("standard", "second", { passed_over: code }),
+              CHAINED,
+            ),
+          ).toEqual([AT_THE_ASKED_PRICE, inPlace]);
+        },
+      );
+    });
 
     it("is said last, after every other figure, and alone when the record has no other", () => {
       const took = {
@@ -439,8 +489,8 @@ describe("figuresOf", () => {
 
       expect(figuresOf(answered("standard", "second", took), CHAINED)).toEqual([
         ...figures,
-        "2 credits",
-        "answered by Second model in place of Qwen 3.5 4B, at the asked model's price",
+        AT_THE_ASKED_PRICE,
+        "answered by Second model in place of Qwen 3.5 4B",
       ]);
       expect(
         figuresOf(answered("standard", "standard", took), CHAINED),
@@ -454,13 +504,26 @@ describe("figuresOf", () => {
     });
 
     // The API counts a question at the asked model's price, whoever answers it: the line
-    // says so where another model did, and the turn cost credits.
-    it("says whose price it was of another model's answer alone, and only where the turn cost credits", () => {
+    // says so beside the credits where another model did, and the turn cost any. Never in
+    // the last item, which ends with what kept the model asked from answering.
+    it("says whose price it was with what another model's answer cost, and only where it cost credits", () => {
       const inPlace = "answered by Second model in place of Qwen 3.5 4B";
 
       expect(
         figuresOf(answered("standard", "second", { credits: 1 }), CHAINED),
-      ).toEqual(["1 credit", `${inPlace}, at the asked model's price`]);
+      ).toEqual(["1 credit at the asked model's price", inPlace]);
+      expect(
+        figuresOf(
+          answered("standard", "second", {
+            credits: 1536,
+            passed_over: "unreachable",
+          }),
+          CHAINED,
+        ),
+      ).toEqual([
+        "1,536 credits at the asked model's price",
+        `${inPlace}, which couldn't be reached`,
+      ]);
       expect(
         figuresOf(answered("standard", "second", { credits: 0 }), CHAINED),
       ).toEqual(["0 credits", inPlace]);
@@ -488,28 +551,62 @@ describe("figuresOf", () => {
       },
     );
 
-    it("is not said before the models are read, and the rest is said as ever", () => {
+    it("is not said before the models are read, and the rest is said as it is with them", () => {
+      // Whose price it was needs no model's title: nothing of the line changes when the
+      // last item comes.
       expect(figuresOf(answered("standard", "second"), null)).toEqual([
-        "2 credits",
+        AT_THE_ASKED_PRICE,
       ]);
       expect(figuresOf(answered("standard", "standard"), null)).toEqual([
         "2 credits",
       ]);
     });
 
-    it("is not said while the answer is still being written", () => {
-      expect(
-        figuresOf(
-          answered("standard", "second", { status: "running" }),
-          CHAINED,
-        ),
-      ).toEqual([]);
-      expect(
-        figuresOf(
-          answered("standard", "standard", { status: "running" }),
-          CHAINED,
-        ),
-      ).toEqual([]);
+    // The turn's stream names a model that answers in another's place from its first piece
+    // on, and why. Every other figure a running turn's record could hold isn't said yet.
+    it("is said alone while another model than the one asked is still writing the answer", () => {
+      const writing = (by: string | null, why: string | null = null) =>
+        answered("standard", by, {
+          status: "running",
+          passed_over: why,
+          output_tokens: 34,
+          generation_ms: 4 * SECOND,
+          first_word_at: at(SECOND),
+        });
+
+      expect(figuresOf(writing("second", "unreachable"), CHAINED)).toEqual([
+        "answered by Second model in place of Qwen 3.5 4B, which couldn't be reached",
+      ]);
+      expect(figuresOf(writing("standard"), CHAINED)).toEqual([]);
+      expect(figuresOf(writing(null), CHAINED)).toEqual([]);
+      // Not before the page has the models' titles.
+      expect(figuresOf(writing("second", "unreachable"), null)).toEqual([]);
+    });
+  });
+
+  // What the line says of an answer until its turn's end is to be said: also where the
+  // record holds that end already, as in the draw in which an answer ends.
+  describe("whileWritten", () => {
+    const CHAINED = chained().models;
+    const ENDED = { credits: 2, passed_over: "room", output_tokens: 34 };
+
+    it("says that another model than the one asked writes it, and why, in the words the line ends with", () => {
+      const stoodIn = ended({ ...ENDED, answered_by: "second" });
+
+      expect(whileWritten(stoodIn, CHAINED)).toEqual([
+        "answered by Second model in place of Qwen 3.5 4B, which had no room for this conversation",
+      ]);
+      expect(whileWritten(stoodIn, CHAINED)).toEqual(
+        figuresOf(stoodIn, CHAINED).slice(-1),
+      );
+      expect(whileWritten(stoodIn, null)).toEqual([]);
+    });
+
+    it("says nothing of the asked model's own answer, nor of one whose record names no model", () => {
+      expect(whileWritten(ended({ answered_by: "standard" }), CHAINED)).toEqual(
+        [],
+      );
+      expect(whileWritten(ended({ answered_by: null }), CHAINED)).toEqual([]);
     });
   });
 });

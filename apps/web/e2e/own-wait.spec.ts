@@ -250,8 +250,10 @@ test("a question to a model whose provider said to wait is answered by the model
   // keeps the wait for that model from the moment it heard it.
   const told = await ask(TOLD_LIMITED, QUESTION);
   expect([told.model, told.answered_by]).toEqual([LIMITED, STANDARD]);
+  // Its own failure: a server too busy, whatever wait it named.
+  expect(told.passed_over).toBe("model_unavailable");
   await expect(figuresOf(page).last()).toHaveText(
-    "answered by Fake model in place of Limited, at the asked model's price",
+    "answered by Fake model in place of Limited, which couldn't be reached, or was too busy",
   );
 
   // Right after, the list gives a question to Limited to the default model first. Timed
@@ -264,8 +266,10 @@ test("a question to a model whose provider said to wait is answered by the model
   // a second or two after the fake's refusal, inside the `WAIT_S` seconds.
   const meanwhile = await ask(QUESTION, QUESTION);
   expect([meanwhile.model, meanwhile.answered_by]).toEqual([LIMITED, STANDARD]);
+  // A limit that was known before anybody was asked.
+  expect(meanwhile.passed_over).toBe("limit");
   await expect(figuresOf(page).last()).toHaveText(
-    "answered by Fake model in place of Limited, at the asked model's price",
+    "answered by Fake model in place of Limited, which was at its provider's limit",
   );
 
   // The list says so too, read again as the menu opens: Limited's row says, before its

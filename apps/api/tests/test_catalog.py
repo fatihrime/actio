@@ -33,6 +33,7 @@ from valkey.asyncio import Valkey
 from valkey.exceptions import ValkeyError
 
 from actio import catalog as catalogs
+from actio.api.catalog import SHORTEST_QUESTION
 from actio.catalog import (
     BELIEVED_AT_MOST,
     LIMITS,
@@ -58,6 +59,7 @@ from actio.catalog import (
     look_at_chains,
     outside_by_address,
     read_file,
+    why_not_first,
 )
 from actio.core.budget import Bucket, Budgets, BudgetsUnavailableError
 from actio_fakellm.app import DEFAULT_MODELS as FAKE_MODELS
@@ -2147,6 +2149,135 @@ max_output_tokens = 4096
         (standard, READY),
         (again, READY),
     )
+
+
+# --- Why a model isn't the first to be asked ------------------------------------------
+
+
+def why_of(
+    *models: tuple[OfferedModel, ModelStatus],
+    spent: dict[str, Spent] = NONE_SPENT,
+    failing: dict[str, Failing] = NONE_FAILING,
+) -> tuple[str | None, int | None]:
+    """Why the first of a chain of `models` isn't asked first for a request of 1,000
+    tokens, read off what the rule answers for it, and for how many seconds."""
+    chain = Chain(models)
+    return why_not_first(chain, chain.asked_with(1000, spent, failing))
+
+
+def test_a_model_asked_first_has_nothing_that_says_why_it_isnt() -> None:
+    """Whatever is so of it: alone in its chain, too small where no other has room
+    either, failing where no other would do better, and failing with budget before one
+    without."""
+    own, other = offered("own"), offered("other")
+    small, as_small = offered("small", tokens_a_minute=500), offered("as_small", context_window=500)
+
+    assert why_of((own, READY)) == (None, None)
+    assert why_of((own, READY), (other, READY), spent={"other": SPENT}) == (None, None)
+    assert why_of((small, READY), (as_small, READY)) == (None, None)
+    assert why_of((own, READY), (other, AWAY), failing={"own": FAILING}) == (None, None)
+    assert why_of(
+        (own, READY), (other, READY), spent={"other": SPENT}, failing={"own": FAILING}
+    ) == (None, None)
+
+
+@pytest.mark.parametrize(
+    ("status", "room", "spent", "failing", "why"),
+    [
+        pytest.param(AWAY, 8192, None, None, ("unreachable", None), id="its server is away"),
+        pytest.param(GONE, 8192, None, None, ("missing", None), id="its server hasn't got it"),
+        pytest.param(READY, 999, None, None, ("room", None), id="too small"),
+        pytest.param(READY, 8192, LATER, None, ("limit", 7200), id="no budget, by the count"),
+        pytest.param(READY, 8192, TOLD, None, ("limit", 49), id="its provider's own wait"),
+        pytest.param(READY, 8192, None, FAILING, ("failing", None), id="it keeps failing"),
+        pytest.param(AWAY, 999, SPENT, FAILING, ("unreachable", None), id="away before the rest"),
+        pytest.param(READY, 999, SPENT, FAILING, ("room", None), id="room before its budget"),
+        pytest.param(READY, 8192, SPENT, FAILING, ("limit", 12), id="budget before its breaker"),
+    ],
+)
+def test_a_model_that_isnt_asked_first_says_the_first_reason_that_is_so(
+    status: ModelStatus,
+    room: int,
+    spent: Spent | None,
+    failing: Failing | None,
+    why: tuple[str, int | None],
+) -> None:
+    """Its stand-in, with room, budget and no failures, is asked first. Where several are
+    so of the model, the first in the rule's own order: its server's word, its room, its
+    budget, with for how many whole seconds, and its breaker."""
+    own, stand_in = offered("own", context_window=room), offered("second")
+
+    assert (
+        why_of(
+            (own, status),
+            (stand_in, READY),
+            spent=NONE_SPENT if spent is None else {"own": spent},
+            failing=NONE_FAILING if failing is None else {"own": failing},
+        )
+        == why
+    )
+
+
+def test_a_model_says_why_it_isnt_asked_first_also_where_nobody_is() -> None:
+    """A request refused for now, and one no model of the chain is ready for: each model's
+    own reason, never that of the one the refusal's wait is of."""
+    small, own, other = offered("small", tokens_a_minute=500), offered("own"), offered("other")
+    waits = {"own": LATER, "other": SPENT}
+
+    assert why_of((small, READY), (other, READY), spent=waits) == ("room", None)
+    assert why_of((own, READY), (other, READY), spent=waits) == ("limit", 7200)
+    assert why_of((own, AWAY), (other, READY), spent=waits) == ("unreachable", None)
+    assert why_of((own, GONE), (other, AWAY)) == ("missing", None)
+
+
+@given(made_up=MADE_UP, tokens=st.integers(1, 4_500))
+def test_why_a_model_isnt_asked_first_is_what_the_rules_answer_names_it_for(
+    made_up: list[tuple[int, ModelStatus, Spent | None, Failing | None]], tokens: int
+) -> None:
+    """Whatever the chain: nothing exactly when the rule asks the model first, and
+    otherwise the one list of the rule's answer that names it, or its own status. So
+    where nothing else is so of it, its breaker moved it."""
+    models = [
+        offered(f"m{number}", context_window=room) for number, (room, *_) in enumerate(made_up)
+    ]
+    each = list(zip(models, made_up, strict=True))
+    chain = Chain(tuple((model, status) for model, (_, status, _, _) in each))
+    spent = {model.name: said for model, (_, _, said, _) in each if said is not None}
+    failing = {model.name: said for model, (_, _, _, said) in each if said is not None}
+    own, state = models[0], chain.status.state
+
+    asked = chain.asked_with(tokens, spent, failing)
+    why, for_s = why_not_first(chain, asked)
+
+    assert (why is None) == (bool(asked.models) and asked.models[0][0] is own)
+    assert (for_s is None) == (why != "limit")
+    if why is not None:
+        assert {
+            "unreachable": state == "unreachable",
+            "missing": state == "missing",
+            "room": own in asked.too_small,
+            "limit": (own, for_s) in [(model, short.seconds) for model, short in asked.spent],
+            "failing": own in [model for model, _ in asked.failing],
+        }[why]
+
+
+def test_the_smallest_model_a_file_may_state_has_room_for_the_shortest_question() -> None:
+    """The list of models says what a question of that size would meet: so it never says
+    of a model that it has too little room, and its description names no such reason."""
+    file = parsed(
+        GOOD.replace("context_window = 8192", "context_window = 256").replace(
+            "max_output_tokens = 2048", "max_output_tokens = 1\ntokens_a_minute = 1"
+        )
+    )
+    least = file.models["standard"]
+    smallest = offered(
+        "smallest", context_window=least.context_window, tokens_a_minute=least.tokens_a_minute
+    )
+    chain = Chain(((smallest, READY), (offered("large"), READY)))
+
+    assert smallest.room == 1
+    asked = chain.asked_with(SHORTEST_QUESTION, NONE_SPENT, NONE_FAILING)
+    assert why_not_first(chain, asked) == (None, None)
 
 
 def model_budget(model: OfferedModel) -> Budget:

@@ -188,10 +188,11 @@ async def test_an_answer_by_a_model_that_stood_in_streams_what_was_recorded(
 ) -> None:
     """The model asked failed before its first word, and the one it names to stand in for
     it answered: the turn is the asked model's, `standard`, and its record says that
-    `second` wrote the answer. The stand-in has a window of its own, half the asked
-    one's. For the web app, which says under the answer who wrote it, and how full the
-    asked model's window is by the stand-in's count, as an estimate: 1,500 tokens read and
-    36 written."""
+    `second` wrote the answer, and why. The stream says both before the answer's first
+    words too, in a chunk no other recording has in its middle. The stand-in has a window
+    of its own, half the asked one's. For the web app, which says under the answer who
+    wrote it and why, while it arrives and after, and how full the asked model's window is
+    by the stand-in's count, as an estimate: 1,500 tokens read and 36 written."""
     assert migrated
     lineup.add("standard", ProviderUnavailableError("busy"), then=["second"])
     lineup.add(

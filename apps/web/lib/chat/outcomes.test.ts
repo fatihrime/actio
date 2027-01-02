@@ -532,9 +532,80 @@ describe("canRetry", () => {
       true,
     ],
     ["was completed by a model that stood in", { answered_by: "second" }, true],
+    // For another limit than the window's, why the model asked didn't answer changes
+    // nothing.
+    [
+      "ended at the longest an answer of a model that stood in may be, the one asked having had no room",
+      { finish_reason: "length", answered_by: "second", passed_over: "room" },
+      true,
+    ],
+    [
+      "was completed by a model that stood in, the one asked having had no room",
+      { answered_by: "second", passed_over: "context_overflow" },
+      true,
+    ],
   ])("says of a turn that %s: %s", (_, changes, again) => {
     expect(canRetry(turn(changes))).toBe(again);
   });
+});
+
+// A model that stood in for the one asked filled its own window: whether the one asked may
+// answer another try goes by why it didn't answer this one (ADR 0028, revision "a turn says
+// why its model didn't answer, and the page says so from the stand-in's first piece on").
+describe("the end of the window of a model that stood in", () => {
+  const filled = (code: string | null | undefined): Turn =>
+    turn({
+      finish_reason: "context_window",
+      answered_by: "second",
+      passed_over: code,
+    });
+
+  it.each(["room", "context_overflow"])(
+    "is the end of it where the model asked had no room either, by %s: no try is advised, nor offered",
+    (code) => {
+      const withWords = outcomeOf(filled(code), true);
+      const without = outcomeOf(filled(code), false);
+
+      expect(withWords).toBe(
+        "Another model answered in place of the one you asked, which had no room for this conversation, and the conversation has filled its context window too: the answer stops here. Start a new chat to go on.",
+      );
+      expect(without).toBe(
+        "Another model answered in place of the one you asked, which had no room for this conversation, and the conversation has filled its context window too: it wrote no answer. Start a new chat to go on.",
+      );
+      expect(`${String(withWords)} ${String(without)}`).not.toMatch(
+        /try again/i,
+      );
+      expect(canRetry(filled(code))).toBe(false);
+    },
+  );
+
+  it.each([
+    "unreachable",
+    "missing",
+    "limit",
+    "failing",
+    "model_unavailable",
+    "model_missing",
+    "model_refused",
+    "model_too_slow",
+    "answer_interrupted",
+    "model_error",
+    // As of a turn recorded before the record said why, and of a later API's own code.
+    null,
+    undefined,
+    "asleep",
+  ])(
+    "is followed by another try where the model asked didn't answer for another reason: %s",
+    (code) => {
+      expect(outcomeOf(filled(code), true)).toBe(
+        "Another model answered in place of the one you asked, and the conversation has filled its context window: the answer stops here. Try again, or start a new chat to go on.",
+      );
+      expect(outcomeOf(filled(code), false)).toBe(
+        "Another model answered in place of the one you asked, and the conversation has filled its context window: it wrote no answer. Try again, or start a new chat to go on.",
+      );
+      expect(canRetry(filled(code))).toBe(true);
+    },
+  );
 });
 
 describe("outcomeOf, of a limit that ended an answer", () => {

@@ -26,7 +26,9 @@ what to call it at its provider, its limits, and the client to stream an answer 
   is asked after those that don't (`OfferedModel.breaker`, ADR 0031): that never
   refuses anything. `look_at_chains` is `Chain.look` for many chains at once, with one
   question to Valkey: what the list of models reads to say of each model what the
-  shortest question to it would meet (ADR 0032).
+  shortest question to it would meet (ADR 0032). `why_not_first` reads off what the rule
+  answered why a chain's own model isn't asked first: for that list, and for a turn's
+  record (ADR 0028).
 - What a model's provider said of it is reused for `STATUS_LIFETIME`, and asked again
   and waited for after that: `Catalog.chain_status` for a chain, `Catalog.status` for a
   model alone, and `Catalog.chains` for every model's chain at once, as the list of
@@ -1286,6 +1288,40 @@ class Chain:
             return Asked((), too_small, named, refused=shortest)
         asked = (*_failing_last(untold, failing), *_failing_last(told, failing))
         return Asked(asked, too_small, named, failing=_moved((*untold, *told), asked, failing))
+
+
+type WhyNotFirst = Literal["unreachable", "missing", "room", "limit", "failing"]
+"""Why a chain's own model isn't the first to be asked for a request (`why_not_first`)."""
+
+
+def why_not_first(chain: Chain, asked: Asked) -> tuple[WhyNotFirst | None, int | None]:
+    """Why the chain's own model isn't the first to be asked for a request, and with
+    `limit` for how many whole seconds: read off what its server said of it and what the
+    rule answered for that request, `asked` (`Chain.asked_with`), and never worked out
+    beside the rule from a budget, a breaker or a window. Nothing exactly when the model
+    is asked first, and otherwise the first of these that is so, in the rule's own order:
+
+    - `unreachable` or `missing`: its own server's word, since it isn't ready;
+    - `room`: it is ready, and passed over for its room (`Asked.too_small`);
+    - `limit`: it has no budget left for the request (`Asked.spent`), by Actio's count or
+      by its provider's own wait, for that many seconds;
+    - `failing`: its breaker had it asked after a model that isn't failing
+      (`Asked.failing`), which is the one reason left.
+
+    So it is said also when nobody is asked. The list of models reads it of the shortest
+    question to each model (`actio.api.catalog`), and a turn's start of the turn's own
+    request (`actio.chat.starting`)."""
+    offered, status = chain.models[0]
+    if asked.models and asked.models[0][0].name == offered.name:
+        return None, None
+    if status.state != "ready":
+        return status.state, None
+    if any(model.name == offered.name for model in asked.too_small):
+        return "room", None
+    for model, short in asked.spent:
+        if model.name == offered.name:
+            return "limit", short.seconds
+    return "failing", None
 
 
 async def look_at_chains(

@@ -3,10 +3,11 @@ the turn gets recorded.
 
 `answer` asks a model and hands on what it writes, as `Step`s: a part of the answer
 opens, grows, closes; a call of a tool is asked for, and answered or not; the model is
-asked again; and before each request, at a model's gate, how many answers it waits
-behind. It returns `Ended`, after the turn was written to the database, or was found
-given up on or deleted meanwhile (`Ended.recorded`). Whatever happens on the way, the
-turn doesn't stay `running`:
+asked again; before each request, at a model's gate, how many answers it waits behind;
+and, before the first piece of an answer that another model than the turn's writes, which
+one does, and why. It returns `Ended`, after the turn was written to the database, or was
+found given up on or deleted meanwhile (`Ended.recorded`). Whatever happens on the way,
+the turn doesn't stay `running`:
 
 - the model finishes, with no call of a tool: `completed`, with the whole answer;
 - the model is still writing when its server's time for a whole answer is over
@@ -106,7 +107,12 @@ place at its gate (ADR 0028, revision of 2026-11-25). A model that failed gives 
 place at its gate back before the next one's is waited at. Whoever answers, the turn is
 the asked model's: its name, and the credits held at its price. Its record names the
 model that answered all the same, whichever ending it is recorded with (ADR 0028,
-revision "a turn says which model answered, and the page says so"). The log says which
+revision "a turn says which model answered, and the page says so"), and, where that is
+another than the one asked, says why that one didn't write the answer
+(`Ending.passed_over`): its own failure, where it was tried before the one that answered,
+and otherwise why it wasn't asked first. Whoever reads along is told both from that
+model's first piece on (`StandsIn`, ADR 0028, revision "a turn says why its model didn't
+answer, and the page says so from the stand-in's first piece on"). The log says which
 model was asked once more, which failed and was passed over, and which answered in
 another's place, never what an error said.
 
@@ -501,6 +507,20 @@ class Waits:
 
 
 @dataclass(frozen=True, slots=True)
+class StandsIn:
+    """A model asked in the place of the turn's has begun to answer: said once, before
+    what it wrote first, and only in a turn that another model than its own answers. Both
+    members are what the turn is recorded with. The route reads it, to say them in the
+    turn's stream while the answer arrives (`actio.api.turns`); a channel takes it for
+    nothing, as it does every step but the words (`actio.channels.replies`)."""
+
+    answered_by: str
+    """That model's name in the catalog."""
+    passed_over: str | None
+    """Why the turn's own model doesn't answer (`Ending.passed_over`)."""
+
+
+@dataclass(frozen=True, slots=True)
 class CallAsked:
     """The model called a tool: a part of the answer of its own, which waits to be run."""
 
@@ -565,7 +585,7 @@ type Written = Opened | Wrote | Closed
 type Called = CallAsked | CallAnswered | CallFailed
 """What a call of a tool does: it is asked for, then answered or not."""
 
-type Step = Written | Waits | Called | AskedAgain
+type Step = Written | Waits | StandsIn | Called | AskedAgain
 """What a turn hands on to its readers, in order."""
 
 
@@ -809,6 +829,7 @@ async def answer(
     on_beat: Callable[[], Awaitable[None]] | None = None,
     ask_for_title: bool = False,
     tooled: Tooled | None = None,
+    passed_over: str | None = None,
 ) -> Ended:
     """Ask the models of `chain`, in order, until one answers, hand its answer to `emit`
     step by step, run the tools it calls and ask it again, and record the turn at the
@@ -820,6 +841,13 @@ async def answer(
     when the one before it failed before anything of its answer was handed on, and was
     asked once more first when its failure could be gone in a moment. When every one of
     them failed, the turn records the error `actio_llm.Walk` raises.
+
+    `passed_over` says why `model` isn't the first of `chain`, by the turn's start
+    (`actio.catalog.why_not_first`), and `None` when it is. Where another model answers,
+    the turn's record says why its own didn't (`Ending.passed_over`), and so does the
+    step that model's answer begins with (`StandsIn`): `passed_over`, or, where `model`
+    was tried here too and failed before its first word, the code of that failure
+    (`code_for`), whatever had held it back.
 
     When the model that answered was offered tools, in its request, and calls them
     (`tooled`, whose toolbox runs them): after the request's `Finish` each call is run,
@@ -878,6 +906,19 @@ async def answer(
     # request's own.
     failing: ChatRequest = chain[-1].request
     by_name = {asking.offered.name: asking for asking in chain}
+    # Why the turn's own model doesn't write the answer, where another does: what held it
+    # back at the start, until it is tried here itself and fails.
+    why = passed_over
+
+    def on_failed(failed: Link, error: LLMError, later: Link | None) -> None:
+        # Of the first request's walk, the one the turn's own model may be tried in. That
+        # failure happened last, and is why, whatever had held the model back before. It
+        # is settled before another model answers: a walk never goes back to a model.
+        nonlocal why
+        if failed.name == model:
+            why = code_for(error)
+        _passed_over(turn_id, failed, error, later, several=len(chain) > 1)
+
     # Each model is asked only once the turn has passed its gate, and gives its place
     # back as soon as its last try's stream is closed: before the next one's gate is
     # waited at.
@@ -891,7 +932,7 @@ async def answer(
             )
             for asking in chain
         ],
-        on_failed=partial(_passed_over, turn_id, several=len(chain) > 1),
+        on_failed=on_failed,
         on_again=partial(_asked_again, turn_id),
     )
     beats = asyncio.create_task(
@@ -912,8 +953,18 @@ async def answer(
                 request = asked[-1]
                 async with aclosing(walk.stream()) as events:
                     async for event in events:
+                        # When this event was taken, where something is handed on before
+                        # its own steps: a first word's moment is its event's, and never
+                        # that of what its readers were written first.
+                        taken: datetime | None = None
                         if walk.answered is not None:
+                            begins = answering is None
                             answering = walk.answered
+                            if begins and answering.name != model:
+                                # Before anything the model wrote: whoever reads along
+                                # knows whose answer arrives from its first piece on.
+                                taken = clock()
+                                await hand_on([StandsIn(answering.name, why)])
                         if isinstance(event, ToolCall):
                             offering = tooled is not None and _offers_tools(walk, failing)
                             if not offering and len(asked) == STEPS_AT_MOST:
@@ -939,7 +990,7 @@ async def answer(
                                 calls=request.calls,
                             )
                         if first_word is None and any(isinstance(step, Wrote) for step in steps):
-                            first_word = clock()
+                            first_word = clock() if taken is None else taken
                         await hand_on(steps)
                 if request.finish is None or not request.calls:
                     break  # answered; or a stream that ended without its last event: below
@@ -1089,18 +1140,20 @@ async def answer(
         raise
     finally:
         beats.cancel()
-        if answering is not None and answering.name != model:
-            logger.warning(
-                "turn %s: model %s answered in place of %s", turn_id, answering.name, model
-            )
+        answered_by = None if answering is None else answering.name
+        in_its_place = answered_by is not None and answered_by != model
+        if in_its_place:
+            logger.warning("turn %s: model %s answered in place of %s", turn_id, answered_by, model)
         if ending is not None:
             # Whatever ended it, its record names the model whose answer it holds: the
-            # one that handed something on, if one did.
+            # one that handed something on, if one did. And where that isn't the turn's
+            # own, why that one didn't write it.
             # And, of a turn that asked again, whether its last request's hold left its
             # answer less room: the request its reason for stopping is of.
             ending = replace(
                 ending,
-                answered_by=None if answering is None else answering.name,
+                answered_by=answered_by,
+                passed_over=why if in_its_place else None,
                 capped_by_usage=asked[-1].reserved.capped if len(asked) > 1 else None,
             )
             # Shielded: if this task is being cancelled, an unshielded write would be

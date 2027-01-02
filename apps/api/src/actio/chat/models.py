@@ -201,6 +201,13 @@ class Turn(Base):
     or one asked in its place (ADR 0028). Written with the turn's outcome. Empty while
     the turn runs, when no model handed anything on, for a turn that was given up on,
     whose process said nothing of it, and for the turns recorded before it was kept."""
+    passed_over: Mapped[str | None]
+    """Why the model asked didn't write the answer, where `answered_by` names another
+    (ADR 0028), as a short code: `unreachable`, `missing`, `room`, `limit` or `failing`,
+    what kept it from being asked first, or the code of its own failure where it was
+    tried and failed before its first word, as `error` has them: see
+    `actio.chat.answering`. Written with the turn's outcome. Empty wherever `answered_by`
+    is empty or names the model asked, and for the turns recorded before it was kept."""
     thinking: Mapped[bool]
     """Whether the model was asked to reason before answering."""
     status: Mapped[TurnStatus] = mapped_column(String)

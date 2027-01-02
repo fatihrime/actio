@@ -879,3 +879,10 @@ And on the page as first built, with what was tried put on by hand:
     | WebKit | 5 of 5, 56 ms | 4 of 5, 60 ms | 5 of 5, 59 ms |
 
     A first run of three rounds had 50 ms with the cut and 33 without in Chromium, each time: the five rounds show that for chance.
+
+### 2027-01-02: under an answer the page says why another model wrote it
+
+"The line under an answer says who answered in whose place, and not why: the turn's record doesn't keep it, and the API's log says it", under "Known, and left" of the revision "a row says why its model isn't given its own question, and a model that runs outside the installation says so", no longer holds. The record keeps it, and the line says it, "answered by Fake model in place of Away, which couldn't be reached", from the answer's first words on: of the question that was asked, whatever its size, where a row speaks of the shortest one and of now ([ADR 0028](0028-a-model-names-those-that-stand-in-for-it.md), revision "a turn says why its model didn't answer, and the page says so from the stand-in's first piece on").
+
+- **The function that reads a row's reason off the rule's answer** is `why_not_first` in `actio.catalog` now, which a turn's start calls too, and there is a fifth reason, `room`, which the list never says: every model has room for the shortest question. The list answers what it answered.
+- **The line's credits are longer there,** "56 credits at the asked model's price", and in a window 320 px wide take a row of their own. So the end-to-end test of the revision "an answer's line has no dot where a row begins" holds the dot between two items of one row under an answer of the default model's own, and the rest under both.

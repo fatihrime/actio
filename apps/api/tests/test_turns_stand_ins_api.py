@@ -1,7 +1,7 @@
 """Turns asked of a model that others stand in for (ADR 0028): who answers, with what
-request, what the turn records and costs, the gates on the way, a stop, a model asked
-once more, models that aren't ready, models whose room is smaller than the request (ADR
-0029), and what the log says.
+request, what the turn records and costs, who answers and why said while the answer
+arrives, the gates on the way, a stop, a model asked once more, models that aren't ready,
+models whose room is smaller than the request (ADR 0029), and what the log says.
 
 The models are scripted (`lineup`), each behind a gate of the test's choosing. The app
 runs in process, so a request's response comes back whole once its stream has ended: a
@@ -12,15 +12,19 @@ the response afterwards. Every wait has a time limit.
 import asyncio
 import json
 import logging
+import re
 from collections.abc import Callable
-from typing import Any
+from typing import Any, get_args
 
 import httpx
 import pytest
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from actio.catalog import Gate
+from actio.api import ui_stream
+from actio.catalog import Gate, WhyNotFirst
+from actio.chat import answering
+from actio.chat.answering import StandsIn
 from actio.chat.models import Conversation
 from actio.core.ids import new_id
 from actio.core.settings import Settings
@@ -484,12 +488,13 @@ async def test_a_stand_in_that_reaches_the_end_of_its_own_window_says_so(
 
 
 @pytest.mark.parametrize(
-    ("asked", "stand_in", "answered", "has_answer"),
+    ("asked", "stand_in", "answered", "why", "has_answer"),
     [
         pytest.param(
             [TextDelta("Mine."), DONE],
             [TextDelta("Never."), DONE],
             "standard",
+            None,
             True,
             id="the asked model's own answer",
         ),
@@ -497,19 +502,46 @@ async def test_a_stand_in_that_reaches_the_end_of_its_own_window_says_so(
             [ProviderUnavailableError("busy")],
             [TextDelta("From the stand-in."), DONE],
             "second",
+            "model_unavailable",
             True,
             id="a stand-in's answer",
         ),
         pytest.param(
-            None,
+            [TookTooLongError("still answering")],
             [TextDelta("From the stand-in."), DONE],
             "second",
+            "model_too_slow",
             True,
-            id="the asked model passed over, not ready",
+            id="a stand-in's answer, the asked model too slow",
+        ),
+        pytest.param(
+            [ContextOverflowError("too long")],
+            [TextDelta("From the stand-in."), DONE],
+            "second",
+            "context_overflow",
+            True,
+            id="a stand-in's answer, the request too long for the asked model",
+        ),
+        pytest.param(
+            "unreachable",
+            [TextDelta("From the stand-in."), DONE],
+            "second",
+            "unreachable",
+            True,
+            id="the asked model passed over, its server away",
+        ),
+        pytest.param(
+            "missing",
+            [TextDelta("From the stand-in."), DONE],
+            "second",
+            "missing",
+            True,
+            id="the asked model passed over, missing from its server",
         ),
         pytest.param(
             [ProviderUnavailableError("busy")],
             [ContextOverflowError("too long")],
+            None,
             None,
             False,
             id="every model failed before a word",
@@ -518,6 +550,7 @@ async def test_a_stand_in_that_reaches_the_end_of_its_own_window_says_so(
             [ProviderUnavailableError("busy")],
             [TextDelta("Half an "), ProviderUnavailableError("gone")],
             "second",
+            "model_unavailable",
             True,
             id="a stand-in that failed after a word",
         ),
@@ -525,6 +558,7 @@ async def test_a_stand_in_that_reaches_the_end_of_its_own_window_says_so(
             [ProviderUnavailableError("busy")],
             [ReasoningDelta("Let me think"), StreamInterruptedError("broke off")],
             "second",
+            "model_unavailable",
             True,
             id="a stand-in that failed after a thought alone",
         ),
@@ -532,6 +566,7 @@ async def test_a_stand_in_that_reaches_the_end_of_its_own_window_says_so(
             [ProviderUnavailableError("busy")],
             [TextDelta("Half an "), TookTooLongError("still answering")],
             "second",
+            "model_unavailable",
             True,
             id="a stand-in's answer cut at its time",
         ),
@@ -539,15 +574,17 @@ async def test_a_stand_in_that_reaches_the_end_of_its_own_window_says_so(
             [ProviderUnavailableError("busy")],
             [Finish(FinishReason.STOP, Usage(input_tokens=5, output_tokens=0))],
             "second",
+            "model_unavailable",
             False,
             id="a stand-in that finished and wrote nothing",
         ),
     ],
 )
-async def test_a_turns_record_names_the_model_that_wrote_its_answer(
-    asked: list[Any] | None,
+async def test_a_turns_record_names_the_model_that_wrote_its_answer_and_why_not_the_one_asked(
+    asked: list[Any] | str,
     stand_in: list[Any],
     answered: str | None,
+    why: str | None,
     has_answer: bool,
     start_app: Any,
     settings: Settings,
@@ -555,12 +592,14 @@ async def test_a_turns_record_names_the_model_that_wrote_its_answer(
     lineup: Any,
 ) -> None:
     """Whichever ending it is recorded with: the model that handed something on, a word,
-    a thought or its last event, and none when nothing was. The stream's last metadata
-    says it, and so does the conversation read afterwards. The stream's first said none:
-    nobody had answered yet. The turn is the asked model's all the same."""
+    a thought or its last event, and none when nothing was. And, where that isn't the
+    model asked, why that one didn't write it: what its server says of it, or the code of
+    its own failure, and never of a failure of the model that answered. The stream's last
+    metadata says both, and so does the conversation read afterwards. The stream's first
+    said neither: nobody had answered yet. The turn is the asked model's all the same."""
     assert migrated
-    if asked is None:
-        lineup.add("standard", state="unreachable", then=["second"])
+    if isinstance(asked, str):
+        lineup.add("standard", state=asked, then=["second"])
     else:
         lineup.add("standard", *asked, then=["second"])
     lineup.add("second", *stand_in)
@@ -569,10 +608,196 @@ async def test_a_turns_record_names_the_model_that_wrote_its_answer(
     response = await chat.ask()
 
     assert await answered_by(chat, response) == answered
+    assert turn_of(response)["passed_over"] == why
     assert turn_of(response)["model"] == "standard"
-    assert chunk(response, "start")["messageMetadata"]["turn"]["answered_by"] is None
+    started = chunk(response, "start")["messageMetadata"]["turn"]
+    assert (started["answered_by"], started["passed_over"]) == (None, None)
     conversation = await chat.read()
     assert (conversation["unanswered"] is None) == has_answer
+
+
+async def test_a_model_asked_once_more_is_passed_over_for_its_second_trys_failure(
+    start_app: Any, settings: Settings, migrated: str, lineup: Any, once: Any
+) -> None:
+    """A connection that failed at once, and then a request its server calls too long:
+    the second is its failure, as the walk takes it, and why it didn't answer."""
+    assert migrated
+    asked = lineup.add(
+        "standard",
+        once(ConnectionFailedError("can't reach standard")),
+        ContextOverflowError("too long"),
+        then=["second"],
+    )
+    lineup.add("second", TextDelta("From the stand-in."), DONE)
+    chat = Chat(await guest_on(start_app, settings, lineup))
+
+    response = await chat.ask()
+
+    assert len(asked.requests) == 2
+    assert await answered_by(chat, response) == "second"
+    assert turn_of(response)["passed_over"] == "context_overflow"
+
+
+async def test_a_stand_ins_failure_is_never_why_the_model_asked_didnt_answer(
+    start_app: Any, settings: Settings, migrated: str, lineup: Any
+) -> None:
+    """The model asked isn't asked, its server away; the first model asked in its place
+    fails before a word, in a way of its own, and the next one answers. Why the model
+    asked didn't write the answer is its own server's word still: a stand-in's failure
+    is the log's alone."""
+    assert migrated
+    asked = lineup.add(
+        "standard", TextDelta("Never."), DONE, state="unreachable", then=["second", "third"]
+    )
+    lineup.add("second", TookTooLongError("still answering"))
+    lineup.add("third", TextDelta("From the third."), DONE)
+    chat = Chat(await guest_on(start_app, settings, lineup))
+
+    response = await chat.ask()
+
+    assert asked.requests == []
+    assert await answered_by(chat, response) == "third"
+    assert turn_of(response)["passed_over"] == "unreachable"
+    told_who = chunk(response, "message-metadata")["messageMetadata"]["turn"]
+    assert (told_who["answered_by"], told_who["passed_over"]) == ("third", "unreachable")
+
+
+async def test_every_reason_a_record_may_give_is_named_in_the_apis_description(
+    api: httpx.AsyncClient,
+) -> None:
+    """For a reader of the API: each of those that keep a model from being asked first, and
+    each code of a failure before its first word, those a failed turn is recorded with but
+    for the ones a turn decides itself."""
+    schemas = (await api.get("/api/openapi.json")).json()["components"]["schemas"]
+    turn = schemas["TurnOut"]
+    a_turns_own = {
+        answering.TOOL_NOT_OFFERED,
+        answering.TOOL_CALL_FAILED,
+        answering.TOO_MANY_STEPS,
+        answering.USAGE_LIMIT,
+        "internal_error",
+    }
+
+    assert "passed_over" in turn["required"]
+    described = turn["properties"]["passed_over"]
+    assert described["anyOf"] == [{"type": "string"}, {"type": "null"}]
+    named = set(re.findall(r"`(\w+)`", described["description"]))
+    reasons = {*get_args(WhyNotFirst.__value__), *(set(answering.EXPLANATIONS) - a_turns_own)}
+    assert named == reasons | {"answered_by", "error"}
+
+
+# --- Who answers, said while the answer arrives ---------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("script", "first"),
+    [
+        pytest.param([TextDelta("Fine."), DONE], "text-start", id="a word"),
+        pytest.param(
+            [ReasoningDelta("Hm."), TextDelta("Fine."), DONE], "reasoning-start", id="a thought"
+        ),
+        pytest.param([TextDelta(""), TextDelta("Fine."), DONE], "text-start", id="an empty piece"),
+        pytest.param([DONE], "finish-step", id="no word at all"),
+    ],
+)
+async def test_a_stand_ins_answer_says_who_writes_it_and_why_before_its_first_piece(
+    script: list[Any],
+    first: str,
+    start_app: Any,
+    settings: Settings,
+    migrated: str,
+    lineup: Any,
+) -> None:
+    """Once, by the answer's metadata as `start` said it, its turn still `running`, with
+    the two members said, and nothing else of it changed. The last metadata says the same
+    two."""
+    assert migrated
+    lineup.add("standard", state="unreachable", then=["second"])
+    lineup.add("second", *script)
+    chat = Chat(await guest_on(start_app, settings, lineup))
+
+    response = await chat.ask()
+
+    assert [c["type"] for c in chunks(response)[:4]] == [
+        "start",
+        "start-step",
+        "message-metadata",
+        first,
+    ]
+    begun = chunk(response, "start")["messageMetadata"]
+    told_who = chunk(response, "message-metadata")["messageMetadata"]  # one, and no more
+    assert begun["turn"]["status"] == "running"
+    assert told_who == begun | {
+        "turn": begun["turn"] | {"answered_by": "second", "passed_over": "unreachable"}
+    }
+    recorded = chunk(response, "finish")["messageMetadata"]["turn"]
+    assert (recorded["status"], recorded["answered_by"], recorded["passed_over"]) == (
+        "completed",
+        "second",
+        "unreachable",
+    )
+
+
+async def test_a_turn_its_own_model_answers_says_nothing_of_who_while_it_arrives(
+    start_app: Any, settings: Settings, migrated: str, lineup: Any
+) -> None:
+    """Chunk for chunk what it streamed before, also where another could have stood in."""
+    assert migrated
+    lineup.add("standard", TextDelta("Mine."), DONE, then=["second"])
+    lineup.add("second", TextDelta("Never."), DONE)
+    chat = Chat(await guest_on(start_app, settings, lineup))
+
+    response = await chat.ask()
+
+    assert [c["type"] for c in chunks(response)[:-1]] == [
+        "start",
+        "start-step",
+        "text-start",
+        "text-delta",
+        "text-end",
+        "finish-step",
+        "finish",
+    ]
+
+
+@pytest.mark.parametrize("by", ["standard", "second"])
+async def test_a_failed_turns_outcome_is_said_right_before_its_error_whoever_answered(
+    by: str, start_app: Any, settings: Settings, migrated: str, lineup: Any
+) -> None:
+    """Failed after its first word: the outcome's metadata comes right before the `error`,
+    once. Where a stand-in wrote the word, who answers was said before it, and only
+    there."""
+    assert migrated
+    broke_off = [TextDelta("Half an "), StreamInterruptedError("broke off")]
+    lineup.add(
+        "standard",
+        *(broke_off if by == "standard" else [ProviderUnavailableError("busy")]),
+        then=["second"],
+    )
+    lineup.add("second", *broke_off)
+    chat = Chat(await guest_on(start_app, settings, lineup))
+
+    response = await chat.ask()
+
+    types = [c["type"] for c in chunks(response)[:-1]]
+    outcome = ["text-start", "text-delta", "text-end", "message-metadata", "error"]
+    assert types == [
+        "start",
+        "start-step",
+        *(["message-metadata"] if by == "second" else []),
+        *outcome,
+    ]
+    turn = turn_of(response)
+    assert (turn["status"], turn["answered_by"]) == ("failed", by)
+
+
+def test_the_step_that_says_who_answers_is_never_written_as_a_piece_of_text() -> None:
+    """Its chunk is the answer's metadata, which the route has and the steps' chunks are
+    made without: handed to those, it is refused, as any step they don't know would be."""
+    step: Any = StandsIn("second", "unreachable")
+
+    with pytest.raises(AssertionError):
+        ui_stream.for_step(step)
 
 
 # --- Gates ----------------------------------------------------------------------------
@@ -650,9 +875,11 @@ async def test_a_turn_stopped_while_it_waits_at_its_stand_ins_gate_is_stopped(
     assert stand_in.requests == []
     assert said(response) == ""
     assert await db.scalar(select(func.count()).select_from(UsageEntry)) == 1  # `other`'s
-    # Nobody had answered: the record names no model, in the stop's answer too.
-    assert stopped.json()["answered_by"] is None
+    # Nobody had answered: the record names no model, and so says nothing of why the one
+    # asked didn't, in the stop's answer too. Nor did the stream.
+    assert (stopped.json()["answered_by"], stopped.json()["passed_over"]) == (None, None)
     assert await answered_by(chat, response) is None
+    assert "message-metadata" not in [c["type"] for c in chunks(response)[:-1]]
 
 
 async def test_a_turn_stopped_once_its_stand_in_was_asked_is_counted_for_its_prompt(
@@ -673,7 +900,7 @@ async def test_a_turn_stopped_once_its_stand_in_was_asked_is_counted_for_its_pro
 
     guessed = prompt_tokens(stand_in.requests[0].messages)
     assert (stopped.json()["status"], stopped.json()["credits"]) == ("stopped", guessed)
-    assert stopped.json()["answered_by"] is None
+    assert (stopped.json()["answered_by"], stopped.json()["passed_over"]) == (None, None)
     [entry] = (await db.scalars(select(UsageEntry))).all()
     assert (entry.model, entry.input_tokens, entry.output_tokens, entry.estimated) == (
         "standard",
@@ -722,7 +949,8 @@ async def test_a_turn_that_waits_at_its_stand_ins_gate_says_behind_how_many_ther
 ) -> None:
     """The asked model's server is free, and fails it at once: nothing is said of that
     gate. The stand-in's server writes another answer: the turn waits behind one there,
-    and says so, and then that its turn has come."""
+    and says so, and then that its turn has come; and who answers, and why, once the
+    stand-in begins."""
     assert migrated
     _, second_gate, _, other, hold = two_servers(lineup, TextDelta("At last."), DONE)
     browser = await guest_on(start_app, settings, lineup)
@@ -738,11 +966,12 @@ async def test_a_turn_that_waits_at_its_stand_ins_gate_says_behind_how_many_ther
     _, response = await ended(asked_other, asked)
 
     assert waits_in(response) == [1, 0]
-    assert [c["type"] for c in chunks(response)[:5]] == [
+    assert [c["type"] for c in chunks(response)[:6]] == [
         "start",
         "start-step",
         "data-waits",
         "data-waits",
+        "message-metadata",
         "text-start",
     ]
     assert said(response) == "At last."
@@ -801,8 +1030,12 @@ async def test_a_turn_stopped_while_its_stand_in_writes_keeps_what_had_arrived(
     assert said(response) == "Half an "
     assert (await chat.read())["messages"][1]["parts"] == [{"type": "text", "text": "Half an "}]
     assert stand_in.closed.is_set()
-    # What had arrived is the stand-in's, and the record says so, in the stop's answer too.
-    assert stopped.json()["answered_by"] == "second"
+    # What had arrived is the stand-in's, and the record says so, and why, in the stop's
+    # answer too.
+    assert (stopped.json()["answered_by"], stopped.json()["passed_over"]) == (
+        "second",
+        "model_unavailable",
+    )
     assert await answered_by(chat, response) == "second"
 
 
@@ -1093,7 +1326,7 @@ async def test_a_model_whose_room_is_smaller_than_the_request_is_passed_over_for
     assert said(response) == "From the stand-in."
     turn = turn_of(response)
     assert (turn["status"], turn["model"], turn["credits"]) == ("completed", "standard", 5 + 4)
-    assert await answered_by(chat, response) == "second"
+    assert (await answered_by(chat, response), turn["passed_over"]) == ("second", "room")
     assert asked.requests == []
     [entry] = (await db.scalars(select(UsageEntry))).all()
     assert (entry.model, entry.credits) == ("standard", 9)
@@ -1214,6 +1447,8 @@ async def test_of_three_models_the_one_without_room_is_never_asked_and_the_next_
 
     assert said(response) == "From the third."
     assert await answered_by(chat, response) == "third"
+    # Why the model asked didn't, and nothing of the middle one, which the log alone says.
+    assert turn_of(response)["passed_over"] == "model_unavailable"
     assert (len(first.requests), middle.requests, len(third.requests)) == (1, [], 1)
     turn_id = turn_of(response)["id"]
     assert told(caplog, turn_id) == [
@@ -1348,6 +1583,7 @@ async def test_the_log_says_which_model_was_passed_over_and_which_answered_never
 
     response = await chat.ask(f"Remember: {SECRET}")
 
+    assert turn_of(response)["passed_over"] == "model_unavailable"  # a connection, twice
     turn_id = turn_of(response)["id"]
     assert told(caplog, turn_id) == [
         f"turn {turn_id}: model second is missing, and is passed over",

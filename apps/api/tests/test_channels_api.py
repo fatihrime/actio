@@ -2253,6 +2253,35 @@ async def test_an_answer_is_shown_as_a_draft_while_it_is_written_then_sent_whole
     assert 0 not in numbers
 
 
+async def test_an_answer_that_another_model_writes_is_shown_and_sent_as_any_and_recorded_so(
+    bot: Any, stand_in: StandIn, lineup: Any, db: AsyncSession
+) -> None:
+    """The default model's server is away, and the model that stands in for it answers: a
+    draft of its words, then the message, and nothing of who wrote them or why, which the
+    turn's record alone says."""
+    hold = asyncio.Event()
+    lineup.add("standard", state="unreachable", then=["second"])
+    model = lineup.add("second", TextDelta("A saddle"), hold, TextDelta("."), DONE)
+    await bot()
+    stand_in.message(ADA, "Name a bike part.")
+    await asyncio.wait_for(model.waiting.wait(), PATIENCE_S)
+    await until(lambda: len(stand_in.drafts(ADA)) == 1)
+    hold.set()
+    await until(lambda: len(stand_in.drawn(ADA)) == 1)
+    await settled(db)
+
+    assert htmls_of(stand_in.drafts(ADA))[0] == "<p>A saddle</p>"
+    assert stand_in.htmls(ADA) == ["<p>A saddle.</p>"]
+    assert stand_in.sent() == []
+    [turn] = (await db.scalars(select(Turn))).all()
+    assert (turn.status, turn.model, turn.answered_by, turn.passed_over) == (
+        "completed",
+        "standard",
+        "second",
+        "unreachable",
+    )
+
+
 async def test_the_reasoning_a_model_writes_is_in_no_draft(
     bot: Any, stand_in: StandIn, lineup: Any, db: AsyncSession
 ) -> None:

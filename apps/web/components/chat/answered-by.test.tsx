@@ -1,15 +1,17 @@
 // Under an answer that a model wrote in the place of the one asked, the line of what it
-// took says so, last: "answered by" that model's title "in place of" the asked one's
-// (ADR 0028, revision "a turn says which model answered, and the page says so"), and, where
-// the turn cost credits, "at the asked model's price" (the same record, revision "the line
-// under a stand-in's answer says whose price it was"). And where more than one model is on
-// offer, it names the model that wrote an answer of its own too, "answered by" and its
-// title (ADR 0032, revision "an answer says which model wrote it, where there is a
-// choice"). The rule and its words are lib/chat/figures.ts's, and tested there; here, when
-// the item is on the page, which models it is named from,
-// and that they draw nothing of an answer again, when they come or when they are read
-// again. A stored conversation's own read names the models on offer, and its answers
-// are named by them until the list of models is read, from the render in which they
+// took says so, last: "answered by" that model's title "in place of" the asked one's, and
+// why that one didn't (ADR 0028, revisions "a turn says which model answered, and the page
+// says so" and "a turn says why its model didn't answer, and the page says so from the
+// stand-in's first piece on"), and, where the turn cost credits, that they are "at the asked
+// model's price" (the same record, revision "the line under a stand-in's answer says whose
+// price it was"). And where more than one model is on offer, it names the model that wrote
+// an answer of its own too, "answered by" and its title (ADR 0032, revision "an answer says
+// which model wrote it, where there is a choice"). The rule and its words are
+// lib/chat/figures.ts's, and tested there; here, when the item is on the page, alone while
+// a stand-in's answer arrives and last in the line once it has ended, which models it is
+// named from, and that they draw nothing of an answer again, when they come or when they
+// are read again. A stored conversation's own read names the models on offer, and its
+// answers are named by them until the list of models is read, from the render in which they
 // are first on the page (ADR 0032, revision "a conversation's read names the models on
 // offer, and an answer's line names its model from the first draw").
 //
@@ -58,19 +60,27 @@ const MODELS = "GET /api/models";
 const LINE = "What this answer took";
 
 // The recorded answer of `stood_in.sse`, and what its turn took: the default model was
-// asked, and the second one, which it names to stand in for it, wrote the answer. The
-// recording's clock stands still, so the first word came at the moment of the question;
-// 1,500 tokens were read and 36 written, at a credit a token.
+// asked and failed before its first word, its server too busy, and the second one, which
+// it names to stand in for it, wrote the answer. The recording's clock stands still, so
+// the first word came at the moment of the question; 1,500 tokens were read and 36
+// written, at a credit a token.
 const WORDS = "From the model that stood in.";
+/** Who writes it, and why: said from the chunk before its first words on. */
+const IN_PLACE =
+  "answered by Second model in place of Qwen 3.5 4B, which couldn't be reached, or was too busy";
 const TOOK = [
   "first word after 10 ms",
-  "1,536 credits",
-  "answered by Second model in place of Qwen 3.5 4B, at the asked model's price",
+  "1,536 credits at the asked model's price",
+  IN_PLACE,
 ];
-// Its events: `start`, `start-step`, `text-start` and the two pieces of its words,
-// then `text-end`, `finish-step` and `finish`, and the line that ends the stream. So
-// are `figures.sse`'s.
-const UP_TO_THE_FINISH = 8;
+// Its events: `start`, `start-step`, the `message-metadata` that says who answers,
+// `text-start` and the two pieces of its words, then `text-end`, `finish-step` and
+// `finish`, and the line that ends the stream.
+const UP_TO_WHO_ANSWERS = 3;
+const UP_TO_THE_WORDS = 6;
+const UP_TO_THE_FINISH = 9;
+// So are `figures.sse`'s, without the one that says who answers: the model asked does.
+const UP_TO_ITS_OWN_FINISH = 8;
 
 // The recorded answer of `figures.sse`, and what its turn took: the default model was
 // asked, and wrote the answer itself, 34 tokens in its own 4 seconds, the first word
@@ -258,12 +268,92 @@ async function afterAMoment(): Promise<void> {
 }
 
 describe("which model wrote an answer", () => {
-  it("is said of an answer that arrives last in the line, which comes a frame after its last words", async () => {
+  // Every change of the page is looked at: what the line says, and by which element its
+  // last item says it, so that an item taken off and put back in one change would show.
+  it("is said of an answer that another model than the one asked writes from before its first words, alone in the line, by the one element that is last in the whole line a frame after its last words", async () => {
     expect(recordedTurn("stood_in.sse")).toMatchObject({
       model: "standard",
       answered_by: "second",
+      passed_over: "model_unavailable",
     });
     const answering = sentByHand("stood_in.sse");
+    fakeApi()
+      .on(MODELS, () => json(200, chained()))
+      .on(TURNS, answering.answer);
+    const { ask, open } = await newPage();
+    const draws: { said: string[]; last: HTMLElement | undefined }[] = [];
+    const user = open("/", {
+      onCommit: () => {
+        draws.push({ said: said(line()), last: items(line()).at(-1) });
+      },
+    });
+    await ask(user, "Who answers?");
+    answering.send(UP_TO_WHO_ANSWERS - 1);
+    await afterAMoment();
+    expect(line()).not.toBeInTheDocument();
+
+    answering.send(1);
+
+    const alone = await screen.findByRole("list", { name: LINE });
+    expect(said(alone)).toEqual([IN_PLACE]);
+    // Nothing of the answer is drawn yet: it says that it waits, and the line stands right
+    // after it, where it will stand after its words, and is no news to a screen reader.
+    const arriving = screen.getByRole("article", { name: "Actio" });
+    expect(arriving.textContent).toBe("Waiting for the model…");
+    expect(arriving.nextElementSibling).toBe(alone);
+    expect(alone).toHaveAttribute("aria-live", "off");
+    expect(screen.getByRole("button", { name: "Stop" })).toBeVisible();
+    const [item] = items(alone);
+
+    answering.send(UP_TO_THE_WORDS - UP_TO_WHO_ANSWERS);
+    expect(await screen.findByText(WORDS)).toBeVisible();
+    expect(said(line())).toEqual([IN_PLACE]);
+    // The turn as it was recorded, with every figure: the answer is still arriving.
+    answering.send(UP_TO_THE_FINISH - UP_TO_THE_WORDS);
+    await afterAMoment();
+    expect(screen.getByRole("button", { name: "Stop" })).toBeVisible();
+    expect(said(line())).toEqual([IN_PLACE]);
+    // From here a frame comes only when the test says so.
+    const nextFrame = holdFrames();
+
+    answering.end();
+
+    // The answer has ended, with every word of it on the page: the line is as it was.
+    expect(
+      await screen.findByRole("button", { name: "Send" }),
+    ).toBeInTheDocument();
+    await afterAMoment();
+    expect(said(line())).toEqual([IN_PLACE]);
+
+    act(() => {
+      nextFrame();
+    });
+
+    await waitFor(() => {
+      expect(said(line())).toEqual(TOOK);
+    });
+    expect(line()).toBe(alone);
+    expect(
+      screen.getByRole("article", { name: "Actio" }).nextElementSibling,
+    ).toBe(alone);
+    const first = draws.findIndex((draw) => draw.said.length > 0);
+    const since = draws.slice(first);
+    const whole = since.findIndex((draw) => draw.said.length > 1);
+    expect(whole).toBeGreaterThan(0);
+    // One item in every change until the whole line, and the same element in all of them.
+    for (const [number, draw] of since.entries()) {
+      expect(draw.said).toEqual(number < whole ? [IN_PLACE] : TOOK);
+      expect(draw.last).toBe(item);
+    }
+  });
+
+  it("is said by an answer that is over with nothing in it to read no longer, though another model than the one asked ended it", async () => {
+    // Blank space alone, which is no answer: the page says that the model gave none.
+    const answering = sentByHand(
+      "stood_in.sse",
+      ["From the model ", " "],
+      ["that stood in.", "\n"],
+    );
     fakeApi()
       .on(MODELS, () => json(200, chained()))
       .on(TURNS, answering.answer);
@@ -271,27 +361,51 @@ describe("which model wrote an answer", () => {
     const user = open();
     await ask(user, "Who answers?");
     answering.send(UP_TO_THE_FINISH);
-    expect(await screen.findByText(WORDS)).toBeVisible();
-    // From here a frame comes only when the test says so.
-    const nextFrame = holdFrames();
+    await waitFor(() => {
+      expect(said(line())).toEqual([IN_PLACE]);
+    });
 
     answering.end();
 
-    expect(
-      await screen.findByRole("button", { name: "Send" }),
-    ).toBeInTheDocument();
-    await afterAMoment();
+    expect(await screen.findByText("The model gave no answer.")).toBeVisible();
     expect(line()).not.toBeInTheDocument();
+  });
 
-    act(() => {
-      nextFrame();
+  it("is not said of an answer that the model asked writes while it arrives", async () => {
+    expect(recordedTurn("answer.sse")).toMatchObject({
+      model: "standard",
+      answered_by: "standard",
+      passed_over: null,
     });
+    // Its events but the last, which ends the stream.
+    const upToTheFinish =
+      recorded("answer.sse").trim().split("\n\n").length - 1;
+    const answering = sentByHand("answer.sse");
+    fakeApi()
+      .on(MODELS, () => json(200, chained()))
+      .on(TURNS, answering.answer);
+    const { ask, open } = await newPage();
+    let stood = false;
+    const user = open("/", {
+      onCommit: () => {
+        stood ||=
+          line() !== null &&
+          screen.queryByRole("button", { name: "Stop" }) !== null;
+      },
+    });
+    await ask(user, "Who answers?");
+    for (let sent = 0; sent < upToTheFinish; sent += 1) {
+      answering.send(1);
+      await afterAMoment();
+    }
+    expect(screen.getByRole("button", { name: "Stop" })).toBeVisible();
 
-    const took = await screen.findByRole("list", { name: LINE });
-    expect(said(took)).toEqual(TOOK);
-    expect(
-      screen.getByRole("article", { name: "Actio" }).nextElementSibling,
-    ).toBe(took);
+    answering.end();
+
+    await waitFor(() => {
+      expect(said(line()).at(-1)).toBe("answered by Qwen 3.5 4B");
+    });
+    expect(stood).toBe(false);
   });
 
   it("is said of a stored answer at once when the models were read before it, with no frame to wait for, and by the list's titles, whatever the conversation's read titles them", async () => {
@@ -377,7 +491,7 @@ describe("which model wrote an answer", () => {
     const { ask, open } = await newPage();
     const user = open();
     await ask(user, "How fast was that?");
-    answering.send(UP_TO_THE_FINISH);
+    answering.send(UP_TO_ITS_OWN_FINISH);
     expect(await screen.findByText(OWN_WORDS)).toBeVisible();
     // From here a frame comes only when the test says so.
     const nextFrame = holdFrames();

@@ -1,15 +1,15 @@
 """A turn begun and answered through `actio.chat.starting` alone, with no HTTP in the
 way: what the route's tests can't show, since each of them goes through the route. One
 turn begun, committed by its caller and run, with a `lineup`'s model, recorded
-`completed`; a refusal, which leaves nothing behind once its caller rolls back; and the
-guess at a prompt that holds its account's instructions and its style, with the credits
-held by it.
+`completed`; one that another model answers, which hands on which and why; a refusal,
+which leaves nothing behind once its caller rolls back; and the guess at a prompt that
+holds its account's instructions and its style, with the credits held by it.
 
 The rest of the order, each refusal and what each turn is asked with, the route's tests
 hold (`test_turns_*.py`), through the module."""
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from valkey.asyncio import Valkey
 
 from actio.chat import answering, context, starting
-from actio.chat.answering import Closed, Opened, Wrote
+from actio.chat.answering import Closed, Opened, StandsIn, Wrote
 from actio.chat.models import Conversation, Message, Turn
 from actio.chat.parts import TextPart
 from actio.chat.tools import Toolbox
@@ -127,6 +127,64 @@ async def test_a_turn_is_begun_and_answered_without_http(
     assert [part["text"] for part in answer.parts] == ["The saddle."]
     assert held_while_begun > 0
     assert held_after == 0
+
+
+async def test_a_turn_another_model_answers_hands_on_which_and_why_before_the_answer(
+    db: AsyncSession, migrated: str, valkey_url: str, lineup: Any, plans_with: Any
+) -> None:
+    """Why the model asked isn't asked first is read off the order the turn was begun
+    with, its server being away here, and comes as a step of its own, once, before the
+    first of the answer's. The first word's moment is its piece's own all the same: read
+    before that step is handed on, which takes its readers' stream a moment to write, here
+    five seconds."""
+    lineup.add("standard", state="unreachable", then=["second"])
+    lineup.add("second", TextDelta("The saddle."), STOP)
+    account = await a_guest(db)
+    prefix = f"test-{uuid.uuid4().hex[:16]}"
+    steps: list[answering.Step] = []
+    now = [NOON]
+
+    async def noted(step: answering.Step) -> None:
+        if isinstance(step, StandsIn):
+            now[0] = NOON + timedelta(seconds=5)
+        steps.append(step)
+
+    engine = create_engine(migrated)
+    try:
+        async with Valkey.from_url(valkey_url) as valkey:
+            started = await starting.begin(
+                db,
+                account,
+                new_id(),
+                starting.NewQuestion(new_id(), [TextPart(text=QUESTION)]),
+                model=None,
+                thinking=False,
+                tools=False,
+                now=NOON,
+                catalog=lineup.catalog(),
+                usage=UsageLimits(ValkeyQuota(valkey, prefix=prefix), plans_with()),
+                budgets=Budgets(valkey, prefix=f"{prefix}:b"),
+                toolbox=Toolbox(),
+                new_id=new_id,
+            )
+            await db.commit()
+            ended = await started.answer(
+                emit=noted,
+                halt=answering.Halt(),
+                clock=lambda: now[0],
+                open_session=create_session_factory(engine),
+            )
+    finally:
+        await engine.dispose()
+
+    assert steps == [
+        StandsIn("second", "unreachable"),
+        Opened("text", 0),
+        Wrote("text", 0, "The saddle."),
+        Closed("text", 0),
+    ]
+    assert (ended.ending.answered_by, ended.ending.passed_over) == ("second", "unreachable")
+    assert ended.ending.first_word_at == NOON
 
 
 async def test_a_refusal_leaves_nothing_behind_once_its_caller_rolls_back(

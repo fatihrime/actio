@@ -180,6 +180,13 @@ class Ending:
     """The name of the model that wrote the answer: the one asked, or one asked in its
     place. `None` when no model handed anything on, and for a turn that is given up on,
     as for `first_word_at`."""
+    passed_over: str | None = None
+    """Why the turn's own model didn't write the answer: set exactly when `answered_by`
+    is set and names another model, and `None` otherwise. Where that model was tried in
+    this turn and failed before its first word, the code of that failure
+    (`actio.chat.answering.code_for`); otherwise why it wasn't asked first, by the turn's
+    start (`actio.catalog.why_not_first`): `unreachable`, `missing`, `room`, `limit` or
+    `failing`. A turn's alone: a request of the developer gateway's says none."""
     capped_by_usage: bool | None = None
     """For a turn that asked its model again after a call of a tool (ADR 0068): whether
     the credits held for its last request left that request's answer less room than was
@@ -795,8 +802,9 @@ async def _end(
     The answer is a message under `answer_id`, shown by the conversation, and dated
     `answered_at`, or `now` when that isn't given. The turn ends at `now`, with its
     counts and what its first request read, the moment its first word came, what its
-    model's server had counted by then and the model that wrote its answer, if the
-    ending has them. Its draft is emptied in the statement that writes the outcome."""
+    model's server had counted by then, the model that wrote its answer, and why that
+    isn't the one asked where it is another, if the ending has them. Its draft is emptied
+    in the statement that writes the outcome."""
     if ending.parts:
         assert answer_id is not None  # noqa: S101 - whoever has parts has their message's id
         await tree.append(
@@ -824,6 +832,7 @@ async def _end(
     turn.first_word_at = ending.first_word_at
     turn.first_word_tokens = ending.first_word_tokens
     turn.answered_by = ending.answered_by
+    turn.passed_over = ending.passed_over
     if ending.capped_by_usage is not None:
         turn.capped_by_usage = ending.capped_by_usage
     turn.credits = credits

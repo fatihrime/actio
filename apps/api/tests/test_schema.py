@@ -1283,6 +1283,65 @@ def test_feedback_comes_with_its_migration_and_goes_with_it(database_url: str) -
         assert connection.execute(kept).fetchone() == (0, 1, 2)
 
 
+WHO_ANSWERED = "SELECT id::text, model, answered_by, passed_over FROM turns ORDER BY id"
+"""Each turn, the model it asked, the one that answered, and why that isn't the other."""
+
+
+def test_why_a_turns_model_didnt_answer_comes_with_its_migration_and_goes_with_it(
+    database_url: str,
+) -> None:
+    """Migration 0036 gives `turns` why the model asked didn't write the answer (ADR
+    0028), none for the turns there were, one that another model answered among them: only
+    the log said it. It is a code, of which the database holds no list. Going back drops
+    the column and keeps the turns; going forward again gives it back, empty."""
+    schema.upgrade(database_url)
+    schema.downgrade(database_url, "0035")
+    with psycopg.connect(database_url) as connection:
+        connection.execute(
+            "INSERT INTO users (id, is_guest, created_at, expires_at)"
+            " VALUES (%s, true, now(), now())",
+            (DENIZ_ID,),
+        )
+        connection.execute(
+            "INSERT INTO conversations (id, user_id, title, title_by, created_at,"
+            " last_active_at) VALUES (%s, %s, 'Chain', 'question', now(), now())",
+            (CONVERSATION_ID, DENIZ_ID),
+        )
+        connection.execute(
+            "INSERT INTO messages (id, conversation_id, role, parts, created_at)"
+            """ VALUES (%s, %s, 'user', '[{"type": "text", "text": "Chain?"}]', now())""",
+            (QUESTION_ID, CONVERSATION_ID),
+        )
+        connection.execute(
+            "INSERT INTO turns (id, conversation_id, question_id, model, answered_by, thinking,"
+            " status, created_at, alive_at, finished_at) VALUES"
+            " (%s, %s, %s, 'standard', 'second', false, 'completed', now(), now(), now())",
+            (TURN_ID, CONVERSATION_ID, QUESTION_ID),
+        )
+
+    schema.upgrade(database_url)
+
+    with psycopg.connect(database_url) as connection:
+        assert connection.execute(WHO_ANSWERED).fetchall() == [
+            (TURN_ID, "standard", "second", None)
+        ]
+        connection.execute("UPDATE turns SET passed_over = 'a code of a later version'")
+    schema.downgrade(database_url, "0035")
+    with psycopg.connect(database_url) as connection:
+        assert connection.execute("SELECT id::text, answered_by FROM turns").fetchall() == [
+            (TURN_ID, "second")
+        ]
+        assert connection.execute(
+            "SELECT count(*) FROM information_schema.columns"
+            " WHERE table_name = 'turns' AND column_name = 'passed_over'"
+        ).fetchone() == (0,)
+    assert schema.upgrade(database_url) == schema.head()
+    with psycopg.connect(database_url) as connection:
+        assert connection.execute(WHO_ANSWERED).fetchall() == [
+            (TURN_ID, "standard", "second", None)
+        ]
+
+
 ALEMBIC_INI = Path(__file__).resolve().parents[1] / "alembic.ini"
 """The configuration `make migration` writes a new migration through."""
 

@@ -161,10 +161,10 @@ function drawn(list: Locator): Promise<Item[]> {
   );
 }
 
-/** Ask the model called `title`, in whose place the default one answers, in a window
- * 320 px wide, where the line under the answer takes several rows, and hold what the line
- * is held to there. What the last item says is `last`, and its rows are `rows` at the
- * least. */
+/** In a window 320 px wide, where the line under an answer takes several rows, ask the
+ * default model, which answers itself, and then the model called `title`, in whose place
+ * the default one answers, and hold what each line is held to there. What the second
+ * line's last item says is `last`, and its rows are `rows` at the least. */
 async function beginsEachRowWithWords(
   chat: Chat,
   page: Page,
@@ -174,23 +174,49 @@ async function beginsEachRowWithWords(
 ): Promise<void> {
   await page.setViewportSize({ width: 320, height: 640 });
   const picker = pickerOf(page);
+  const lines = page.getByRole("list", { name: "What this answer took" });
   await chat.open();
-  await picker.button.click();
-  await picker.row(title).click();
-  await expect(picker.button).toHaveAccessibleName(`Model: ${title}`);
+  await expect(picker.button).toBeVisible();
   await chat.ask("Name a bike part.");
   await expect(chat.answers).toHaveText("Echo: Name a bike part.");
   await chat.answered();
-  const list = page.getByRole("list", { name: "What this answer took" });
-  await expect(list.getByRole("listitem").last()).toHaveText(last);
 
-  // When the first word came and the credits share the first row, and the last item begins
-  // the next one and folds. On a machine so slow that the answer took a quarter of a second
-  // to write there is a rate before them, and a row more: so each item is held to its own
-  // place, by whether it stands beside the one before it or under it.
+  // When the first word came and the credits share a row, with a dot between them.
+  const own = await heldByItsRows(chat, page, lines);
+  expect(own.beside).toBeGreaterThan(0);
+
+  await picker.button.click();
+  await picker.row(title).click();
+  await expect(picker.button).toHaveAccessibleName(`Model: ${title}`);
+  await chat.ask("Name another.");
+  await expect(chat.answers.last()).toHaveText("Echo: Name another.");
+  await chat.answered();
+  await expect(lines).toHaveCount(2);
+  await expect(lines.last().getByRole("listitem").last()).toHaveText(last);
+
+  // The credits say whose price they were, and the last item begins a row after them and
+  // folds.
+  const { items } = await heldByItsRows(chat, page, lines.last());
+  expect(items.at(-1)?.top).toBeGreaterThan(items[0]?.top ?? Infinity);
+  expect(items.at(-1)?.rows).toBeGreaterThanOrEqual(rows);
+}
+
+/** Hold that each row of the line `list`, under the last answer, begins with words, at the
+ * edge of the conversation's column, that a dot stands between two items of one row alone,
+ * what the line cuts off, and that nothing scrolls sideways. Returns the items as they are
+ * drawn, and how many of them stand beside the one before.
+ *
+ * On a machine so slow that the answer took a quarter of a second to write there is a rate
+ * before the other items, and maybe a row more: so each item is held to its own place, by
+ * whether it stands beside the one before it or under it. */
+async function heldByItsRows(
+  chat: Chat,
+  page: Page,
+  list: Locator,
+): Promise<{ items: Item[]; beside: number }> {
   const items = await drawn(list);
   // The conversation's column, whose left edge the answer begins at.
-  const edge = (await chat.answers.boundingBox())?.x ?? NaN;
+  const edge = (await chat.answers.last().boundingBox())?.x ?? NaN;
   let beside = 0;
   for (const [index, item] of items.entries()) {
     const before = items[index - 1];
@@ -212,9 +238,6 @@ async function beginsEachRowWithWords(
       expect(item.seen).toEqual({ left: false, middle: false, right: false });
     }
   }
-  expect(beside).toBeGreaterThan(0);
-  expect(items.at(-1)?.top).toBeGreaterThan(items[0]?.top ?? Infinity);
-  expect(items.at(-1)?.rows).toBeGreaterThanOrEqual(rows);
   // The list cuts off what it draws left of the column's edge, and nothing else: at its
   // three other edges the cut lies a line's height outside it. At the list's own edge it
   // took the tail of a letter under the last row, in two engines (ADR 0032, the
@@ -249,6 +272,7 @@ async function beginsEachRowWithWords(
       (scroller) => scroller.scrollWidth - scroller.clientWidth,
     ),
   ).toBe(0);
+  return { items, beside };
 }
 
 test("in a narrow window each row of the line begins with words, and a dot stands between two items of one row alone", async ({
@@ -259,7 +283,7 @@ test("in a narrow window each row of the line begins with words, and a dot stand
     chat,
     page,
     "Away",
-    "answered by Fake model in place of Away, at the asked model's price",
+    "answered by Fake model in place of Away, which couldn't be reached",
     2,
   );
 });
@@ -292,7 +316,7 @@ test("so it is under the longest titles there can be, each one word, which fold 
     chat,
     page,
     asked,
-    `answered by ${answering} in place of ${asked}, at the asked model's price`,
+    `answered by ${answering} in place of ${asked}, which couldn't be reached`,
     3,
   );
 });

@@ -24,7 +24,7 @@ import { PaperclipIcon } from "@/components/icons";
 import type { ModelTitle, Turn, UploadedDocument } from "@/lib/api/client";
 import { callsOf, callUnderWay } from "@/lib/chat/calls";
 import type { CallsSaid } from "@/lib/chat/calls";
-import { figuresOf } from "@/lib/chat/figures";
+import { figuresOf, whileWritten } from "@/lib/chat/figures";
 import { documentsOf, isBlank, turnOf } from "@/lib/chat/messages";
 import type { ChatMessage } from "@/lib/chat/messages";
 import { namedInTheAnswer, numbersOf, passagesOf } from "@/lib/chat/passages";
@@ -339,8 +339,9 @@ function Brought({ documents }: { documents: readonly UploadedDocument[] }) {
  * took, and in one line which of its versions it is and the buttons that say it was good
  * or bad come under it, after its article and in that order, once its words are shown and
  * its turn has ended, as its parts and its record say (`Took`, `Calls`, `Passages`,
- * `Figures`, `Versions`, `Feedback`): nothing of them while the answer arrives, and for an
- * answer that arrived here, a frame after its last words.
+ * `Figures`, `Versions`, `Feedback`): for an answer that arrived here, a frame after its
+ * last words, and while it arrives nothing of them, but that another model than the one
+ * asked writes it, and why.
  *
  * Where its words name one of those passages by its number, `[3]`, the number is a
  * button that leads to it, once its turn has ended and its words no longer arrive, and
@@ -596,6 +597,16 @@ function toThePassageOf(line: HTMLDetailsElement, passage: number): void {
  * (`ModelsOnOffer`): read here, they draw this again when they change, as when the list of
  * models takes the place of a stored conversation's own, and nothing else of the answer.
  *
+ * One thing is said before that wait, and without it: that a model asked in another's
+ * place writes the answer, and why, from the draw in which the turn's record first names it
+ * (`whileWritten`), which its stream says right before the answer's first piece. So it is
+ * there while the answer says that it waits for its model, and while its words wait for the
+ * renderer. It is the line of what the answer took with that one item, and the same words
+ * are the line's last once the rest is said: so its element stays on the page, and the
+ * others come before it (`Figures`). In the draw in which the answer ends, whose frame is
+ * the long one, the line is as it was (ADR 0028, revision "a turn says why its model didn't
+ * answer, and the page says so from the stand-in's first piece on").
+ *
  * What the tools did is said from the answer's parts, the message's own, and how fast
  * its model wrote is said of an answer that called a tool by its server's time alone
  * (`figuresOf`). A turn shown passages is offered no tool (ADR 0068, decision 3), so the
@@ -642,8 +653,15 @@ function Took({
       ? null
       : callsOf(message.parts);
   const shown = ended === null ? null : passagesOf(ended);
+  // Until then the line says one thing alone, and only of an answer that a model asked in
+  // another's place writes: that it does, and why. Also once the record has the rest, in
+  // the draw in which the answer ends: that one changes nothing of the line.
   const figures =
-    ended === null ? [] : figuresOf(ended, models, called !== null);
+    turn === null || nothing
+      ? []
+      : ended === null
+        ? whileWritten(turn, models)
+        : figuresOf(ended, models, called !== null);
   // An answer whose turn the page last heard of as running, as one it stopped reading
   // and hasn't asked the server about yet, may still be written: nothing is said of its
   // versions either, and nothing can be said of it, which the server may not have yet.
@@ -939,9 +957,11 @@ function namedBy(article: Element | null): number[] {
 
 /** What an answer took, in one quiet line under it: how fast its model wrote, how long
  * its first word took, what it cost, and which model wrote it, where a reader could
- * take it for another's (`figuresOf`). There for everyone, not on hover,
- * which a phone and a keyboard don't have. A list a screen reader names, with an item a
- * figure; the dots between them are drawn, and have nothing to say. It is the answer's
+ * take it for another's (`figuresOf`); and while the answer arrives, the last of these
+ * alone, of a model that writes it in another's place (`whileWritten`). There for everyone,
+ * not on hover, which a phone and a keyboard don't have. A list a screen reader names, with
+ * an item a figure, each the same element for as long as it says the same; the dots between
+ * them are drawn, and have nothing to say. It is the answer's
  * next sibling in the log, or the passages' its model was shown (`Passages`), and the
  * log puts `gap-6` between its children: a margin of less than nothing brings it to 8 px
  * under what is before it, so that it reads as that answer's.

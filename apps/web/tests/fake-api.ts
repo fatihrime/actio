@@ -565,6 +565,9 @@ export function turn(changes: Partial<Turn> = {}): Turn {
     id: "01900000-0000-7000-8000-000000000001",
     model: "standard",
     answered_by: "standard",
+    // The API says why whenever another model than the one asked wrote the answer: a test
+    // of such an answer says both, or that the record was made before it said why.
+    passed_over: null,
     thinking: false,
     status: "completed",
     finish_reason: "stop",

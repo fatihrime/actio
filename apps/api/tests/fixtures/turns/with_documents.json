@@ -64,6 +64,7 @@
           "id": "01900000-0000-7000-8000-000000000001",
           "model": "standard",
           "answered_by": "standard",
+          "passed_over": null,
           "thinking": false,
           "status": "completed",
           "finish_reason": "stop",

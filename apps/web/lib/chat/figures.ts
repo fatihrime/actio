@@ -1,14 +1,16 @@
 // What an answer took, in words: how fast its model wrote, how long its first word
 // took, what it cost, and which model wrote it, where a reader could take it for
-// another's. The server counts the tokens and the credits, notes the moments and names
-// the model; the page takes one count from another and one moment from another,
-// divides, and words the numbers, and adds up nothing (ADR 0015, revisions "an answer
-// says what it took" and "how fast a model wrote is counted from its first piece on";
-// ADR 0028, revisions "a turn says which model answered, and the page says so" and "the
-// line under a stand-in's answer says whose price it was"; ADR 0032, revisions "an answer
-// says which model wrote it, where there is a choice" and "a conversation's read names the
-// models on offer, and an answer's line names its model from the first draw", from which
-// `ModelTitle` comes; ADR 0071, of an answer whose model called the chat's tools).
+// another's, with why the model asked didn't. The server counts the tokens and the
+// credits, notes the moments, names the model and says why; the page takes one count from
+// another and one moment from another, divides, and words the numbers, and adds up nothing
+// (ADR 0015, revisions "an answer says what it took" and "how fast a model wrote is
+// counted from its first piece on"; ADR 0028, revisions "a turn says which model answered,
+// and the page says so", "the line under a stand-in's answer says whose price it was" and
+// "a turn says why its model didn't answer, and the page says so from the stand-in's first
+// piece on"; ADR 0032, revisions "an answer says which model wrote it, where there is a
+// choice" and "a conversation's read names the models on offer, and an answer's line names
+// its model from the first draw", from which `ModelTitle` comes; ADR 0071, of an answer
+// whose model called the chat's tools).
 import type { ModelTitle, Turn } from "@/lib/api/client";
 import { timeTaken } from "@/lib/time";
 
@@ -44,16 +46,23 @@ export function answeredInPlace(turn: Turn): boolean {
  * and titles, `null` while the page has none: the list of models once it is read, and
  * until then a stored conversation's own read of them. Last, so that nothing else in
  * the list moves if it comes later. Only the figures its record holds and that can be
- * right; none while it is still being written. `called` says whether the answer holds a
- * call of one of the chat's tools, whose turn may have asked its model several times
- * (`rateOf`). */
+ * right. `called` says whether the answer holds a call of one of the chat's tools, whose
+ * turn may have asked its model several times (`rateOf`).
+ *
+ * What it cost says whose price that was where another model wrote the answer and it
+ * cost credits: the asked model's, as the API counts a question whoever answers it, which
+ * may be more or less than what the one that answered costs. By the record alone: of a
+ * turn that cost nothing, or whose record has no credits, no price is said.
+ *
+ * Of a turn that is still being written, the last item alone, and only where a model
+ * asked in another's place is writing it (`whileWritten`). */
 export function figuresOf(
   turn: Turn,
   models: readonly ModelTitle[] | null,
   called = false,
 ): string[] {
   if (turn.status === "running") {
-    return [];
+    return whileWritten(turn, models);
   }
   const figures: string[] = [];
   const rate = rateOf(turn, called);
@@ -69,8 +78,11 @@ export function figuresOf(
   }
   const { credits } = turn;
   if (credits !== null && credits >= 0) {
+    const cost = `${WHOLE.format(credits)} ${credits === 1 ? "credit" : "credits"}`;
     figures.push(
-      `${WHOLE.format(credits)} ${credits === 1 ? "credit" : "credits"}`,
+      credits > 0 && answeredInPlace(turn)
+        ? `${cost} at the asked model's price`
+        : cost,
     );
   }
   const writer = models === null ? null : writtenBy(turn, models);
@@ -80,13 +92,47 @@ export function figuresOf(
   return figures;
 }
 
+/** What is said of an answer while it arrives, whatever its turn's record says by then
+ * of its end: that a model asked in another's place writes it, and why (`writtenBy`), the
+ * very words the line ends with once the rest of it is there (`figuresOf`), so that they
+ * stay as they are then. Nothing of any other answer, nor before the page has the
+ * `models`' titles. */
+export function whileWritten(
+  turn: Turn,
+  models: readonly ModelTitle[] | null,
+): string[] {
+  const writer =
+    models !== null && answeredInPlace(turn) ? writtenBy(turn, models) : null;
+  return writer === null ? [] : [writer];
+}
+
+/** Why the model asked didn't write the answer, in words that follow its name, by what the
+ * turn's record says (`passed_over`): what kept the question from it, and, from
+ * `model_unavailable` on, how it failed before its first word. In the past: the answer is
+ * written, and that model may be back. A provider's refusal for its limit that is met when
+ * the model is tried is a server too busy, as a failed turn says it, and a limit that was
+ * known before is said as one. */
+const WHY_NOT: Record<string, string> = {
+  unreachable: "which couldn't be reached",
+  missing: "which its server didn't have",
+  room: "which had no room for this conversation",
+  limit: "which was at its provider's limit",
+  failing: "which kept failing",
+  model_unavailable: "which couldn't be reached, or was too busy",
+  model_missing: "which its server didn't have",
+  model_refused: "whose server refused the request",
+  model_too_slow: "which took too long to begin",
+  answer_interrupted: "whose answer broke off before its first word",
+  context_overflow: "which had no room for this conversation",
+  model_error: "whose server failed",
+};
+
 /** Which model wrote a turn's answer, in words, wherever a reader could take it for
  * another's: "answered by" the model that wrote it, and "in place of" the one asked
  * when that wasn't the one that wrote it, each by its title among `models`, or by its
- * name in the record when they no longer have it. And there, where the turn cost credits,
- * whose price that was: the asked model's, as the API counts a question whoever answers
- * it, which may be more or less than what the one that answered costs. Of a turn that cost
- * nothing, or whose record has no credits, no price is said.
+ * name in the record when they no longer have it. And there, why the one asked didn't
+ * (`WHY_NOT`): nothing of it where the record doesn't say, as of a turn recorded before it
+ * did, or says it by a code this page doesn't know.
  *
  * Nothing is said of the asked model's own answer where it is the one model on offer: there
  * it would say the same under each such answer, what the empty conversation says already.
@@ -102,9 +148,8 @@ function writtenBy(turn: Turn, models: readonly ModelTitle[]): string | null {
     models.find((model) => model.id === id)?.title ?? id;
   if (writer !== turn.model) {
     const inPlace = `answered by ${titled(writer)} in place of ${titled(turn.model)}`;
-    return turn.credits !== null && turn.credits > 0
-      ? `${inPlace}, at the asked model's price`
-      : inPlace;
+    const why = WHY_NOT[turn.passed_over ?? ""];
+    return why === undefined ? inPlace : `${inPlace}, ${why}`;
   }
   const [only, ...others] = models;
   return others.length === 0 && only?.id === writer
